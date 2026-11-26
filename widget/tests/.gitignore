@@ -1,0 +1,9 @@
+# 构建产物（build.bat 生成）
+obj/
+*.exe
+*.pdb
+*.ilk
+vc140.pdb
+
+# 截图（build.bat shots 生成）
+*.png

@@ -40,6 +40,12 @@
     <Filter Include="源文件\gui">
       <UniqueIdentifier>{2d534f96-05b9-438e-ba84-9c95eb2c381f}</UniqueIdentifier>
     </Filter>
+    <Filter Include="源文件\widget">
+      <UniqueIdentifier>{6b1f2a4c-7d33-4a58-9b0e-1c2d3e4f5a60}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\widget">
+      <UniqueIdentifier>{7c2a3b5d-8e44-4b69-8c1f-2d3e4f5a6b71}</UniqueIdentifier>
+    </Filter>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\cui\src\cui_charts.c">
@@ -120,6 +126,9 @@
     <ClCompile Include="..\gui\main.c">
       <Filter>源文件\gui</Filter>
     </ClCompile>
+    <ClCompile Include="..\widget\cui_sidenav.c">
+      <Filter>源文件\widget</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\cui\src\platform\cui_platform.h">
@@ -169,6 +178,9 @@
     </ClInclude>
     <ClInclude Include="..\serial\win_serial.h">
       <Filter>头文件\serial</Filter>
+    </ClInclude>
+    <ClInclude Include="..\widget\cui_sidenav.h">
+      <Filter>头文件\widget</Filter>
     </ClInclude>
   </ItemGroup>
 </Project>
