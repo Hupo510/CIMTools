@@ -19,6 +19,21 @@
  * 与 cui_nav 唯一的结构差异：cui_nav 每帧重建「滑动高亮」节点，而这里条目
  * 位置在两种形态间跨度很大（图标从左侧滑到顶部），滑动高亮会显得吵，所以
  * 选中态用每项自己的圆角底，跨形态也稳。
+ *
+ * 文本为什么要用 cui__font_line_height + cui__text_center_offset
+ * --------------------------------------------------------------
+ * cui_draw_text 的 pos 是「行顶」而不是「文字中心」：它内部把基线算在
+ * `行顶 + 字体 ascent` 上，而 ascent 来自字体的 line metrics（含上下行间
+ * 距），并不等于字形墨迹的顶。用「行框高度一半」把行顶摆到中线，得到的只
+ * 是**行框**居中，不是**字**居中——墨迹在行框里天生不对称（汉字上留白多、
+ * 下留白少，数字更明显），结果就是整行字看起来往下掉 1 点左右。
+ *
+ * 开了 CUI_WIN_TEXT 之后，CUI 提供 `cui__text_center_offset()`：它用
+ * DirectWrite 逐个字形取 ink bounds（墨迹上下界），求出这批字真实的视觉中
+ * 心与行框中心的差，作为一次性加在行顶上的修正量（cui_internal.h 里有声
+ * 明，CUI 自己的 draw_text_at / 文本节点绘制都走这条公式）。本文件所有画
+ * 文字的地方都按 `cy - fh/2 + offset` 定位，因此两态、两种字号、图标与文
+ * 字、徽标与数字的视觉中线都落在同一条水平线上。
  */
 #include "cui_sidenav.h"
 #include "cui_internal.h"
@@ -224,11 +239,103 @@ static float sn_gate(float x, float a, float b) {
 }
 
 /**
- * @brief 画一行文本，垂直居中于 cy，超宽时截断并补省略号。
+ * @brief 「按可用宽度截断」的结果。
  *
- * CUI 的 cui_draw_text 以「行顶」为 y，所以这里先量一次行高，再用
- * height/2 把它居中到 cy。超宽时按 UTF-8 字符边界逐字累加宽度，取最长
- * 能放下的前缀，再单独画一个省略号——这样不会把多字节字符切成乱码。
+ * 把「量宽度」和「画」拆开，是为了让调用方能在“先知道最终多宽”之后再决定
+ * 横向位置——折叠态的短文本要水平居中，如果按 `max_w` 居中而实际被省略号
+ * 截短了，看上去就会偏左。
+ */
+typedef struct sn_fit {
+    int   cut;      /**< 实际绘制的前缀字节数；0 表示一个字都放不下 */
+    float prefix;   /**< 前缀宽度（逻辑点） */
+    float total;    /**< 前缀 + 省略号的宽度；未截断时等于整段宽度 */
+    bool  ell;      /**< 是否补了省略号 */
+} sn_fit;
+
+/**
+ * @brief 按可用宽度把一段 UTF-8 文本切成「放得下的前缀 + 省略号」。
+ *
+ * 逐码点累加宽度（不按字节切，避免把多字节字符切成乱码），给省略号预留
+ * 位置后取最长前缀。
+ *
+ * @param ui 上下文
+ * @param font 字体角色
+ * @param size 字号，逻辑点
+ * @param text UTF-8 文本
+ * @param len 字节数
+ * @param max_w 可用宽度，逻辑点
+ * @return 截断结果；`text` 为空或 `len==0` 时各字段均为 0
+ * @note `len` 为负按 `strlen` 处理，与 `cui_draw_text` 的约定保持一致
+ */
+static sn_fit sn_text_fit(cui_ctx *ui, cui_font font, float size, const char *text,
+                          int len, float max_w) {
+    sn_fit f;
+    memset(&f, 0, sizeof f);
+    if (!text) return f;
+    if (len < 0) len = (int)strlen(text);
+    if (len == 0) return f;
+    cui_text_metrics m = cui_measure_text(ui, font, size, text, len);
+    f.cut = len;
+    f.prefix = m.width;
+    f.total = m.width;
+    if (m.width <= max_w) return f;
+
+    float ell = cui_measure_text(ui, font, size, "…", -1).width;
+    if (max_w <= ell) { f.cut = 0; f.prefix = 0; f.total = 0; return f; }
+    int cut = 0;
+    float acc = 0;
+    while (cut < len) {
+        uint32_t cp = 0;
+        int step = cui__utf8_decode(text + cut, len - cut, &cp);
+        if (step <= 0) step = 1;
+        float cw = cui_measure_text(ui, font, size, text + cut, step).width;
+        if (acc + cw + ell > max_w) break;
+        acc += cw;
+        cut += step;
+    }
+    f.cut = cut;
+    f.prefix = acc;
+    f.total = acc + ell;
+    f.ell = true;
+    return f;
+}
+
+/**
+ * @brief 用已算好的截断结果，把一行文本画在指定基线（视觉中线）上。
+ *
+ * 垂直定位是这里的关键：`cui_draw_text` 的 y 是「行顶」，行顶到基线由字体
+ * 的 line metrics 决定，而墨迹在行框里并不上下对称。所以先取字体行高
+ * `fh`，把行顶摆到「中线 - fh/2」，再叠上 `cui__text_center_offset` 给出
+ * 的逐字形墨迹修正——这正是 CUI 内部 `cui__draw_text_at` 用的同一个公式，
+ * 也是 CUI_WIN_TEXT_AUTO_CENTER 唯一生效的地方（未开 DW 时它恒返回 0，
+ * 公式退化成纯几何居中，行为不变）。
+ *
+ * 截断时用**前缀**的修正量，省略号跟着同一条基线画：否则两段文本各按自己
+ * 的墨迹中心对齐，同一行里会出现高低差。
+ *
+ * @param ui 上下文
+ * @param font 字体角色
+ * @param size 字号，逻辑点
+ * @param text UTF-8 文本
+ * @param len 字节数
+ * @param f 截断结果，来自 sn_text_fit
+ * @param x 前缀左边界，逻辑点（绝对坐标）
+ * @param cy 文本视觉中线 y
+ * @param color 颜色（含透明度）
+ */
+static void sn_text_paint(cui_ctx *ui, cui_font font, float size, const char *text,
+                          int len, const sn_fit *f, float x, float cy, cui_color color) {
+    if (f->cut <= 0 && !f->ell) return;
+    float fh = cui__font_line_height(ui, font, size);
+    float y = cy - fh * 0.5f + cui__text_center_offset(ui, font, size, text, f->cut);
+    if (f->cut > 0)
+        cui_draw_text(ui, font, size, (cui_vec2){ x, y }, color, text, f->cut);
+    if (f->ell)
+        cui_draw_text(ui, font, size, (cui_vec2){ x + f->prefix, y }, color, "…", -1);
+}
+
+/**
+ * @brief 画一行左对齐文本，垂直视觉居中于 cy，超宽截断补省略号。
  *
  * @param ui 上下文
  * @param font 字体角色
@@ -242,29 +349,33 @@ static float sn_gate(float x, float a, float b) {
  */
 static void sn_text_line(cui_ctx *ui, cui_font font, float size, const char *text,
                          int len, float x, float cy, float max_w, cui_color color) {
-    if (!text || len <= 0 || max_w <= 1.0f || color.a == 0) return;
-    cui_text_metrics m = cui_measure_text(ui, font, size, text, len);
-    float y = cy - m.height * 0.5f;
-    if (m.width <= max_w) {
-        cui_draw_text(ui, font, size, (cui_vec2){ x, y }, color, text, len);
-        return;
-    }
-    /* 超宽：先留出省略号的宽度，再逐字试探前缀 */
-    float ell = cui_measure_text(ui, font, size, "…", -1).width;
-    if (max_w <= ell) return;
-    int cut = 0;
-    float acc = 0;
-    while (cut < len) {
-        uint32_t cp = 0;
-        int step = cui__utf8_decode(text + cut, len - cut, &cp);
-        if (step <= 0) step = 1;
-        float cw = cui_measure_text(ui, font, size, text + cut, step).width;
-        if (acc + cw + ell > max_w) break;
-        acc += cw;
-        cut += step;
-    }
-    if (cut > 0) cui_draw_text(ui, font, size, (cui_vec2){ x, y }, color, text, cut);
-    cui_draw_text(ui, font, size, (cui_vec2){ x + acc, y }, color, "…", -1);
+    if (!text || len == 0 || max_w <= 1.0f || color.a == 0) return;
+    sn_fit f = sn_text_fit(ui, font, size, text, len, max_w);
+    sn_text_paint(ui, font, size, text, len, &f, x, cy, color);
+}
+
+/**
+ * @brief 画一行水平居中于 cx、垂直视觉居中于 cy 的文本。
+ *
+ * 先量出「截断后的实际宽度」再回推左边界：直接按框宽居中，在被省略号截短
+ * 时看上去会偏左。
+ *
+ * @param ui 上下文
+ * @param font 字体角色
+ * @param size 字号，逻辑点
+ * @param text UTF-8 文本
+ * @param len 字节数
+ * @param cx 水平中心
+ * @param cy 垂直视觉中心
+ * @param max_w 可用宽度
+ * @param color 颜色（含透明度）
+ */
+static void sn_text_center(cui_ctx *ui, cui_font font, float size, const char *text,
+                           int len, float cx, float cy, float max_w, cui_color color) {
+    if (!text || len == 0 || max_w <= 1.0f || color.a == 0) return;
+    sn_fit f = sn_text_fit(ui, font, size, text, len, max_w);
+    if (f.total <= 0) return;
+    sn_text_paint(ui, font, size, text, len, &f, cx - f.total * 0.5f, cy, color);
 }
 
 /**
@@ -338,13 +449,11 @@ static void sn_paint_item(cui_ctx *ui, cui_node *n, void *data) {
     /* ---- 3b. 折叠态短文本：图标下方、水平居中 ---- */
     float a_short = 1.0f - sn_gate(t, 0.12f, 0.45f);
     if (p->short_label && a_short > 0.01f) {
-        cui_text_metrics sm = cui_measure_text(ui, CUI_FONT_BODY, p->short_text,
-                                               p->short_label, p->short_len);
-        float max_w = r.w - 4.0f;
-        float w = sm.width < max_w ? sm.width : max_w;
-        float x = r.x + (r.w - w) * 0.5f;
-        sn_text_line(ui, CUI_FONT_BODY, p->short_text, p->short_label, p->short_len, x,
-                     r.y + r.h - SN_SHORT_BASE, max_w, cui_alpha(fg, a_short));
+        /* 居中交给 sn_text_center：它按「截断后的实际宽度」回推左边界，
+         * 且垂直方向带逐字形墨迹修正，和图标、徽标共用同一条视觉中线。 */
+        sn_text_center(ui, CUI_FONT_BODY, p->short_text, p->short_label, p->short_len,
+                       r.x + r.w * 0.5f, r.y + r.h - SN_SHORT_BASE,
+                       r.w - 4.0f, cui_alpha(fg, a_short));
     }
 
     /* ---- 4. 徽标：折叠态压在图标右上角 ↔ 展开态贴条目右缘 ---- */
@@ -359,12 +468,13 @@ static void sn_paint_item(cui_ctx *ui, cui_node *n, void *data) {
         float cy = cui__lerp(cy_compact, r.h * 0.5f, t);
         cui_rect br = { r.x + cx - bw * 0.5f, r.y + cy - bh * 0.5f, bw, bh };
         cui_draw_rect(ui, br, CUI_CORNERS(bh * 0.5f), CUI_C(ui, DANGER));
-        /* 数字：白色，按徽标高度缩放的等宽观感 */
+        /* 数字：白色，水平居中于胶囊、垂直用同一套墨迹修正。
+         * 徽标只有 15 点高，1 点的基线下坠在视觉上占 7%，特别显眼——这里
+         * 一旦漏掉 center_offset，「数字不居中」会比正文更先被看出来。 */
         float size = bh * 0.68f;
-        cui_text_metrics bm = cui_measure_text(ui, CUI_FONT_MEDIUM, size, p->badge, -1);
-        cui_draw_text(ui, CUI_FONT_MEDIUM, size,
-                      (cui_vec2){ br.x + (br.w - bm.width) * 0.5f, br.y + (br.h - bm.height) * 0.5f },
-                      cui__rgba(255, 255, 255, 255), p->badge, -1);
+        sn_text_center(ui, CUI_FONT_MEDIUM, size, p->badge, -1,
+                       br.x + br.w * 0.5f, br.y + br.h * 0.5f, br.w,
+                       cui__rgba(255, 255, 255, 255));
     }
 
     /* ---- 5. 键盘焦点环：键盘操作时才显示，指针点击后隐藏 ---- */

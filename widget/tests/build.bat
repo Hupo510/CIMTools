@@ -11,6 +11,7 @@ rem 用法：
 rem   build.bat          编译 -> test_sidenav.exe
 rem   build.bat run      编译后跑一遍逻辑自检（--selftest）
 rem   build.bat shots    编译后无人值守跑两次，各存一张展开/折叠截图
+rem   build.bat metrics  字体度量探针（--metrics）
 rem   build.bat clean    清掉 obj 与 exe
 rem
 rem 注意：本文件必须是 GBK 编码。cmd.exe 按系统 OEM 代码页（中文 Windows 为
@@ -24,6 +25,7 @@ pushd "%HERE%"
 if /I "%~1"=="clean" goto clean
 if /I "%~1"=="run" goto build
 if /I "%~1"=="shots" goto build
+if /I "%~1"=="metrics" goto build
 
 rem ---------------------------------------------------------------- 工具链 --
 set "VSDIR=C:\Program Files\Microsoft Visual Studio\2022\Community"
@@ -98,6 +100,12 @@ if /I "%~1"=="shots" (
     set "SIDENAV_MODE=compact"
     set "CUI_SCREENSHOT=shot-compact.png"
     test_sidenav.exe
+)
+
+if /I "%~1"=="metrics" (
+    echo.
+    echo ---- 字体度量探针 ----
+    test_sidenav.exe --metrics
 )
 
 popd

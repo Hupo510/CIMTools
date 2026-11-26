@@ -1,7 +1,7 @@
 /*
  * cui_sidenav 的测试程序。
  *
- * 一个可执行文件，两种用法：
+ * 一个可执行文件，四种用法：
  *
  *   1) test_sidenav.exe --selftest
  *      纯逻辑自检：不建窗口，只验几何/阈值/徽标文本这些不依赖图形上下文的
@@ -11,6 +11,13 @@
  *   1b) test_sidenav.exe --dragtest
  *      拖拽集成测试：隐藏窗口 + 合成鼠标输入，把「抓住右缘拖宽 → 松手吸附
  *      到 216 → 再拖窄 → 松手吸附到 68」整条路径跑一遍，断言宽度与形态。
+ *
+ *   1c) test_sidenav.exe --metrics
+ *      字体度量探针：打印「行框高 / 字体行高 / 行顶到基线 / 光学居中修正
+ *      量」以及两种垂直居中写法的差值。它不画任何东西，专门用来解释「为
+ *      什么文字看起来偏下」——开了 CUI_WIN_TEXT 之后只有加上
+ *      cui__text_center_offset 才是真正的视觉居中，纯几何居中会稳定偏
+ *      0.8~1.2 点（字号越大偏得越多）。
  *
  *   2) test_sidenav.exe
  *      打开一个窗口，左边是被测的侧边栏，右边是把它当前状态摊开给人看的
@@ -38,6 +45,7 @@
  */
 #include <cui/cui.h>
 #include <cui/cui_app.h>
+#include "cui_internal.h"   /* --metrics 要读字体行高与光学居中修正量 */
 #include "../cui_sidenav.h"
 
 #include <stdio.h>
@@ -592,6 +600,91 @@ static int run_dragtest(void) {
 }
 
 /* ------------------------------------------------------------------------ */
+/* 度量探针                                                                  */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * 为什么「文字看起来没居中」——把四种量都打出来，差值一目了然。
+ *
+ * 记号（全部逻辑点，都以「中线 cy」为原点）：
+ *   H    = cui_measure_text().height  行框高，= max(size*1.45, ascent-descent)
+ *   fh   = cui__font_line_height()    字体行高，= (line_ascent-line_descent)*size + 2
+ *   a    = cui__font_ascent()         行顶到基线
+ *   off  = cui__text_center_offset()  光学居中修正（只有 DW + AUTO_CENTER 才非 0）
+ *
+ * 底层 cui__draw_run 把 y 当「行顶」，基线 = y + a，所以：
+ *   写法 A（本项目原来的写法） y = cy - H/2       → 墨迹中心 = cy + (fh-H)/2 - off
+ *   写法 B（CUI 内部 draw_text_at） y = cy - fh/2 + off → 墨迹中心 = cy
+ * 两者之差即下面打印的「偏差」，正值表示 A 画得比 B 低。
+ */
+typedef struct probe_case {
+    const char *role;   /* 打印用的角色名 */
+    cui_font    font;   /* 字体角色 */
+    float       size;   /* 字号 */
+    const char *text;   /* 样本文本 */
+} probe_case;
+
+static int run_metrics(void) {
+    cui_app *app = cui_app_create(&(cui_app_desc){
+        .title = "cui_sidenav metrics",
+        .width = 720, .height = 480,
+        .theme = CUI_THEME_LIGHT, .accent = CUI_ACCENT_BLUE,
+    });
+    if (!app) { fprintf(stderr, "app create failed\n"); return 1; }
+    cui_ctx *ui = cui_app_ui(app);
+    if (!ui) { fprintf(stderr, "ctx null\n"); cui_app_destroy(app); return 1; }
+
+    printf("scale=%.3f  viewport=%.0fx%.0f\n", (double)ui->scale, (double)ui->vw, (double)ui->vh);
+    printf("CUI_WIN_TEXT=%d  AUTO_CENTER=%d  GL_LCD=%d\n",
+#ifdef CUI_WIN_TEXT
+           1,
+#else
+           0,
+#endif
+#if defined(CUI_WIN_TEXT) && CUI_WIN_TEXT_AUTO_CENTER
+           1,
+#else
+           0,
+#endif
+#if defined(CUI_WIN_TEXT_GL_LCD) && CUI_WIN_TEXT_GL_LCD
+           1);
+#else
+           0);
+#endif
+    printf("\n%-7s %5s %-6s %7s %7s %7s %7s %8s %8s\n",
+           "role", "size", "text", "H", "fh", "ascent", "off", "err(A)", "A-B");
+    printf("---------------------------------------------------------------------------\n");
+
+    static const probe_case cases[] = {
+        { "BODY",   CUI_FONT_BODY,   13.0f,  "消息" },
+        { "MEDIUM", CUI_FONT_MEDIUM, 13.0f,  "消息" },
+        { "BODY",   CUI_FONT_BODY,   10.5f,  "消息" },
+        { "BODY",   CUI_FONT_BODY,   10.5f,  "助理" },
+        { "MEDIUM", CUI_FONT_MEDIUM, 11.9f,  "1" },
+        { "MEDIUM", CUI_FONT_MEDIUM, 11.9f,  "3" },
+        { "MEDIUM", CUI_FONT_MEDIUM, 11.9f,  "99+" },
+        { "MEDIUM", CUI_FONT_MEDIUM, 10.2f,  "1" },
+    };
+    for (int k = 0; k < (int)(sizeof cases / sizeof cases[0]); k++) {
+        const probe_case *c = &cases[k];
+        cui_text_metrics m = cui_measure_text(ui, c->font, c->size, c->text, -1);
+        float fh  = cui__font_line_height(ui, c->font, c->size);
+        float a   = cui__font_ascent(ui, c->font, c->size);
+        float off = cui__text_center_offset(ui, c->font, c->size, c->text, -1);
+        /* 写法 A 在 cy=0 时的行顶与基线 */
+        float top_a = -m.height * 0.5f, base_a = top_a + a;
+        /* 写法 B 在 cy=0 时的行顶与基线 */
+        float top_b = -fh * 0.5f + off, base_b = top_b + a;
+        printf("%-7s %5.1f %-6s %7.2f %7.2f %7.2f %7.3f %8.2f %8.2f\n",
+               c->role, (double)c->size, c->text,
+               (double)m.height, (double)fh, (double)a, (double)off,
+               (double)(base_a - base_b), (double)(fh - m.height) * 0.5f);
+    }
+    cui_app_destroy(app);
+    return 0;
+}
+
+/* ------------------------------------------------------------------------ */
 /* 启动                                                                      */
 /* ------------------------------------------------------------------------ */
 
@@ -611,6 +704,7 @@ static int env_int(const char *name, int def) {
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--selftest")) return run_selftest();
     if (argc > 1 && !strcmp(argv[1], "--dragtest")) return run_dragtest();
+    if (argc > 1 && !strcmp(argv[1], "--metrics")) return run_metrics();
 
     /* ---- 启动参数 ---- */
     test_app t;
