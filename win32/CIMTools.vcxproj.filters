@@ -1,0 +1,174 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="源文件">
+      <UniqueIdentifier>{4FC737F1-C7A5-4376-A066-2A32D752A2FF}</UniqueIdentifier>
+      <Extensions>cpp;c;cc;cxx;c++;cppm;ixx;def;odl;idl;hpj;bat;asm;asmx</Extensions>
+    </Filter>
+    <Filter Include="头文件">
+      <UniqueIdentifier>{93995380-89BD-4b04-88EB-625FBE52EBFB}</UniqueIdentifier>
+      <Extensions>h;hh;hpp;hxx;h++;hm;inl;inc;ipp;xsd</Extensions>
+    </Filter>
+    <Filter Include="资源文件">
+      <UniqueIdentifier>{67DA6AB6-F800-4c08-8B7A-83BB121AAD01}</UniqueIdentifier>
+      <Extensions>rc;ico;cur;bmp;dlg;rc2;rct;bin;rgs;gif;jpg;jpeg;jpe;resx;tiff;tif;png;wav;mfcribbon-ms</Extensions>
+    </Filter>
+    <Filter Include="源文件\cui">
+      <UniqueIdentifier>{90d71003-c40d-44af-8269-696e0dd6ef18}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="源文件\cui\render">
+      <UniqueIdentifier>{9a7e856f-9b8b-41ea-a660-2e32d7c28b1b}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="源文件\cui\platform">
+      <UniqueIdentifier>{f356f8b7-9e49-4cf9-af45-c5dc23f8dd5e}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\cui">
+      <UniqueIdentifier>{49645ed2-b436-4abc-a0d0-218b907ae474}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\cui\platform">
+      <UniqueIdentifier>{74382e95-1329-40ae-92ca-4881c7207b0a}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\cui\include">
+      <UniqueIdentifier>{65d6e48d-fd4b-4479-aaa1-15691c706a34}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\serial">
+      <UniqueIdentifier>{c6ed0479-ecd2-40f6-9072-7fdb10b149e9}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="源文件\serial">
+      <UniqueIdentifier>{0221ca86-bd1b-4ed3-87d4-23e685a64642}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="源文件\gui">
+      <UniqueIdentifier>{2d534f96-05b9-438e-ba84-9c95eb2c381f}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\cui\src\cui_charts.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_controls.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_core.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_draw.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_font_data.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_image.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_inflate.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_instrument.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_layout.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_loading.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_overlay.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_strings.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_text.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_textedit.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_theme.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_widgets.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_dw_bridge.cpp">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\render\cui_render_gl.c">
+      <Filter>源文件\cui\render</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\render\cui_render_sw.c">
+      <Filter>源文件\cui\render</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\platform\cui_app.c">
+      <Filter>源文件\cui\platform</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\platform\cui_app_win32.c">
+      <Filter>源文件\cui\platform</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\platform\cui_dialogs.c">
+      <Filter>源文件\cui\platform</Filter>
+    </ClCompile>
+    <ClCompile Include="..\serial\win_devnotify.c">
+      <Filter>源文件\serial</Filter>
+    </ClCompile>
+    <ClCompile Include="..\serial\win_listports.c">
+      <Filter>源文件\serial</Filter>
+    </ClCompile>
+    <ClCompile Include="..\serial\win_serial.c">
+      <Filter>源文件\serial</Filter>
+    </ClCompile>
+    <ClCompile Include="..\gui\main.c">
+      <Filter>源文件\gui</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\cui\src\platform\cui_platform.h">
+      <Filter>头文件\cui\platform</Filter>
+    </ClInclude>
+    <ClInclude Include="..\cui\src\cui_bidi.h">
+      <Filter>头文件\cui</Filter>
+    </ClInclude>
+    <ClInclude Include="..\cui\src\cui_bidi_data.h">
+      <Filter>头文件\cui</Filter>
+    </ClInclude>
+    <ClInclude Include="..\cui\src\cui_dw_bridge.h">
+      <Filter>头文件\cui</Filter>
+    </ClInclude>
+    <ClInclude Include="..\cui\src\cui_emoji_data.h">
+      <Filter>头文件\cui</Filter>
+    </ClInclude>
+    <ClInclude Include="..\cui\src\cui_internal.h">
+      <Filter>头文件\cui</Filter>
+    </ClInclude>
+    <ClInclude Include="..\cui\src\cui_joining.h">
+      <Filter>头文件\cui</Filter>
+    </ClInclude>
+    <ClInclude Include="..\cui\src\cui_shape.h">
+      <Filter>头文件\cui</Filter>
+    </ClInclude>
+    <ClInclude Include="..\cui\include\cui\cui.h">
+      <Filter>头文件\cui\include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\cui\include\cui\cui_app.h">
+      <Filter>头文件\cui\include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\cui\include\cui\cui_icons.h">
+      <Filter>头文件\cui\include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\cui\include\cui\cui_render.h">
+      <Filter>头文件\cui\include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\cui\include\cui\cui_wintext.h">
+      <Filter>头文件\cui\include</Filter>
+    </ClInclude>
+    <ClInclude Include="..\serial\win_devnotify.h">
+      <Filter>头文件\serial</Filter>
+    </ClInclude>
+    <ClInclude Include="..\serial\win_listports.h">
+      <Filter>头文件\serial</Filter>
+    </ClInclude>
+    <ClInclude Include="..\serial\win_serial.h">
+      <Filter>头文件\serial</Filter>
+    </ClInclude>
+  </ItemGroup>
+</Project>

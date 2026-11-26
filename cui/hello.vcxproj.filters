@@ -1,0 +1,77 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="app">
+      <UniqueIdentifier>{11111111-1111-1111-1111-111111111101}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="core">
+      <UniqueIdentifier>{11111111-1111-1111-1111-111111111102}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="components">
+      <UniqueIdentifier>{11111111-1111-1111-1111-111111111103}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="platform">
+      <UniqueIdentifier>{11111111-1111-1111-1111-111111111104}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="render">
+      <UniqueIdentifier>{11111111-1111-1111-1111-111111111105}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="public headers">
+      <UniqueIdentifier>{11111111-1111-1111-1111-111111111106}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="internal headers">
+      <UniqueIdentifier>{11111111-1111-1111-1111-111111111107}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="third_party">
+      <UniqueIdentifier>{11111111-1111-1111-1111-111111111108}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ClCompile Include="hello.c">
+      <Filter>app</Filter>
+    </ClCompile>
+    <ClCompile Include="src\cui_core.c"><Filter>core</Filter></ClCompile>
+    <ClCompile Include="src\cui_theme.c"><Filter>core</Filter></ClCompile>
+    <ClCompile Include="src\cui_draw.c"><Filter>core</Filter></ClCompile>
+    <ClCompile Include="src\cui_text.c"><Filter>core</Filter></ClCompile>
+    <ClCompile Include="src\cui_layout.c"><Filter>core</Filter></ClCompile>
+    <ClCompile Include="src\cui_widgets.c"><Filter>components</Filter></ClCompile>
+    <ClCompile Include="src\cui_controls.c"><Filter>components</Filter></ClCompile>
+    <ClCompile Include="src\cui_textedit.c"><Filter>components</Filter></ClCompile>
+    <ClCompile Include="src\cui_overlay.c"><Filter>components</Filter></ClCompile>
+    <ClCompile Include="src\cui_charts.c"><Filter>components</Filter></ClCompile>
+    <ClCompile Include="src\cui_instrument.c"><Filter>components</Filter></ClCompile>
+    <ClCompile Include="src\cui_image.c"><Filter>components</Filter></ClCompile>
+    <ClCompile Include="src\cui_inflate.c"><Filter>components</Filter></ClCompile>
+    <ClCompile Include="src\cui_loading.c"><Filter>components</Filter></ClCompile>
+    <ClCompile Include="src\cui_strings.c"><Filter>components</Filter></ClCompile>
+    <ClCompile Include="src\cui_font_data.c"><Filter>components</Filter></ClCompile>
+    <ClCompile Include="src\cui_dw_bridge.cpp"><Filter>platform</Filter></ClCompile>
+    <ClCompile Include="src\render\cui_render_sw.c"><Filter>render</Filter></ClCompile>
+    <ClCompile Include="src\render\cui_render_gl.c"><Filter>render</Filter></ClCompile>
+    <ClCompile Include="src\platform\cui_app.c"><Filter>platform</Filter></ClCompile>
+    <ClCompile Include="src\platform\cui_app_win32.c"><Filter>platform</Filter></ClCompile>
+    <ClCompile Include="src\platform\cui_dialogs.c"><Filter>platform</Filter></ClCompile>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ClInclude Include="include\cui\cui.h"><Filter>public headers</Filter></ClInclude>
+    <ClInclude Include="include\cui\cui_app.h"><Filter>public headers</Filter></ClInclude>
+    <ClInclude Include="include\cui\cui_icons.h"><Filter>public headers</Filter></ClInclude>
+    <ClInclude Include="include\cui\cui_render.h"><Filter>public headers</Filter></ClInclude>
+    <ClInclude Include="include\cui\cui_wintext.h"><Filter>public headers</Filter></ClInclude>
+    <ClInclude Include="src\cui_internal.h"><Filter>internal headers</Filter></ClInclude>
+    <ClInclude Include="src\cui_bidi.h"><Filter>internal headers</Filter></ClInclude>
+    <ClInclude Include="src\cui_bidi_data.h"><Filter>internal headers</Filter></ClInclude>
+    <ClInclude Include="src\cui_dw_bridge.h"><Filter>internal headers</Filter></ClInclude>
+    <ClInclude Include="src\cui_emoji_data.h"><Filter>internal headers</Filter></ClInclude>
+    <ClInclude Include="src\cui_joining.h"><Filter>internal headers</Filter></ClInclude>
+    <ClInclude Include="src\cui_shape.h"><Filter>internal headers</Filter></ClInclude>
+    <ClInclude Include="src\platform\cui_platform.h"><Filter>internal headers</Filter></ClInclude>
+    <ClInclude Include="third_party\stb_image.h"><Filter>third_party</Filter></ClInclude>
+    <ClInclude Include="third_party\stb_image_write.h"><Filter>third_party</Filter></ClInclude>
+    <ClInclude Include="third_party\stb_rect_pack.h"><Filter>third_party</Filter></ClInclude>
+    <ClInclude Include="third_party\stb_truetype.h"><Filter>third_party</Filter></ClInclude>
+  </ItemGroup>
+</Project>

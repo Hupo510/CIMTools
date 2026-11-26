@@ -1,0 +1,15 @@
+# build output
+obj/
+objf/
+objd/
+*.exe
+*.pdb
+*.ilk
+*.png
+
+# Visual Studio
+.vs/
+*.user
+*.suo
+*.sdf
+*.VC.db

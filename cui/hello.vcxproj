@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" ToolsVersion="17.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>17.0</VCProjectVersion>
+    <ProjectGuid>{6E1F4D2A-9C3B-4B57-9E6A-1D0C2F8A7B31}</ProjectGuid>
+    <RootNamespace>hello</RootNamespace>
+    <ProjectName>hello</ProjectName>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>NotSet</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <WholeProgramOptimization>false</WholeProgramOptimization>
+    <CharacterSet>NotSet</CharacterSet>
+  </PropertyGroup>
+
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile>
+      <Optimization>Disabled</Optimization>
+      <LanguageStandard_C>stdc17</LanguageStandard_C>
+      <WarningLevel>Level4</WarningLevel>
+      <DisableSpecificWarnings>4100;4201;4204;4221;4244;4267;4305;4996;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+      <AdditionalIncludeDirectories>include;src;third_party;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;_DEBUG;_CRT_SECURE_NO_WARNINGS;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
+      <AdditionalOptions>/utf-8 /MP %(AdditionalOptions)</AdditionalOptions>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <EntryPointSymbol>mainCRTStartup</EntryPointSymbol>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <AdditionalDependencies>user32.lib;gdi32.lib;opengl32.lib;shell32.lib;imm32.lib;dwmapi.lib;comdlg32.lib;ole32.lib;advapi32.lib;dwrite.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile>
+      <Optimization>MaxSpeed</Optimization>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <LanguageStandard_C>stdc17</LanguageStandard_C>
+      <WarningLevel>Level4</WarningLevel>
+      <DisableSpecificWarnings>4100;4201;4204;4221;4244;4267;4305;4996;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+      <AdditionalIncludeDirectories>include;src;third_party;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;NDEBUG;_CRT_SECURE_NO_WARNINGS;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+      <AdditionalOptions>/utf-8 /MP /Gy /Gw %(AdditionalOptions)</AdditionalOptions>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <EntryPointSymbol>mainCRTStartup</EntryPointSymbol>
+      <OptimizeReferences>true</OptimizeReferences>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <GenerateDebugInformation>false</GenerateDebugInformation>
+      <AdditionalDependencies>user32.lib;gdi32.lib;opengl32.lib;shell32.lib;imm32.lib;dwmapi.lib;comdlg32.lib;ole32.lib;advapi32.lib;dwrite.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+
+  <ItemGroup>
+    <ClCompile Include="hello.c" />
+    <ClCompile Include="src\cui_core.c" />
+    <ClCompile Include="src\cui_theme.c" />
+    <ClCompile Include="src\cui_draw.c" />
+    <ClCompile Include="src\cui_text.c" />
+    <ClCompile Include="src\cui_layout.c" />
+    <ClCompile Include="src\cui_widgets.c" />
+    <ClCompile Include="src\cui_controls.c" />
+    <ClCompile Include="src\cui_textedit.c" />
+    <ClCompile Include="src\cui_overlay.c" />
+    <ClCompile Include="src\cui_charts.c" />
+    <ClCompile Include="src\cui_instrument.c" />
+    <ClCompile Include="src\cui_image.c" />
+    <ClCompile Include="src\cui_inflate.c" />
+    <ClCompile Include="src\cui_loading.c" />
+    <ClCompile Include="src\cui_strings.c" />
+    <ClCompile Include="src\cui_font_data.c" />
+    <ClCompile Include="src\cui_dw_bridge.cpp">
+      <CompileAs>CompileAsCpp</CompileAs>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <AdditionalOptions>/utf-8 /EHsc %(AdditionalOptions)</AdditionalOptions>
+    </ClCompile>
+    <ClCompile Include="src\render\cui_render_sw.c" />
+    <ClCompile Include="src\render\cui_render_gl.c" />
+    <ClCompile Include="src\platform\cui_app.c" />
+    <ClCompile Include="src\platform\cui_app_win32.c" />
+    <ClCompile Include="src\platform\cui_dialogs.c" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ClInclude Include="include\cui\cui.h" />
+    <ClInclude Include="include\cui\cui_app.h" />
+    <ClInclude Include="include\cui\cui_icons.h" />
+    <ClInclude Include="include\cui\cui_render.h" />
+    <ClInclude Include="include\cui\cui_wintext.h" />
+    <ClInclude Include="src\cui_internal.h" />
+    <ClInclude Include="src\cui_bidi.h" />
+    <ClInclude Include="src\cui_bidi_data.h" />
+    <ClInclude Include="src\cui_dw_bridge.h" />
+    <ClInclude Include="src\cui_emoji_data.h" />
+    <ClInclude Include="src\cui_joining.h" />
+    <ClInclude Include="src\cui_shape.h" />
+    <ClInclude Include="src\platform\cui_platform.h" />
+    <ClInclude Include="third_party\stb_image.h" />
+    <ClInclude Include="third_party\stb_image_write.h" />
+    <ClInclude Include="third_party\stb_rect_pack.h" />
+    <ClInclude Include="third_party\stb_truetype.h" />
+  </ItemGroup>
+
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>
