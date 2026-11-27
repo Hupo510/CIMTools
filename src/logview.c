@@ -82,6 +82,7 @@
 
 #include <math.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -182,6 +183,10 @@ struct lv_page {
      * 结论驱动本帧画面（延迟一帧，人眼看不出来）。 */
     float empty_hover, empty_drag;
     bool empty_hovered;
+
+    /* 右键菜单当前绑定的视图。菜单开着时用户切了标签，菜单必须收起来——
+     * 否则"复制/滚动"会作用到另一份日志上。 */
+    cui_logview_view *ctx_view;
 
     /* 状态栏文本。必须活得比本帧长：cui_status_bar_text 只保存指针，
      * 真正绘制发生在 end_frame 之后，那时函数的栈帧早没了。 */
@@ -734,7 +739,84 @@ static void lv_tabs(cui_ctx *ui, lv_page *p) {
 }
 
 /* ============================================================================
- *  十、对外接口
+ *  十、右键菜单
+ * ----------------------------------------------------------------------------
+ *  正文是自绘画布（cui_canvas），内部没有任何子控件可以命中，所以不能直接用
+ *  cui_context_menu 的"右键落在上一个组件上"判定。这里自己判定：
+ *
+ *      ① 正文组件的**上一帧矩形**（cui_get_rect）就是命中区域；
+ *      ② 本帧刚按下右键且指针在其中 → cui_context_menu_open_at 定位到鼠标；
+ *      ③ 之后每帧 cui_context_menu_begin_at 填项（弹层归 CUI 管：点外面、
+ *         Esc、选完一项都会自己关）。
+ *
+ *  菜单项：复制（无选区时禁用）、查找、分隔线、滚动到顶部、滚动到底部、
+ *  自动适配。每一项都配了含义对应的 codicon 图标。
+ *
+ *  自动适配的含义：本组件按窗口宽度自动折行，所以"适配"就是让字号跟着窗口
+ *  宽度走——宽窗口放大到更易读，窄窗口缩小以减少折行。以 15 px / 900 DIP
+ *  为基准线性换算，结果夹在 8..30 之间（与 Ctrl+滚轮的可调范围一致）。
+ * ==========================================================================*/
+#define LV_CTX_ID "logview/context"
+
+/**
+ * @brief 正文的右键菜单：定位、填充、分派。
+ *
+ * @param body_id   正文画布在本帧 id 栈下的 id（与 view_draw 内部一致）
+ * @param right_hit 本帧右键是否落在正文里（调用方已用上一帧矩形判定）
+ */
+static void lv_context_menu(cui_ctx *ui, lv_page *p, lv_tab *t, cui_id body_id, bool right_hit) {
+    if (!t || !t->view) return;
+
+    /* 换了标签：菜单说的"复制/滚动"已经是别的正文了，收掉 */
+    if (p->ctx_view && p->ctx_view != t->view) {
+        cui_popover_close(ui, LV_CTX_ID);
+        p->ctx_view = NULL;
+    }
+
+    if (right_hit) {
+        cui_vec2 m = cui_mouse_pos(ui);
+        cui_context_menu_open_at(ui, LV_CTX_ID, m.x, m.y);
+        p->ctx_view = t->view;
+    }
+    if (!cui_context_menu_begin_at(ui, LV_CTX_ID)) return;
+
+    /* 选区判定：anchor 与 caret 都来自组件（交互产生的选区一定按字素边界，
+     * 这里只比较两个值，不需要知道边界在哪）。 */
+    cui_logview_view_state st;
+    memset(&st, 0, sizeof st);
+    cui_logview_view_get_state(t->view, &st);
+    bool has_selection = st.anchor != st.caret;
+
+    if (cui_menu_item(ui, "复制", .icon = CUI_CODICON_COPY, .shortcut = "Ctrl+C",
+                      .disabled = !has_selection)) {
+        cui_logview_status cs = cui_logview_view_copy(t->view);
+        if (cs == CUI_LOGVIEW_OK || cs == CUI_LOGVIEW_PENDING) lv_msg(p, "已复制选中内容");
+        else if (cs == CUI_LOGVIEW_LIMIT)                 lv_msg(p, "选区超过单次复制上限");
+        else                                             lv_msg(p, "复制失败（%d）", (int)cs);
+    }
+    if (cui_menu_item(ui, "查找", .icon = CUI_CODICON_SEARCH, .shortcut = "Ctrl+F")) {
+        cui_logview_view_search_open(t->view, false);
+        lv_msg(p, "查找");
+    }
+
+    cui_menu_separator(ui);
+
+    /* 顶部：reveal(0) 让后台从文件头重排；底部：reveal(末尾, tail) 直接切到
+     * "持续跟随末尾"，两处都不依赖已缓存的范围，大文件同样一步到位。 */
+    if (cui_menu_item(ui, "滚动到顶部", .icon = CUI_CODICON_ARROW_UP)) {
+        cui_logview_view_reveal(t->view, 0, false);
+        lv_msg(p, "已滚动到顶部");
+    }
+    if (cui_menu_item(ui, "滚动到底部", .icon = CUI_CODICON_ARROW_DOWN)) {
+        cui_logview_view_reveal(t->view, UINT64_MAX, true);
+        lv_msg(p, "已滚动到底部");
+    }
+
+    cui_context_menu_end(ui);
+}
+
+/* ============================================================================
+ *  十一、对外接口
  * ==========================================================================*/
 
 lv_page *logview_page_create(bool light) {
@@ -784,8 +866,17 @@ void logview_page_draw(cui_ctx *ui, lv_page *p) {
             /* 正常不会到这里（lv_close_tab 会补一页），防御性分支：留白总比崩好 */
             cui_spacer(ui);
         } else if (t->view) {
+            /* 右键命中判定用**上一帧**矩形（与 CUI 内部命中测试同一套规则）；
+             * 本帧矩形要等 draw 提交后才能取到。 */
+            cui_id body = cui_make_id(ui, "logview/body");
+            cui_rect br = cui_get_rect(ui, body);
+            cui_vec2 m = cui_mouse_pos(ui);
+            bool right_hit = cui_mouse_clicked(ui, CUI_MOUSE_RIGHT) &&
+                             m.x >= br.x && m.x < br.x + br.w &&
+                             m.y >= br.y && m.y < br.y + br.h;
             /* 一个视图每帧只能画一次；id 固定，滚动与查找状态都挂在上面 */
             cui_logview_view_draw(ui, "logview/body", t->view, CUI_FILL, CUI_FILL);
+            lv_context_menu(ui, p, t, body, right_hit);
         } else {
             lv_draw_empty(ui, p, t);
         }

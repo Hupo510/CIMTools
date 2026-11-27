@@ -833,6 +833,18 @@ CUI_API void cui_menu_end(cui_ctx *ui);
 /* 上下文菜单：在上一个组件上右键时打开。 */
 CUI_API bool cui_context_menu_begin(cui_ctx *ui, const char *id);
 CUI_API void cui_context_menu_end(cui_ctx *ui);
+/* 自绘控件用的上下文菜单：在窗口坐标 (x, y) 处打开，不再要求"右键命中的
+ * 恰好是上一个组件"。宿主自己判定右键是否落在自己的区域内（自绘画布没有
+ * 子节点可以命中），命中时调用 open_at 定位，其余帧用 begin_at 填菜单项：
+ *
+ *     if (right_click_inside) cui_context_menu_open_at(ui, "board/menu", mx, my);
+ *     if (!cui_context_menu_begin_at(ui, "board/menu")) return;
+ *     if (cui_menu_item(ui, "Copy")) ...;
+ *     cui_context_menu_end(ui);
+ *
+ * 菜单已打开时再次 open_at 只移动位置，不重置展开动画。 */
+CUI_API void cui_context_menu_open_at(cui_ctx *ui, const char *id, float x, float y);
+CUI_API bool cui_context_menu_begin_at(cui_ctx *ui, const char *id);
 
 typedef struct cui_menu_item_opts {
     int _;

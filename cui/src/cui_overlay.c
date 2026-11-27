@@ -220,6 +220,27 @@ bool cui_context_menu_begin(cui_ctx *ui, const char *id) {
 
 void cui_context_menu_end(cui_ctx *ui) { cui__popup_end(ui); }
 
+/* 自绘控件：在窗口坐标处打开右键菜单。x/y 与 cui_mouse_pos 同一坐标系。
+ * 已打开时只更新位置——重复打开会刷新 opened_frame，导致"点外面关不掉"。 */
+void cui_context_menu_open_at(cui_ctx *ui, const char *id, float x, float y) {
+    cui_id pid = cui_make_id(ui, id) ^ 0xC7Cu;
+    cui_popup *p = cui__popup_get(ui, pid, true);
+    if (!p) return;
+    if (!p->open) {
+        cui__close_all_popups(ui);   /* 与内置右键菜单一致：打开新的先收掉旧的 */
+        cui__popup_set(ui, pid, true);
+        p->at_mouse = true;
+    }
+    p->mouse.x = x;
+    p->mouse.y = y;
+}
+
+bool cui_context_menu_begin_at(cui_ctx *ui, const char *id) {
+    cui_id pid = cui_make_id(ui, id) ^ 0xC7Cu;
+    if (!cui__popup_get(ui, pid, false)) return false;
+    return cui__popup_begin(ui, pid, 0, CUI_PLACE_BOTTOM_START, 0, 6, 0, true);
+}
+
 typedef struct { float hover; } cui__item_state;
 
 bool cui_menu_item_ex(cui_ctx *ui, const char *label, const cui_menu_item_opts *o) {
