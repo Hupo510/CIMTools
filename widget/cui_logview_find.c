@@ -289,6 +289,9 @@ void cui_logview_view_search_open(cui_logview_view *v, bool peek) {
     }
 }
 
+/* 公开包装：与 Ctrl+F 完全同一条路径，供右键菜单的"查找"使用。 */
+void cui_logview_view_search_open_selection(cui_logview_view *v) { lv_find_open_selection(v); }
+
 /* Ctrl+F：把当前选区异步读成查询词。
  * 不直接 memcpy 正文：正文只在磁盘上，读它必须走后台；而且选区可能含 NUL
  * 或超长（几 MB），那种情况应当"什么都不填"而不是填一段被截断的文本。 */
@@ -482,10 +485,15 @@ void lv_find_poll(cui_ctx *ui, cui_logview_view *v) {
     cui_logview_result result = {0};
     if (f->query_id && cui_logview_worker_take(v->io, f->query_id, &result) == CUI_LOGVIEW_OK) {
         f->query_id = 0;
+        fprintf(stderr, "[diag] take ok: rule_match=%d status=%d size=%llu nul=%d\n",
+            f->query_rule == f->rules[f->active].id, (int)result.progress.status,
+            (unsigned long long)result.data_size,
+            result.data ? (memchr(result.data, 0, result.data_size) != NULL) : -1);
         if (f->query_rule == f->rules[f->active].id && result.progress.status == CUI_LOGVIEW_OK &&
             result.data_size < CUI_LOGVIEW_SEARCH_QUERY && !memchr(result.data, 0, result.data_size)) {
             lv_find_rule *r = &f->rules[f->active];
             memcpy(r->text, result.data, result.data_size); r->text[result.data_size] = 0;
+            fprintf(stderr, "[diag] filled query: %s\n", r->text);
             /* 选区当查询词时默认按字面量、区分大小写：用户选的是原文，
              * 期望"找同样的这段字"，不是"按正则解释它"。 */
             r->regex = false; r->enabled = true; lf_submit(v); f->focus = true;

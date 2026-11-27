@@ -752,6 +752,8 @@ CUI_LOGVIEW_API void cui_logview_view_search_state(cui_logview_view *view, cui_l
 CUI_LOGVIEW_API bool cui_logview_view_search_next(cui_logview_view *view, uint32_t rule_id, bool backwards);
 /* 显示搜索栏；peek=true 同时打开全文档宽的合并结果面板。 */
 CUI_LOGVIEW_API void cui_logview_view_search_open(cui_logview_view *view, bool peek);
+/* Ctrl+F 同款：有选区时后台读入选区填进查询框并开始搜索；无选区只展开搜索栏。 */
+CUI_LOGVIEW_API void cui_logview_view_search_open_selection(cui_logview_view *view);
 /* 预留：历史持久化。当前仅会话历史，返回 UNSUPPORTED（不读不写文件）。 */
 CUI_LOGVIEW_API cui_logview_status cui_logview_view_search_history_load(cui_logview_view *view, const char *path);
 CUI_LOGVIEW_API cui_logview_status cui_logview_view_search_history_save(cui_logview_view *view, const char *path);

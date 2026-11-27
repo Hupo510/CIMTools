@@ -795,7 +795,9 @@ static void lv_context_menu(cui_ctx *ui, lv_page *p, lv_tab *t, cui_id body_id, 
         else                                             lv_msg(p, "复制失败（%d）", (int)cs);
     }
     if (cui_menu_item(ui, "查找", .icon = CUI_CODICON_SEARCH, .shortcut = "Ctrl+F")) {
-        cui_logview_view_search_open(t->view, false);
+        /* 与 Ctrl+F 同一条路径：有选区时后台读入选区填进查询框并开始搜索，
+         * 没有选区时只展开查找栏（函数内部处理两种情况）。 */
+        cui_logview_view_search_open_selection(t->view);
         lv_msg(p, "查找");
     }
 
