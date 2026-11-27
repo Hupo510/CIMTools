@@ -1,63 +1,58 @@
 /* ============================================================================
- *  gui/main.c —— CIMTools 主程序：日志查看界面
+ *  src/main.c —— CIMTools 主程序：侧边栏导航 + 页面路由
  * ----------------------------------------------------------------------------
  *  一、这个文件负责什么
  * ----------------------------------------------------------------------------
- *  它只是一层"外壳"：按钮栏 + 状态栏 + 一块画布。真正的日志渲染、排版线程、
- *  文件映射、搜索索引、备注、悬停，全部在 widget/cui_logview* 里，这里只做
- *  三件事：
+ *  它只做"应用外壳"，一屏四件事：
  *
- *      ①  把用户操作翻译成组件调用（打开 / 重新加载 / 搜索 / 首行 / 末尾）
- *      ②  每帧调一次 cui_logview_view_draw()，把宽高交给 CUI 布局
- *      ③  读回组件状态，拼成一行可读的诊断信息
+ *      ┌──────────┬─────────────────────────────────────────────────────┐
+ *      │          │                                                     │
+ *      │ 侧边栏   │                当前页面（由 sidenav 决定）           │
+ *      │ (sidenav)│                                                     │
+ *      │          │                                                     │
+ *      └──────────┴─────────────────────────────────────────────────────┘
  *
- *  之所以刻意保持"薄"：日志组件的正确性靠它自己的测试保证（widget/tests/
- *  test_logview.c），UI 层每多一行逻辑，就多一处需要跟着组件改的地方。
+ *      ① 建窗口、设主题与中文字体（CUI 内置 Inter 不含 CJK，不换字体全是方框）
+ *      ② 用 cui_sidenav 做导航：条目 → 页面下标，点谁画谁
+ *      ③ 每帧把"页面自己的主题开关"同步回 CUI（两侧必须一起切）
  *
- *  二、与 logview 原 demo 的差异
+ *  业务规则（11 条日志高亮正则）、标签页、状态栏都在页面里，main 不碰。
+ *
+ *  真正的界面（工具栏 / 标签页 / 正文 / 状态栏）全在 src/logview.c；日志的
+ *  解析、排版、搜索在 widget/cui_logview*。main 里每多一行逻辑，就多一处要跟
+ *  组件一起改的地方，所以刻意保持薄。
+ *
+ *  二、为什么导航用"下标"而不是函数指针
  * ----------------------------------------------------------------------------
- *      · **不默认打开示例文件**。启动后是空态，只显示一句提示；
- *        想直接打开可以给它一个命令行路径。
- *      · 去掉了 --smoke / --smoke-search / 自动截图那套自检脚手架
- *        （那是给 demo 做布局自动验证用的，不是用户功能）。
- *      · 换文件/重新加载改成"下一帧生效"的延迟替换，理由见第五条。
- *      · 规则表用指定初始化器，字段顺序不再依赖结构体定义顺序。
+ *  cui_sidenav 的 selected 就是 entries 数组的下标，且是双向的（用户点击会写
+ *  回）。把页面 id 定义成同一个顺序的枚举，路由就是一次 switch，不需要维护
+ *  "id → 回调"的映射表。新增页面时只有两处要改：k_nav 加一条、switch 加一个
+ *  case。目前只有一个页面，所以用 default 兜底；等页面多到会漏 case 的时候，
+ *  把 default 去掉，让 /W4 的 C4061 替你发现漏写的那一支。
  *
  *  三、启动流程
  * ----------------------------------------------------------------------------
- *      cui_app_create              建窗口（深色主题，1200×800）
+ *      cui_app_create            建窗口（深色优先，1200×800）
  *        ↓
- *      cui_logview_rules_create    编译 11 条业务正则（失败就退出并打印原因）
+ *      中文字体                  把 CUI_FONT_BODY/MEDIUM 换成微软雅黑
  *        ↓
- *      中文字体                    把 CUI_FONT_BODY/MEDIUM 换成微软雅黑，
- *                                  否则按钮和状态栏里的中文会缺字
+ *      logview_page_create       建"日志查看器"页面（编译规则、自带一个空标签）
  *        ↓
- *      解析命令行                  可选路径 + --light
- *        ↓
- *      主循环                      每帧 draw()
+ *      主循环                    每帧 draw()
  *
- *  四、帧内顺序（很重要）
+ *  四、主题联动
  * ----------------------------------------------------------------------------
- *      apply_pending()      ← 先把上一帧排队的换文件动作做掉
- *      按钮栏 / 提示行       ← 用户点击在这里设置 pending
- *      cui_logview_view_draw()  ← 画正文（内部含 poll → 绘制 → 输入处理）
- *      状态栏               ← 必须在 draw **之后**读，否则拿到的是上一帧的数
- *
- *  五、为什么换文件要"延迟到下一帧"
- * ----------------------------------------------------------------------------
- *  组件契约写得很明确：一个 view 每帧只能绘制一次，并且必须在本帧
- *  cui_end_frame 之后才能销毁。按钮回调发生在布局过程中 —— 此刻本帧还没结束，
- *  被销毁的 view 上一帧提交的绘制数据可能仍被引用。
- *
- *  所以这里不在点击时直接销毁，而是记下路径，下一帧的开头（上一帧已彻底结束、
- *  本帧还没绘制任何东西）再替换。代价是点击后有一帧的视觉延迟（16 ms，看不出），
- *  换来的是彻底避开"在布局中途释放节点"这类最难查的崩溃。
+ *  页面工具栏里的太阳/月亮按钮翻的是**页面自己的** light 开关（它要同时管日志
+ *  视图的配色）。宿主每帧读一次 logview_page_light()，发现和自己记录的不一致
+ *  就切 CUI 主题。这样页面不需要认识 cui_app，main 也不需要知道页面有几个按钮。
  * ==========================================================================*/
 
 #include <cui/cui.h>
 #include <cui/cui_app.h>
+#include <cui/cui_icons.h>
 
-#include "cui_logview.h"
+#include "cui_sidenav.h"
+#include "logview.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -70,268 +65,107 @@
 #endif
 
 /* ============================================================================
- *  一、业务规则表（宿主提供，组件只负责编译与绘制）
+ *  一、导航条目
  * ----------------------------------------------------------------------------
- *  这 11 条规则覆盖了串口/嵌入式日志里最常见的记号：
+ *  label 是展开态的长名称，compact_label 是折叠态的短名称（企业微信那种做法：
+ *  "日志查看器 / 日志"）。折叠时瓦片只有 56 点宽，长名称会被省略号截断。
  *
- *      时间戳 [12:34:56.789]     灰   最不抢眼，但保留结构
- *      浮点数 / 科学计数法        绿   ADC、温度、电压
- *      MAC 地址 AA:BB:CC:DD:EE:FF 青   蓝牙/WiFi 调试
- *      "引号字符串"              青绿 AT 命令与响应
- *      0x 十六进制               紫   寄存器值
- *      十六进制字节串            橙   收发的原始帧
- *      长十六进制串              蓝   CRC / 句柄 / 地址
- *      普通整数                  蓝   计数、状态码
- *      info / debug / error      黄/蓝/红 日志级别
+ *  图标用 Codicon 的 CUI_CODICON_FILE：CUI 的图标角色字体是 Lucide，但遇到
+ *  Lucide 里没有的码点会回退到内置的 Codicon，所以这里直接写 Codicon 常量即可。
  *
- *  字段：pattern / regex / foreground / background / bold / italic / underline
- *        / background_set / fixed_background
- *  只写前四个就够了，其余零初始化即为"不加粗、不斜体、不换背景"。
- *
- *  注意 regex=false 表示"区分大小写的字面量"（不是正则），info/debug/error
- *  这三条故意用字面量 —— 日志级别通常就是小写，字面量比正则快一个数量级。
+ *  **数组顺序 = 页面下标**，与下面的 page_id 一一对应。
  * ==========================================================================*/
-static const cui_logview_rule k_rules[] = {
-    /* 时间戳：[12:34:56.789] —— 灰色，让眼睛能快速跳过 */
-    {.pattern = "\\[\\d{2}:\\d{2}:\\d{2}\\.\\d{3}\\]", .regex = true, .foreground = 0x666678},
-    /* 浮点数与科学计数法：1.23e-5 */
-    {.pattern = "\\d*\\.\\d+([eE][-+]?\\d+)?", .regex = true, .foreground = 0x2e7d32},
-    /* MAC 地址：AA:BB:CC:DD:EE:FF */
-    {.pattern = "[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}", .regex = true, .foreground = 0x008c64},
-    /* 双引号串：AT 命令与模组响应 */
-    {.pattern = "\"\\S+?\"", .regex = true, .foreground = 0x009688},
-    /* 0x 前缀的十六进制常量 */
-    {.pattern = "0[xX][0-9a-fA-F]+", .regex = true, .foreground = 0xcc31c9},
-    /* 空格分隔的十六进制字节串：收发的原始帧 */
-    {.pattern = "\\b([0-9a-fA-F]{2}\\s)+([0-9a-fA-F]{2})", .regex = true, .foreground = 0xff9800},
-    /* 4 位以上的十六进制串：CRC、句柄、地址 */
-    {.pattern = "\\b[0-9a-fA-F]{4,}\\b", .regex = true, .foreground = 0x3680af},
-    /* 普通十进制整数 */
-    {.pattern = "\\d+", .regex = true, .foreground = 0x3680af},
-    /* 日志级别：字面量匹配，info 加粗突出 */
-    {.pattern = "info",  .regex = false, .foreground = 0xfbbd01, .bold = true},
-    {.pattern = "debug", .regex = false, .foreground = 0x01aeed, .underline = true},
-    {.pattern = "error", .regex = false, .foreground = 0xff0000, .bold = true},
+static const cui_sidenav_entry k_nav[] = {
+    { .icon = CUI_CODICON_FILE, .label = "日志查看器", .compact_label = "日志" },
 };
+
+/* 页面 id。顺序必须与 k_nav 一致。 */
+typedef enum {
+    PAGE_LOGVIEW = 0,
+    PAGE_COUNT
+} page_id;
 
 /* ============================================================================
  *  二、应用状态
- * ----------------------------------------------------------------------------
- *  路径用 4096 字节定长缓冲，不 malloc：日志正文由组件通过 mmap 读取，
- *  这里只是"记住上次打开的路径"，几百字节足够，也不需要生命周期管理。 */
+ * ==========================================================================*/
 typedef struct {
-    cui_app *app;                  /* 只用于设标题、弹文件对话框 */
-    cui_logview_view *view;        /* NULL 表示还没打开任何文件（空态） */
-    cui_logview_rules *rules;      /* 业务规则，进程内只有一个 */
+    cui_app *app;                       /* 建窗口；页面内部弹文件对话框时用 NULL 取当前 app */
+    lv_page *logview;                   /* 日志查看器页面（高亮规则也归它管） */
 
-    char path[4096];               /* 当前已打开文件的 UTF-8 路径 */
-    char message[256];             /* 状态栏下方的提示文字 */
-
-    /* 延迟替换：点击"打开/重新加载"只记录意图，下一帧开头才真正执行 */
-    char pending_path[4096];
-    bool pending_open;
-
-    bool light;                    /* 浅色主题开关 */
+    int page;                           /* 当前页面下标，双向绑定到 sidenav */
+    int nav_mode;                       /* 侧边栏形态 CUI_SIDENAV_*，双向绑定 */
+    bool light;                         /* 与页面同步的浅色开关 */
 } app_state;
 
 /* ============================================================================
- *  三、主题切换
+ *  三、页面路由
  * ----------------------------------------------------------------------------
- *  两套主题必须**一起**切：CUI 自己的（按钮/文字/背景）和日志组件的
- *  （画布/行号栏/选区/搜索高亮）。
- *
- *  切换只重绘，不重新排版、不取消搜索、不丢选区 —— 组件内部保证这一点，
- *  所以这里不需要重建 view（重建会丢掉滚动位置和搜索状态）。 */
-static void apply_theme(app_state *s, cui_ctx *ui) {
-    cui_set_theme(ui, s->light ? CUI_THEME_LIGHT : CUI_THEME_DARK);
-    if (!s->view) return;
-    cui_logview_theme theme;
-    if (s->light) cui_logview_theme_light(&theme);
-    else          cui_logview_theme_default(&theme);
-    cui_logview_view_set_theme(s->view, &theme);
-}
-
-/* ============================================================================
- *  四、打开 / 重新加载
+ *  每个页面自己吃满容器（宽高都是 FILL）：页面内部怎么分层是它的事，
+ *  main 只负责把"该谁上"这件事说清楚。
  * ==========================================================================*/
-
-/* 请求打开某个文件 —— 只排队，不做实际动作。
- * 真正的替换在 apply_pending() 里，原因见文件头第五条。 */
-static void request_open(app_state *s, const char *path) {
-    if (!path || !path[0]) return;
-    if (strlen(path) >= sizeof s->pending_path) {
-        snprintf(s->message, sizeof s->message, "路径过长（上限 %u 字节）",
-                 (unsigned)(sizeof s->pending_path - 1));
-        return;
+static void draw_page(app_state *s, cui_ctx *ui, int page) {
+    switch (page) {
+        case PAGE_LOGVIEW:
+        default:
+            logview_page_draw(ui, s->logview);
+            break;
     }
-    strcpy(s->pending_path, path);
-    s->pending_open = true;
-}
-
-/* 真正建立视图。调用时机：本帧开头，上一帧已经彻底结束。
- *
- * 失败路径的处理原则：**先把旧视图拆干净，再建新的**。如果反过来
- * （先建新的、失败后保留旧的），用户会看到"按钮点了没反应、还停在老文件上"，
- * 而状态栏写着"创建视图失败"，两处信息打架。这里统一成"没打开就是空态"。 */
-static void apply_pending(app_state *s, cui_ctx *ui) {
-    if (!s->pending_open || !s->rules) return;
-    s->pending_open = false;
-
-    if (s->view) {
-        cui_logview_view_destroy(s->view);
-        s->view = NULL;
-    }
-    strcpy(s->path, s->pending_path);
-
-    /* desc 里除了 path 全都可省略：字号 15 是日志正文的舒适值（8..48 可用
-     * Ctrl+滚轮缩放），其余走默认（控制字符标签、1 MiB 复制上限）。
-     * 注意不再有 icon_font_path —— 图标字体已内置，组件直接用 CUI_CODICON_*。 */
-    cui_logview_view_desc desc = {0};
-    desc.path = s->path;
-    desc.font_size = 15;
-
-    cui_logview_status status = cui_logview_view_create(ui, &desc, &s->view);
-    if (status != CUI_LOGVIEW_OK) {
-        s->view = NULL;
-        snprintf(s->message, sizeof s->message, "创建视图失败（%d）：%s", (int)status, s->path);
-        return;
-    }
-
-    apply_theme(s, ui);
-
-    /* 把 11 条正则编成样式 ID 并绑定到视图；失败就整体回退到空态，
-     * 否则用户会看到一个没有任何高亮的日志窗口，却不知道为什么。 */
-    status = cui_logview_rules_attach(s->rules, ui, s->view);
-    if (status != CUI_LOGVIEW_OK) {
-        cui_logview_view_destroy(s->view);
-        s->view = NULL;
-        snprintf(s->message, sizeof s->message, "词法配置失败（%d）", (int)status);
-        return;
-    }
-
-    /* 串口日志里常带 ANSI 颜色转义（尤其 Linux 侧抓的），默认开启 SGR 解析。
-     * 纯文本日志不受影响：没有 ESC 就不产生任何区间。 */
-    cui_logview_view_set_sgr(s->view, true);
-
-    cui_app_set_title(s->app, s->path);
-    snprintf(s->message, sizeof s->message,
-             "只读查看 · UTF-8 · 仅内存映射，不生成缓存文件");
-}
-
-/* 原生"打开文件"对话框。返回的是 UTF-8 路径；用户取消时什么都不做。 */
-static void choose_log(app_state *s) {
-    char path[4096];
-    cui_file_dialog_opts options = {0};
-    options.title = "打开日志文件";
-    options.kind = CUI_FILE_OPEN;
-    options.filter_name = "日志文件";
-    options.filter = "log;txt;log.*";   /* 以 ';' 分隔的扩展名 */
-    if (cui_app_file_dialog(s->app, &options, path, sizeof path)) request_open(s, path);
 }
 
 /* ============================================================================
- *  五、界面
+ *  四、每帧绘制
  * ----------------------------------------------------------------------------
- *  布局（自上而下）：
- *
- *      ┌───────────────────────────────────────────────┐
- *      │ [打开文件][重新加载][搜索/结果][首行][末尾][主题] │  按钮栏
- *      │ 鼠标拖选 · Ctrl+C 复制 · Ctrl+F 搜索 · …        │  快捷键提示
- *      │ ┌───────────────────────────────────────────┐ │
- *      │ │             日志正文（组件自绘）            │ │  占据剩余全部高度
- *      │ └───────────────────────────────────────────┘ │
- *      │ 字节 … 行数 … 字号 … 状态 … 同词 … 词法 …      │  诊断行
- *      │ （最近一次操作的提示）                          │
- *      └───────────────────────────────────────────────┘
+ *  帧内顺序：
+ *      ① 同步主题（页面按钮可能在上一帧被点过）
+ *      ② 一行：侧边栏 + 页面区
+ *      ③ sidenav 的返回值告诉我们"用户点了哪一项"，写回 s->page 由下一帧生效
+ *         （本帧仍画原来的页面，避免同一帧里先建后拆——页面里的日志视图有
+ *         线程与内存映射，切换必须走它自己的延迟销毁队列）
  * ==========================================================================*/
 static void draw(app_state *s, cui_ctx *ui) {
-    /* 第一件事：把上一帧排队的换文件动作做掉 */
-    apply_pending(s, ui);
+    /* ---- ① 主题联动 ---- */
+    if (s->light != logview_page_light(s->logview)) {
+        s->light = !s->light;
+        cui_set_theme(ui, s->light ? CUI_THEME_LIGHT : CUI_THEME_DARK);
+    }
 
-    cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .pad = 8, .gap = 6) {
-        cui_row(ui, .width = CUI_FILL, .gap = 8) {
-            if (cui_button(ui, "打开文件")) choose_log(s);
+    /* ---- ② 外壳：左导航 + 右页面 ---- */
+    cui_row(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
+        /* 侧边栏：宽度由它自己管（拖右缘或双击在折叠/展开之间切换）。
+         * selected 双向：用户点击后这里会拿到新的下标。 */
+        if (s->page < 0 || s->page >= PAGE_COUNT) s->page = PAGE_LOGVIEW;
+        cui_sidenav(ui, k_nav, (int)(sizeof k_nav / sizeof k_nav[0]),
+                    .id = "main/nav", .mode = &s->nav_mode, .selected = &s->page);
 
-            /* 重新加载 = 用同一路径重建视图（文件被外部改写/轮转后用） */
-            if (cui_button(ui, "重新加载") && s->path[0]) request_open(s, s->path);
-
-            /* 搜索栏 + Peek 结果面板（全文档宽的合并结果列表） */
-            if (cui_button(ui, "搜索 / 结果") && s->view) cui_logview_view_search_open(s->view, true);
-
-            if (cui_button(ui, "首行") && s->view) cui_logview_view_reveal(s->view, 0, false);
-            /* tail=true：跳到底部并切换为"持续跟随"，新内容到来自动滚动 */
-            if (cui_button(ui, "末尾") && s->view) cui_logview_view_reveal(s->view, 0, true);
-
-            if (cui_button(ui, s->light ? "主题：浅色" : "主题：深色")) {
-                s->light = !s->light;
-                apply_theme(s, ui);
-            }
+        /* 页面区：撑满剩余宽度与全部高度 */
+        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL) {
+            draw_page(s, ui, s->page);
         }
-
-        cui_secondary(ui, "鼠标拖选 · Ctrl+C 复制 · Ctrl+F 搜索 · Ctrl+滚轮缩放 · 窗口缩放自动换行");
-
-        if (s->view) {
-            /* 正文：宽高都吃满剩余空间。CUI 负责给尺寸，组件负责一切内部行为 */
-            cui_logview_view_draw(ui, "viewer", s->view, CUI_FILL, CUI_FILL);
-
-            /* 以下三项必须在 draw 之后读：draw 内部才轮询后台任务，
-             * 提前读拿到的是上一帧（或更早）的状态。 */
-            cui_logview_view_state state;
-            memset(&state, 0, sizeof state);
-            cui_logview_view_get_state(s->view, &state);
-
-            cui_logview_lexer_state lex;
-            memset(&lex, 0, sizeof lex);
-            cui_logview_view_lexer_state(s->view, &lex);
-
-            cui_logview_search_state occurrence;
-            memset(&occurrence, 0, sizeof occurrence);
-            cui_logview_view_occurrence_state(s->view, &occurrence);
-
-            /* 一行塞下全部关键诊断值，方便现场判断"卡住了还是正在算"：
-             *   字节数 / 已知行数（索引未完成时标注）/ 字号 /
-             *   状态码 / 双击同词命中数 / 词法任务状态 */
-            cui_textf(ui, "字节 %llu   行数 %llu%s   字号 %.0f   状态 %d   同词 %llu（%d）   词法 %d%s",
-                (unsigned long long)state.size,
-                (unsigned long long)state.known_lines,
-                state.index_complete ? "" : "（索引中）",
-                state.requested_size,
-                (int)state.status,
-                (unsigned long long)occurrence.count,
-                (int)occurrence.status,
-                (int)lex.status,
-                lex.running ? "（计算中）" : "");
-        } else {
-            /* 空态：启动时就是这样，不默认打开任何文件 */
-            cui_text(ui, "点击“打开文件”选择日志，或把路径作为命令行参数传入。");
-        }
-
-        cui_secondary(ui, s->message);
     }
 }
 
 /* ============================================================================
- *  六、命令行
+ *  五、命令行
  * ----------------------------------------------------------------------------
- *  用 GetCommandLineW + CommandLineToArgvW 而不是 main 的 argv：
- *  CIMTools 用 mainCRTStartup + ANSI argv，中文路径会被按 936 转码，
- *  "D:\日志\串口.log" 这种路径直接打不开。宽字符取回来再统一转 UTF-8，
- *  与组件的路径约定一致。
+ *  用 GetCommandLineW + CommandLineToArgvW 而不是 main 的 argv：CIMTools 用
+ *  mainCRTStartup + ANSI argv，中文路径会被按 936 转码，"D:\日志\串口.log"
+ *  这种路径直接打不开。宽字符取回来再统一转 UTF-8，与组件的路径约定一致。
  *
  *  支持：
- *      <path>      直接打开该文件（不传就停在空态）
+ *      <path>      启动后直接打开该文件（不传就停在空标签页）
  *      --light     以浅色主题启动
  * ==========================================================================*/
-static void parse_arguments(app_state *s) {
+static void parse_arguments(app_state *s, char *path, size_t cap) {
+    if (cap) path[0] = 0;
 #ifdef _WIN32
     int argc = 0;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv) return;
     for (int i = 1; i < argc; i++) {
         if (!wcscmp(argv[i], L"--light")) { s->light = true; continue; }
-        /* 转换失败就把路径清空，宁可空态也不要打开一个乱码路径 */
-        if (!WideCharToMultiByte(CP_UTF8, 0, argv[i], -1, s->path, sizeof s->path, NULL, NULL))
-            s->path[0] = 0;
+        /* 转换失败就把路径清空，宁可停在空标签页也不要打开一个乱码路径 */
+        if (!WideCharToMultiByte(CP_UTF8, 0, argv[i], -1, path, (int)cap, NULL, NULL))
+            path[0] = 0;
     }
     LocalFree(argv);
 #else
@@ -340,39 +174,32 @@ static void parse_arguments(app_state *s) {
 }
 
 /* ============================================================================
- *  七、入口
+ *  六、入口
  * ==========================================================================*/
 int main(void) {
     app_state s;
     memset(&s, 0, sizeof s);
+    s.page = PAGE_LOGVIEW;
+    s.nav_mode = CUI_SIDENAV_EXPANDED;
 
-    parse_arguments(&s);
+    char initial_path[1024];
+    parse_arguments(&s, initial_path, sizeof initial_path);
 
-    /* 深色优先：日志阅读长时间盯屏，深底浅字更省眼；按钮可随时切换。
-     * 最小尺寸 900×360 是因为按钮栏本身就要 6 个按钮的宽度，
-     * 再窄会把"主题"按钮挤到第二行。 */
-    cui_app_desc desc = {0};
-    desc.title = "CIMTools · 日志查看";
+    /* 深色优先：日志阅读长时间盯屏，深底浅字更省眼；工具栏上的太阳/月亮按钮
+     * 可随时切换。最小 900×420 是因为要放下侧边栏 216 + 工具栏 6 个按钮。 */
+    cui_app_desc desc;
+    memset(&desc, 0, sizeof desc);
+    desc.title = "CIMTools";
     desc.width = 1200;
     desc.height = 800;
     desc.min_width = 900;
-    desc.min_height = 360;
+    desc.min_height = 420;
     desc.theme = s.light ? CUI_THEME_LIGHT : CUI_THEME_DARK;
 
     s.app = cui_app_create(&desc);
     if (!s.app) return 1;
 
     cui_ctx *ui = cui_app_ui(s.app);
-
-    /* 正则在这里一次性编译好（进程内复用）。失败说明某条 pattern 写错了，
-     * 属于开发期错误，直接打 stderr 退出，比在界面上弹一句"词法配置失败"好查。 */
-    char error[256] = {0};
-    if (cui_logview_rules_create(k_rules, sizeof k_rules / sizeof k_rules[0],
-                                 &s.rules, error, sizeof error) != CUI_LOGVIEW_OK) {
-        fprintf(stderr, "规则编译失败：%s\n", error);
-        cui_app_destroy(s.app);
-        return 4;
-    }
 
     /* 中文界面必须有中文字体：CUI 内置的 Inter 不含 CJK，按钮和状态栏会方框。
      * 微软雅黑是 Win7 以后都在的系统字体；加载失败就退回默认（英文界面仍可用）。 */
@@ -387,15 +214,20 @@ int main(void) {
     }
 #endif
 
-    /* 命令行给了路径就打开；没给就停在空态（**不**默认打开测试文件） */
-    request_open(&s, s.path);
+    /* 页面：内部编译高亮规则，并自带一个空标签页，等用户点开或拖入文件 */
+    s.logview = logview_page_create(s.light);
+    if (!s.logview) {
+        cui_app_destroy(s.app);
+        return 4;
+    }
+    /* 命令行给了路径就直接打开（走页面的排队机制，第一帧生效） */
+    if (initial_path[0]) logview_page_open(s.logview, initial_path);
 
     while (cui_app_frame(s.app)) draw(&s, ui);
 
-    /* 退出顺序不能反：视图借用 CUI 的字体与绘制上下文，必须先于 app 销毁；
-     * 规则对象只持有正则码，但同样在 view 之后释放（attach 时登记了指针）。 */
-    if (s.view) cui_logview_view_destroy(s.view);
-    cui_logview_rules_destroy(s.rules);
+    /* 退出顺序不能反：页面借用 CUI 的字体与绘制上下文，必须先于 app 销毁。
+     * 页面内部会把日志视图、标签、高亮规则一起收掉。 */
+    logview_page_destroy(s.logview);
     cui_app_destroy(s.app);
     return 0;
 }
