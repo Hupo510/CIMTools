@@ -3322,11 +3322,14 @@ typedef struct cui_doc_tabs_opts {
     bool shortcuts;            /* Ctrl+Tab、Ctrl+Shift+Tab、Ctrl+PageUp/Down 和 Ctrl+W（macOS 上为 Cmd+W）在窗口任意位置生效 */
     bool no_close;             /* 标签页没有 x，无法关闭（中键点击、Delete 和 Ctrl+W 均无效） */
     bool no_reorder;           /* 标签页不能拖动，也不能用 Shift+左/右移动 */
+    bool new_tab;              /* 条带末尾画一个 + 新建按钮（Chrome 式：紧贴最后一个标签页右边） */
+    float new_tab_width;       /* + 按钮的边长，<= 0 时取默认 24 */
 } cui_doc_tabs_opts;
 typedef struct cui_doc_tabs_result {
     bool changed;              /* *selected 发生变化（点击、按键或移动） */
     int close;                 /* 要关闭的标签页，或 -1 */
     int move_from, move_to;    /* 把 move_from 处的标签页移动到 move_to，或 -1 */
+    bool new_tab;              /* 点了 + 新建按钮（只在开启 new_tab 时可能为 true） */
 } cui_doc_tabs_result;
 CUI_API cui_doc_tabs_result cui_doc_tabs_ex(cui_ctx *ui, const char *id, const cui_doc_tab *tabs, int count, int *selected, const cui_doc_tabs_opts *opts);
 

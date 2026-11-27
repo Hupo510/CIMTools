@@ -8,9 +8,7 @@
  *  cui_logview_view 内部的后台线程在干。这里只解决"外壳"问题：
  *
  *      ┌──────────────────────────────────────────────────────────────┐
- *      │ [打开文件] [新建标签页] [关闭]        [搜索] [首行] [末尾] [☀] │ 工具栏
- *      ├──────────────────────────────────────────────────────────────┤
- *      │ ╭ serial.log ×╮ ╭ boot.log ×╮                                │ 标签条
+ *      │ ╭ serial.log ×╮ ╭ boot.log ×╮ ＋                              │ 标签条
  *      ├──────────────────────────────────────────────────────────────┤
  *      │                                                              │
  *      │   正文（cui_logview_view 自绘）   或   空态引导（虚线框）      │ 内容区
@@ -18,6 +16,16 @@
  *      ├──────────────────────────────────────────────────────────────┤
  *      │ ℹ 就绪        字节 1.2 MB  行 12,345  索引 ▓▓░ 15 px        │ 状态栏
  *      └──────────────────────────────────────────────────────────────┘
+ *
+ *  没有工具栏：标签条紧贴页面顶部，多出来的高度全给正文。打开文件靠空态引导
+ *  （点虚线框）与拖入，"新建"就是标签条末尾那个 ＋，其余动作走键盘：
+ *
+ *      Ctrl+O   打开文件（新标签页）     Ctrl+T   新建空白标签页
+ *      Ctrl+W   关闭当前标签页           Ctrl+F   查找（日志视图自己处理）
+ *
+ *  标签条本身由 cui_doc_tabs 画，＋ 是它自带的 new_tab 选项（见
+ *  cui/src/cui_chrome.c）：紧贴最后一个标签的右边，标签多到挤满时改为贴住
+ *  条带右缘，所以永远不会被挤没。
  *
  *  二、页面状态机（本文件唯一需要想清楚的地方）
  * ----------------------------------------------------------------------------
@@ -551,9 +559,11 @@ static void lv_paint_empty(cui_ctx *ui, cui_rect r, void *user) {
                      LV_C(ui, TEXT_MUTED), p->desc);
 }
 
+/* 弹系统文件对话框并取路径（实现在第七节，空态与 Ctrl+O 共用）。 */
+static bool lv_pick_file(char *path, size_t cap);
+
 /* 空标签的内容区：画布 + 点击打开。 */
-static void lv_draw_empty(cui_ctx *ui, lv_page *p, lv_tab *t) {
-    /* 用上一帧的结论画这一帧，再更新给下一帧（画布参数必须调用前填好） */
+static void lv_draw_empty(cui_ctx *ui, lv_page *p, lv_tab *t) {    /* 用上一帧的结论画这一帧，再更新给下一帧（画布参数必须调用前填好） */
     p->empty_hover += ((p->empty_hovered ? 1.0f : 0.0f) - p->empty_hover) * 0.20f;
     float drag_target = cui_file_drag_active(ui) ? 1.0f : 0.0f;
     p->empty_drag += (drag_target - p->empty_drag) * 0.30f;
@@ -583,13 +593,7 @@ static void lv_draw_empty(cui_ctx *ui, lv_page *p, lv_tab *t) {
     if (cr.clicked) {
         /* 点击 → 系统文件对话框；选中的文件填进这个标签（下一帧建视图） */
         char path[LV_PATH_MAX];
-        cui_file_dialog_opts o;
-        memset(&o, 0, sizeof o);
-        o.title = "打开日志文件";
-        o.kind = CUI_FILE_OPEN;
-        o.filter_name = "日志文件";
-        o.filter = "log;txt;log.*";   /* 以 ';' 分隔的扩展名 */
-        if (cui_app_file_dialog(NULL, &o, path, sizeof path) && path[0]) {
+        if (lv_pick_file(path, sizeof path)) {
             int found = lv_find_path(p, path);
             if (found >= 0 && &p->tabs[found] != t) {
                 /* 已有别的标签开着同一个文件：切过去，本空标签保持空着 */
@@ -606,58 +610,27 @@ static void lv_draw_empty(cui_ctx *ui, lv_page *p, lv_tab *t) {
 }
 
 /* ============================================================================
- *  七、工具栏
+ *  七、文件选择
  * ----------------------------------------------------------------------------
- *  一行按钮：左侧"打开/新建/关闭"，右侧"搜索/首行/末尾"与主题开关。回调都只
- *  改状态或排队，不做重活。
+ *  页面没有工具栏了，弹系统对话框的地方只剩两处：空态引导（填进当前空标签）
+ *  与 Ctrl+O（新开标签）。两边都先走这里拿路径。
  * ==========================================================================*/
-static void lv_toolbar(cui_ctx *ui, lv_page *p) {
-    lv_tab *t = (p->selected >= 0 && p->selected < p->count) ? &p->tabs[p->selected] : NULL;
-    cui_logview_view *v = t ? t->view : NULL;
+static bool lv_pick_file(char *path, size_t cap) {
+    cui_file_dialog_opts o;
+    memset(&o, 0, sizeof o);
+    o.title = "打开日志文件";
+    o.kind = CUI_FILE_OPEN;
+    o.filter_name = "日志文件";
+    o.filter = "log;txt;log.*";   /* 以 ';' 分隔的扩展名 */
+    path[0] = 0;
+    return cui_app_file_dialog(NULL, &o, path, (int)cap) && path[0];
+}
 
-    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 6, .pad_x = 8, .pad_y = 6,
-            .align = CUI_ALIGN_CENTER) {
-        if (cui_button(ui, "打开文件", .icon = CUI_CODICON_FOLDER_OPENED, .size = CUI_SIZE_SM,
-                       .tooltip = "选择日志文件（在新标签页打开）")) {
-            char path[LV_PATH_MAX];
-            cui_file_dialog_opts o;
-            memset(&o, 0, sizeof o);
-            o.title = "打开日志文件";
-            o.kind = CUI_FILE_OPEN;
-            o.filter_name = "日志文件";
-            o.filter = "log;txt;log.*";
-            if (cui_app_file_dialog(NULL, &o, path, sizeof path) && path[0])
-                logview_page_open(p, path);
-        }
-        if (cui_button(ui, "新建标签页", .icon = CUI_CODICON_ADD, .size = CUI_SIZE_SM,
-                       .tooltip = "开一个空白标签页，再点空白处选择文件")) {
-            if (lv_add_tab(p, NULL) < 0) lv_msg(p, "标签已达上限（%d 个）", LV_MAX_TABS);
-            else { p->selected = p->count - 1; lv_msg(p, "已新建空白标签页"); }
-        }
-        if (cui_button(ui, "关闭", .size = CUI_SIZE_SM, .disabled = p->count <= 1,
-                       .tooltip = "关闭当前标签页（Ctrl+W）")) {
-            lv_close_tab(p, p->selected);
-        }
-
-        cui_spacer(ui);   /* 之后的项都贴右 */
-
-        if (cui_button(ui, "搜索", .size = CUI_SIZE_SM, .disabled = !v,
-                       .tooltip = "打开查找栏（Ctrl+F）")) {
-            cui_logview_view_search_open(v, true);
-        }
-        if (cui_button(ui, "首行", .size = CUI_SIZE_SM, .disabled = !v, .tooltip = "跳到文件开头")) {
-            cui_logview_view_reveal(v, 0, false);
-        }
-        if (cui_button(ui, "末尾", .size = CUI_SIZE_SM, .disabled = !v,
-                       .tooltip = "跳到底部并持续跟随新内容")) {
-            cui_logview_view_reveal(v, 0, true);
-        }
-        if (cui_icon_button(ui, p->light ? CUI_ICON_SUN : CUI_ICON_MOON,
-                            .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM,
-                            .tooltip = p->light ? "切换到深色主题" : "切换到浅色主题")) {
-            p->light = !p->light;
-            p->theme_dirty = true;   /* 下一帧推给所有视图 */
-        }
+/* Ctrl+O：选中的文件走打开队列，在（空标签或新标签）里开。 */
+static void lv_shortcuts(cui_ctx *ui, lv_page *p) {
+    if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_O)) {
+        char path[LV_PATH_MAX];
+        if (lv_pick_file(path, sizeof path)) logview_page_open(p, path);
     }
 }
 
@@ -731,7 +704,7 @@ static void lv_status(cui_ctx *ui, lv_page *p) {
  *  九、标签条
  * ==========================================================================*/
 
-/* 把标签数组喂给 cui_doc_tabs，并把它的"关闭 / 移动"结果落回自己的数组。 */
+/* 把标签数组喂给 cui_doc_tabs，并把它的"关闭 / 移动 / 新建"结果落回自己的数组。 */
 static void lv_tabs(cui_ctx *ui, lv_page *p) {
     cui_doc_tab tabs[LV_MAX_TABS];
     memset(tabs, 0, sizeof tabs);
@@ -742,15 +715,22 @@ static void lv_tabs(cui_ctx *ui, lv_page *p) {
         tabs[i].dirty = false;
     }
     int sel = p->selected;
+    /* new_tab：条带末尾画 ＋（Chrome 式，紧贴最后一个标签，挤满时贴右缘不消失） */
     cui_doc_tabs_result r = cui_doc_tabs(ui, "logview/tabs", tabs, p->count, &sel,
-                                         .shortcuts = true);
+                                         .shortcuts = true, .new_tab = true);
     p->selected = sel;
     if (p->selected < 0 && p->count > 0) p->selected = 0;
 
     /* 先移动再关闭：若同一帧里两件事都发生（拖动落点 + x 关闭），按"先摆好
-     * 位置、再删"处理，关闭的下标才是移动后的真实下标。 */
+     * 位置、再删"处理，关闭的下标才是移动后的真实下标。新建放最后：关闭
+     * 最后一个标签时会自动补一个空标签，此时"新建"落在那之后才符合直觉。 */
     if (r.move_from >= 0) lv_move_tab(p, r.move_from, r.move_to);
     if (r.close >= 0) lv_close_tab(p, r.close);
+    if (r.new_tab) {
+        int idx = lv_add_tab(p, NULL);
+        if (idx < 0) lv_msg(p, "标签已达上限（%d 个）", LV_MAX_TABS);
+        else { p->selected = idx; lv_msg(p, "已新建空白标签页"); }
+    }
 }
 
 /* ============================================================================
@@ -791,11 +771,11 @@ void logview_page_open(lv_page *p, const char *path) {
 
 void logview_page_draw(cui_ctx *ui, lv_page *p) {
     if (!p) return;
+    lv_shortcuts(ui, p);
     lv_apply(ui, p);
     lv_handle_drops(ui, p);
 
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL) {
-        lv_toolbar(ui, p);
         lv_tabs(ui, p);
 
         /* 正文：本帧选中的标签。空标签画引导，有视图画日志。 */

@@ -385,9 +385,9 @@ static bool cui__tool_place(cui__toolbar_build *b, float w) {
 /* the width of a text button in the toolbar, measured the way the button lays itself out */
 static float cui__tool_text_w(cui_ctx *ui, cui__toolbar_build *b, const char *label, bool icon) {
     bool roomy = b && b->style != CUI_TOOLBAR_PLAIN;
-    float pad = roomy ? 14 : 11, fs = roomy ? ui->theme.text_body : ui->theme.text_sm;
+    float pad = roomy ? 14.0f : 11.0f, fs = roomy ? ui->theme.text_body : ui->theme.text_sm;
     float w = 2 * pad + cui__text_width(ui, CUI_FONT_MEDIUM, cui__fs(ui, fs), label, cui__display_len(label), false);
-    if (icon) w += (roomy ? 16 : 14) + 6;
+    if (icon) w += (roomy ? 16.0f : 14.0f) + 6.0f;
     return w;
 }
 
@@ -1051,6 +1051,7 @@ static void cui__dtf_shortcuts(cui__dtf *f) {
         ui->kpressed[CUI_KEY_TAB] = ui->kpressed[CUI_KEY_PAGE_UP] = 0;
     }
     if (!f->o->no_close && valid && cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_W)) { f->res->close = cur; ui->kpressed[CUI_KEY_W] = 0; }
+    if (f->o->new_tab && cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_T)) { f->res->new_tab = true; ui->kpressed[CUI_KEY_T] = 0; }
     if (f->sel != cur && valid && ui->focus == f->tid[cur]) ui->focus = f->tid[f->sel];   /* focus follows when it was on the strip */
 }
 
@@ -1148,9 +1149,11 @@ static void cui__dtf_scroll_strip(cui__dtf *f, cui_scroll_state *ss) {
             float margin = 24;
             if (f->left[shown_sel] < vr.x) ss->tx -= vr.x - f->left[shown_sel] + margin;
             else if (f->left[shown_sel] + f->wid[shown_sel] > vr.x + vr.w) ss->tx += f->left[shown_sel] + f->wid[shown_sel] - (vr.x + vr.w) + margin;
+            /* only remember it once it could actually be honoured: on the frame
+             * new tabs appear, content_w still describes the previous strip */
+            st->last_sel = shown_sel + 1;
         }
     }
-    if (shown_sel >= 0) st->last_sel = shown_sel + 1;
     if (ui->scroll_dy != 0 && ui->scroll_dx == 0 && ss->content_w > ss->view_w + 0.5f) {
         cui_rect vr = cui__prev_rect(ui, f->sid);
         if (vr.w > 0 && cui__rect_contains(vr, ui->mx, ui->my)) {
@@ -1241,7 +1244,7 @@ static void cui__dtf_build_tab(cui__dtf *f, int k, int vis_sel, float rad, float
     n->dir = CUI_ROW; n->align = CUI_ALIGN_CENTER; n->gap = 8;
     n->h = CUI_PX(CUI__DTAB_H);
     n->pad[3] = 12;
-    n->pad[1] = o->no_close ? 12 : 6;
+    n->pad[1] = o->no_close ? 12.0f : 6.0f;
     n->radius.tl = n->radius.tr = rad;
     n->self_align = CUI_ALIGN_END;
     n->tx = ts->x.x;
@@ -1276,11 +1279,47 @@ static void cui__dtf_build_tab(cui__dtf *f, int k, int vis_sel, float rad, float
     cui__focus_ring(ui, i, ts->focus);
     if (!o->no_close) {
         ui->last_id = cid;
-        cui_tooltip(ui, o->shortcuts && active ? (CUI_MOD_PRIMARY == CUI_MOD_SUPER ? "Close  \xc2\xb7  Cmd W" : "Close  \xc2\xb7  Ctrl W") : "Close");
+        cui_tooltip(ui, o->shortcuts && active ? (CUI_MOD_PRIMARY == CUI_MOD_SUPER ? "关闭  \xc2\xb7  Cmd W" : "关闭  \xc2\xb7  Ctrl W") : "Close");
     }
     ui->last_id = tid;
     ui->last_node = i;
     if (tb->tooltip && st->from < 0) cui_tooltip(ui, tb->tooltip);
+}
+
+/* the trailing + button: Chrome puts it right after the last tab, and keeps it on
+ * screen when the strip overflows (the tabs then scroll underneath it) */
+typedef struct { float hover; } cui__dtab_add_state;
+
+static void cui__dtf_build_new_tab(cui__dtf *f, float side) {
+    cui_ctx *ui = f->ui;
+    cui_id pid = f->id ^ 0x9E7Bu;
+    cui_interact r = cui__interact(ui, pid, CUI_IF_KEEP_FOCUS);
+    cui__dtab_add_state *st = cui_state(ui, pid ^ 0x1u, sizeof *st);
+    cui__tween(ui, &st->hover, r.hovered ? 1.0f : 0.0f, CUI__T_HOVER);
+    if (r.hovered) cui__set_cursor(ui, CUI_CURSOR_HAND);
+    if (r.clicked) f->res->new_tab = true;
+
+    /* where it goes: just past the last tab's right edge, but never off the
+     * strip — the row keeps a slot of its own for it, so the tabs stop before
+     * it and it is always on screen (see the spacer at the row's right end) */
+    cui_rect vr = cui__prev_rect(ui, f->sid);
+    float x = 4.0f;
+    if (f->count > 0 && f->have) x = f->left[f->count - 1] + f->wid[f->count - 1] - vr.x + 4;
+    if (vr.w > 0) x = cui__clampf(x, 4.0f, CUI_MAX(4.0f, vr.w));
+
+    int i = cui__absolute(ui, pid, x, (CUI__DTAB_H - side) * 0.5f, side, side);
+    cui_node *n = &ui->nodes[i];
+    n->flags |= CUI_NF_OVERLAY;   /* over the scroller: the tabs never bleed under it */
+    n->dir = CUI_STACK; n->align = CUI_ALIGN_CENTER; n->justify = CUI_JUSTIFY_CENTER;
+    n->radius = CUI_CORNERS(CUI__R_SMALL);
+    n->bg = r.pressed ? CUI_C(ui, ACTIVE) : cui_alpha(CUI_C(ui, HOVER), st->hover * 1.6f);
+    cui__mark_interactive(ui, i, 0);
+    cui__open(ui, i);
+    cui__icon_node(ui, CUI_CODICON_ADD, 14,
+                   cui_mix(CUI_C(ui, TEXT_SECONDARY), CUI_C(ui, FOREGROUND), st->hover));
+    cui__close(ui);
+    ui->last_id = pid;
+    if (r.hovered) cui_tooltip(ui, "新建标签页");
 }
 
 cui_doc_tabs_result cui_doc_tabs_ex(cui_ctx *ui, const char *id_str, const cui_doc_tab *tabs, int count, int *selected, const cui_doc_tabs_opts *o) {
@@ -1289,6 +1328,7 @@ cui_doc_tabs_result cui_doc_tabs_ex(cui_ctx *ui, const char *id_str, const cui_d
     if (!o) o = &d;
     cui_doc_tabs_result res;
     res.changed = false; res.close = -1; res.move_from = -1; res.move_to = -1;
+    res.new_tab = false;
     int sel_local = 0;
     if (!selected) selected = &sel_local;
     if (!tabs || count < 0) count = 0;
@@ -1306,7 +1346,7 @@ cui_doc_tabs_result cui_doc_tabs_ex(cui_ctx *ui, const char *id_str, const cui_d
     f.sel = *selected;
 
     /* input */
-    if (o->shortcuts && count > 0) cui__dtf_shortcuts(&f);
+    if (o->shortcuts && (count > 0 || o->new_tab)) cui__dtf_shortcuts(&f);
     bool valid = *selected >= 0 && *selected < count;
     if (valid && f.sel == *selected && ui->focus == f.tid[f.sel] && !cui__keys_covered(ui)) cui__dtf_keys(&f);
     f.pose_from = f.pose_to = -1;
@@ -1317,9 +1357,24 @@ cui_doc_tabs_result cui_doc_tabs_ex(cui_ctx *ui, const char *id_str, const cui_d
     cui__dtf_scroll_strip(&f, ss);
 
     /* build */
+    bool plus = o->new_tab;
+    float side = plus ? (o->new_tab_width > 0 ? o->new_tab_width : 24.0f) : 0;
     cui_box sb;
     memset(&sb, 0, sizeof sb);
     sb.width = CUI_FILL;
+    /* the + lives outside the scroller, so it must be anchored to something that
+     * spans the whole strip: a plain row, with the scroller filling it */
+    if (plus) {
+        cui_box wb;
+        memset(&wb, 0, sizeof wb);
+        wb.dir = CUI_ROW;
+        wb.width = CUI_FILL;
+        wb.height = CUI_PX(CUI__DTAB_H);
+        wb.gap = 0;
+        wb.align = CUI_ALIGN_END;
+        cui_box_begin(ui, &wb);
+        sb.height = CUI_FILL;
+    }
     int col = cui__scroll_begin_ex(ui, f.sid, &sb, true);
     cui_node *cn = &ui->nodes[col];
     cn->flags &= ~(uint32_t)CUI_NF_SCROLL_Y;
@@ -1336,6 +1391,13 @@ cui_doc_tabs_result cui_doc_tabs_ex(cui_ctx *ui, const char *id_str, const cui_d
     for (int k = 0; k < count; k++) cui__dtf_build_tab(&f, k, vis_sel, rad, fs);
     cui__close(ui);
     cui__scroll_end_ex(ui);
+    if (plus) {
+        /* the + button's own slot: it takes width away from the scroller, so
+         * the tabs scroll in front of it instead of running underneath */
+        cui__leaf(ui, 0, CUI_PX(side + 4), CUI_FIT);
+        cui__dtf_build_new_tab(&f, side);
+        cui_box_end(ui);
+    }
     cui_pop_id(ui);
 
     /* selection follows a move, so the app only has to move its own array */

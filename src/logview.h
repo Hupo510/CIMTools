@@ -12,7 +12,7 @@
  *      logview_page_draw     每帧调用一次（内部完成建/销/绘制/状态栏）
  *      logview_page_open     请求打开一个文件（排队，下一帧生效）
  *      logview_page_destroy  释放（必须在主循环结束之后）
- *      logview_page_light    页面自己的浅色开关（工具栏上的主题按钮会翻它）
+ *      logview_page_light    页面自己的浅色开关
  *      logview_page_set_light 宿主设置同一个开关（侧栏"设置 → 主题"）
  *      logview_page_tab_count 当前标签数（给宿主做提示/诊断用）
  *
@@ -43,8 +43,8 @@ typedef struct lv_page lv_page;
 lv_page *logview_page_create(bool light);
 
 /* 每帧调用一次，宽度/高度都吃满父容器。
- * 内部顺序：执行上一帧排队的改动 → 处理拖入的文件 → 工具栏 → 标签条 →
- * 正文（或空态引导）→ 状态栏。 */
+ * 内部顺序：快捷键 → 执行上一帧排队的改动 → 处理拖入的文件 → 标签条（含 ＋）→
+ * 正文（或空态引导）→ 状态栏。页面没有工具栏，标签条直接贴顶部。 */
 void logview_page_draw(cui_ctx *ui, lv_page *page);
 
 /* 请求打开一个 UTF-8 路径：已经打开就切到那个标签，否则新开一个。
