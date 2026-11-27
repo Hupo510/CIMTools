@@ -6,13 +6,14 @@
  *  汇报运行状态。main.c 只负责窗口、主题、侧边栏导航，页面内部的一切都在
  *  logview.c。
  *
- *  对外只有六个函数，全部为"宿主视角"：
+ *  对外只有七个函数，全部为"宿主视角"：
  *
  *      logview_page_create   建立页面（内部编译业务规则、建第一个空标签）
  *      logview_page_draw     每帧调用一次（内部完成建/销/绘制/状态栏）
  *      logview_page_open     请求打开一个文件（排队，下一帧生效）
  *      logview_page_destroy  释放（必须在主循环结束之后）
  *      logview_page_light    页面自己的浅色开关（工具栏上的主题按钮会翻它）
+ *      logview_page_set_light 宿主设置同一个开关（侧栏"设置 → 主题"）
  *      logview_page_tab_count 当前标签数（给宿主做提示/诊断用）
  *
  *  为什么打开要"排队"：`cui_logview_view_create` 会去 CUI 里登记字体、启动
@@ -57,6 +58,14 @@ void logview_page_destroy(lv_page *page);
 /* 页面当前的浅色开关。宿主每帧读一次，和自己保存的值比较，
  * 变了就切 CUI 自己的主题——两侧主题必须一起切，否则按钮和正文会一深一浅。 */
 bool logview_page_light(const lv_page *page);
+
+/* 由宿主设置浅色开关（侧栏的"设置 → 主题"走这条）。
+ *
+ * 只改意图，不动 CUI 主题：视图配色在下一帧帧首由 lv_apply 推下去，
+ * 宿主在同一帧帧首切自己的主题，于是侧栏、页面、日志正文一起换色，不会
+ * 出现半深半浅的一帧。与 logview_page_light 一起构成"单向写、单向读"的
+ * 双向绑定——页面工具栏上的太阳/月亮按钮写的就是同一个字段。 */
+void logview_page_set_light(lv_page *page, bool light);
 
 /* 标签数。宿主用它决定窗口标题、或者做空态判断。 */
 int logview_page_tab_count(const lv_page *page);

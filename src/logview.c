@@ -827,4 +827,12 @@ void logview_page_destroy(lv_page *p) {
 
 bool logview_page_light(const lv_page *p) { return p ? p->light : false; }
 
+void logview_page_set_light(lv_page *p, bool light) {
+    if (!p || p->light == light) return;
+    p->light = light;
+    /* 视图的配色在下一帧帧首统一推（lv_apply）：本帧正文按新配色画、
+     * 而 CUI 令牌还是旧的，会出现半深半浅的一帧。 */
+    p->theme_dirty = true;
+}
+
 int logview_page_tab_count(const lv_page *p) { return p ? p->count : 0; }

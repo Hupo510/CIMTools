@@ -12,7 +12,12 @@
  *      拖拽集成测试：隐藏窗口 + 合成鼠标输入，把「抓住右缘拖宽 → 松手吸附
  *      到 216 → 再拖窄 → 松手吸附到 68」整条路径跑一遍，断言宽度与形态。
  *
- *   1c) test_sidenav.exe --metrics
+ *   1c) test_sidenav.exe --bottomtest
+ *      底部固定区 + 操作型条目的集成测试：断言标了 .bottom 的条目贴在面板底
+ *      边、普通条目仍在顶部，以及点击"设置"这类 ACTION 条目不会改 selected
+ *      而是从 opts.activated 回报下标。
+ *
+ *   1d) test_sidenav.exe --metrics
  *      字体度量探针：打印「行框高 / 字体行高 / 行顶到基线 / 光学居中修正
  *      量」以及两种垂直居中写法的差值。它不画任何东西，专门用来解释「为
  *      什么文字看起来偏下」——开了 CUI_WIN_TEXT 之后只有加上
@@ -87,6 +92,10 @@ static cui_sidenav_entry g_entries[] = {
     { .icon = CUI_ICON_GLOBE,          .label = "外部聊天",   .compact_label = "外部" },
     { .icon = CUI_ICON_STAR,           .label = "标记",       .compact_label = "标记" },
     { .icon = CUI_ICON_ELLIPSIS,       .label = "更多",       .compact_label = "更多" },
+    /* 底部固定区 + 操作型条目：拖宽拖窄、滚列表时它都应该一直贴着面板底边，
+     * 而且点它不会抢走选中项（"设置"是动作，不是页面）。 */
+    { .kind = CUI_SIDENAV_ACTION, .bottom = true, .icon = CUI_ICON_SETTINGS,
+      .label = "设置", .compact_label = "设置" },
 };
 #define ENTRY_COUNT ((int)(sizeof g_entries / sizeof g_entries[0]))
 
@@ -505,8 +514,8 @@ static void dragtest_frame(cui_ctx *ui, void *user) {
     drag_run *d = user;
     int f = d->f++;
     float w = 0;
-    float handle_lo = DRAG_PANEL_LO + 2.5f;   /* 折叠态：面板宽 68，拖拽条 5 点宽 */
-    float handle_hi = DRAG_PANEL_HI + 2.5f;   /* 展开态：面板宽 216 */
+    float handle_lo = DRAG_PANEL_LO - 2.5f;   /* 折叠态：拖拽条 5 点宽，压在面板内部右缘 */
+    float handle_hi = DRAG_PANEL_HI - 2.5f;   /* 展开态：同上，面板宽 216 → 命中点在 213.5 */
 
     /* 输入必须在建树之前注入：按键标志（mpressed）在下一帧开始时就被清掉，
      * 如果在建完 UI 之后再注入，本帧的 cui__interact 根本看不到这次按下。 */
@@ -597,6 +606,144 @@ static int run_dragtest(void) {
 
     printf("%s: %d failure(s)\n", d.fails ? "FAILED" : "OK", d.fails);
     return d.fails;
+}
+
+/* ------------------------------------------------------------------------ */
+/* 底部固定区 + 操作型条目的集成测试                                          */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * 断言三件事：
+ *   1. 标了 .bottom 的"设置"贴在面板底部（面板下内边距 = 8 点），而不是跟在
+ *      列表后面——中间那一大片空白就是"固定"的证据；
+ *   2. 普通条目仍然从面板顶部开始，两者不在同一段流里；
+ *   3. 点"设置"不改 selected，但 activated 会回报它的下标（它是动作不是页面）。
+ *
+ * 几何从组件自己吐出的锚点读：cui_sidenav 画完会把 ui->last_id 指到最后一条
+ * 条目（也就是固定区里那条），下一帧用 cui__prev_rect 就能拿到它的真实矩形。
+ * 第一条的 id 按组件的派生规则重建（实例 id → 条目下标 → label），这样测试
+ * 不依赖"节点顺序"这种脆弱假设。
+ */
+
+static const cui_sidenav_entry k_bottom_entries[] = {
+    { .icon = CUI_ICON_MESSAGE_SQUARE, .label = "消息", .compact_label = "消息" },
+    { .kind = CUI_SIDENAV_ACTION, .bottom = true, .icon = CUI_ICON_SETTINGS,
+      .label = "设置", .compact_label = "设置" },
+};
+#define BOTTOM_COUNT ((int)(sizeof k_bottom_entries / sizeof k_bottom_entries[0]))
+#define BOTTOM_ACTION 1                 /* "设置"的下标 */
+#define BOTTOM_ID "bt"
+
+typedef struct bottom_run {
+    int f;             /* 帧号 */
+    int sel;           /* selected 双向 */
+    int mode;          /* 形态双向 */
+    int last_act;      /* 最近一帧 activated 的值 */
+    int act_on_click;  /* 按下抬起那一帧的 activated */
+    int sel_after;     /* 点完之后 selected 的值 */
+    cui_id anchor;     /* 上一帧记下的锚点 id */
+    float vh;          /* 视口高（建窗时还没算出来，只能在帧里取） */
+    cui_rect r_first;  /* 第一条的矩形 */
+    cui_rect r_last;   /* 最后一条（固定区）的矩形 */
+    bool got_rects;
+    bool finished;
+    int fails;
+} bottom_run;
+
+static void bottom_check(bottom_run *b, bool ok, const char *desc) {
+    printf("  %-6s %s\n", ok ? "[PASS]" : "[FAIL]", desc);
+    if (!ok) b->fails++;
+}
+
+/* 按组件的派生规则重建 "实例 id → 条目下标 → label" 的节点 id */
+static cui_id bottom_item_id(cui_ctx *ui, int index) {
+    cui_push_id(ui, BOTTOM_ID);
+    cui_push_id_int(ui, index);
+    cui_id id = cui_make_id(ui, k_bottom_entries[index].label);
+    cui_pop_id(ui);
+    cui_pop_id(ui);
+    return id;
+}
+
+static void bottom_frame(cui_ctx *ui, void *user) {
+    bottom_run *b = user;
+    int f = b->f++;
+    b->vh = ui->vh;    /* 建窗那一刻 vh 还是 0，只能在帧里记 */
+
+    /* ---- 输入必须在建树之前注入（命中用上一帧的矩形） ---- */
+    if (f == 5) {
+        /* 用上一帧记下的锚点矩形，换算成它的中心 */
+        cui_rect r = cui__prev_rect(ui, b->anchor);
+        b->r_last = r;
+        b->r_first = cui__prev_rect(ui, bottom_item_id(ui, 0));
+        b->got_rects = r.h > 0;
+        cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    } else if (f == 6) {
+        cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    } else if (f == 7) {
+        cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    }
+
+    cui_row(ui, .width = CUI_FILL, .height = CUI_FILL) {
+        int act = -1;
+        cui_sidenav(ui, k_bottom_entries, BOTTOM_COUNT, .id = BOTTOM_ID,
+                    .mode = &b->mode, .selected = &b->sel, .activated = &act);
+        b->last_act = act;
+        if (f == 7) b->act_on_click = act;
+        b->anchor = cui_last_id(ui);   /* 组件把"上一个组件"指到最后一条 */
+        /* 占位：压住布局宽度，保证侧栏左缘在 0 */
+        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL);
+    }
+
+    if (f == 12) {
+        b->sel_after = b->sel;
+        b->finished = true;
+        cui_app_quit(NULL);
+    }
+}
+
+static int run_bottomtest(void) {
+    bottom_run b;
+    memset(&b, 0, sizeof b);
+    b.sel = 0;
+    b.mode = CUI_SIDENAV_EXPANDED;
+    b.last_act = -1;
+    printf("cui_sidenav bottom-pinned action test\n");
+
+    cui_app *app = cui_app_create(&(cui_app_desc){
+        .title = "cui_sidenav bottom test",
+        .width = 640, .height = 480,
+        .hidden = true, .continuous = true,
+        .accent = CUI_ACCENT_BLUE,
+    });
+    if (!app) {
+        printf("  [FAIL] cui_app_create failed\n");
+        return 1;
+    }
+    while (cui_app_frame(app)) bottom_frame(cui_app_ui(app), &b);
+    cui_app_destroy(app);
+
+    if (!b.finished) {
+        printf("  [FAIL] test did not reach the last checkpoint\n");
+        b.fails++;
+    }
+    printf("[bottom]\n");
+    bottom_check(&b, b.got_rects, "anchor rect is readable from the last item");
+    /* 面板下内边距 8：固定条目的底边应当就在视口底部往上 8 点 */
+    bottom_check(&b, near(b.r_last.y + b.r_last.h, b.vh - 8.0f, 1.5f),
+                 "bottom item sits on the panel bottom edge");
+    /* 顶部内边距 8、条目高 34：第一条从 8 开始 */
+    bottom_check(&b, near(b.r_first.y, 8.0f, 1.5f), "first item starts at the panel top");
+    bottom_check(&b, near(b.r_first.h, 34.0f, 1.0f), "item height is 34 when expanded");
+    /* 两条之间必须隔着一大片（480 高的窗口里远不止一行的距离） */
+    bottom_check(&b, b.r_last.y - (b.r_first.y + b.r_first.h) > 100.0f,
+                 "list and pinned group are separated");
+    /* 动作型条目不抢选中 */
+    bottom_check(&b, b.act_on_click == BOTTOM_ACTION, "click reports the action index");
+    bottom_check(&b, b.sel_after == 0, "action click leaves selected untouched");
+
+    printf("%s: %d failure(s)\n", b.fails ? "FAILED" : "OK", b.fails);
+    return b.fails;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -704,6 +851,7 @@ static int env_int(const char *name, int def) {
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--selftest")) return run_selftest();
     if (argc > 1 && !strcmp(argv[1], "--dragtest")) return run_dragtest();
+    if (argc > 1 && !strcmp(argv[1], "--bottomtest")) return run_bottomtest();
     if (argc > 1 && !strcmp(argv[1], "--metrics")) return run_metrics();
 
     /* ---- 启动参数 ---- */
@@ -713,7 +861,8 @@ int main(int argc, char **argv) {
     t.mode = (mode && !strcmp(mode, "compact")) ? CUI_SIDENAV_COMPACT : CUI_SIDENAV_EXPANDED;
     t.last_mode = t.mode;
     t.sel = env_int("SIDENAV_SEL", 0);
-    if (t.sel < 0 || t.sel >= ENTRY_COUNT || g_entries[t.sel].kind == CUI_SIDENAV_SECTION)
+    /* 分组标题与操作型条目都不是"页面"，不能当初始选中项 */
+    if (t.sel < 0 || t.sel >= ENTRY_COUNT || g_entries[t.sel].kind != CUI_SIDENAV_ITEM)
         t.sel = 0;
     t.last_sel = t.sel;
     t.dark = env_int("SIDENAV_DARK", 0) != 0;

@@ -1,5 +1,5 @@
 /* ============================================================================
- *  src/main.c —— CIMTools 主程序：侧边栏导航 + 页面路由
+ *  src/main.c —— CIMTools 主程序：侧边栏导航 + 页面路由 + 设置菜单
  * ----------------------------------------------------------------------------
  *  一、这个文件负责什么
  * ----------------------------------------------------------------------------
@@ -9,12 +9,14 @@
  *      │          │                                                     │
  *      │ 侧边栏   │                当前页面（由 sidenav 决定）           │
  *      │ (sidenav)│                                                     │
- *      │          │                                                     │
+ *      │ ──────── │                                                     │
+ *      │  ⚙ 设置  │  ← 钉在侧栏底部；点一下右边弹出主题菜单              │
  *      └──────────┴─────────────────────────────────────────────────────┘
  *
  *      ① 建窗口、设主题与中文字体（CUI 内置 Inter 不含 CJK，不换字体全是方框）
  *      ② 用 cui_sidenav 做导航：条目 → 页面下标，点谁画谁
- *      ③ 每帧把"页面自己的主题开关"同步回 CUI（两侧必须一起切）
+ *      ③ 侧栏底部的"设置"弹出浮层菜单，用来切明暗主题
+ *      ④ 每帧把主题意图统一施加给 CUI 与页面（两侧必须一起切）
  *
  *  业务规则（11 条日志高亮正则）、标签页、状态栏都在页面里，main 不碰。
  *
@@ -30,7 +32,25 @@
  *  case。目前只有一个页面，所以用 default 兜底；等页面多到会漏 case 的时候，
  *  把 default 去掉，让 /W4 的 C4061 替你发现漏写的那一支。
  *
- *  三、启动流程
+ *  三、"设置"为什么是 ACTION，为什么钉在底部
+ * ----------------------------------------------------------------------------
+ *  它是**动作**不是页面：点它弹出主题菜单，页面不变。所以条目的 kind 写成
+ *  CUI_SIDENAV_ACTION——不写 selected、不画选中底，点击经 opts.activated 回报。
+ *  否则"设置"会一直亮着，看上去像打开了一个并不存在的设置页，而当前页反而
+ *  没了高亮。
+ *
+ *  `.bottom = true` 让它脱离滚动列表、钉在面板底部（cui_sidenav 会多画一条
+ *  分隔线）。数组下标仍然是 1，selected 的语义不受影响——只是这个下标永远
+ *  不会被写进 selected。
+ *
+ *  四、浮层为什么要紧跟侧栏调用
+ * ----------------------------------------------------------------------------
+ *  cui_popover 的锚点约定是"上一个组件"（内部就是 ui->last_id）。cui_sidenav
+ *  画完之后会把它指回侧栏的条目，所以这里必须在**侧栏之后、页面之前**调用，
+ *  中间不能插入别的控件：页面会建几百个节点，把 last_id 顶掉，浮层就跑到正文
+ *  里去定位了。
+ *
+ *  五、启动流程
  * ----------------------------------------------------------------------------
  *      cui_app_create            建窗口（深色优先，1200×800）
  *        ↓
@@ -40,11 +60,15 @@
  *        ↓
  *      主循环                    每帧 draw()
  *
- *  四、主题联动
+ *  六、主题联动
  * ----------------------------------------------------------------------------
- *  页面工具栏里的太阳/月亮按钮翻的是**页面自己的** light 开关（它要同时管日志
- *  视图的配色）。宿主每帧读一次 logview_page_light()，发现和自己记录的不一致
- *  就切 CUI 主题。这样页面不需要认识 cui_app，main 也不需要知道页面有几个按钮。
+ *  主题有两个写入口：页面工具栏的太阳/月亮按钮（写页面自己的 light），以及
+ *  侧栏设置菜单（写宿主的 light）。两者不能各切各的——CUI 令牌和日志视图的
+ *  配色必须同帧切换，否则会出现"侧栏还是深色、正文已经变浅"的一帧。
+ *
+ *  做法：谁翻都只改"意图"，由 draw() 的第一段统一施加，每帧最多切一次。
+ *  s->light_push 用来区分这次不一致是谁造成的（菜单改的 → 推给页面；页面
+ *  按钮改的 → 跟页面）。
  * ==========================================================================*/
 
 #include <cui/cui.h>
@@ -70,20 +94,34 @@
  *  label 是展开态的长名称，compact_label 是折叠态的短名称（企业微信那种做法：
  *  "日志查看器 / 日志"）。折叠时瓦片只有 56 点宽，长名称会被省略号截断。
  *
- *  图标用 Codicon 的 CUI_CODICON_FILE：CUI 的图标角色字体是 Lucide，但遇到
+ *  图标用 Codicon 的 CUI_CODICON_*：CUI 的图标角色字体是 Lucide，但遇到
  *  Lucide 里没有的码点会回退到内置的 Codicon，所以这里直接写 Codicon 常量即可。
  *
- *  **数组顺序 = 页面下标**，与下面的 page_id 一一对应。
+ *  **数组顺序 = 下标**，与下面的 nav_index 一一对应。
  * ==========================================================================*/
 static const cui_sidenav_entry k_nav[] = {
     { .icon = CUI_CODICON_FILE, .label = "日志查看器", .compact_label = "日志" },
+    /* 设置：动作型条目，钉在面板底部 */
+    { .kind = CUI_SIDENAV_ACTION, .bottom = true,
+      .icon = CUI_CODICON_SETTINGS_GEAR,
+      .label = "设置", .compact_label = "设置" },
 };
 
-/* 页面 id。顺序必须与 k_nav 一致。 */
+/* 侧栏下标。前 PAGE_COUNT 个依次对应页面，后面的都是动作。 */
+typedef enum {
+    NAV_LOGVIEW = 0,        /* 与 PAGE_LOGVIEW 同值，共用一套下标 */
+    NAV_SETTINGS,
+    NAV_COUNT
+} nav_index;
+
+/* 页面 id。顺序必须与 k_nav 的前几项一致。 */
 typedef enum {
     PAGE_LOGVIEW = 0,
     PAGE_COUNT
 } page_id;
+
+/* 设置菜单的浮层 id（cui_popover 的键，同时也是状态 id） */
+#define SETTINGS_MENU "main/settings_menu"
 
 /* ============================================================================
  *  二、应用状态
@@ -94,7 +132,8 @@ typedef struct {
 
     int page;                           /* 当前页面下标，双向绑定到 sidenav */
     int nav_mode;                       /* 侧边栏形态 CUI_SIDENAV_*，双向绑定 */
-    bool light;                         /* 与页面同步的浅色开关 */
+    bool light;                         /* 主题意图：true = 浅色 */
+    bool light_push;                    /* 这个意图是设置菜单改的，帧首要推给页面 */
 } app_state;
 
 /* ============================================================================
@@ -113,29 +152,64 @@ static void draw_page(app_state *s, cui_ctx *ui, int page) {
 }
 
 /* ============================================================================
- *  四、每帧绘制
+ *  四、设置菜单
+ * ----------------------------------------------------------------------------
+ *  侧栏"设置"条目点开后从右缘弹出的浮层：两个单选项，当前主题打勾。
+ *  菜单项用 cui_menu_item —— 它自带悬停底、右侧对勾、选中后自动关掉浮层，
+ *  自己用按钮拼一套只会漏掉键盘与焦点行为。
+ * ==========================================================================*/
+static void want_light(app_state *s, bool light) {
+    if (s->light == light) return;      /* 点当前主题：什么都不做，菜单照样关 */
+    s->light = light;
+    s->light_push = true;               /* 帧首统一生效，避免半深半浅的一帧 */
+}
+
+/* 画主题菜单。**无条件调用**：浮层关闭时要靠它跑完退场动画（begin 返回
+ * false 就不进函数体，所以这里不需要 if (open)）。 */
+static void draw_settings_menu(app_state *s, cui_ctx *ui) {
+    cui_popover(ui, SETTINGS_MENU, .placement = CUI_PLACE_RIGHT, .width = 168) {
+        cui_menu_label(ui, "主题");
+        if (cui_menu_item(ui, "浅色", .icon = CUI_ICON_SUN, .checked = s->light))
+            want_light(s, true);
+        if (cui_menu_item(ui, "深色", .icon = CUI_ICON_MOON, .checked = !s->light))
+            want_light(s, false);
+    }
+}
+
+/* ============================================================================
+ *  五、每帧绘制
  * ----------------------------------------------------------------------------
  *  帧内顺序：
- *      ① 同步主题（页面按钮可能在上一帧被点过）
- *      ② 一行：侧边栏 + 页面区
- *      ③ sidenav 的返回值告诉我们"用户点了哪一项"，写回 s->page 由下一帧生效
- *         （本帧仍画原来的页面，避免同一帧里先建后拆——页面里的日志视图有
- *         线程与内存映射，切换必须走它自己的延迟销毁队列）
+ *      ① 施加主题（两个写入口的意图在这里合流）
+ *      ② 一行：侧边栏 + 设置菜单 + 页面区
+ *
+ *  sidenav 通过 opts.selected 告诉我们"用户点了哪一项"，写回 s->page 后本帧
+ *  生效（页面切走时走它自己的延迟销毁队列，所以这里直接切是安全的）。
  * ==========================================================================*/
 static void draw(app_state *s, cui_ctx *ui) {
-    /* ---- ① 主题联动 ---- */
-    if (s->light != logview_page_light(s->logview)) {
-        s->light = !s->light;
-        cui_set_theme(ui, s->light ? CUI_THEME_LIGHT : CUI_THEME_DARK);
+    /* ---- ① 主题：每帧最多切一次，且必须在任何绘制之前 ---- */
+    bool page_light = logview_page_light(s->logview);
+    if (page_light != s->light) {
+        if (s->light_push) logview_page_set_light(s->logview, s->light);  /* 菜单改的 → 推给页面 */
+        else s->light = page_light;                                      /* 工具栏按钮改的 → 跟页面 */
     }
+    s->light_push = false;
+    if ((cui_get_theme_mode(ui) == CUI_THEME_LIGHT) != s->light)
+        cui_set_theme(ui, s->light ? CUI_THEME_LIGHT : CUI_THEME_DARK);
 
-    /* ---- ② 外壳：左导航 + 右页面 ---- */
+    /* ---- ② 外壳：左导航（+ 设置菜单）+ 右页面 ---- */
     cui_row(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
+        int nav_act = -1;
         /* 侧边栏：宽度由它自己管（拖右缘或双击在折叠/展开之间切换）。
          * selected 双向：用户点击后这里会拿到新的下标。 */
         if (s->page < 0 || s->page >= PAGE_COUNT) s->page = PAGE_LOGVIEW;
-        cui_sidenav(ui, k_nav, (int)(sizeof k_nav / sizeof k_nav[0]),
-                    .id = "main/nav", .mode = &s->nav_mode, .selected = &s->page);
+        cui_sidenav(ui, k_nav, NAV_COUNT,
+                    .id = "main/nav", .mode = &s->nav_mode, .selected = &s->page,
+                    .activated = &nav_act);
+
+        /* 设置被点亮：菜单开/关一次。紧跟侧栏调用是硬要求，见文件头第四节。 */
+        if (nav_act == NAV_SETTINGS) cui_popover_toggle(ui, SETTINGS_MENU);
+        draw_settings_menu(s, ui);
 
         /* 页面区：撑满剩余宽度与全部高度 */
         cui_column(ui, .width = CUI_FILL, .height = CUI_FILL) {
@@ -145,7 +219,7 @@ static void draw(app_state *s, cui_ctx *ui) {
 }
 
 /* ============================================================================
- *  五、命令行
+ *  六、命令行
  * ----------------------------------------------------------------------------
  *  用 GetCommandLineW + CommandLineToArgvW 而不是 main 的 argv：CIMTools 用
  *  mainCRTStartup + ANSI argv，中文路径会被按 936 转码，"D:\日志\串口.log"
@@ -174,7 +248,7 @@ static void parse_arguments(app_state *s, char *path, size_t cap) {
 }
 
 /* ============================================================================
- *  六、入口
+ *  七、入口
  * ==========================================================================*/
 int main(void) {
     app_state s;
@@ -185,8 +259,9 @@ int main(void) {
     char initial_path[1024];
     parse_arguments(&s, initial_path, sizeof initial_path);
 
-    /* 深色优先：日志阅读长时间盯屏，深底浅字更省眼；工具栏上的太阳/月亮按钮
-     * 可随时切换。最小 900×420 是因为要放下侧边栏 216 + 工具栏 6 个按钮。 */
+    /* 深色优先：日志阅读长时间盯屏，深底浅字更省眼；侧栏"设置 → 主题"或
+     * 工具栏上的太阳/月亮按钮可随时切换。最小 900×420 是因为要放下侧边栏
+     * 216 + 工具栏 6 个按钮。 */
     cui_app_desc desc;
     memset(&desc, 0, sizeof desc);
     desc.title = "CIMTools";

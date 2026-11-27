@@ -49,10 +49,22 @@
 #define SN_ICON_TOP     9.0f    /* 折叠态：图标顶边到瓦片顶边的距离 */
 #define SN_SHORT_BASE   14.0f   /* 折叠态：短文本基线区中心到瓦片底边 */
 #define SN_BADGE_GAP    5.0f    /* 展开态：徽标与右缘、与文本之间的距离 */
-#define SN_HANDLE_W     5.0f    /* 右侧拖拽条宽度（命中区） */
+/*
+ * 右缘拖拽条宽度（命中区）。它**压在面板自己的右侧留白里**，不额外占宽度：
+ * 面板内边距 SN_PAD_X = 6，条目净宽是 w - 12，所以最后 6 点是空的，拖拽条
+ * 取其中 5 点（留 1 点缓冲，免得与条目右缘争命中）。这样侧边栏的总宽就是
+ * 面板宽 w，右边的控件可以严丝合缝地贴在分隔线上。
+ */
+#define SN_HANDLE_W     5.0f
 #define SN_COMPACT_W    68.0f   /* 默认折叠宽度 */
 #define SN_EXPANDED_W   216.0f  /* 默认展开宽度 */
 #define SN_HYSTERESIS   0.08f   /* 形态切换的滞回带宽（占两极差值） */
+/*
+ * 底部固定组与滚动列表之间的距离。分隔线本身 1 点，加上组内的首行间距与
+ * 条目间距，视觉上空出 10 点上下，够把「固定区」和「列表」分开，又不会让
+ * 折叠栏（高 58 的瓦片）看起来被顶上去。
+ */
+#define SN_BOTTOM_GAP   8.0f
 
 /* 拖拽条上的竖条宽度 */
 #define SN_BAR_W        3.0f
@@ -73,6 +85,13 @@ typedef struct sn_state {
     bool dragging;          /* 正在拖右缘 */
     float drag_w;           /* 拖拽中由指针换算出的原始宽度 */
     float handle;           /* 拖拽条高亮 0..1 */
+    /*
+     * 浮层锚点：最近一次被激活的操作型条目。存下来而不是"本帧点了谁"，是
+     * 因为 cui_popover 在打开的那一帧和下一帧都要重新取一次锚点，若第二帧
+     * 取到的是别的条目，浮层会当场跳一下。
+     */
+    cui_id act_id;          /* 该条目的节点 id；0 表示还没激活过 */
+    int act_index;          /* 它的下标，条目表变短时用来丢弃过期的锚点 */
 } sn_state;
 
 /* 条目级状态：每个条目一份，按条目 id 存放 */
@@ -317,14 +336,13 @@ static sn_fit sn_text_fit(cui_ctx *ui, cui_font font, float size, const char *te
  * @param font 字体角色
  * @param size 字号，逻辑点
  * @param text UTF-8 文本
- * @param len 字节数
- * @param f 截断结果，来自 sn_text_fit
+ * @param f 截断结果，来自 sn_text_fit（含实际要画的字节数）
  * @param x 前缀左边界，逻辑点（绝对坐标）
  * @param cy 文本视觉中线 y
  * @param color 颜色（含透明度）
  */
 static void sn_text_paint(cui_ctx *ui, cui_font font, float size, const char *text,
-                          int len, const sn_fit *f, float x, float cy, cui_color color) {
+                          const sn_fit *f, float x, float cy, cui_color color) {
     if (f->cut <= 0 && !f->ell) return;
     float fh = cui__font_line_height(ui, font, size);
     float y = cy - fh * 0.5f + cui__text_center_offset(ui, font, size, text, f->cut);
@@ -351,7 +369,7 @@ static void sn_text_line(cui_ctx *ui, cui_font font, float size, const char *tex
                          int len, float x, float cy, float max_w, cui_color color) {
     if (!text || len == 0 || max_w <= 1.0f || color.a == 0) return;
     sn_fit f = sn_text_fit(ui, font, size, text, len, max_w);
-    sn_text_paint(ui, font, size, text, len, &f, x, cy, color);
+    sn_text_paint(ui, font, size, text, &f, x, cy, color);
 }
 
 /**
@@ -375,7 +393,7 @@ static void sn_text_center(cui_ctx *ui, cui_font font, float size, const char *t
     if (!text || len == 0 || max_w <= 1.0f || color.a == 0) return;
     sn_fit f = sn_text_fit(ui, font, size, text, len, max_w);
     if (f.total <= 0) return;
-    sn_text_paint(ui, font, size, text, len, &f, cx - f.total * 0.5f, cy, color);
+    sn_text_paint(ui, font, size, text, &f, cx - f.total * 0.5f, cy, color);
 }
 
 /**
@@ -556,11 +574,16 @@ static void sn_paint_panel(cui_ctx *ui, cui_node *n, void *data) {
 }
 
 /**
- * @brief 绘制右侧拖拽条。
+ * @brief 绘制右缘拖拽条。
  *
- * 常驻一条 1 点的分隔线；悬停或拖拽时叠一根强调色竖条，告诉用户「这里
- * 可以拖」。竖条与分隔线同起点、铺满整个高度——上下留缺口会让人以为
- * 「只有中间一段能拖」，也让侧栏在短窗口下看起来被切了一截。
+ * 常驻一条 1 点的分隔线（画在面板的**最后一列像素**上，因此它既属于侧栏
+ * 又是侧栏与右侧内容的分界）；悬停或拖拽时叠一根 3 点竖条，告诉用户「这里
+ * 可以拖」。竖条与分隔线右对齐、铺满整个高度——上下留缺口会让人以为「只有
+ * 中间一段能拖」，也让侧栏在短窗口下看起来被切了一截。
+ *
+ * 高亮色固定为 #1f6feb（GitHub 的强调蓝），**不跟主题令牌走**：侧栏的分隔
+ * 线在深浅两套主题下都能看清，但「可拖」这个动作需要一个稳定的视觉签名，
+ * 跟着强调色走会在换主题时变灰变淡，看不出是同一件事。
  *
  * @param ui 上下文
  * @param n 拖拽条节点
@@ -570,13 +593,144 @@ static void sn_paint_handle(cui_ctx *ui, cui_node *n, void *data) {
     float a = *(float *)data;
     cui_rect r = n->rect;
     if (r.w <= 0 || r.h <= 0) return;
-    /* 常驻左缘分隔线 */
-    cui_rect sep = { r.x, r.y, 1.0f, r.h };
+    /* 常驻分隔线：贴在本节点右缘 = 面板右缘，右邻控件从这里开始 */
+    cui_rect sep = { r.x + r.w - 1.0f, r.y, 1.0f, r.h };
     cui_draw_rect(ui, sep, CUI_CORNERS(0), CUI_C(ui, BORDER_SUBTLE));
     if (a <= 0.01f) return;
-    /* 高亮条压在分隔线原位、铺满高度：视觉上就是「分割线亮起来」 */
-    cui_rect bar = { r.x, r.y, SN_BAR_W, r.h };
-    cui_draw_rect(ui, bar, CUI_CORNERS(0), cui_alpha(CUI_C(ui, ACCENT), a));
+    /* 高亮条压在分隔线原位、向右对齐、铺满高度：视觉上就是「分割线亮起来」 */
+    cui_rect bar = { r.x + r.w - SN_BAR_W, r.y, SN_BAR_W, r.h };
+    cui_draw_rect(ui, bar, CUI_CORNERS(0), cui_alpha(cui__rgba(0x1f, 0x6f, 0xeb, 255), a));
+}
+
+/* ------------------------------------------------------------------------ */
+/* 建节点：条目与分组标题                                                     */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * 建条目所需的上下文。打包成结构体而不是十几个参数，是因为滚动列表和底部
+ * 固定区要跑**同一段**建节点代码——抄成两份，将来改徽标或改交互必然漏掉
+ * 一边。
+ */
+typedef struct sn_build_ctx {
+    const cui_sidenav_metrics *m;  /* 本帧度量 */
+    float item_w;                  /* 条目净宽（面板宽 - 两侧内边距） */
+    float wide_size;               /* 展开态字号（已乘文本缩放） */
+    float short_size;              /* 折叠态字号（已乘文本缩放） */
+    cui_color sel_bg;              /* 选中底色 */
+    int sel;                       /* 当前选中下标，点击后在本函数内更新 */
+    /* ---- 以下为出参，回给主入口 ---- */
+    int act;                       /* 本帧被点中的操作型条目下标；-1 表示没有 */
+    cui_id act_id;                 /* 它（或最后一条）的节点 id，用作浮层锚点 */
+    cui_id last_item;              /* 最后建出来的条目节点 id */
+    bool changed;                  /* 本帧是否有条目被选中/激活 */
+} sn_build_ctx;
+
+/**
+ * @brief 建一"趟"条目：滚动列表里的，或者底部固定区里的。
+ *
+ * 只挑属于本趟的条目（`.bottom` 与 `bottom_pass` 一致），其余直接跳过，因此
+ * 调用方可以用同一次遍历覆盖两组。下标 `k` 始终是 entries 里的原始下标，
+ * 选中态与宿主的路由表都不必跟着分组变化。
+ *
+ * @param ui 上下文
+ * @param entries 条目数组
+ * @param count 条目数量
+ * @param bottom_pass true 建底部固定组，false 建滚动列表
+ * @param c 度量入参 + 交互出参，详见 sn_build_ctx
+ */
+static void sn_build_items(cui_ctx *ui, const cui_sidenav_entry *entries, int count,
+                           bool bottom_pass, sn_build_ctx *c) {
+    const cui_sidenav_metrics *m = c->m;
+    for (int k = 0; k < count; k++) {
+        const cui_sidenav_entry *e = &entries[k];
+        if (!e) continue;
+
+        /* 分组标题永远跟着列表滚：把一个标题钉在底部只会得到一条孤零零的
+         * 分隔线，没有意义 */
+        bool in_bottom = e->bottom && e->kind != CUI_SIDENAV_SECTION;
+        if (in_bottom != bottom_pass) continue;
+
+        /* ---- a. 分组标题 ---- */
+        if (e->kind == CUI_SIDENAV_SECTION) {
+            int si = cui__node_new(ui, 0);   /* 标题不需要交互，用匿名节点 */
+            cui_node *sn = &ui->nodes[si];
+            sn->w = CUI_PX(c->item_w);
+            sn->h = CUI_PX(m->section_h);
+            sn->self_align = CUI_ALIGN_START;
+            sn_section_paint *sp = cui__frame_alloc(ui, sizeof *sp);
+            sp->title = e->label;
+            sp->len = e->label ? cui__display_len(e->label) : 0;
+            sp->t = m->t;
+            sn->paint = sn_paint_section;
+            sn->paint_data = sp;
+            continue;
+        }
+
+        /* ---- b. 普通条目 / 操作型条目 ---- */
+        if (!e->label) continue;
+        bool action = e->kind == CUI_SIDENAV_ACTION;
+
+        cui_push_id_int(ui, k);
+        cui_id iid = cui_make_id(ui, e->label);
+        cui_pop_id(ui);
+
+        /* 交互：上一帧的命中结果 -> 悬停/按下/点击/焦点 */
+        cui_interact r = cui__interact(ui, iid, CUI_IF_FOCUSABLE);
+        sn_item_state *is = cui_state(ui, iid, sizeof *is);
+        if (is->press.x == 0 && is->press.v == 0) is->press.x = 1.0f;   /* 首次调用 */
+        cui__tween(ui, &is->hover, r.hovered ? 1.0f : 0.0f, CUI__T_HOVER);
+        cui__tween(ui, &is->focus, r.focus_visible ? 1.0f : 0.0f, CUI__T_FOCUS);
+        cui__spring(ui, &is->press, r.pressed ? CUI__PRESS_WIDE : 1.0f, CUI_SPRING_SNAPPY);
+        if (r.hovered) cui__set_cursor(ui, CUI_CURSOR_HAND);
+        if (r.clicked) {
+            if (action) {
+                /* 操作型条目不抢选中：否则"设置"会一直亮着，看上去像打开了
+                 * 一个并不存在的设置页，而当前页反而没了高亮 */
+                c->act = k;
+                c->act_id = iid;
+            } else {
+                c->sel = k;
+            }
+            c->changed = true;
+        }
+
+        /* 节点：整行一个自绘节点。宽度显式给定（滚动区比面板宽，不能用
+         * CUI_FILL），左对齐落在滚动区起点 = 面板左内边距上 */
+        int it = cui__node_new(ui, iid);
+        cui_node *n = &ui->nodes[it];
+        n->w = CUI_PX(c->item_w);
+        n->h = CUI_PX(m->item_h);
+        n->self_align = CUI_ALIGN_START;
+        n->scale = is->press.x;   /* 按下时 0.98，像被指尖压了一下 */
+        cui__mark_interactive(ui, it, CUI_IF_FOCUSABLE);
+
+        /* 绘制参数：构建期一次填好，绘制期只读 */
+        sn_item_paint *ip = cui__frame_alloc(ui, sizeof *ip);
+        memset(ip, 0, sizeof *ip);
+        ip->t = m->t;
+        ip->icon_size = m->icon_size;
+        ip->wide_text = c->wide_size;
+        ip->short_text = c->short_size;
+        ip->radius = m->radius;
+        ip->badge_h = m->badge_h;
+        ip->hover = is->hover;
+        ip->focus = is->focus;
+        ip->selected = !action && (k == c->sel);
+        ip->sel_bg = c->sel_bg;
+        ip->icon = e->icon;
+        ip->label = e->label;
+        ip->label_len = cui__display_len(e->label);
+        ip->short_label = e->compact_label ? e->compact_label : e->label;
+        ip->short_len = ip->short_label ? cui__display_len(ip->short_label) : 0;
+        char badge_buf[16];
+        ip->badge = NULL;
+        if (e->badge > 0 && cui_sidenav_badge_text(badge_buf, sizeof badge_buf, e->badge) > 0)
+            ip->badge = cui__frame_strdup(ui, badge_buf, -1);   /* 徽标文本要活到帧末 */
+        n->paint = sn_paint_item;
+        n->paint_data = ip;
+
+        c->last_item = iid;
+    }
 }
 
 /* ------------------------------------------------------------------------ */
@@ -590,9 +744,11 @@ static void sn_paint_handle(cui_ctx *ui, cui_node *n, void *data) {
  *   1. 先处理拖拽条交互 —— 它用的是上一帧的命中矩形，因此必须在建节点
  *      之前算出来，面板本帧才能立刻采用新宽度，否则拖拽会滞后一帧；
  *   2. 由宽度算出形态与度量；
- *   3. 建「面板 + 拖拽条」的一行；
- *   4. 面板里套一个滚动区域，逐条建入口；
- *   5. 补拖拽条节点。
+ *   3. 建「面板 + 拖拽条」的叠层：两者同宽同高、互相覆盖，总宽等于面板宽，
+ *      拖拽条那一层不额外占横向空间（见 SN_HANDLE_W 的说明）；
+ *   4. 面板里分两段建条目：滚动区里的列表条目，以及钉在底部的固定条目
+ *      （后者建在一个自适应高度的 COLUMN 里，由滚动区的 FILL 把它压到底）；
+ *   5. 补拖拽条节点（建在面板之后 → 绘制时压在面板之上）。
  *
  * @param ui 上下文，不可为 NULL
  * @param entries 条目数组，可为 NULL（count 为 0 时只画空面板）
@@ -688,11 +844,11 @@ bool cui_sidenav_ex(cui_ctx *ui, const cui_sidenav_entry *entries, int count,
     bool dark = cui_get_theme_mode(ui) == CUI_THEME_DARK;
     cui_color sel_bg = cui_alpha(CUI_C(ui, ACCENT), dark ? 0.30f : 0.12f);
 
-    /* ---- 3. 外层：面板 + 拖拽条 ---- */
+    /* ---- 3. 外层：面板与拖拽条叠在一起，总宽就是面板宽 w ---- */
     int row = cui__node_new(ui, base);
     cui_node *rn = &ui->nodes[row];
-    rn->dir = CUI_ROW;
-    rn->w = CUI_PX(w + (resizable ? SN_HANDLE_W : 0.0f));
+    rn->dir = CUI_STACK;                  /* 叠放而不是并排：拖拽条不占流宽度 */
+    rn->w = CUI_PX(w);
     rn->h = CUI_FILL;
     rn->self_align = CUI_ALIGN_STRETCH;
     /*
@@ -705,12 +861,14 @@ bool cui_sidenav_ex(cui_ctx *ui, const cui_sidenav_entry *entries, int count,
     if (ui->vh > 0 && rn->max_h > ui->vh) rn->max_h = ui->vh;
     cui__open(ui, row);
 
-    /* 面板本体：竖向排列、内边距固定、裁剪到自身矩形 */
+    /* 面板本体：竖向排列、内边距固定、裁剪到自身矩形。
+     * 在 STACK 里它靠 self_align = START 落在左边，宽度就是全部 w。 */
     int pi = cui__node_new(ui, panel_id);
     cui_node *pn = &ui->nodes[pi];
     pn->dir = CUI_COLUMN;
     pn->w = CUI_PX(w);
     pn->h = CUI_FILL;
+    pn->self_align = CUI_ALIGN_START;
     pn->pad[0] = SN_PAD_Y; pn->pad[2] = SN_PAD_Y;   /* 上、下 */
     pn->pad[1] = SN_PAD_X; pn->pad[3] = SN_PAD_X;   /* 右、左 */
     pn->bg = panel_bg;
@@ -726,14 +884,38 @@ bool cui_sidenav_ex(cui_ctx *ui, const cui_sidenav_entry *entries, int count,
     cui__open(ui, pi);
 
     /*
-     * ---- 4. 滚动区域：条目超过高度时面板内部滚动 ----
+     * ---- 4. 条目 ----
      *
-     * 宽度是「面板宽 + 6」而不是填满内宽，这是个刻意的几何把戏：CUI 内置
-     * 滚动条固定画在滚动区右缘内侧 9~3 点处（见 cui__paint_scrollbars），
-     * 把滚动区右边推出面板的裁剪框 6 点，那根条子就整个落在裁剪区外面、
-     * 根本画不出来，右侧的滚动条交给 sn_paint_panel 自己画。条目宽度因此
-     * 必须显式给定（见 4b），不能再用 CUI_FILL 跟着滚动区宽走。
+     * 分两段：先列表（放进滚动区，条目多了能滚），再把标了 .bottom 的条目
+     * 挂到面板底部。滚动区用 FILL 吃掉剩下的高度，所以固定区永远贴底边，
+     * 不会被列表顶下去；两边跑的是同一段建节点代码（sn_build_items）。
+     *
+     * 滚动区的宽度是「面板宽 + 6」而不是填满内宽，这是个刻意的几何把戏：CUI
+     * 内置滚动条固定画在滚动区右缘内侧 9~3 点处（见 cui__paint_scrollbars），
+     * 把滚动区右边推出面板的裁剪框 6 点，那根条子就整个落在裁剪区外面、根本
+     * 画不出来，右侧的滚动条交给 sn_paint_panel 自己画。条目宽度因此必须显式
+     * 给定，不能再用 CUI_FILL 跟着滚动区宽走。
      */
+    float item_w = w - SN_PAD_X * 2.0f;   /* 面板宽去掉左右内边距 */
+    if (item_w < 0) item_w = 0;
+
+    int bottom_n = 0;
+    for (int k = 0; k < count; k++)
+        if (entries[k].bottom && entries[k].kind != CUI_SIDENAV_SECTION) bottom_n++;
+
+    sn_build_ctx bc;
+    memset(&bc, 0, sizeof bc);
+    bc.m = &m;
+    bc.item_w = item_w;
+    bc.wide_size = wide_size;
+    bc.short_size = short_size;
+    bc.sel_bg = sel_bg;
+    bc.sel = sel;
+    bc.act = -1;
+
+    cui_push_id(ui, idstr);   /* 实例作用域：同名标签在别的实例里不撞 id */
+
+    /* ---- 4a. 列表（滚动区里） ---- */
     cui_scroll_begin(ui, &(cui_scroll_opts){
         .id = scroll_id,
         .width = CUI_PX(w + 6.0f),
@@ -741,89 +923,40 @@ bool cui_sidenav_ex(cui_ctx *ui, const cui_sidenav_entry *entries, int count,
         .gap = m.item_gap,
         .pad = 0,
     });
+    sn_build_items(ui, entries, count, false, &bc);
+    cui_scroll_end(ui);
 
-    /* 条目 / 分组行的净宽：面板宽去掉左右内边距，两侧各留 6 点给留白与滚动条 */
-    float item_w = w - SN_PAD_X * 2.0f;
-    if (item_w < 0) item_w = 0;
-
-    cui_push_id(ui, idstr);   /* 实例作用域：同名标签在别的实例里不撞 id */
-    for (int k = 0; k < count; k++) {
-        const cui_sidenav_entry *e = &entries[k];
-        if (!e) continue;
-
-        /* ---- 4a. 分组标题 ---- */
-        if (e->kind == CUI_SIDENAV_SECTION) {
-            int si = cui__node_new(ui, 0);   /* 标题不需要交互，用匿名节点 */
-            cui_node *sn = &ui->nodes[si];
-            sn->w = CUI_PX(item_w);
-            sn->h = CUI_PX(m.section_h);
-            sn->self_align = CUI_ALIGN_START;
-            sn_section_paint *sp = cui__frame_alloc(ui, sizeof *sp);
-            sp->title = e->label;
-            sp->len = e->label ? cui__display_len(e->label) : 0;
-            sp->t = m.t;
-            sn->paint = sn_paint_section;
-            sn->paint_data = sp;
-            continue;
-        }
-
-        /* ---- 4b. 普通条目 ---- */
-        if (!e->label) continue;
-        cui_push_id_int(ui, k);
-        cui_id iid = cui_make_id(ui, e->label);
-        cui_pop_id(ui);
-
-        /* 交互：上一帧的命中结果 -> 悬停/按下/点击/焦点 */
-        cui_interact r = cui__interact(ui, iid, CUI_IF_FOCUSABLE);
-        sn_item_state *is = cui_state(ui, iid, sizeof *is);
-        if (is->press.x == 0 && is->press.v == 0) is->press.x = 1.0f;   /* 首次调用 */
-        cui__tween(ui, &is->hover, r.hovered ? 1.0f : 0.0f, CUI__T_HOVER);
-        cui__tween(ui, &is->focus, r.focus_visible ? 1.0f : 0.0f, CUI__T_FOCUS);
-        cui__spring(ui, &is->press, r.pressed ? CUI__PRESS_WIDE : 1.0f, CUI_SPRING_SNAPPY);
-        if (r.hovered) cui__set_cursor(ui, CUI_CURSOR_HAND);
-        if (r.clicked) { sel = k; changed = true; }
-
-        /* 节点：整行一个自绘节点。宽度显式给定（滚动区比面板宽，不能用
-         * CUI_FILL），左对齐落在滚动区起点 = 面板左内边距上 */
-        int it = cui__node_new(ui, iid);
-        cui_node *n = &ui->nodes[it];
-        n->w = CUI_PX(item_w);
-        n->h = CUI_PX(m.item_h);
-        n->self_align = CUI_ALIGN_START;
-        n->scale = is->press.x;   /* 按下时 0.98，像被指尖压了一下 */
-        cui__mark_interactive(ui, it, CUI_IF_FOCUSABLE);
-
-        /* 绘制参数：构建期一次填好，绘制期只读 */
-        sn_item_paint *ip = cui__frame_alloc(ui, sizeof *ip);
-        memset(ip, 0, sizeof *ip);
-        ip->t = m.t;
-        ip->icon_size = m.icon_size;
-        ip->wide_text = wide_size;
-        ip->short_text = short_size;
-        ip->radius = m.radius;
-        ip->badge_h = m.badge_h;
-        ip->hover = is->hover;
-        ip->focus = is->focus;
-        ip->selected = (k == sel);
-        ip->sel_bg = sel_bg;
-        ip->icon = e->icon;
-        ip->label = e->label;
-        ip->label_len = cui__display_len(e->label);
-        ip->short_label = e->compact_label ? e->compact_label : e->label;
-        ip->short_len = ip->short_label ? cui__display_len(ip->short_label) : 0;
-        char badge_buf[16];
-        ip->badge = NULL;
-        if (e->badge > 0 && cui_sidenav_badge_text(badge_buf, sizeof badge_buf, e->badge) > 0)
-            ip->badge = cui__frame_strdup(ui, badge_buf, -1);   /* 徽标文本要活到帧末 */
-        n->paint = sn_paint_item;
-        n->paint_data = ip;
+    /* ---- 4b. 底部固定区：分隔线 + 固定条目 ---- */
+    if (bottom_n > 0) {
+        int gi = cui__node_new(ui, 0);   /* 匿名容器：只分组，不接交互 */
+        cui_node *gn = &ui->nodes[gi];
+        gn->dir = CUI_COLUMN;
+        gn->w = CUI_PX(item_w);
+        gn->gap = m.item_gap;
+        gn->pad[0] = SN_BOTTOM_GAP;      /* 与上面滚动列表的距离 */
+        gn->self_align = CUI_ALIGN_START;
+        cui__open(ui, gi);
+        /* 分隔线：1 点，横向拉满条目宽度。leaf + bg 就够了，不必再添一个
+         * 绘制回调和一份帧内存。
+         *
+         * 颜色用「前景色 10%」而不是 BORDER_SUBTLE：后者在浅色主题里比侧栏底色
+         * 还亮（是条高光线），看上去像没画；按前景色兑水则在深浅两套主题下都
+         * 自动变成"比底色深一点/浅一点"的一根细线。 */
+        int di = cui__leaf(ui, 0, CUI_FILL, CUI_PX(1));
+        ui->nodes[di].self_align = CUI_ALIGN_STRETCH;
+        ui->nodes[di].bg = cui_alpha(CUI_C(ui, FOREGROUND), 0.10f);
+        sn_build_items(ui, entries, count, true, &bc);
+        cui__close(ui);
     }
+
     cui_pop_id(ui);
 
-    cui_scroll_end(ui);
+    sel = bc.sel;
+    changed = bc.changed;
+
     cui__close(ui);   /* 面板结束，回到外层行 */
 
-    /* ---- 5. 拖拽条 ---- */
+    /* ---- 5. 拖拽条：叠在面板右缘上，靠 self_align = END 贴右 ---- */
     if (resizable) {
         cui__tween(ui, &st->handle, (hr.hovered || hr.active || st->dragging) ? 1.0f : 0.0f,
                    CUI__T_HOVER);
@@ -831,7 +964,7 @@ bool cui_sidenav_ex(cui_ctx *ui, const cui_sidenav_entry *entries, int count,
         cui_node *hn = &ui->nodes[hi_node];
         hn->w = CUI_PX(SN_HANDLE_W);
         hn->h = CUI_FILL;
-        hn->self_align = CUI_ALIGN_STRETCH;
+        hn->self_align = CUI_ALIGN_END;   /* 右对齐：命中区落在面板内部留白上 */
         float *a = cui__frame_alloc(ui, sizeof *a);
         *a = st->handle;
         hn->paint = sn_paint_handle;
@@ -845,5 +978,18 @@ bool cui_sidenav_ex(cui_ctx *ui, const cui_sidenav_entry *entries, int count,
 
     st->selected = sel;
     if (o->selected) *o->selected = sel;
+    if (o->activated) *o->activated = bc.act;
+
+    /*
+     * "上一个组件"指回条目，而不是最后建出来的那条 5 点宽拖拽条——只有这样
+     * 宿主紧接着调用的 cui_popover / cui_tooltip 才会贴在侧栏的条目上。
+     *
+     * 优先用最近被激活的那条（存在状态里，所以打开浮层的下一帧仍取到同一个
+     * 锚点，不会跳）；没有就退回最后一条（底部固定区天然是数组末尾的那条）。
+     */
+    if (st->act_id && (st->act_index < 0 || st->act_index >= count)) st->act_id = 0;
+    if (bc.act >= 0) { st->act_id = bc.act_id; st->act_index = bc.act; }
+    ui->last_id = st->act_id ? st->act_id : (bc.last_item ? bc.last_item : panel_id);
+
     return changed;
 }

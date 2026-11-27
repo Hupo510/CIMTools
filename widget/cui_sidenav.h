@@ -30,6 +30,22 @@
  * 高亮——两种形态下图标位置差得太多，滑动高亮反而显得嘈杂，选中项改为
  * 自己的圆角底（强调色 + 明暗两档透明度 12% / 30%，深色主题下才看得见）。
  *
+ * 底部固定区
+ * ----------
+ * 条目可以标 `.bottom = true`，它会脱离滚动列表、钉在面板底部——「设置」
+ * 「账户」这种永远压在最下面的入口就是这种。被固定的条目按数组顺序排成一
+ * 组，组与上面的滚动列表之间有一条 1 点分隔线；**数组下标不变**，所以
+ * `selected` 的语义、宿主的页面路由表都不用改。
+ *
+ * 没有 `.bottom` 条目时整块区域根本不存在（连分隔线都不建），布局与老版本
+ * 逐像素一致。分组标题（CUI_SIDENAV_SECTION）不参与固定，永远跟着列表滚。
+ *
+ * 操作型条目
+ * ----------
+ * `.kind = CUI_SIDENAV_ACTION` 的条目可点，但**不会被选中**（设置这类入口
+ * 打开的是浮层，不是页面），点击经 `opts->activated` 回报。它与 `.bottom`
+ * 互不依赖：ACTION 也可以放在滚动列表里，普通 ITEM 也可以钉在底部。
+ *
  * 滚动与滚动条
  * ------------
  * 条目总高超过面板时，面板内部滚动（滚轮），滚动条是自绘的一条 3 点宽细条，
@@ -77,8 +93,11 @@ typedef enum cui_sidenav_mode {
 /* 数组元素的类型。默认 0 = 普通条目，因此只写 .icon/.label 的初始化器
  * 就是一条普通入口；分组标题必须显式写 .kind = CUI_SIDENAV_SECTION。 */
 typedef enum cui_sidenav_kind {
-    CUI_SIDENAV_ITEM = 0,      /* 可点击的导航项 */
-    CUI_SIDENAV_SECTION = 1    /* 分组标题：展开态显示标题，折叠态退化成短分隔线 */
+    CUI_SIDENAV_ITEM = 0,      /* 可点击的导航项：点击后写回 selected */
+    CUI_SIDENAV_SECTION = 1,   /* 分组标题：展开态显示标题，折叠态退化成短分隔线 */
+    CUI_SIDENAV_ACTION = 2     /* 可点击但**不参与选中**（设置这类入口打开的是
+                                * 浮层而不是页面）：点击经 opts->activated 回报，
+                                * selected 不动，也不画选中底 */
 } cui_sidenav_kind;
 
 /*
@@ -90,6 +109,7 @@ typedef enum cui_sidenav_kind {
  */
 typedef struct cui_sidenav_entry {
     cui_sidenav_kind kind;      /* 默认 CUI_SIDENAV_ITEM */
+    bool bottom;                /* true：钉在面板底部，不随列表滚动；分组标题忽略 */
     const char *icon;           /* Lucide 图标串（CUI_ICON_*）；分组标题忽略 */
     const char *label;          /* 展开态文本；分组标题即其标题文字 */
     const char *compact_label;  /* 折叠态短文本；NULL 表示复用 label */
@@ -108,6 +128,9 @@ typedef struct cui_sidenav_opts {
     const char *id;             /* 实例 id，默认 "#cui_sidenav"；多实例必须区分 */
     int *mode;                  /* CUI_SIDENAV_* 双向；NULL 用内部状态 */
     int *selected;              /* 选中项在 entries 中的下标，双向；-1 表示无选中 */
+    int *activated;             /* 出参：本帧被点中的操作型条目下标（kind =
+                                 * CUI_SIDENAV_ACTION），没点就是 -1。**不影响
+                                 * selected**，宿主据此弹自己的浮层 */
     float compact_width;        /* 折叠宽度（点），默认 68 */
     float expanded_width;       /* 展开宽度（点），默认 216 */
     bool fixed_width;           /* true：不画拖拽条，宽度完全由 mode 决定 */
@@ -120,10 +143,18 @@ typedef struct cui_sidenav_opts {
  *
  * 注意返回值只管「选中」；形态变化请自行比较 *opts.mode。组件在拖拽过程中
  * 一旦跨过阈值就会立即把新形态写回，宿主可以据此立刻切换右侧内容。
+ * 操作型条目（CUI_SIDENAV_ACTION）被点亮时 selected 不变，激活的下标从
+ * opts->activated 取。
  *
- * 布局行为：自身是「面板 + 拖拽条」的一行，高度撑满父容器（FILL），宽度是
- * compact_width/expanded_width 加拖拽条宽度。条目超出高度时面板内部滚动，
- * 滚轮与滚动条都由 CUI 的滚动区域负责。
+ * 布局行为：自身是「面板 + 拖拽条」的**叠层**，高度撑满父容器（FILL），
+ * 总宽度就等于面板宽（compact_width / expanded_width）——拖拽条压在面板
+ * 自己的右缘留白里，不额外占宽度，右边的控件可以紧贴分隔线。条目超出高度
+ * 时面板内部滚动，滚轮与滚动条都由 CUI 的滚动区域负责；标了 .bottom 的
+ * 条目不吃这套滚动，永远贴在面板底部。
+ *
+ * 浮层锚点：画完之后 `ui->last_id` 指向最后一个条目（若本实例有条目被激活
+ * 过，则是那一条）。所以宿主可以紧接着调用 `cui_popover(...)`，浮层就会
+ * 贴在侧栏那个条目旁边——这正是 `cui_popover` 「锚定上一个组件」的约定。
  */
 bool cui_sidenav_ex(cui_ctx *ui, const cui_sidenav_entry *entries, int count,
                     const cui_sidenav_opts *opts);
@@ -173,7 +204,7 @@ int cui_sidenav_mode_for_width(float width, float compact_width,
 int cui_sidenav_badge_text(char *buf, size_t cap, int badge);
 
 /*
- * 当前面板宽度（逻辑点，不含右侧拖拽条）。
+ * 当前面板宽度（逻辑点）。也就是组件占用的总宽度（不含任何额外边带）。
  *
  * 宽度是动画值，拖拽与折叠/展开过程中每帧都不同；宿主若要在侧栏上叠
  * 覆盖层（比如贴合右缘的分隔条），可以读它。实例还没画过时返回 0。
