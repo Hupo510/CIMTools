@@ -49,9 +49,9 @@
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>WIN32;_WINDOWS;_DEBUG;_CRT_SECURE_NO_WARNINGS;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;_DEBUG;_CRT_SECURE_NO_WARNINGS;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;HAVE_CONFIG_H;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\gui;..\widget;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\gui;..\widget;..\pcre2\include;..\pcre2\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <LanguageStandard_C>stdc17</LanguageStandard_C>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
@@ -69,9 +69,9 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>WIN32;_WINDOWS;NDEBUG;_CRT_SECURE_NO_WARNINGS;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;NDEBUG;_CRT_SECURE_NO_WARNINGS;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;HAVE_CONFIG_H;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\gui;..\widget;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\gui;..\widget;..\pcre2\include;..\pcre2\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <LanguageStandard_C>stdc17</LanguageStandard_C>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
@@ -111,6 +111,37 @@
     <ClCompile Include="..\serial\win_devnotify.c" />
     <ClCompile Include="..\serial\win_listports.c" />
     <ClCompile Include="..\serial\win_serial.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_auto_possess.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_chartables.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_chkdint.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_compile.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_compile_cgroup.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_compile_class.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_config.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_context.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_convert.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_dfa_match.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_error.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_extuni.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_find_bracket.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_jit_compile.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_maketables.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_match.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_match_data.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_match_next.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_newline.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_ord2utf.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_pattern_info.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_script_run.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_serialize.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_string_utils.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_study.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_substitute.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_substring.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_tables.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_ucd.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_valid_utf.c" />
+    <ClCompile Include="..\pcre2\src\pcre2_xclass.c" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\cui\include\cui\cui.h" />
@@ -130,6 +161,19 @@
     <ClInclude Include="..\serial\win_listports.h" />
     <ClInclude Include="..\serial\win_serial.h" />
     <ClInclude Include="..\widget\cui_sidenav.h" />
+    <ClInclude Include="..\pcre2\include\pcre2.h" />
+    <ClInclude Include="..\pcre2\src\config.h" />
+    <ClInclude Include="..\pcre2\src\pcre2_compile.h" />
+    <ClInclude Include="..\pcre2\src\pcre2_internal.h" />
+    <ClInclude Include="..\pcre2\src\pcre2_intmodedep.h" />
+    <ClInclude Include="..\pcre2\src\pcre2_jit_char_inc.h" />
+    <ClInclude Include="..\pcre2\src\pcre2_jit_match_inc.h" />
+    <ClInclude Include="..\pcre2\src\pcre2_jit_misc_inc.h" />
+    <ClInclude Include="..\pcre2\src\pcre2_jit_simd_inc.h" />
+    <ClInclude Include="..\pcre2\src\pcre2_printint_inc.h" />
+    <ClInclude Include="..\pcre2\src\pcre2_ucp.h" />
+    <ClInclude Include="..\pcre2\src\pcre2_ucptables_inc.h" />
+    <ClInclude Include="..\pcre2\src\pcre2_util.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
