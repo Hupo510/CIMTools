@@ -147,6 +147,7 @@ CUI__EMBEDDED(cui_font_inter_medium)
 CUI__EMBEDDED(cui_font_geist_medium)
 CUI__EMBEDDED(cui_font_geist_mono)
 CUI__EMBEDDED(cui_font_lucide)
+CUI__EMBEDDED(cui_font_codicon)
 #endif
 
 struct cui_font_data {
@@ -496,6 +497,30 @@ void cui_font_add_fallback(cui_ctx *ui, cui_font font, cui_font fallback) {
     for (int i=0; i<ui->font_count; ++i) ui->fonts[i].metrics_fonts = 0;
 }
 
+#ifndef CUI_NO_DEFAULT_FONTS
+/**
+ * @brief 解压一个内嵌字体并登记进字体表。
+ *
+ * 解压缓冲区交给字体表持有，失败路径上释放；成功时置 `owned`，
+ * 让上下文销毁时随字体一起回收。
+ *
+ * @param ui 上下文；不可为 NULL
+ * @param packed 原始 DEFLATE 流
+ * @param packed_len 压缩数据长度
+ * @param size 解压后的 TTF 字节数
+ * @return 公开字体 ID；分配或解压失败时返回 -1
+ */
+static cui_font cui__load_embedded(cui_ctx *ui, const void *packed, size_t packed_len, size_t size) {
+    unsigned char *buf=cui__alloc(ui,size);
+    if (!buf) return -1;
+    cui_font f=-1;
+    if (cui__inflate(packed,packed_len,buf,size)==size) f=cui_font_load_memory(ui,buf,size,false);
+    if (f>=0) ui->fonts[f-CUI__USER_FONT_BASE].owned=true;
+    else cui__free(ui,buf);
+    return f;
+}
+#endif
+
 /**
  * @brief 初始化字形缓存、图集与字体表，可选加载默认字体。
  *
@@ -535,35 +560,34 @@ void cui__fonts_init(cui_ctx *ui, bool defaults) {
         cui_font_set_role(ui,CUI_FONT_DISPLAY,medium);
         cui_font_set_role(ui,CUI_FONT_MONO,mono);
 #ifndef CUI_NO_DEFAULT_FONTS
-        /* Lucide 的私用区码点不能用系统图标字体替换，保留它并用 DW 栅格化。 */
-        unsigned char *buf=cui__alloc(ui,cui_font_lucide_size);
-        cui_font icons=-1;
-        if (buf && cui__inflate(cui_font_lucide,cui_font_lucide_packed,buf,cui_font_lucide_size)==cui_font_lucide_size)
-            icons=cui_font_load_memory(ui,buf,cui_font_lucide_size,false);
-        if (icons>=0) {
-            ui->fonts[icons-CUI__USER_FONT_BASE].owned=true;
-            cui_font_set_role(ui,CUI_FONT_ICONS,icons);
-        } else cui__free(ui,buf);
+        /* 图标字体：Lucide 与 Codicon 共存。两者的私用区码点不重叠
+         * （Lucide U+E038-E596、Codicon U+EA60-EC33），因此只要都登记成
+         * 图标字体，查字形时按码点就能落到正确的一套。
+         * Lucide 占住图标角色（既有 CUI_ICON_* 全来自它），Codicon 仅用
+         * cui__font_icon 打标记：若这里也调一次 set_role，角色会被改指
+         * Codicon，Lucide 的码点就再也查不到了。 */
+        cui_font lucide=cui__load_embedded(ui,cui_font_lucide,cui_font_lucide_packed,cui_font_lucide_size);
+        cui_font codicon=cui__load_embedded(ui,cui_font_codicon,cui_font_codicon_packed,cui_font_codicon_size);
+        if (lucide>=0) cui_font_set_role(ui,CUI_FONT_ICONS,lucide);
+        else if (codicon>=0) cui_font_set_role(ui,CUI_FONT_ICONS,codicon);
+        if (lucide>=0 && codicon>=0) cui__font_icon(ui,codicon);
 #endif
     }
 #else
 #ifndef CUI_NO_DEFAULT_FONTS
     if (defaults) {
-        const unsigned char *data[5] = { cui_font_inter_regular, cui_font_inter_medium, cui_font_geist_medium,
-                                         cui_font_geist_mono, cui_font_lucide };
-        unsigned int size[5] = { cui_font_inter_regular_size, cui_font_inter_medium_size, cui_font_geist_medium_size,
-                                 cui_font_geist_mono_size, cui_font_lucide_size };
-        unsigned int packed[5] = { cui_font_inter_regular_packed, cui_font_inter_medium_packed, cui_font_geist_medium_packed,
-                                   cui_font_geist_mono_packed, cui_font_lucide_packed };
-        for (int i = 0; i < 5; i++) {
-            /* 内嵌字体是压缩的；将每个解包到字体自己持有的缓冲区中 */
-            unsigned char *buf = cui__alloc(ui, size[i]);
-            cui_font f = -1;
-            if (cui__inflate(data[i], packed[i], buf, size[i]) == size[i])
-                f = cui_font_load_memory(ui, buf, size[i], false);
-            if (f >= 0) ui->fonts[f - CUI__USER_FONT_BASE].owned = true;
-            else cui__free(ui, buf);
-            ui->roles[i] = f >= 0 ? f - CUI__USER_FONT_BASE : -1;
+        const unsigned char *data[6] = { cui_font_inter_regular, cui_font_inter_medium, cui_font_geist_medium,
+                                         cui_font_geist_mono, cui_font_lucide, cui_font_codicon };
+        unsigned int size[6] = { cui_font_inter_regular_size, cui_font_inter_medium_size, cui_font_geist_medium_size,
+                                 cui_font_geist_mono_size, cui_font_lucide_size, cui_font_codicon_size };
+        unsigned int packed[6] = { cui_font_inter_regular_packed, cui_font_inter_medium_packed, cui_font_geist_medium_packed,
+                                   cui_font_geist_mono_packed, cui_font_lucide_packed, cui_font_codicon_packed };
+        for (int i = 0; i < 6; i++) {
+            /* 内嵌字体是压缩的；前 5 个各占一个角色槽，第 6 个是与 Lucide
+             * 共存的 Codicon——只打图标标记，不占角色（roles 只有 5 个槽）。 */
+            cui_font f = cui__load_embedded(ui, data[i], packed[i], size[i]);
+            if (i < 5) ui->roles[i] = f >= 0 ? f - CUI__USER_FONT_BASE : -1;
+            else if (f >= 0) ui->fonts[f - CUI__USER_FONT_BASE].is_icon = true;
         }
         if (ui->roles[4] >= 0) ui->fonts[ui->roles[4]].is_icon = true;
         /* Geist 与 Geist Mono 缺少的字符回退到 Inter */
@@ -819,7 +843,7 @@ static int cui__glyph_index(cui_font_data *fd, uint32_t cp) {
  * @brief 在字体及其回退链中查字形，解析出真正提供字形的字体。
  *
  * 顺序：CJK 先试第一中文回退，再主字体，再按回退表顺序，
- * 最后是图标字体（仅私用区）与全表扫描。
+ * 最后是图标字体（仅私用区，可多套共存）与全表扫描。
  *
  * @param ui 上下文；不可为 NULL
  * @param font 请求的字体（内部索引）
@@ -845,10 +869,20 @@ static void cui__find_glyph(cui_ctx *ui, cui_font font, uint32_t cp, cui_font *o
         int g2 = f2 ? cui__glyph_index(f2, cp) : 0;
         if (g2) { *out_font = fd->fallbacks[i]; *out_gi = g2; return; }
     }
-    cui_font icons = ui->roles[CUI_FONT_ICONS];
-    if (icons >= 0 && icons != font && cp >= 0xE000 && cp <= 0xF8FF) {
-        int g2 = cui__glyph_index(&ui->fonts[icons], cp);
-        if (g2) { *out_font = icons; *out_gi = g2; return; }
+    /* 私用区里可能同时住着多套图标字体（Lucide U+E038-E596、Codicon
+     * U+EA60-EC33，两者不重叠）：先试图标角色，再按加载顺序试其余被标记
+     * 为图标的字体，这样两套图标可以写在同一个字符串里混用。 */
+    if (cp >= 0xE000 && cp <= 0xF8FF) {
+        cui_font icons = ui->roles[CUI_FONT_ICONS];
+        if (icons >= 0 && icons != font) {
+            int g2 = cui__glyph_index(&ui->fonts[icons], cp);
+            if (g2) { *out_font = icons; *out_gi = g2; return; }
+        }
+        for (int i = 0; i < ui->font_count; i++) {
+            if (i == font || i == icons || !ui->fonts[i].is_icon) continue;
+            int g2 = cui__glyph_index(&ui->fonts[i], cp);
+            if (g2) { *out_font = i; *out_gi = g2; return; }
+        }
     }
     for (int i = 0; i < ui->font_count; i++) {
         if (i == font || ui->fonts[i].is_icon) continue;

@@ -2,6 +2,7 @@
 obj/
 objf/
 objd/
+objt/
 *.exe
 *.pdb
 *.ilk
