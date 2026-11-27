@@ -221,12 +221,15 @@ bool cui_context_menu_begin(cui_ctx *ui, const char *id) {
 void cui_context_menu_end(cui_ctx *ui) { cui__popup_end(ui); }
 
 /* 自绘控件：在窗口坐标处打开右键菜单。x/y 与 cui_mouse_pos 同一坐标系。
- * 已打开时只更新位置——重复打开会刷新 opened_frame，导致"点外面关不掉"。 */
+ * 已打开时只更新位置——重复打开会刷新 opened_frame，导致"点外面关不掉"。
+ * 但"菜单开着时又在别处右键"这一次按下必须按重新打开处理：popup_begin 的
+ * 点外关闭判定只豁免 opened_frame 当帧，不刷新的话旧菜单会被同一次按下
+ * 关掉，在新位置闪一帧后消失。 */
 void cui_context_menu_open_at(cui_ctx *ui, const char *id, float x, float y) {
     cui_id pid = cui_make_id(ui, id) ^ 0xC7Cu;
     cui_popup *p = cui__popup_get(ui, pid, true);
     if (!p) return;
-    if (!p->open) {
+    if (!p->open || ui->mpressed[CUI_MOUSE_RIGHT]) {
         cui__close_all_popups(ui);   /* 与内置右键菜单一致：打开新的先收掉旧的 */
         cui__popup_set(ui, pid, true);
         p->at_mouse = true;
@@ -1713,7 +1716,7 @@ int cui_command_palette(cui_ctx *ui, bool *open, const cui_command *cmds, int co
         const cui_command *c = &cmds[order[j]];
         if (!st->query[0] && c->group && (!last_group || strcmp(last_group, c->group) != 0)) {
             int gl = cui__node_new(ui, 0);
-            ui->nodes[gl].pad[0] = j == 0 ? 4 : 10; ui->nodes[gl].pad[2] = 4; ui->nodes[gl].pad[3] = 10;
+            ui->nodes[gl].pad[0] = j == 0 ? 4.f : 10.f; ui->nodes[gl].pad[2] = 4; ui->nodes[gl].pad[3] = 10;
             cui__open(ui, gl);
             int gt = cui__text_node(ui, c->group, -1, CUI_FONT_MEDIUM, cui__fs(ui, ui->theme.text_sm), CUI_C(ui, TEXT_MUTED), false);
             ui->nodes[gt].line_height = 1.3f;
