@@ -89,13 +89,20 @@
  *  CUI 已内置 Codicon 字体（U+EA60..EC33 区段），并把它登记为"图标字体"的
  *  附加源；所以直接用 CUI_FONT_ICONS 画码点即可，不需要自带 TTF，也不需要
  *  额外的 icon_font 字段。
- *  唯一的坑：U+EB7E 在 cui_icons.h 里被命名为 RUN_BELOW（该名字来自 Lucide
- *  的语义表），但字形本身正是 VS Code 的 whole-word 图标，所以这里单独定义
- *  一个有意义的别名，而不是写一个会让人误解的 CUI_CODICON_RUN_BELOW。
+ *  两个坑：
+ *    · U+EB7E 在 cui_icons.h 里被命名为 RUN_BELOW（该名字来自 Lucide 的语义
+ *      表），但字形本身正是 VS Code 的 whole-word 图标，所以这里用
+ *      CUI_CODICON_WHOLE_WORD 这个有意义的别名，而不是写 RUN_BELOW。
+ *    · 走 CUI_FONT_ICONS 时"请求字体"是 Lucide、真正提供字形的是 Codicon，
+ *      属于跨字体取字形。CUI 过去会对这种情况统一放大 1.15 倍（为的是把图标
+ *      混排进正文时补一点视觉重量），16px 的 codicon 于是被画成 18.4px：
+ *      既撑出 22px 按钮的视觉中心，又让同一排里墨迹高度不同的 Aa / ab / .*
+ *      各自偏几个像素。现已按"请求的本身就是图标字体就不再放大"处理，
+ *      这里保持 16px（codicon 的设计网格）即可。
  * -------------------------------------------------------------------------*/
-#define LV_ICON_CASE   CUI_CODICON_CASE_SENSITIVE          /* U+EAB1  区分大小写 */
-#define LV_ICON_WORD   "\xee\xae\xbe"                      /* U+EB7E  全词匹配   */
-#define LV_ICON_REGEX  CUI_CODICON_REGEX                   /* U+EB38  正则       */
+#define LV_ICON_CASE   CUI_CODICON_CASE_SENSITIVE          /* U+EAB1  "Aa" 区分大小写 */
+#define LV_ICON_WORD   CUI_CODICON_WHOLE_WORD              /* U+EB7E  "ab" 带框 全词匹配 */
+#define LV_ICON_REGEX  CUI_CODICON_REGEX                   /* U+EB38  ".*" 正则       */
 #define LV_ICON_UP     CUI_CODICON_ARROW_UP                /* U+EAA1  上一个     */
 #define LV_ICON_DOWN   CUI_CODICON_ARROW_DOWN              /* U+EA9A  下一个     */
 #define LV_ICON_CLOSE  CUI_CODICON_CHROME_CLOSE            /* U+EAB8  关闭搜索栏 */

@@ -122,9 +122,13 @@
  *      y 由视图层按 top 行号 × line_height 算出来。
  *    · 行框：baseline = max(正文 ascent, 控制标签 ascent)，
  *      line_height = ceil(baseline + max(正文 descent, 控制 descent))。
- *      两个都向上取整，保证不同字体的行框叠加时不会出现半像素抖动。
+ *      字号、回退字体、DPI 一变就重新度量（快照里带着自己那份度量）。
  *      这里**故意不用** cui_measure_text 返回的 line_height——那是通用控件的
  *      1.45 倍行距，用在日志正文上会稀疏得没法看。
+ *    · 两个字体都必须先调 cui__font_editor_metrics：编辑器行框取"可打印
+ *      ASCII 的真实墨迹 + 上下各 1 逻辑点"。不这么做的话，没有标记的字体
+ *      会用整字体极限墨迹盒（Consolas 1.31em）参与 max()，行高被撑到 1.5em，
+ *      多出来的空白全在行底，正文看着就"偏上、下面空一截"。
  * ==========================================================================*/
 #define CUI_LOGVIEW_BUILD 1
 #include "cui_logview.h"
@@ -554,9 +558,13 @@ static lv_snapshot *lv_build(lv_reader *r, cui_ctx *measure, cui_font font, cui_
     s->generation = j->generation; s->anchor = j->anchor; s->size = j->size;
     if (r->result && j->seeded) s->visual_count = j->seed_visual;
     s->font_size = j->font_size; s->width = j->width; s->height = j->height;
-    /* 采用编辑器排版行框：合并中文回退的 ascent/descent 并分别向上取整。
-     * measure.line_height 另含通用控件的 1.45 倍行距，此处不采用（日志正文
-     * 用 1.45 倍行距会让一屏少显示 30% 的行）。 */
+    /* 采用 CUI 的编辑器行框：字体已被标记为 editor_metrics，ascent/descent
+     * 就是"可打印 ASCII 墨迹 + 上下各 1 逻辑点"，所以这里只需合并回退链上的
+     * 最大范围。measure.line_height 另含通用控件的 1.45 倍行距，此处不采用
+     * （日志正文用 1.45 倍行距会让一屏少显示 30% 的行）。
+     * 汉字不是"改行框"能解决的：它的字身框下沿就在基线上、没有降部，光调
+     * ascent/descent 只会让整行一起偏移。CUI 在绘制层按墨迹中心把回退字形
+     * 下沉（cui__fallback_shift），这里拿到的行框因此对中英混排同样成立。 */
     cui_text_metrics metrics = cui_measure_text(measure, font, j->font_size, "", 0);
     s->control_size = j->font_size * r->view->control_style.size_scale;
     lv_control_metrics cm = {0};

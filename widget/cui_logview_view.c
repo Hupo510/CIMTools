@@ -125,7 +125,15 @@
  *  正文字体要求三条，缺一不可：
  *    1) 等宽（ASCII 每字符一格）——否则日志的列对齐全废；
  *    2) 有中文回退——串口日志里中文是常态；
- *    3) 走"编辑器行框"（cui__font_editor_metrics）——紧凑行距。
+ *    3) 走"编辑器行框"（cui__font_editor_metrics）——紧凑且视觉居中：
+ *       行框只按可打印 ASCII 的真实墨迹上下界 + 各 1 逻辑点算，
+ *       15px 字号下是 19px 而不是整字体极限盒给出的 22px。
+ *       汉字另有一套"墨迹中心对齐"处理（CUI 的 cui__fallback_shift）：
+ *       汉字的字身框下沿就压在基线上、没有降部，直接共基线会比拉丁字母
+ *       高出 0.13em，看着"汉字偏上、行底空"；CUI 在绘制时把回退字形整体
+ *       下沉同样的量，两种文字的视觉中心才对齐。
+ *  控制标签字体（lv_control_load）也要打同一个标记：它和正文一起参与
+ *  max() 合并行框，漏掉它整行就会被它的极限墨迹盒撑高。
  *  Consolas + NSimSun 回退正好满足前两条，CUI 的 CUI_FONT_MONO 默认角色
  *  其实就是同一套配置，所以这里不再自带 TTF：原项目为了"不依赖宿主装了
  *  什么字体"而自带 simsun.ttc 读取（40 行 + 64 MB 上限 + 失败路径），
@@ -157,7 +165,12 @@ cui_font lv_font_load(cui_ctx *ui, cui_logview_view *v) {
 cui_font lv_control_load(cui_ctx *ui, cui_logview_view *v) {
     if (!ui) return -1;
 #ifdef CUI_WIN_TEXT
-    return cui_font_load_system(ui, v->control_family, (int)v->control_style.weight, false);
+    cui_font font = cui_font_load_system(ui, v->control_family, (int)v->control_style.weight, false);
+    /* 控制标签（ESC / CR / LF 反显块）与正文共用同一行框，必须一起走编辑器
+     * 度量：否则它会用整字体的极限墨迹盒参与 max()，把整行从 1.2em 撑到
+     * 1.5em——多出来的空白全落在行底，正文看起来就是"偏上、底部空"。 */
+    if (font >= 0) cui__font_editor_metrics(ui, font);
+    return font;
 #else
     return lv_font_load(ui, v);
 #endif

@@ -171,7 +171,10 @@ float cui__text_center_offset(cui_ctx *ui, cui_font font, float size, const char
 float cui__font_ascent(cui_ctx *ui, cui_font font, float size);
 /* 大写字母高度，用于控制字符反显框，不改变正文基线。 */
 float cui__font_cap_height(cui_ctx *ui, cui_font font, float size);
-/* 独立编辑器字体的紧凑行框及图标标记；须在首次排版/绘制前设置。 */
+/* 把字体切到"编辑器行框"：ascent/descent 改用可打印 ASCII 的真实墨迹
+ * 上下界（而不是整字体极限盒），并在换算成像素时上下各留 1 逻辑点。
+ * 用于日志/代码正文这类需要紧凑、视觉居中且字形可预期的场景。
+ * 只影响被标记的字体实例，宿主其它控件不受影响；须在首次排版/绘制前设置。 */
 void cui__font_editor_metrics(cui_ctx *ui, cui_font font);
 void cui__font_icon(cui_ctx *ui, cui_font font);
 float cui__text_width(cui_ctx *ui, cui_font font, float size, const char *text, int len, bool tabular);

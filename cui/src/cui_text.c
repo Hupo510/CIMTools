@@ -169,9 +169,22 @@ struct cui_font_data {
     float ascent, descent, line_gap;   /* em 单位（字号的分数） */
     float cap_height;
     float ink_top, ink_bottom, line_ascent, line_descent; /* 原始墨迹范围与回退字体合并行框，单位em。 */
+    /* ASCII 可见字符（32..126）的墨迹上下界，单位 em，都是正数。
+     * 「整字体极限盒」由 Ǻ、| 这类装饰/极值字形决定，比正文实际占位高
+     * 30% 左右；编辑器行框改用这一组，行高才紧凑且视觉居中。
+     * 加载字体时算一次，热路径只做乘法。 */
+    float ascii_top, ascii_bottom;
+    /* 表意字（CJK）的墨迹上下界，单位 em，都是正数。
+     * 这组数据专治"中英混排看着不对"：SimSun / NSimSun 的汉字字身框几乎
+     * 顶满 [0, 0.867em]（基线到基线之上），Consolas 的拉丁字母却占
+     * [−0.205, 0.8em]；两者直接共用同一条基线时，汉字墨迹中心比拉丁字母
+     * 高 0.13em（15px 下约 2px），肉眼看到的就是"汉字偏上、行底一片空白"。
+     * 绘制时按这组数据把回退字形整体下移，让两种文字的墨迹中心对齐
+     * （见 cui__fallback_shift）。同样只在加载期算一次。 */
+    float cjk_top, cjk_bottom;
     int metrics_fonts; /* 字体/回退变化才失效，热路径O(1)。 */
     bool is_icon;
-    bool editor_metrics; /* 编辑器采用排版度量，不使用全字体墨迹极值扩行。 */
+    bool editor_metrics; /* 编辑器行框：用可打印 ASCII 墨迹范围，不用整字体极限盒。 */
     int fallbacks[4];
     int fallback_count;
     int gi_ascii[128];
@@ -228,6 +241,70 @@ cui_font cui__resolve_font(cui_ctx *ui, cui_font f) {
     return f;
 }
 
+/**
+ * @brief 量出表意字（CJK）的墨迹上下界，填 `cjk_top` / `cjk_bottom`。
+ *
+ * 为什么需要单独量：行框、基线的计算只关心"这一行最高/最低的墨迹"。拉丁
+ * 字母的墨迹由 ascii_top/ascii_bottom 描述，汉字却完全不同——SimSun 的
+ * 汉字几乎顶满整个字身框，且**下沿正好落在基线上**（没有降部），于是汉字
+ * 的墨迹中心比拉丁字母高约 0.13em。混排时两种文字共基线，汉字看起来就
+ * 偏上、行底空出一截。绘制时用这组数把回退字形下移（cui__fallback_shift），
+ * 两者的墨迹中心才对得齐。
+ *
+ * 取样四个结构上铺满字身框的常用字（国永中高）：一个字的包围盒可能缺角
+ * （例如"一"只有一条横），四个取并集就足够逼近字身框。只查设计边界，
+ * 不栅格化，加载期一次。
+ *
+ * @param fd 已初始化后端的字体槽；不可为 NULL
+ */
+static void cui__font_scan_cjk(cui_font_data *fd) {
+    /* 国 U+56FD、永 U+6C38、中 U+4E2D、高 U+9AD8 */
+    static const uint32_t sample[] = {0x56FD, 0x6C38, 0x4E2D, 0x9AD8};
+    fd->cjk_top = fd->cjk_bottom = 0;
+    for (unsigned i = 0; i < sizeof sample / sizeof *sample; i++) {
+        float top = 0, bottom = 0;
+#ifdef CUI_WIN_TEXT
+        if (!fd->dw) return;
+        int gi = cui_dw_index(fd->dw, sample[i]);
+        if (!gi || !cui_dw_ink_bounds(fd->dw, gi, &top, &bottom)) continue;
+        top = -top;                       /* 桥接层给的 top 是负值（基线之上） */
+#else
+        int gi = stbtt_FindGlyphIndex(&fd->info, (int)sample[i]);
+        int x0, y0, x1, y1;
+        if (!gi || !stbtt_GetGlyphBox(&fd->info, gi, &x0, &y0, &x1, &y1)) continue;
+        top = (float)y1 / fd->upem;
+        bottom = (float)-y0 / fd->upem;
+#endif
+        if (top > fd->cjk_top) fd->cjk_top = top;
+        if (bottom > fd->cjk_bottom) fd->cjk_bottom = bottom;
+    }
+}
+
+/**
+ * @brief 回退字形相对正文基线需要下沉多少（em，向下为正）。
+ *
+ * 判据是"让两种文字的墨迹中心落在同一高度"，不是让基线重合——基线永远
+ * 重合，视觉上仍然一高一低，这才是中英混排别扭的原因。
+ *
+ * 公式：dy = (正文墨迹中心 − 该字形墨迹中心)，坐标取 y 向下为正，
+ * 于是 dy > 0 表示要往下挪。
+ *
+ * 对非表意字（例如 emoji、符号回退）自动退化成"用回退字体自己的 ASCII
+ * 墨迹盒"，此时结果通常接近 0，不会误伤。
+ *
+ * @param base 正文请求的字体槽；不可为 NULL
+ * @param glyph 实际提供字形的字体槽；不可为 NULL
+ * @return 下沉量，em；信息不足时返回 0
+ */
+static float cui__fallback_shift(const cui_font_data *base, const cui_font_data *glyph) {
+    if (glyph->is_icon) return 0;
+    float gt = glyph->cjk_top, gb = glyph->cjk_bottom;
+    if (!(gt > 0)) { gt = glyph->ascii_top; gb = glyph->ascii_bottom; }
+    float bt = base->ascii_top, bb = base->ascii_bottom;
+    if (!(gt > 0) || !(bt > 0)) return 0;
+    return ((bb - bt) - (gb - gt)) * 0.5f;
+}
+
 #ifndef CUI_WIN_TEXT
 
 /**
@@ -256,14 +333,25 @@ static void cui__font_prepare(cui_font_data *fd) {
     stbtt_GetFontBoundingBox(&fd->info, &x0, &y0, &x1, &y1);
     fd->ink_top = y1 / em; fd->ink_bottom = -y0 / em;
     fd->tab_adv = 0;
+    fd->ascii_top = fd->ascii_bottom = 0;
     for (int c = 0; c < 128; c++) {
         int gi = stbtt_FindGlyphIndex(&fd->info, c);
         fd->gi_ascii[c] = gi;
+        /* 顺带量出可打印 ASCII 的墨迹上下界（编辑器紧凑行框用）。 */
+        if (c >= 32 && c < 127 && gi) {
+            int gx0, gy0, gx1, gy1;
+            if (stbtt_GetGlyphBox(&fd->info, gi, &gx0, &gy0, &gx1, &gy1)) {
+                if ((float)gy1 / em > fd->ascii_top) fd->ascii_top = (float)gy1 / em;
+                if ((float)-gy0 / em > fd->ascii_bottom) fd->ascii_bottom = (float)-gy0 / em;
+            }
+        }
         int adv, lsb;
         stbtt_GetGlyphHMetrics(&fd->info, gi, &adv, &lsb);
         fd->adv_ascii[c] = gi ? adv / em : 0;
         if (c >= '0' && c <= '9' && fd->adv_ascii[c] > fd->tab_adv) fd->tab_adv = fd->adv_ascii[c];
     }
+    /* 表意字墨迹盒：中英混排对齐要用，字体里没有汉字时保持 0（不生效）。 */
+    cui__font_scan_cjk(fd);
 }
 
 #endif
@@ -293,11 +381,23 @@ static cui_font cui__dw_register(cui_ctx *ui, cui_dw_font *dw, const cui_dw_metr
     fd->line_gap=m->gap; fd->cap_height=m->cap;
     /* 光学居中不能修改字体ascent/descent；普通正文保留原始公共基线。 */
     fd->ink_top=m->top; fd->ink_bottom=m->bottom;
+    fd->ascii_top=fd->ascii_bottom=0;
     for (int c=0;c<128;++c) {
         fd->gi_ascii[c]=cui_dw_index(dw,(uint32_t)c);
         fd->adv_ascii[c]=cui_dw_advance(dw,fd->gi_ascii[c]);
         if (c>='0' && c<='9') fd->tab_adv=CUI_MAX(fd->tab_adv,fd->adv_ascii[c]);
+        /* 编辑器紧凑行框只统计会真正印出来的可打印 ASCII：
+         * 逐字形查设计边界（加载期一次，约 95 次，不栅格化）。 */
+        if (c>=32 && c<127 && fd->gi_ascii[c]) {
+            float top=0, bottom=0;
+            if (cui_dw_ink_bounds(dw,fd->gi_ascii[c],&top,&bottom)) {
+                if (-top>fd->ascii_top) fd->ascii_top=-top;
+                if (bottom>fd->ascii_bottom) fd->ascii_bottom=bottom;
+            }
+        }
     }
+    /* 表意字墨迹盒：中英混排对齐要用，字体里没有汉字时保持 0（不生效）。 */
+    cui__font_scan_cjk(fd);
     return CUI__USER_FONT_BASE + ui->font_count++;
 }
 
@@ -906,7 +1006,12 @@ static void cui__find_glyph(cui_ctx *ui, cui_font font, uint32_t cp, cui_font *o
  * @return 栅格化尺寸（逻辑点）
  */
 static float cui__glyph_size(cui_ctx *ui, cui_font f, cui_font gf, float size) {
-    if (gf != f && ui->fonts[gf].is_icon) return size * 1.15f;
+    /* 只有"把图标字形混进正文"时才放大 1.15 倍：图标设计框比文字 em 略小，
+     * 混排时补一点视觉重量。若调用方请求的本身就是图标字体（例如日志组件
+     * 用 CUI_FONT_ICONS 画 codicon），字号就是最终尺寸，**绝不能**再放大：
+     * 16px 的图标被放到 18.4px 后既超出 22px 按钮的视觉中心，又让同一排
+     * 里不同墨迹高度的图标（Aa / ab / .*）各偏几个像素。 */
+    if (gf != f && ui->fonts[gf].is_icon && !ui->fonts[f].is_icon) return size * 1.15f;
     return size;
 }
 
@@ -1212,8 +1317,20 @@ void cui__font_icon(cui_ctx *ui, cui_font font) {
 static void cui__line_metrics(cui_ctx *ui) {
     for (int i=0; i<ui->font_count; ++i) {
         cui_font_data *f=&ui->fonts[i];
-        f->line_ascent=f->editor_metrics ? f->ascent : CUI_MAX(f->ascent,f->ink_top);
-        f->line_descent=f->editor_metrics ? f->descent : CUI_MIN(f->descent,-f->ink_bottom);
+        if (f->editor_metrics && f->ascii_top>0 && f->ascii_bottom>0) {
+            /* 编辑器行框 = 可打印 ASCII 的真实墨迹范围。
+             * 为什么不用 ink_top/ink_bottom（整字体极限盒）：那由 Ǻ、| 之类
+             * 装饰字形决定，Consolas 上高达 1.31em，正文只占 1.0em，
+             * 多出来的部分全变成行底空白，文字看着就"偏上"。
+             * 为什么不用 ascent/descent（排版度量）：Consolas 的 winAscent
+             * 0.92em 里含 0.12em 的装饰余量，日志正文用不上。
+             * 墨迹盒 + 上下各 1 逻辑点（见下面的转像素函数）= 紧凑且居中。 */
+            f->line_ascent=f->ascii_top;
+            f->line_descent=-f->ascii_bottom;
+        } else {
+            f->line_ascent=f->editor_metrics ? f->ascent : CUI_MAX(f->ascent,f->ink_top);
+            f->line_descent=f->editor_metrics ? f->descent : CUI_MIN(f->descent,-f->ink_bottom);
+        }
     }
     for (int pass=0; pass<ui->font_count; ++pass) {
         bool changed=false;
@@ -1253,18 +1370,19 @@ static cui_font_data *cui__line_font(cui_ctx *ui, int font) {
 /**
  * @brief 返回一行文本占用的逻辑高度。
  *
- * 编辑器度量下按 ascent、descent 各自向上取整相加；否则用二者之差再加
- * 2 逻辑点，覆盖 hinting 与基线取整误差。
+ * 编辑器度量按 ASCII 墨迹上下界各自向上取整、上下各留 1 逻辑点相加；
+ * 否则用排版行框再加 2 逻辑点，覆盖 hinting 与基线取整误差。
  *
  * @param ui 上下文，不可为 NULL
  * @param font 公开字体 ID
  * @param size 字号，逻辑点
  * @return 行高，逻辑点；无效或图标字体退化为 size
+ * @note 与 `cui__font_ascent` / `cui_measure_text` 严格同源，三者必须自洽
  */
 float cui__font_line_height(cui_ctx *ui, cui_font font, float size) {
     cui_font_data *fd=cui__line_font(ui,cui__resolve_font(ui,font));
     if (fd && !fd->is_icon && fd->editor_metrics)
-        return ceilf(fd->line_ascent*size)+ceilf(-fd->line_descent*size);
+        return ceilf(fd->line_ascent*size)+ceilf(-fd->line_descent*size)+2; /* 上下各1逻辑像素 */
     return !fd || fd->is_icon ? size : (fd->line_ascent-fd->line_descent)*size + 2; /* 上下各1逻辑像素，涵盖hinting及基线取整。 */
 }
 
@@ -1279,7 +1397,8 @@ float cui__font_line_height(cui_ctx *ui, cui_font font, float size) {
  */
 float cui__font_ascent(cui_ctx *ui, cui_font font, float size) {
     cui_font_data *fd=cui__line_font(ui,cui__resolve_font(ui,font));
-    if (fd && !fd->is_icon && fd->editor_metrics) return ceilf(fd->line_ascent*size);
+    /* 编辑器行框：墨迹上界取整后再留 1 逻辑点，文字才不会贴住行框顶。 */
+    if (fd && !fd->is_icon && fd->editor_metrics) return ceilf(fd->line_ascent*size)+1;
     return !fd || fd->is_icon ? size : fd->line_ascent*size + 1;
 }
 
@@ -1327,8 +1446,12 @@ float cui__text_center_offset(cui_ctx *ui, cui_font font, float size, const char
             f->ink_cache[slot].valid=cui_dw_ink_bounds(f->dw,it.gi,&f->ink_cache[slot].top,&f->ink_cache[slot].bottom)!=0;
         }
         if (f->ink_cache[slot].valid) {
-            top=CUI_MIN(top,f->ink_cache[slot].top*it.gsize);
-            bottom=CUI_MAX(bottom,f->ink_cache[slot].bottom*it.gsize);
+            /* 与绘制端同源：回退字形（汉字）绘制时会整体下沉，这里把同样的
+             * 位移计入墨迹，否则"按未下沉的墨迹居中 + 绘制时下沉"会叠加成
+             * 整体偏低。纯中文单行因此仍按自己的墨迹居中，位置不变。 */
+            float dy = it.gfont != real ? cui__fallback_shift(&ui->fonts[real], f) * it.gsize : 0;
+            top=CUI_MIN(top,f->ink_cache[slot].top*it.gsize+dy);
+            bottom=CUI_MAX(bottom,f->ink_cache[slot].bottom*it.gsize+dy);
         }
     }
     if (top>bottom) return 0;
@@ -1362,8 +1485,11 @@ cui_text_metrics cui_measure_text(cui_ctx *ui, cui_font font, float size, const 
     m.ascent = fd ? fd->line_ascent * size + 1 : size;
     m.descent = fd ? fd->line_descent * size - 1 : 0;
     if (fd && fd->editor_metrics) {
-        m.ascent=ceilf(fd->line_ascent*size);
-        m.descent=-ceilf(-fd->line_descent*size);
+        /* 与 cui__font_ascent / cui__font_line_height 严格同源：上下各留
+         * 1 逻辑点，且 ascent+descent 必须等于 line_height，否则排版基线
+         * 与绘制基线会差 1~2 像素（日志正文会整行偏上/偏下）。 */
+        m.ascent=ceilf(fd->line_ascent*size)+1;
+        m.descent=-(ceilf(-fd->line_descent*size)+1);
     }
     m.line_height = CUI_MAX(size * 1.45f, m.ascent - m.descent);
     int lines = 1;
@@ -2192,12 +2318,21 @@ static void cui__draw_run(cui_ctx *ui, cui_font font, float size, float x, float
         if (subpx > 2) subpx = 2;
         float gy = by_px;
         cui_font_data *gfd = &ui->fonts[it.gfont];
+        /* 图标字体是按整数网格设计的（codicon 就是 16×16）：亚像素相位会把
+         * 1 像素宽的笔画摊到相邻像素上，16px 的 "Aa" 于是发灰、发毛，看起来
+         * "画得不对"。强制相位 0，笔画才落在整像素上，与原始 codicon 一致。 */
+        if (gfd->is_icon) subpx = 0;
         if (gfd->is_icon && it.gfont != font) {
             /* 行内图标：按 cap 高度垂直居中 */
             float center = baseline - base->cap_height * size * 0.5f;
             gy = roundf((center + it.gsize * 0.5f) * s);
         } else if (gfd->is_icon) {
             gy = roundf((y + size) * s);
+        } else if (it.gfont != font) {
+            /* 回退字形（绝大多数是汉字）：按墨迹中心对齐整体下沉。共基线不等于
+             * 视觉对齐——汉字的字身框几乎顶满、下沿就在基线上，而拉丁字母还有
+             * 降部，两者墨迹中心差 0.13em；不下沉就是"汉字偏上、行底留白"。 */
+            gy += roundf(cui__fallback_shift(base, gfd) * size * s);
         }
         if (gs_px < 1) continue;
         cui_color gc = color;
