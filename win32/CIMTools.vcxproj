@@ -51,7 +51,7 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>WIN32;_WINDOWS;_DEBUG;_CRT_SECURE_NO_WARNINGS;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;HAVE_CONFIG_H;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\gui;..\widget;..\pcre2\include;..\pcre2\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\src;..\widget;..\pcre2\include;..\pcre2\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <LanguageStandard_C>stdc17</LanguageStandard_C>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
@@ -71,7 +71,7 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>WIN32;_WINDOWS;NDEBUG;_CRT_SECURE_NO_WARNINGS;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;HAVE_CONFIG_H;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\gui;..\widget;..\pcre2\include;..\pcre2\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\src;..\widget;..\pcre2\include;..\pcre2\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <LanguageStandard_C>stdc17</LanguageStandard_C>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
@@ -106,8 +106,14 @@
     <ClCompile Include="..\cui\src\platform\cui_dialogs.c" />
     <ClCompile Include="..\cui\src\render\cui_render_gl.c" />
     <ClCompile Include="..\cui\src\render\cui_render_sw.c" />
-    <ClCompile Include="..\gui\main.c" />
+    <ClCompile Include="..\src\main.c" />
     <ClCompile Include="..\widget\cui_sidenav.c" />
+    <ClCompile Include="..\widget\cui_logview_store.c" />
+    <ClCompile Include="..\widget\cui_logview_scan.c" />
+    <ClCompile Include="..\widget\cui_logview_layout.c" />
+    <ClCompile Include="..\widget\cui_logview_view.c" />
+    <ClCompile Include="..\widget\cui_logview_find.c" />
+    <ClCompile Include="..\widget\cui_logview_note.c" />
     <ClCompile Include="..\serial\win_devnotify.c" />
     <ClCompile Include="..\serial\win_listports.c" />
     <ClCompile Include="..\serial\win_serial.c" />
@@ -161,6 +167,7 @@
     <ClInclude Include="..\serial\win_listports.h" />
     <ClInclude Include="..\serial\win_serial.h" />
     <ClInclude Include="..\widget\cui_sidenav.h" />
+    <ClInclude Include="..\widget\cui_logview.h" />
     <ClInclude Include="..\pcre2\include\pcre2.h" />
     <ClInclude Include="..\pcre2\src\config.h" />
     <ClInclude Include="..\pcre2\src\pcre2_compile.h" />

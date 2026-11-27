@@ -1,9 +1,13 @@
 # 构建产物（build.bat 生成）
 obj/
+# logview 自检的独立产物目录（build_logview.bat 生成）
+obj_logview/
 *.exe
 *.pdb
 *.ilk
 vc140.pdb
+# 自检运行时的临时日志文件
+test_logview.tmp
 
 # 截图（build.bat shots 生成）
 *.png

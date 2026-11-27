@@ -37,7 +37,7 @@
     <Filter Include="源文件\serial">
       <UniqueIdentifier>{0221ca86-bd1b-4ed3-87d4-23e685a64642}</UniqueIdentifier>
     </Filter>
-    <Filter Include="源文件\gui">
+    <Filter Include="源文件\src">
       <UniqueIdentifier>{2d534f96-05b9-438e-ba84-9c95eb2c381f}</UniqueIdentifier>
     </Filter>
     <Filter Include="源文件\widget">
@@ -129,10 +129,28 @@
     <ClCompile Include="..\serial\win_serial.c">
       <Filter>源文件\serial</Filter>
     </ClCompile>
-    <ClCompile Include="..\gui\main.c">
-      <Filter>源文件\gui</Filter>
+    <ClCompile Include="..\src\main.c">
+      <Filter>源文件\src</Filter>
     </ClCompile>
     <ClCompile Include="..\widget\cui_sidenav.c">
+      <Filter>源文件\widget</Filter>
+    </ClCompile>
+    <ClCompile Include="..\widget\cui_logview_store.c">
+      <Filter>源文件\widget</Filter>
+    </ClCompile>
+    <ClCompile Include="..\widget\cui_logview_scan.c">
+      <Filter>源文件\widget</Filter>
+    </ClCompile>
+    <ClCompile Include="..\widget\cui_logview_layout.c">
+      <Filter>源文件\widget</Filter>
+    </ClCompile>
+    <ClCompile Include="..\widget\cui_logview_view.c">
+      <Filter>源文件\widget</Filter>
+    </ClCompile>
+    <ClCompile Include="..\widget\cui_logview_find.c">
+      <Filter>源文件\widget</Filter>
+    </ClCompile>
+    <ClCompile Include="..\widget\cui_logview_note.c">
       <Filter>源文件\widget</Filter>
     </ClCompile>
     <ClCompile Include="..\pcre2\src\pcre2_auto_possess.c">
@@ -279,6 +297,9 @@
       <Filter>头文件\serial</Filter>
     </ClInclude>
     <ClInclude Include="..\widget\cui_sidenav.h">
+      <Filter>头文件\widget</Filter>
+    </ClInclude>
+    <ClInclude Include="..\widget\cui_logview.h">
       <Filter>头文件\widget</Filter>
     </ClInclude>
     <ClInclude Include="..\pcre2\include\pcre2.h">
