@@ -313,6 +313,40 @@ static void cui__sdf_quad(cui_ctx *ui, float cx, float cy, float hw, float hh, f
 static inline cui_corners cui__scale_corners(cui_corners c, float s) { c.tl *= s; c.tr *= s; c.br *= s; c.bl *= s; return c; }
 
 /**
+ * @brief 把"细线"矩形的短边贴到物理像素栅格上（原地修改）。
+ *
+ * 短边不足 1.5 个设备像素的矩形（1px 分隔线、光标、进度细条、图表网格线）
+ * 走的是 SDF 抗锯齿路径：边沿落在半像素上时覆盖率被摊到相邻两列，
+ * 一条 1px 的竖线就变成两条半透明的灰线，肉眼看是 2px 宽、还发虚。
+ * 这类图形没有"半像素位置"的语义，取整到最近的像素边界才是它应有的样子。
+ *
+ * 只处理四角半径为 0 的矩形：圆角图形的位置偏移会改变轮廓形状。
+ * 长边方向不动，因此不会影响布局坐标。
+ *
+ * @param ui 上下文，非空
+ * @param r 待修正的矩形，逻辑点
+ * @note 短边被固定为恰好 1 个设备像素；长边保持原值
+ */
+static void cui__snap_thin(cui_ctx *ui, cui_rect *r) {
+    cui_xform x = cui__xf(ui);
+    float sx = ui->scale * x.scale;
+    if (sx <= 0) return;
+    float w = r->w * sx, h = r->h * sx;
+    bool thin_w = w <= 1.5f, thin_h = h <= 1.5f;
+    if (!thin_w && !thin_h) return;
+    if (thin_w) {
+        float left = roundf(r->x * sx + x.ox);
+        r->x = (left - x.ox) / sx;
+        r->w = 1.0f / sx;
+    }
+    if (thin_h) {
+        float top = roundf(r->y * sx + x.oy);
+        r->y = (top - x.oy) / sx;
+        r->h = 1.0f / sx;
+    }
+}
+
+/**
  * @brief 填充一个可带圆角的矩形。
  *
  * 先把颜色令牌解析成实际色值；alpha 为 0 或尺寸非正时直接丢弃，
@@ -323,10 +357,12 @@ static inline cui_corners cui__scale_corners(cui_corners c, float s) { c.tl *= s
  * @param rad 四角半径，逻辑点；超过半边长会被夹紧
  * @param fill 填充色，可为颜色令牌
  * @note 向外扩张 1 像素留给 SDF 抗锯齿，边缘不会硬切
+ * @note 细线（短边 <= 1.5 设备像素且无圆角）会先对齐到物理像素栅格
  */
 void cui_draw_rect(cui_ctx *ui, cui_rect r, cui_corners rad, cui_color fill) {
     fill = cui_color_of(ui, fill);
     if (fill.a == 0 || r.w <= 0 || r.h <= 0) return;
+    if (rad.tl <= 0 && rad.tr <= 0 && rad.br <= 0 && rad.bl <= 0) cui__snap_thin(ui, &r);
     float s = ui->scale;
     cui__sdf_quad(ui, (r.x + r.w * 0.5f) * s, (r.y + r.h * 0.5f) * s, r.w * 0.5f * s, r.h * 0.5f * s, 1,
                   cui__scale_corners(rad, s), 0, CUI_SHADE_RRECT, fill, fill, fill, fill, fill, 0, 0, 0, 0, 0);

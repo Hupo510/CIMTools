@@ -99,6 +99,11 @@
  *      既撑出 22px 按钮的视觉中心，又让同一排里墨迹高度不同的 Aa / ab / .*
  *      各自偏几个像素。现已按"请求的本身就是图标字体就不再放大"处理，
  *      这里保持 16px（codicon 的设计网格）即可。
+ *    · 纵向位置同样不能按 Lucide 的 cap 高度推：codicon 的字形在 em 框里
+ *      普遍偏下（墨迹中心低 1.5px 左右），整排图标就会显得"沉"在按钮底部。
+ *      CUI 现在把整段图标按栅格化后的墨迹盒在行框内垂直居中
+ *      （cui_text.c 的 cui__draw_run），所以这里只要保证按钮是 22×22 且
+ *      行高 1.0（见 lf_icon），图标自然居中，不需要再写任何 padding。
  * -------------------------------------------------------------------------*/
 #define LV_ICON_CASE   CUI_CODICON_CASE_SENSITIVE          /* U+EAB1  "Aa" 区分大小写 */
 #define LV_ICON_WORD   CUI_CODICON_WHOLE_WORD              /* U+EB7E  "ab" 带框 全词匹配 */
@@ -108,6 +113,10 @@
 #define LV_ICON_CLOSE  CUI_CODICON_CHROME_CLOSE            /* U+EAB8  关闭搜索栏 */
 #define LV_ICON_X      CUI_CODICON_CLOSE                   /* U+EA76  关闭面板   */
 #define LV_ICON_CHEVRON CUI_CODICON_CHEVRON_RIGHT          /* U+EAB6  历史箭头   */
+
+/* 搜索栏的圆角半径（逻辑点）。栏体、历史下拉、栏内的开关按钮都用同一个值，
+ * 免得"一块 4 点圆角、一块 14 点圆角"混在一起看起来不像同一套控件。 */
+#define LV_FIND_RADIUS 4.0f
 
 /* tags 横向滚动条的滚轮区域 id（与行 id 区分，理由同 LV_WHEEL_ID）。 */
 #define LV_TAGS_WHEEL(id) ((cui_id)((id) ^ 0x74616773u))
@@ -874,6 +883,12 @@ static void lf_history_popup(cui_ctx *ui, cui_logview_view *v, cui_id pid, cui_i
     if (!cui__popup_begin(ui, pid, anchor, CUI_PLACE_BOTTOM_START, width, 6, 0, false)) {
         lf_history_sort(f); return;
     }
+    /* 下拉面板的圆角跟查找栏主体保持一致（都是 4 点小圆角）。
+     * popup 默认套的是主题的 radius_panel（14），那么大的圆角挂在只有
+     * 一个输入框这么宽的下拉上显得很"气泡"，和输入框自己的 4 点圆角、
+     * 4 点的外层容器放在一起也不搭。begin 之后根节点就是 ui->last_node
+     * （begin 内部没有再建节点），直接改它的圆角即可。 */
+    ui->nodes[ui->last_node].radius = CUI_CORNERS(LV_FIND_RADIUS);
     if (!f->history_count) cui_text(ui, "跳转到搜索结果后记录历史", .size = 12);
     cui_scroll(ui, .id = "history-list",
         .height = CUI_PX(fminf(280, f->history_count * 28.0f)), .width = CUI_FILL) {
@@ -956,7 +971,7 @@ void lv_find_draw(cui_ctx *ui, cui_logview_view *v, cui_id canvas_id) {
     node->fpos = true; node->fx = x; node->fy = v->rect.y + py;
     node->w = CUI_PX(w); node->h = CUI_FIT; node->dir = CUI_COLUMN;
     node->bg = lf_color(ui, 0x181d22, 0xf3f3f3);
-    node->radius = CUI_CORNERS(4);
+    node->radius = CUI_CORNERS(LV_FIND_RADIUS);
     node->flags |= CUI_NF_HIT_OPAQUE | CUI_NF_CLIP;
     node->max_h = fmaxf(1, v->rect.h - py);
     cui__mark_interactive(ui, root, 0);
@@ -1495,6 +1510,10 @@ void lv_result_draw(cui_ctx *ui, cui_logview_view *v, cui_id canvas_id) {
     cui_canvas_opts popts = {.focusable = true, .component_input = true};
     if (f->result_focus) { cui_request_component_focus(ui, peek_id); f->result_focus = false; }
     cui_canvas_result hit = cui_canvas_ex(ui, "peek", CUI_FILL, CUI_FILL, lf_result_paint, &rdata, sizeof rdata, &popts);
+    /* Peek 面板里也是正文：同样给 I 形文本光标（行号栏、滚动条除外）。
+     * 底部的 5px 拖拽条更晚绘制，它的上下箭头光标会覆盖这里。 */
+    if (hit.hovered && hit.mouse.x >= v->gutter && hit.mouse.x < hit.rect.w - 12)
+        cui__set_cursor(ui, CUI_CURSOR_TEXT);
     if (hit.hovered) lv_find_hover(ui, v, hit, true);
     lv_snapshot *s = f->result_page;
     if (hit.pressed && cui_mouse_clicked(ui, CUI_MOUSE_LEFT)) {

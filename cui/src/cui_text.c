@@ -2270,9 +2270,11 @@ paint:
 /**
  * @brief 非整形路径的逐字形绘制，含亚像素定位与图标居中。
  *
- * 基线由 `cui__font_ascent` 推出后一次取整，所有字形共用同一整数基线，
- * 避免逐字抖动。水平按 1/3 像素量化相位取图集变体；行内回退图标以 cap
- * 高度居中；DW 掩码标记为 `CUI_SHADE_WIN_TEXT` 以防重复 gamma。
+ * 文字基线由 `cui__font_ascent` 推出后一次取整，所有字形共用同一整数基线，
+ * 避免逐字抖动。水平按 1/3 像素量化相位取图集变体；图标分两种：整段都是
+ * 图标时按"墨迹盒"在行框内垂直居中（图标字体只约定 16px 网格，字形在 em
+ * 框里的位置各不相同，按基线摆会整体偏下），正文里混进的图标则以 cap 高度
+ * 居中；DW 掩码标记为 `CUI_SHADE_WIN_TEXT` 以防重复 gamma。
  *
  * @param ui 上下文，不可为 NULL
  * @param font 公开字体 ID，内部解析
@@ -2322,12 +2324,15 @@ static void cui__draw_run(cui_ctx *ui, cui_font font, float size, float x, float
          * 1 像素宽的笔画摊到相邻像素上，16px 的 "Aa" 于是发灰、发毛，看起来
          * "画得不对"。强制相位 0，笔画才落在整像素上，与原始 codicon 一致。 */
         if (gfd->is_icon) subpx = 0;
-        if (gfd->is_icon && it.gfont != font) {
-            /* 行内图标：按 cap 高度垂直居中 */
+        /* 整段都是图标（请求字体本身就是图标字体）：真正的纵坐标要等位图栅格
+         * 化之后按墨迹盒算，见下面按位图盒定位的分支，这里先留一个占位值。 */
+        if (gfd->is_icon && base->is_icon) {
+            gy = 0;
+        } else if (gfd->is_icon) {
+            /* 行内图标（正文里混进一个图标字形）：按请求字体的 cap 高度居中，
+             * 让它与同行文字的大写字母同高。 */
             float center = baseline - base->cap_height * size * 0.5f;
             gy = roundf((center + it.gsize * 0.5f) * s);
-        } else if (gfd->is_icon) {
-            gy = roundf((y + size) * s);
         } else if (it.gfont != font) {
             /* 回退字形（绝大多数是汉字）：按墨迹中心对齐整体下沉。共基线不等于
              * 视觉对齐——汉字的字身框几乎顶满、下沿就在基线上，而拉丁字母还有
@@ -2336,14 +2341,31 @@ static void cui__draw_run(cui_ctx *ui, cui_font font, float size, float x, float
         }
         if (gs_px < 1) continue;
         cui_color gc = color;
+        float fx_dy = 0;
         if (ui->text_fx) {
             float dy = 0;
             gc = ui->text_fx(ui, ui->text_fx_data, ui->text_fx_base + it.start, x + it.gx, ui->text_fx_line_y, &dy, color);
             if (gc.a == 0) continue;
-            gy += roundf(dy * s);
+            fx_dy = roundf(dy * s);
         }
         cui_glyph *g = cui__glyph_get(ui, it.gfont, it.gi, gs_px, subpx);
         if (!g || !g->w) continue;
+        /* 整段图标按"墨迹盒"定位，而不是按基线。
+         *
+         * 图标字体（codicon / Lucide）只保证"16px 网格"这一个约定，字形在
+         * em 框里的位置由各自的设计决定：codicon 的 16px 字形墨迹普遍落在
+         * 第 4..15 行，中心比 em 框中心低 1.5 像素左右；而 CUI_FONT_ICONS
+         * 的"请求字体"是 Lucide、实际字形来自 Codicon，按 Lucide 的 cap 高度
+         * 去对齐只会差得更多。两者叠加，就是"图标尺寸对了、但整块偏下"。
+         *
+         * 所以这里直接用栅格化后的位图盒：让墨迹的垂直中心落在行框
+         * （y .. y+size）的中心上。位图盒含抗锯齿边缘，比设计度量更贴近肉眼
+         * 看到的那块墨；同时 `g->y0` 仍是相对基线的偏移，补偿后依然整像素对齐。 */
+        if (gfd->is_icon && base->is_icon) {
+            float box_center = (y + size * 0.5f) * s;
+            gy = roundf(box_center - (float)g->h * 0.5f) - (float)g->y0;
+        }
+        gy += fx_dy;   /* 文字效果（描边/阴影副本）的位移放在最后，不覆盖上面的居中 */
         float qx0 = fl + g->x0, qy0 = gy + g->y0;
 #ifdef CUI_WIN_TEXT
         int first_vertex = ui->dl.vtx_count;

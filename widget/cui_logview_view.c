@@ -1816,14 +1816,29 @@ void lv_rows_paint(cui_ctx *ui, cui_logview_view *v, lv_snapshot *s, cui_rect re
                 /* Scintilla 式横排反显：宽度由后台按全文标签测量，左右共留 3 DIP。
                  * 与正文共用基线；方块用词法前景做底、有效词法背景做字色。
                  * 两层矩形的错位（y+1 高 h-2 的中央条 + x+1 宽 w-2 的侧条）
-                 * 组合出一个像素级的切角，和 DirectWrite 的 DrawTextBlob 一致。 */
+                 * 组合出一个像素级的切角，和 DirectWrite 的 DrawTextBlob 一致。
+                 *
+                 * 色块的高度与位置必须"以大写字高为轴、上下对称"：
+                 *   · 方块高度 = cap + 2*pad（cap 见 lv_layout.c 的 control_capital），
+                 *     标签是 "ESC"/"NUL" 这类全大写助记符，墨迹下沿正好压在基线上，
+                 *     上沿就是 cap → 方块上下各留 pad。
+                 *   · cap 不能先 ceil：取整只会让上沿多出 0~1 点，色块中心随之下移
+                 *     半格，于是"上面窄、下面宽"，看起来字被顶到方块上头。这里用
+                 *     精确的 cap，交给光栅化按物理像素对齐。
+                 *   · 下沿曾写成 baseline + 1 + pad（那 1 点是给 S/C 这类圆形字符的
+                 *     视觉溢出留的），但基线以下的墨迹实际不足 1 点，反而把方块
+                 *     撑高了 1 点，正是"下边比上边宽"的来源；现在由 pad 统一承担。
+                 * 外扩部分仍受行框裁剪，不会真的画到相邻行里去。 */
                 float baseline = y + s->baseline;
-                float cap = ceilf(s->control_capital);
+                float cap = s->control_capital;
+                float pad = 1.0f;
                 cui_color fore = v->control_style.custom_colors ? v->control_style.foreground : style.foreground;
                 cui_color back = cui_color_of(ui, v->control_style.custom_colors ? v->control_style.background : style.background);
                 if (!back.a) back = v->appearance.theme.background;
-                cui_rect blob = {text_x + c->x + 1, fmaxf(y, baseline - cap), c->width - 1, 0};
-                blob.h = fminf(y + s->line_height, baseline + 1) - blob.y;
+                float blob_top = fmaxf(y, baseline - cap - pad);
+                float blob_bottom = fminf(y + s->line_height, baseline + pad);
+                cui_rect blob = {text_x + c->x + 1, blob_top, c->width - 1, 0};
+                blob.h = blob_bottom - blob.y;
                 cui_draw_rect(ui, (cui_rect){blob.x, blob.y + 1, blob.w, fmaxf(0, blob.h - 2)}, CUI_CORNERS(0), fore);
                 cui_draw_rect(ui, (cui_rect){blob.x + 1, blob.y, fmaxf(0, blob.w - 2), blob.h}, CUI_CORNERS(0), fore);
                 /* 标签只能进入背景的内部矩形（与 DrawTextClippedUTF8 对齐）。 */
@@ -1862,9 +1877,10 @@ void lv_rows_paint(cui_ctx *ui, cui_logview_view *v, lv_snapshot *s, cui_rect re
         if (cui_focused_id(ui) == id && v->caret >= r->start &&
             (v->caret <= r->end || (s->eof && i + 1 == s->count && v->caret == s->size)) &&
             fmod(cui_time(ui), 1.0) < .65) {
-            float scale = cui_dpi_scale(ui);
-            float x = floorf((text_x + lv_x(r, v->caret)) * scale) / scale;
-            cui_draw_rect(ui, (cui_rect){x, y, 1 / scale, s->line_height}, CUI_CORNERS(0), v->appearance.theme.caret);
+            /* 走 CUI 的光标原语：像素空间取整 + 实心四边形，宽度恒为 1 物理像素。
+             * 以前用 cui_draw_rect(1/scale 宽) 走 SDF 抗锯齿路径，一旦光标 x 落在
+             * 半像素上（非整数 DPI、容器缩放），覆盖率会被摊到两列，看起来是 2px。 */
+            cui__draw_caret(ui, text_x + lv_x(r, v->caret), y, s->line_height, v->appearance.theme.caret);
         }
         cui_pop_clip(ui);
         v->appearance.snapshot = saved_styles;
@@ -2028,6 +2044,11 @@ void cui_logview_view_draw(cui_ctx *ui, const char *id, cui_logview_view *v, cui
      * 而不是像按钮那样把 Enter/Space 当成"激活"。 */
     cui_canvas_opts opts = {.focusable = true, .component_input = true};
     cui_canvas_result hit = cui_canvas_ex(ui, canvas_id, width, height, lv_paint, &data, sizeof data, &opts);
+    /* 正文区给 I 形文本光标：行号栏右侧、滚动条左侧（右侧 12 DIP 留给滚动条），
+     * 行号栏和滚动条本身仍然是箭头。CUI 的光标以"本帧最后一次请求"为准，
+     * 因此这里先设；后面 lv_find_hover 命中 Ctrl+点击的链接时会改成手形。 */
+    if (hit.hovered && hit.mouse.x >= v->gutter && hit.mouse.x < hit.rect.w - 12)
+        cui__set_cursor(ui, CUI_CURSOR_TEXT);
     bool shift = (cui_key_mods(ui) & CUI_MOD_SHIFT) != 0;
     bool ctrl = (cui_key_mods(ui) & CUI_MOD_CTRL) != 0;
     /* 内嵌的结果面板占用了显示高度，下面的正文仍使用原始排版行坐标，

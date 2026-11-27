@@ -3,8 +3,10 @@
  *
  * 断言用的期望值来自字体文件本身，与实现无关：
  *   - 两套图标字体的每个字形 advance 都是 1em（Lucide upem=1000 的 1000、
- *     Codicon upem=300 的 300），所以 16px 下量到 1em 宽的图标应当约
- *     16 * 1.15 = 18.4px（行内图标有 1.15 倍光学放大）。
+ *     Codicon upem=300 的 300），所以 16px 下量到 1em 宽的图标应当约 16px。
+ *   - 只有"把图标字形混排进正文字体"时才做 1.15 倍光学放大
+ *     （16 * 1.15 = 18.4px）；请求字体本身就是图标字体时字号即最终尺寸，
+ *     不再放大——否则同一排 codicon 会被画成 18.4px，撑出按钮的视觉中心。
  *   - 字形缺失时落到 .notdef，advance 为 0，或落到正文字体的 .notdef
  *     （Segoe UI，宽度既不是 16 也不是 18.4），因此三个数可以互相区分。
  *
@@ -137,9 +139,10 @@ static void run_checks(cui_ctx *ui) {
     check_near("正文内联 CUI_CODICON_SORT_PERCENTAGE（区段末端）", measure(ui, CUI_FONT_BODY, CUI_CODICON_SORT_PERCENTAGE), INK_ADV);
 
     /* 2. 图标角色：cui_icon 与控件前置图标走这条路。
-     *    角色字体自身不放大（16），非角色字体命中时放大（18.4）。 */
+     *    请求字体已经是图标字体，无论字形来自角色自身还是图标字体扫描，
+     *    都不再放大，统一 16px（codicon 的设计网格）。 */
     check_near("图标角色 CUI_ICON_CHECK（角色字体，不放大）", measure(ui, CUI_FONT_ICONS, CUI_ICON_CHECK), ROLE_ADV);
-    check_near("图标角色 CUI_CODICON_ADD（经图标字体扫描）", measure(ui, CUI_FONT_ICONS, CUI_CODICON_ADD), INK_ADV);
+    check_near("图标角色 CUI_CODICON_ADD（经图标字体扫描，同样不放大）", measure(ui, CUI_FONT_ICONS, CUI_CODICON_ADD), ROLE_ADV);
 
     /* 3. 反例：两套字体都没有 U+E000，宽度必须不是图标宽度，
      *    否则前两条断言可能只是恒真。 */

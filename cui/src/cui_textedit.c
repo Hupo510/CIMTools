@@ -96,12 +96,17 @@ static void cui__paint_edit(cui_ctx *ui, cui_node *n, void *data) {
             if (p->caret_phase < 0.5) a = 1;
             float cx = x + cui__x_at(ui, p, p->buf, p->len, p->cursor);
             if (p->cursor == 0) cx -= 1.0f;   /* 与首个字形或占位符保持距离 */
-            cui_rect cr = { roundf(cx * ui->scale) / ui->scale - 0.5f, r.y + (r.h - fh) * 0.5f, 1.5f, fh };
-            /* 偏移为 0 时，竖条位于文本裁剪区之外（正是“与首个字形保持距离”所放
-             * 的位置），因此改为按输入框的裁剪区绘制。 */
-            bool outside = cr.x < r.x;
+            /* 插入符必须是**一列物理像素**的实心竖条。
+             *
+             * 这里曾经用 `cui_draw_rect` 画一个 1.5 点宽、0.75 圆角、左移 0.5 点的
+             * 圆角矩形（想做成"骑在字缝上"的细条）。但那是 SDF 抗锯齿路径：
+             * 边沿落在半像素上时覆盖率被摊到相邻两列（实测 133 + 11），
+             * 于是每个输入框的光标都变成 2 像素宽的灰边竖线。
+             * 改用 `cui__draw_caret`：它在像素空间取整、用实心四边形、
+             * 宽度恒为 1 物理像素，与多行文本区的光标完全一致。 */
+            bool outside = cx < r.x;
             if (outside) cui_pop_clip(ui);
-            cui_draw_rect(ui, cr, CUI_CORNERS(0.75f), cui_alpha(p->caret, a));
+            cui__draw_caret(ui, cx, r.y + (r.h - fh) * 0.5f, fh, cui_alpha(p->caret, a));
             if (outside) cui_push_clip(ui, r);
         }
     } else {
