@@ -802,7 +802,7 @@ static void lf_history_toggle(cui_ctx *ui, cui_logview_view *v, unsigned index) 
     for (unsigned i = 0; i < CUI_LOGVIEW_SEARCH_RULES; i++) if (!f->rules[i].id) { slot = (int)i; break; }
     if (slot < 0) {
         char text[96];
-        snprintf(text, sizeof text, "最多同时使用%d条搜索条件", CUI_LOGVIEW_SEARCH_RULES);
+        snprintf(text, sizeof text, u8"最多同时使用%d条搜索条件", CUI_LOGVIEW_SEARCH_RULES);
         cui_toast(ui, text, .tone = CUI_TONE_WARNING);
         return;
     }
@@ -1256,7 +1256,7 @@ bool lv_find_hover(cui_ctx *ui, cui_logview_view *v, cui_canvas_result hit, bool
             fmaxf(2, b - a), s->line_height};
         if (cui_time(ui) - f->hover_since >= .45 && !cui_mouse_down(ui, CUI_MOUSE_LEFT)) {
             char text[CUI_LOGVIEW_SEARCH_QUERY + 128];
-            snprintf(text, sizeof text, "当前搜索条件“%s”\n结果索引：%llu/%llu",
+            snprintf(text, sizeof text, u8"当前搜索条件“%s”\n结果索引：%llu/%llu",
                 f->rules[i].text, (unsigned long long)rank, (unsigned long long)f->hover_total);
             cui_push_id_int(ui, (int)ui->last_id);
             cui_id anchor = cui_make_id(ui, "result-tooltip-anchor");
@@ -1503,7 +1503,7 @@ void lv_result_draw(cui_ctx *ui, cui_logview_view *v, cui_id canvas_id) {
          * 而不是"最后一次点击的位置"。 */
         uint64_t ordinal = cui_logview_search_rank(f->peek_snapshot, 0, f->near_byte);
         uint64_t total = cui_logview_search_count(f->peek_snapshot, 0);
-        snprintf(title, sizeof title, "搜索结果  %llu/%llu",
+        snprintf(title, sizeof title, u8"搜索结果  %llu/%llu",
             (unsigned long long)(total ? (ordinal < total ? ordinal + 1 : total) : 0), (unsigned long long)total);
         cui_text(ui, title, .width = CUI_FILL, .size = 12, .nowrap = true);
         if (lf_icon(ui, f, "result-close", LV_ICON_X, "关闭搜索结果", false)) {

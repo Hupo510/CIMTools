@@ -224,7 +224,7 @@ static void lv_basename(const char *path, char *out, size_t cap) {
 static void lv_name_tab(lv_tab *t, unsigned key) {
     char base[200];
     if (t->path[0]) lv_basename(t->path, base, sizeof base);
-    else            snprintf(base, sizeof base, "未命名");
+    else            snprintf(base, sizeof base, u8"未命名");
     /* 文件名里若自带 "##"，显示会被截断；真实日志文件名几乎不可能出现连续
      * 两个井号，遇到也只是标题短一点，不影响功能。 */
     snprintf(t->title, sizeof t->title, "%s##%u", base, key);
@@ -662,7 +662,7 @@ static void lv_status(cui_ctx *ui, lv_page *p) {
                     cui_status_bar_text(ui, "未打开文件");
                 }
                 if (p->count > 1) {
-                    snprintf(p->stat[0], sizeof p->stat[0], "%d 个标签页", p->count);
+                    snprintf(p->stat[0], sizeof p->stat[0], u8"%d 个标签页", p->count);
                     cui_status_bar_text(ui, p->stat[0]);
                 }
             } else {
@@ -672,14 +672,14 @@ static void lv_status(cui_ctx *ui, lv_page *p) {
                 cui_logview_view_get_state(t->view, &st);
 
                 lv_fmt_bytes((unsigned long long)st.size, p->stat[1], sizeof p->stat[1]);
-                snprintf(p->stat[0], sizeof p->stat[0], "字节 %s", p->stat[1]);
+                snprintf(p->stat[0], sizeof p->stat[0], u8"字节 %s", p->stat[1]);
                 cui_status_bar_text(ui, p->stat[0]);
 
                 lv_fmt_count((unsigned long long)st.known_lines, p->stat[1], sizeof p->stat[1]);
                 if (st.index_complete)
-                    snprintf(p->stat[2], sizeof p->stat[2], "%s 行", p->stat[1]);
+                    snprintf(p->stat[2], sizeof p->stat[2], u8"%s 行", p->stat[1]);
                 else
-                    snprintf(p->stat[2], sizeof p->stat[2], "%s 行（索引中）", p->stat[1]);
+                    snprintf(p->stat[2], sizeof p->stat[2], u8"%s 行（索引中）", p->stat[1]);
                 cui_status_bar_text(ui, p->stat[2]);
 
                 /* 索引进度：只在没完成时出现，避免常驻噪音 */
@@ -697,7 +697,7 @@ static void lv_status(cui_ctx *ui, lv_page *p) {
                 if (occ.count > 0) {
                     char num[48];
                     lv_fmt_count((unsigned long long)occ.count, num, sizeof num);
-                    snprintf(p->stat[4], sizeof p->stat[4], "%s 处同词", num);
+                    snprintf(p->stat[4], sizeof p->stat[4], u8"%s 处同词", num);
                     cui_status_bar_text(ui, p->stat[4]);
                 }
             }
@@ -832,7 +832,7 @@ lv_page *logview_page_create(bool light) {
     if (cui_logview_rules_create(k_rules, sizeof k_rules / sizeof k_rules[0],
                                  &p->rules, error, sizeof error) != CUI_LOGVIEW_OK) {
         p->rules = NULL;
-        fprintf(stderr, "高亮规则编译失败：%s\n", error);
+        fprintf(stderr, u8"高亮规则编译失败：%s\n", error);
     }
 
     p->light = light;

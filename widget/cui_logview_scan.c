@@ -794,7 +794,7 @@ static CUI__LV_THREAD_RETURN ls_main(void *arg) {
                 }
         }
         if (overall == CUI_LOGVIEW_NOMEM)
-            snprintf(error, sizeof error, "搜索内存分配失败，已停止搜索；现有结果可能不完整。");
+            snprintf(error, sizeof error, u8"搜索内存分配失败，已停止搜索；现有结果可能不完整。");
         if (plans) for (unsigned i = 0; i < CUI_LOGVIEW_SEARCH_RULES; i++) {
             pcre2_match_data_free(plans[i].md);
             pcre2_match_context_free(plans[i].mc);
