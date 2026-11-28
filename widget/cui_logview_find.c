@@ -75,8 +75,7 @@
  *    ui->scroll_dx / ui->scroll_target（仅 tags 横向滚动条）
  *        把竖向滚轮改判成横向位移，公开 API 没有"改写滚轮方向"的能力。
  * ==========================================================================*/
-#define CUI_LOGVIEW_BUILD 1
-#include "cui_logview.h"
+#include "cui_logview_internal.h"
 #include "cui_internal.h"
 
 #include <stdio.h>

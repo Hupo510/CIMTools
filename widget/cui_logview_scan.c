@@ -64,8 +64,7 @@
  *  算法要点：sRGB → OKLab，保色相只调明度，越界彩度二分收敛回 sRGB 色域，
  *  再用 WCAG 对比度兜底（不足 4.5:1 就黑白二选一），保证深色下也能看清。
  * ==========================================================================*/
-#define CUI_LOGVIEW_BUILD 1
-#include "cui_logview.h"
+#include "cui_logview_internal.h"
 
 #include <stdio.h>
 #include <time.h>

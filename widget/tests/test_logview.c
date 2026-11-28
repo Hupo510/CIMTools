@@ -35,10 +35,9 @@
  *  顺手看一眼文件内容，路径越直观越好。
  * ==========================================================================*/
 
-/* 只有定义 CUI_LOGVIEW_BUILD 才能看到 struct cui_logview_view 与内部原型。
- * 备注层测试要直接构造一个 view（不经过 cui_ctx），所以必须用内部视图。 */
-#define CUI_LOGVIEW_BUILD 1
-#include "cui_logview.h"
+/* 备注层测试要直接构造一个 view（不经过 cui_ctx），因此需要内部视图
+ * 结构与内部原型，包含内部头文件即可。 */
+#include "cui_logview_internal.h"
 
 #include <stdio.h>
 #include <string.h>

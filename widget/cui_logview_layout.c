@@ -130,8 +130,7 @@
  *      会用整字体极限墨迹盒（Consolas 1.31em）参与 max()，行高被撑到 1.5em，
  *      多出来的空白全在行底，正文看着就"偏上、下面空一截"。
  * ==========================================================================*/
-#define CUI_LOGVIEW_BUILD 1
-#include "cui_logview.h"
+#include "cui_logview_internal.h"
 #include "cui_internal.h"
 
 #include <stdio.h>

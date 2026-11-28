@@ -109,8 +109,7 @@
  *    · ui->nodes[root] + cui__float_begin/end  悬停提示要按窗口坐标自由摆放
  *    · cui__font_ascent       逐字素绘制需要精确基线补偿
  * ==========================================================================*/
-#define CUI_LOGVIEW_BUILD 1
-#include "cui_logview.h"
+#include "cui_logview_internal.h"
 #include "cui_internal.h"
 
 #include <stdio.h>

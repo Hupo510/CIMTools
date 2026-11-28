@@ -72,8 +72,7 @@
  *  内部节点，所以每个 LF 不必更新 10 层。
  *  未结束的尾行只在生成快照时临时叠加，不污染树——这样追加不会重复计行。
  * ==========================================================================*/
-#define CUI_LOGVIEW_BUILD 1
-#include "cui_logview.h"
+#include "cui_logview_internal.h"
 
 #include <stdio.h>
 

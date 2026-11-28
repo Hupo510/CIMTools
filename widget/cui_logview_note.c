@@ -181,8 +181,7 @@
  *  view 指针本身已无效，那是宿主侧的 use-after-free，组件无法防护。
  * ==========================================================================*/
 
-#define CUI_LOGVIEW_BUILD 1
-#include "cui_logview.h"
+#include "cui_logview_internal.h"
 
 #include <stdio.h>   /* snprintf：拼装 "... (+N annotations)" 这一行 */
 

@@ -302,6 +302,9 @@
     <ClInclude Include="..\widget\cui_logview.h">
       <Filter>头文件\widget</Filter>
     </ClInclude>
+    <ClInclude Include="..\widget\cui_logview_internal.h">
+      <Filter>头文件\widget</Filter>
+    </ClInclude>
     <ClInclude Include="..\pcre2\include\pcre2.h">
       <Filter>头文件\pcre2</Filter>
     </ClInclude>
