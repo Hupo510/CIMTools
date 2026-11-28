@@ -101,14 +101,14 @@ static cui_interact cui__toggle_row(cui_ctx *ui, cui_id id, int kind, bool check
     int row = cui__node_new(ui, id);
     cui_node *rn = &ui->nodes[row];
     rn->dir = CUI_ROW;
-    rn->gap = kind == 1 ? 12 : 10;
+    rn->gap = kind == 1 ? 12.f : 10.f;
     rn->align = has_desc ? CUI_ALIGN_START : CUI_ALIGN_CENTER;
     rn->self_align = CUI__ALIGN_NOSTRETCH;
     rn->opacity = disabled ? CUI__DISABLED : 1.0f;
     cui__mark_interactive(ui, row, CUI_IF_FOCUSABLE);
     if (r.hovered) cui__set_cursor(ui, CUI_CURSOR_HAND);
     cui__open(ui, row);
-    float w = kind == 1 ? 36 : 18, h = kind == 1 ? 20 : 18;
+    float w = kind == 1 ? 36.f : 18.f, h = kind == 1 ? 20.f : 18.f;
     int ctl = cui__leaf(ui, 0, CUI_PX(w), CUI_PX(h));
     cui_node *cn = &ui->nodes[ctl];
     if (has_desc) cn->self_align = CUI__ALIGN_NOSTRETCH;
@@ -605,7 +605,7 @@ static bool cui__segments(cui_ctx *ui, const char *id_str, const char *const *it
     float h = cui__control_height(ui, size);
     /* 受挤压时（手机）：分段先降至 8px 侧内边距，之后标签才截断。该行始终按自然
      * 宽度请求空间，因此一旦空间充足便恢复宽松的内边距 */
-    float seg_pad = kind == 0 ? 14 : 10, natural = 0, lfs = cui__fs(ui, size == CUI_SIZE_SM ? ui->theme.text_sm : ui->theme.text_body);
+    float seg_pad = kind == 0 ? 14.f : 10.f, natural = 0, lfs = cui__fs(ui, size == CUI_SIZE_SM ? ui->theme.text_sm : ui->theme.text_body);
     bool tight = false;
     if (!full_width && kind != 1) {
         for (int k = 0; k < count; k++) {
@@ -638,7 +638,7 @@ static bool cui__segments(cui_ctx *ui, const char *id_str, const char *const *it
     }
     cui__open(ui, row);
     if (have && st->init) {
-        int hl = cui__absolute(ui, 0, st->x.x, kind == 0 ? 3 : 0, st->w.x, kind == 1 ? h : inner_h);   /* 胶囊标签页没有内缩：高亮直接落在标签上 */
+        int hl = cui__absolute(ui, 0, st->x.x, kind == 0 ? 3.f : 0.f, st->w.x, kind == 1 ? h : inner_h);   /* 胶囊标签页没有内缩：高亮直接落在标签上 */
         cui__hl_paint *p = cui__frame_alloc(ui, sizeof *p);
         if (kind == 0) {
             /* 两种模式下，选中分段都必须与轨道拉开距离 */
@@ -1072,7 +1072,7 @@ void cui_stepper(cui_ctx *ui, const char *const *steps, int count, int current) 
         need += 32 + cui__text_width(ui, k == current ? CUI_FONT_MEDIUM : CUI_FONT_BODY, fs, steps[k] ? steps[k] : "", -1, false) + (k < count - 1 ? 36 : 0);
     bool compact = pr.w > 0 && pr.w + 0.5f < need;
     int row = cui__node_new(ui, sid);
-    ui->nodes[row].dir = CUI_ROW; ui->nodes[row].gap = compact ? 6 : 10; ui->nodes[row].w = CUI_FILL; ui->nodes[row].self_align = CUI_ALIGN_STRETCH;
+    ui->nodes[row].dir = CUI_ROW; ui->nodes[row].gap = compact ? 6.f : 10.f; ui->nodes[row].w = CUI_FILL; ui->nodes[row].self_align = CUI_ALIGN_STRETCH;
     cui__open(ui, row);
     for (int k = 0; k < count; k++) {
         int item = cui__node_new(ui, 0);
@@ -1103,7 +1103,7 @@ void cui_stepper(cui_ctx *ui, const char *const *steps, int count, int current) 
         if (k < count - 1) {
             int line = cui__leaf(ui, 0, CUI_FILL, CUI_PX(1));
             ui->nodes[line].bg = k < current ? CUI_C(ui, CONTROL_ON) : CUI_C(ui, BORDER);
-            ui->nodes[line].min_w = compact ? 12 : 16;
+            ui->nodes[line].min_w = compact ? 12.f : 16.f;
         }
     }
     cui__close(ui);

@@ -65,7 +65,7 @@ static double cui__ins_step(cui_axis_units units, double span, float width, floa
  * 会挤到上一个标签的则省略 */
 static void cui__ins_draw_axis(cui_ctx *ui, const cui__ins_axis *a, float px, float pw, float y, cui_rect clip, bool ticks) {
     if (!(a->x1 > a->x0)) return;
-    double step = a->step > 0 ? a->step : cui__ins_step(a->units, a->x1 - a->x0, pw, a->units == CUI_AXIS_HOURS ? 34 : 56);
+    double step = a->step > 0 ? a->step : cui__ins_step(a->units, a->x1 - a->x0, pw, a->units == CUI_AXIS_HOURS ? 34.f : 56.f);
     if (!(step > 0)) return;
     float fs = cui__fs(ui, ui->theme.text_xs);
     double first = ceil(a->x0 / step - 1e-9) * step;
@@ -628,7 +628,7 @@ void cui_readout_ex(cui_ctx *ui, const char *label, const char *value, const cui
     cui_readout_opts d;
     memset(&d, 0, sizeof d);
     if (!o) o = &d;
-    float vs = o->size == CUI_SIZE_SM ? 17 : o->size == CUI_SIZE_LG ? 44 : 28;
+    float vs = o->size == CUI_SIZE_SM ? 17.f : o->size == CUI_SIZE_LG ? 44.f : 28.f;
     vs = cui__fs(ui, vs);
     float fx = cui__fs(ui, ui->theme.text_xs);
     cui_align cross = o->align == CUI_TEXT_CENTER ? CUI_ALIGN_CENTER

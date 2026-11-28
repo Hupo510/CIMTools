@@ -365,8 +365,8 @@ static bool cui__button_impl(cui_ctx *ui, cui_id id, const char *label, const ch
 
     float h = cui__control_height(ui, o->size);
     float fs = o->size == CUI_SIZE_SM ? ui->theme.text_sm : o->size == CUI_SIZE_LG ? ui->theme.text_lg - 1 : ui->theme.text_body;
-    float icon_size = o->size == CUI_SIZE_SM ? 14 : o->size == CUI_SIZE_LG ? 18 : 16;
-    float pad = o->size == CUI_SIZE_SM ? 11 : o->size == CUI_SIZE_LG ? 18 : 14;
+    float icon_size = o->size == CUI_SIZE_SM ? 14.f : o->size == CUI_SIZE_LG ? 18.f : 16.f;
+    float pad = o->size == CUI_SIZE_SM ? 11.f : o->size == CUI_SIZE_LG ? 18.f : 14.f;
     if (v == CUI_BUTTON_LINK) pad = 2;
 
     int i = cui__node_new(ui, id);
@@ -457,13 +457,13 @@ void cui_badge_ex(cui_ctx *ui, const char *text, const cui_badge_opts *o) {
     if (!o) o = &d;
     cui_color tone = cui__tone_color(ui, o->tone);
     bool neutral = o->tone == CUI_TONE_NEUTRAL;
-    float h = o->size == CUI_SIZE_SM ? 20 : o->size == CUI_SIZE_LG ? 26 : 22;
+    float h = o->size == CUI_SIZE_SM ? 20.f : o->size == CUI_SIZE_LG ? 26.f : 22.f;
     int i = cui__node_new(ui, 0);
     cui_node *n = &ui->nodes[i];
     n->dir = CUI_ROW; n->align = CUI_ALIGN_CENTER; n->gap = 5;
     n->h = CUI_PX(h);
-    n->pad[1] = n->pad[3] = o->size == CUI_SIZE_SM ? 7 : 8;
-    n->radius = CUI_CORNERS(o->size == CUI_SIZE_SM ? 5 : 6);
+    n->pad[1] = n->pad[3] = o->size == CUI_SIZE_SM ? 7.f : 8.f;
+    n->radius = CUI_CORNERS(o->size == CUI_SIZE_SM ? 5.f : 6.f);
     n->self_align = CUI__ALIGN_NOSTRETCH;
     cui_color fg;
     if (o->solid) {
@@ -1328,7 +1328,7 @@ void cui__paint_scrollbars(cui_ctx *ui, cui_node *n, cui_rect clip) {
             float track = r.h - thumb_h - 6;
             float y = r.y + 3 + cui__clampf(st->y / max_y, 0, 1) * track;
             bool big = st->hover_bar || st->drag_y;
-            float w = big ? 8 : 6;
+            float w = big ? 8.f : 6.f;
             cui_rect th = { r.x + r.w - w - 3, y, w, thumb_h };
             cui_color c = cui_alpha(CUI_C(ui, FOREGROUND), (big ? 0.38f : 0.26f) * st->bar_t);
             cui_draw_rect(ui, th, CUI_CORNERS(w * 0.5f), c);

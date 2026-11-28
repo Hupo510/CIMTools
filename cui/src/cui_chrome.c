@@ -600,7 +600,7 @@ bool cui_toolbar_radio_ex(cui_ctx *ui, const char *id_str, const char *const *ic
     float h = cui__control_height(ui, size);
     if (!b || cui__tool_place(b, count * (h - 6) + 6)) {   /* the segmented control's square segments, inside its 3 point inset */
         const char **none = cui__frame_alloc(ui, sizeof(const char *) * (size_t)count);
-        memset(none, 0, sizeof(const char *) * (size_t)count);
+        memset((void*)none, 0, sizeof(const char *) * (size_t)count);
         cui_segmented_opts so;
         memset(&so, 0, sizeof so);
         so.size = size;

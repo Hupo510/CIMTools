@@ -249,7 +249,7 @@ static void cui__paint_xy_chart(cui_ctx *ui, cui_node *n, void *data) {
     float axis_w = 0;
     for (float v = lo; v <= hi + step * 0.5f; v += step)
         axis_w = CUI_MAX(axis_w, cui__text_width(ui, CUI_FONT_BODY, fs, cui__fmt_value(ui, p->o.format, v), -1, true));
-    float label_h = p->labels ? 22 : 4;
+    float label_h = p->labels ? 22.f : 4.f;
     cui_rect plot = { r.x + axis_w + 10, r.y + 6, r.w - axis_w - 12, r.h - label_h - 8 };
     if (plot.w <= 10 || plot.h <= 10) return;
     if (p->st) { p->st->plot_x = plot.x - r.x; p->st->plot_w = plot.w; }
@@ -653,7 +653,7 @@ void cui_donut_chart_ex(cui_ctx *ui, const char *id_str, const float *values, co
         else size = CUI_MAX(80.0f, room);
     }
     int row = cui__node_new(ui, id);
-    ui->nodes[row].dir = stack ? CUI_COLUMN : CUI_ROW; ui->nodes[row].gap = stack ? 16 : 24;
+    ui->nodes[row].dir = stack ? CUI_COLUMN : CUI_ROW; ui->nodes[row].gap = stack ? 16.f : 24.f;
     ui->nodes[row].align = stack ? CUI_ALIGN_START : CUI_ALIGN_CENTER;
     /* 它始终请求并排布局的宽度，因此按内容自适应的容器一旦有空间就会再次提供该
      * 宽度 */
