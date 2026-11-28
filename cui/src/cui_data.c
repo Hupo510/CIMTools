@@ -197,8 +197,8 @@ bool cui_list_item_ex(cui_ctx *ui, const char *title, const cui_list_item_opts *
     int row = cui__node_new(ui, id);
     cui_node *n = &ui->nodes[row];
     n->dir = CUI_ROW; n->align = CUI_ALIGN_CENTER; n->gap = 12;
-    n->pad[0] = n->pad[2] = o->subtitle ? 10 : 8; n->pad[1] = n->pad[3] = 12;
-    n->min_h = o->subtitle ? 52 : 38;
+    n->pad[0] = n->pad[2] = o->subtitle ? 10.f : 8.f; n->pad[1] = n->pad[3] = 12;
+    n->min_h = o->subtitle ? 52.f : 38.f;
     n->w = CUI_FILL; n->self_align = CUI_ALIGN_STRETCH;
     n->radius = CUI_CORNERS(CUI__R_ITEM(ui));
     n->bg = o->selected ? CUI_C(ui, ACTIVE) : cui_alpha(CUI_C(ui, HOVER), *hv);
@@ -208,7 +208,7 @@ bool cui_list_item_ex(cui_ctx *ui, const char *title, const cui_list_item_opts *
     if (o->avatar) {
         cui_avatar_opts ao;
         memset(&ao, 0, sizeof ao);
-        ao.size = o->subtitle ? 34 : 26;
+        ao.size = o->subtitle ? 34.f : 26.f;
         cui_avatar_ex(ui, o->avatar, &ao);
     } else if (o->icon) cui__icon_node(ui, o->icon, 16, CUI_C(ui, TEXT_SECONDARY));
     int col = cui__node_new(ui, 0);
@@ -446,7 +446,7 @@ bool cui_table_row(cui_ctx *ui, bool selected) {
     int row = cui__node_new(ui, rid);
     cui_node *n = &ui->nodes[row];
     n->dir = CUI_ROW; n->align = CUI_ALIGN_CENTER;
-    n->min_h = t->compact ? 36 : 44;
+    n->min_h = t->compact ? 36.f : 44.f;
     n->pad[1] = n->pad[3] = 8;
     n->w = CUI_FILL;
     cui_color bg = cui__rgba(0, 0, 0, 0);

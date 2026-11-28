@@ -88,7 +88,9 @@
     <ClCompile Include="..\cui\src\cui_controls.c" />
     <ClCompile Include="..\cui\src\cui_chrome.c" />
     <ClCompile Include="..\cui\src\cui_core.c" />
+    <ClCompile Include="..\cui\src\cui_data.c" />
     <ClCompile Include="..\cui\src\cui_draw.c" />
+    <ClCompile Include="..\cui\src\cui_dock.c" />
     <ClCompile Include="..\cui\src\cui_dw_bridge.cpp" />
     <ClCompile Include="..\cui\src\cui_font_data.c" />
     <ClCompile Include="..\cui\src\cui_image.c" />
@@ -109,6 +111,7 @@
     <ClCompile Include="..\cui\src\render\cui_render_sw.c" />
     <ClCompile Include="..\src\logview.c" />
     <ClCompile Include="..\src\main.c" />
+    <ClCompile Include="..\src\uartview.c" />
     <ClCompile Include="..\widget\cui_sidenav.c" />
     <ClCompile Include="..\widget\cui_logview_store.c" />
     <ClCompile Include="..\widget\cui_logview_scan.c" />
@@ -172,6 +175,7 @@
     <ClInclude Include="..\widget\cui_logview.h" />
     <ClInclude Include="..\widget\cui_logview_internal.h" />
     <ClInclude Include="..\src\logview.h" />
+    <ClInclude Include="..\src\uartview.h" />
     <ClInclude Include="..\pcre2\include\pcre2.h" />
     <ClInclude Include="..\pcre2\src\config.h" />
     <ClInclude Include="..\pcre2\src\pcre2_compile.h" />

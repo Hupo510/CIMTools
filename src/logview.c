@@ -139,6 +139,12 @@ static const cui_logview_rule k_rules[] = {
     {.pattern = "error", .regex = false, .foreground = 0xff0000, .bold = true},
 };
 
+cui_logview_status logview_shared_rules_create(cui_logview_rules **rules,
+                                               char *error, size_t error_cap) {
+    return cui_logview_rules_create(k_rules, sizeof k_rules / sizeof k_rules[0],
+                                    rules, error, error_cap);
+}
+
 /* ============================================================================
  *  二、页面状态
  * ==========================================================================*/
@@ -846,8 +852,7 @@ lv_page *logview_page_create(bool light) {
      * 失败说明某条 pattern 写错了，属于开发期错误——打个提示，页面仍可显示
      * 纯文本（没有高亮），不因此拒绝启动。 */
     char error[256] = {0};
-    if (cui_logview_rules_create(k_rules, sizeof k_rules / sizeof k_rules[0],
-                                 &p->rules, error, sizeof error) != CUI_LOGVIEW_OK) {
+    if (logview_shared_rules_create(&p->rules, error, sizeof error) != CUI_LOGVIEW_OK) {
         p->rules = NULL;
         fprintf(stderr, u8"高亮规则编译失败：%s\n", error);
     }

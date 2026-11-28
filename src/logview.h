@@ -38,6 +38,11 @@ extern "C" {
 /* 页面的私有状态，定义在 logview.c 里；宿主只拿指针。 */
 typedef struct lv_page lv_page;
 
+/* 创建日志查看器与串口调试器共用的高亮词法规则。
+ * 每次返回独立规则对象；调用方负责在绑定它的视图销毁后释放。 */
+cui_logview_status logview_shared_rules_create(cui_logview_rules **rules,
+                                               char *error, size_t error_cap);
+
 /* 建立页面：内部编译 11 条高亮规则（随页面一起释放），并建好第一个空标签。
  * light 决定日志视图用深色还是浅色配色。返回 NULL 表示内存不足。 */
 lv_page *logview_page_create(bool light);

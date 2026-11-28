@@ -1,0 +1,149 @@
+---
+name: cimtools-project
+description: "快速熟悉并修改 CIMTools 这个 Windows/CUI 桌面工具，覆盖页面路由、日志查看器、串口调试器、串口 I/O、停靠布局和 MSVC 构建验证；涉及 CUI 自定义组件底层实现时同时使用 cui-component-dev 技能。"
+metadata:
+  short-description: "CIMTools 工程架构与开发导航"
+---
+
+# CIMTools 工程导航
+
+## 使用时机
+
+在 `D:\Hupo\CIMTools` 中处理应用功能、页面、串口、日志视图、构建或排障时使用本技能。
+
+- 修改 `widget/` 下的 CUI 自定义组件、内部节点、主题绘制或像素级验收时，再读取
+  `.agent/skills/cui-component-dev/SKILL.md`。
+- 只改业务页面或串口调用时，不必先扫描 `cui/src/` 和 `widget/` 的全部实现。
+- 先读根目录 `AGENTS.md` 和本文件；只有在需要深入机制时再读
+  `references/architecture-details.md`。
+
+## 工程事实
+
+- Windows 桌面应用，主构建为 MSVC x64，不提供 Linux/macOS 主程序构建。
+- C 使用 C17，C++桥接使用 C++17；编译选项包含 `/utf-8`。
+- UI 基于仓库内裁剪的 CUI 1.5 Win32 渲染树；每帧显式重建节点，状态通常按控件 ID 持久化。
+- 应用外壳是 `src/main.c`，业务页面在 `src/`，可复用组件在 `widget/`，Windows 串口层在 `serial/`。
+- `cui/` 是 UI 框架和示例，`pcre2/` 是静态 PCRE2，`assets/fonts/` 是运行时字体范围。
+- 工作树可能存在用户未提交修改。开始前看 `git status --short`，不要重置或覆盖无关改动。
+
+## 最少阅读顺序
+
+1. 根目录 `AGENTS.md`。
+2. 本技能。
+3. 根据任务只读相关入口：
+
+| 任务 | 首选文件 |
+|---|---|
+| 启动、导航、页面切换、主题 | `src/main.c` |
+| 日志查看器外壳、标签页、规则入口 | `src/logview.c`、`src/logview.h` |
+| 串口调试器页面 | `src/uartview.c`、`src/uartview.h` |
+| 日志视图公共 API/限制 | `widget/cui_logview.h` |
+| 日志视图实现 | `widget/cui_logview_view.c`，按搜索符号局部读取 |
+| 串口打开/读写/实时配置 | `serial/win_serial.h/.c` |
+| 串口枚举 | `serial/win_listports.h/.c` |
+| 侧栏组件 | `widget/cui_sidenav.h`；实现细节转 `cui-component-dev` |
+| 工程源文件清单 | `win32/CIMTools.vcxproj`、`.filters` |
+
+需要完整数据流、模块边界、停靠布局和验收命令时读
+[references/architecture-details.md](references/architecture-details.md)。
+
+## 运行链路
+
+1. `main()` 解析 `--light` 和可选的日志文件路径。
+2. `cui_app_create()` 建窗口，默认 1200×800，最小 900×420。
+3. 创建 `logview_page` 和 `uartview_page`。
+4. 每帧先统一主题，再绘制 `cui_sidenav`，最后按 `selected` 下标路由页面。
+5. 退出时先销毁页面，再销毁 `cui_app`。
+
+页面对象借用 CUI 字体、绘制和状态上下文，销毁顺序不能反转。
+
+## 页面边界
+
+- `main.c` 只管理窗口、导航、设置菜单、主题合流和页面生命周期。
+- `logview.c` 管日志文件标签、视图建销、拖放、状态栏和文件操作。
+- `uartview.c` 管串口枚举、连接、后台接收、发送、共享高亮规则和串口状态栏。
+- 页面内部不要依赖 `main.c` 的私有状态；通过页面 API 暴露必要能力。
+
+## 两个关键约定
+
+### 日志视图
+
+- `cui_logview_view` 的创建和销毁必须发生在帧外或 `cui_end_frame` 之后。
+- `cui_logview_view_append()` 只提交异步任务，输入会被复制；任务槽满返回
+  `CUI_LOGVIEW_WOULD_BLOCK`，调用方必须保留数据并稍后重试。
+- 不要每次追加都调用 `cui_logview_view_reveal(..., true)`。持续尾随时视图会跟随长度自动重排；
+  频繁强制跳尾会反复取消/重建排版并造成卡顿。
+- 日志查看器和串口调试器必须通过 `logview_shared_rules_create()` 使用同一套词法规则。
+
+### 串口调试器
+
+- 串口接收在工作线程完成，UI 线程只消费有界环形缓冲，避免阻塞主循环。
+- 接收数据约每 80 ms 批量提交给日志视图；继续保留背压和丢弃计数。
+- 串口打开后，波特率、数据位、停止位、校验位仍应可调，并立即调用对应的
+  `win_serial_set_*`；失败时回滚控件选择。
+- “串口设备”面板有竖排列表和横排工具栏两种停靠布局，通过
+  `cui_dock_load()` 切换。
+- Windows 串口注册表项名是大小写敏感的 `PortName`，不是 `port_name`。
+- 设备描述使用宽字符 API 读取后转 UTF-8，避免中文和蓝牙串口名称乱码。
+
+## 修改流程
+
+1. 查看 `git status --short`，保留用户现有改动。
+2. 用 `rg` 定位符号和最近似的现有实现，不做全仓盲扫。
+3. 修改页面/组件时同步检查生命周期、主题、焦点状态和最小窗口尺寸。
+4. 新增 `.c/.h` 时同步更新 `win32/CIMTools.vcxproj` 和 `.vcxproj.filters`。
+5. 构建 Release x64，目标为 0 警告、0 错误。
+6. UI 改动至少做一次内部截图检查；串口改动优先用本机活动端口或成对虚拟串口验证。
+
+## 构建
+
+如果 `msbuild` 不在 `PATH`，用 VS Installer 查找：
+
+```powershell
+$msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
+  -latest -products * -requires Microsoft.Component.MSBuild `
+  -find "MSBuild\**\Bin\MSBuild.exe"
+
+& $msbuild .\win32\CIMTools.vcxproj `
+  /p:Configuration=Release /p:Platform=x64 /m
+```
+
+产物：`win32\x64\Release\CIMTools.exe`。
+
+不要用简单 `gcc` 命令代替正式工程构建；主工程依赖 DirectWrite、SetupAPI、CUI 源码和 PCRE2。
+
+## 验证
+
+CUI 支持无人工值守截图：
+
+```powershell
+$env:CUI_SCREENSHOT = (Join-Path (Get-Location) "shot.png")
+$env:CUI_SCREENSHOT_FRAMES = "150"
+& .\win32\x64\Release\CIMTools.exe
+```
+
+应用到指定帧后保存 PNG 并退出。需要打开特定页面时，使用导航交互，或临时切换页面后
+**立即恢复默认启动页并重新构建**。
+
+串口诊断：
+
+```powershell
+pnputil /enum-devices /class Ports /connected
+```
+
+只有 `DIGCF_PRESENT` 的活动设备应出现在应用列表。历史注册表项不代表设备当前可用。
+
+## 常见陷阱
+
+- 不要把普通控件字符串只放在函数栈变量中传给延迟绘制的状态栏；状态栏只保存指针。
+- `cui_dock_panel` 标题中的 `###name` 是稳定身份，布局字符串使用 `name`。
+- `CUI_FILL` 在空间不足时会冻结到最小尺寸；紧凑布局要同时验证最小窗口。
+- 中文格式串触发 C4819/C4474 时，优先使用 `u8"..."`，并确认 MSVC 实际带 `/utf-8`。
+- 串口日志不要在主线程同步等待设备；不要在 UI 线程无限等待读操作。
+- 修改 `cui/src/cui_data.c` 等 vendored 文件前先确认确有必要，并记录原因。
+- 不要删除或重排无关用户修改；不要使用 `git reset --hard`。
+
+## 深入资料
+
+- [references/architecture-details.md](references/architecture-details.md)：模块数据流、关键结构、构建和验收细节。
+- `.agent/skills/cui-component-dev/SKILL.md`：CUI 节点、布局、绘制、主题、滚动和像素验收。

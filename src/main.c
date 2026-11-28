@@ -54,8 +54,6 @@
  * ----------------------------------------------------------------------------
  *      cui_app_create            建窗口（深色优先，1200×800）
  *        ↓
- *      中文字体                  把 CUI_FONT_BODY/MEDIUM 换成微软雅黑
- *        ↓
  *      logview_page_create       建"日志查看器"页面（编译规则、自带一个空标签）
  *        ↓
  *      主循环                    每帧 draw()
@@ -77,6 +75,7 @@
 
 #include "cui_sidenav.h"
 #include "logview.h"
+#include "uartview.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -101,6 +100,7 @@
  * ==========================================================================*/
 static const cui_sidenav_entry k_nav[] = {
     { .icon = CUI_ICON_FILE_TEXT, .label = "日志查看器", .compact_label = "日志" },
+    { .icon = CUI_CODICON_PLUG, .label = "串口调试器", .compact_label = "串口" },
     /* 设置：动作型条目，钉在面板底部 */
     { .kind = CUI_SIDENAV_ACTION, .bottom = true,
       .icon = CUI_CODICON_SETTINGS_GEAR,
@@ -110,6 +110,7 @@ static const cui_sidenav_entry k_nav[] = {
 /* 侧栏下标。前 PAGE_COUNT 个依次对应页面，后面的都是动作。 */
 typedef enum {
     NAV_LOGVIEW = 0,        /* 与 PAGE_LOGVIEW 同值，共用一套下标 */
+    NAV_UARTVIEW,
     NAV_SETTINGS,
     NAV_COUNT
 } nav_index;
@@ -117,6 +118,7 @@ typedef enum {
 /* 页面 id。顺序必须与 k_nav 的前几项一致。 */
 typedef enum {
     PAGE_LOGVIEW = 0,
+    PAGE_UARTVIEW,
     PAGE_COUNT
 } page_id;
 
@@ -129,6 +131,7 @@ typedef enum {
 typedef struct {
     cui_app *app;                       /* 建窗口；页面内部弹文件对话框时用 NULL 取当前 app */
     lv_page *logview;                   /* 日志查看器页面（高亮规则也归它管） */
+    uv_page *uartview;                  /* 串口调试器页面 */
 
     int page;                           /* 当前页面下标，双向绑定到 sidenav */
     int nav_mode;                       /* 侧边栏形态 CUI_SIDENAV_*，双向绑定 */
@@ -145,8 +148,10 @@ typedef struct {
 static void draw_page(app_state *s, cui_ctx *ui, int page) {
     switch (page) {
         case PAGE_LOGVIEW:
-        default:
             logview_page_draw(ui, s->logview);
+            break;
+        case PAGE_UARTVIEW:
+            uartview_page_draw(ui, s->uartview);
             break;
     }
 }
@@ -194,6 +199,7 @@ static void draw(app_state *s, cui_ctx *ui) {
         else s->light = page_light;                                      /* 工具栏按钮改的 → 跟页面 */
     }
     s->light_push = false;
+    uartview_page_set_light(s->uartview, s->light);
     if ((cui_get_theme_mode(ui) == CUI_THEME_LIGHT) != s->light)
         cui_set_theme(ui, s->light ? CUI_THEME_LIGHT : CUI_THEME_DARK);
 
@@ -282,6 +288,12 @@ int main(void) {
         cui_app_destroy(s.app);
         return 4;
     }
+    s.uartview = uartview_page_create(ui, s.light);
+    if (!s.uartview) {
+        logview_page_destroy(s.logview);
+        cui_app_destroy(s.app);
+        return 5;
+    }
     /* 命令行给了路径就直接打开（走页面的排队机制，第一帧生效） */
     if (initial_path[0]) logview_page_open(s.logview, initial_path);
 
@@ -289,6 +301,7 @@ int main(void) {
 
     /* 退出顺序不能反：页面借用 CUI 的字体与绘制上下文，必须先于 app 销毁。
      * 页面内部会把日志视图、标签、高亮规则一起收掉。 */
+    uartview_page_destroy(s.uartview);
     logview_page_destroy(s.logview);
     cui_app_destroy(s.app);
     return 0;

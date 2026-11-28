@@ -63,7 +63,13 @@
     <ClCompile Include="..\cui\src\cui_core.c">
       <Filter>源文件\cui</Filter>
     </ClCompile>
+    <ClCompile Include="..\cui\src\cui_data.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
     <ClCompile Include="..\cui\src\cui_draw.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_dock.c">
       <Filter>源文件\cui</Filter>
     </ClCompile>
     <ClCompile Include="..\cui\src\cui_font_data.c">
@@ -130,6 +136,9 @@
       <Filter>源文件\serial</Filter>
     </ClCompile>
     <ClCompile Include="..\src\main.c">
+      <Filter>源文件\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\uartview.c">
       <Filter>源文件\src</Filter>
     </ClCompile>
     <ClCompile Include="..\widget\cui_sidenav.c">
@@ -295,6 +304,9 @@
     </ClInclude>
     <ClInclude Include="..\serial\win_serial.h">
       <Filter>头文件\serial</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\uartview.h">
+      <Filter>头文件\src</Filter>
     </ClInclude>
     <ClInclude Include="..\widget\cui_sidenav.h">
       <Filter>头文件\widget</Filter>

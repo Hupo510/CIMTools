@@ -14,6 +14,18 @@
 /** @brief Windows FILETIME 与 Unix 时间纪元之间的偏移量。 */
 #define EPOCH_AS_FILETIME 116444736000000000
 
+/** @brief 把 Windows 宽字符文本转换成 CUI 使用的 UTF-8。 */
+static void win_serial__wide_to_utf8(const wchar_t *source, char *dest, size_t capacity)
+{
+    if (dest == NULL || capacity == 0)
+        return;
+    dest[0] = '\0';
+    if (source == NULL || source[0] == L'\0')
+        return;
+    WideCharToMultiByte(CP_UTF8, 0, source, -1, dest, (int)capacity, NULL, NULL);
+    dest[capacity - 1] = '\0';
+}
+
 /** @brief 创建并深拷贝一个串口信息对象。 */
 /** @brief 分配并复制串口名称、设备描述和设备标识。 */
 static win_serial_port_info *win_serial__port_info_new(const char *port_name, const char *device_description, const char *device_id, uint64_t file_time)
@@ -113,13 +125,17 @@ win_serial_port_list *win_serial_list_ports_get(void)
         char port_name[256] = ""; // 端口名
         DWORD value_size = sizeof(port_name);
         DWORD value_type = 0;
-        LONG registry_result = RegQueryValueExA(device_key, "port_name", NULL, &value_type, (LPBYTE)port_name, &value_size);
+        LONG registry_result = RegQueryValueExA(device_key, "PortName", NULL, &value_type, (LPBYTE)port_name, &value_size);
         RegCloseKey(device_key);
         if ((registry_result != ERROR_SUCCESS) || (value_type != REG_SZ))
             continue;
-        char device_description[MAX_PATH + 1] = ""; // 设备描述
-        if (!SetupDiGetDeviceRegistryPropertyA(device_info, &device_data, SPDRP_DEVICEDESC, NULL, (PBYTE)device_description, MAX_PATH, NULL))
-            continue;
+        port_name[sizeof(port_name) - 1] = '\0';
+        wchar_t wide_description[MAX_PATH + 1] = {0}; // 设备描述（宽字符）
+        char device_description[MAX_PATH * 3 + 1] = ""; // UTF-8 设备描述
+        /* 部分虚拟串口没有 SPDRP_DEVICEDESC；名称仍可枚举，描述交给界面显示默认值。 */
+        if (SetupDiGetDeviceRegistryPropertyW(device_info, &device_data, SPDRP_DEVICEDESC, NULL,
+                                             (PBYTE)wide_description, sizeof(wide_description), NULL))
+            win_serial__wide_to_utf8(wide_description, device_description, sizeof(device_description));
         char device_id[MAX_PATH + 1] = ""; // 设备实例ID
         if (!SetupDiGetDeviceInstanceIdA(device_info, &device_data, device_id, sizeof(device_id) - 1, NULL))
             continue;
@@ -161,13 +177,16 @@ win_serial_port_info *win_serial_port_info_from_id(const char *device_instance_i
     char port_name[256] = ""; // 端口名
     DWORD value_size = sizeof(port_name);
     DWORD value_type = 0;
-    LONG registry_result = RegQueryValueExA(device_key, "port_name", NULL, &value_type, (LPBYTE)port_name, &value_size);
+    LONG registry_result = RegQueryValueExA(device_key, "PortName", NULL, &value_type, (LPBYTE)port_name, &value_size);
     RegCloseKey(device_key);
     if ((registry_result != ERROR_SUCCESS) || (value_type != REG_SZ))
         goto destroy;
-    char device_description[MAX_PATH + 1] = ""; // 设备描述
-    if (!SetupDiGetDeviceRegistryPropertyA(device_info, &device_data, SPDRP_DEVICEDESC, NULL, (PBYTE)device_description, MAX_PATH, NULL))
-        goto destroy;
+    port_name[sizeof(port_name) - 1] = '\0';
+    wchar_t wide_description[MAX_PATH + 1] = {0}; // 设备描述（宽字符）
+    char device_description[MAX_PATH * 3 + 1] = ""; // UTF-8 设备描述
+    if (SetupDiGetDeviceRegistryPropertyW(device_info, &device_data, SPDRP_DEVICEDESC, NULL,
+                                         (PBYTE)wide_description, sizeof(wide_description), NULL))
+        win_serial__wide_to_utf8(wide_description, device_description, sizeof(device_description));
     uint64_t ft = 0; // 最后挂载时间(部分系统获取失败,置0不影响使用)
     DEVPROPTYPE property_type = 0;
     FILETIME file_time = {0};
