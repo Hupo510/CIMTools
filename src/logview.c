@@ -642,7 +642,8 @@ static void lv_shortcuts(cui_ctx *ui, lv_page *p) {
 /* ============================================================================
  *  八、状态栏
  * ----------------------------------------------------------------------------
- *  左：最近一次操作提示。右：当前标签的运行状态（字节/行数/索引/字号/同词）。
+ *  左：最近一次操作提示。右：当前标签的运行状态（光标位置/字节/行数/索引/
+ *  字号/同词）。
  *  所有文本都写进 p->stat 槽位——cui_status_bar_text 只保存指针，真正绘制在
  *  end_frame 之后，函数的栈帧那时已经没了。
  * ==========================================================================*/
@@ -663,7 +664,7 @@ static void lv_status(cui_ctx *ui, lv_page *p) {
                 }
                 if (p->count > 1) {
                     snprintf(p->stat[0], sizeof p->stat[0], u8"%d 个标签页", p->count);
-                    cui_status_bar_text(ui, p->stat[0]);
+                    cui_status_bar_item(ui, p->stat[0]);
                 }
             } else {
                 /* 本帧的 draw 已经跑过（状态栏在正文之后），读到的就是本帧状态 */
@@ -671,16 +672,32 @@ static void lv_status(cui_ctx *ui, lv_page *p) {
                 memset(&st, 0, sizeof st);
                 cui_logview_view_get_state(t->view, &st);
 
+                /* 光标位置。行号在索引扫到之前为 0（行号栏同时显示 "..."），
+                 * 这时整项先不出现，不显示猜出来的行号。已选择按原文字节计，
+                 * 与文件大小、复制上限同一单位。 */
+                if (st.caret_line) {
+                    uint64_t sel = st.caret > st.anchor ? st.caret - st.anchor : st.anchor - st.caret;
+                    if (sel)
+                        snprintf(p->stat[5], sizeof p->stat[5], u8"行%llu, 列%llu (已选择%llu)",
+                                 (unsigned long long)st.caret_line,
+                                 (unsigned long long)st.caret_column, (unsigned long long)sel);
+                    else
+                        snprintf(p->stat[5], sizeof p->stat[5], u8"行%llu, 列%llu",
+                                 (unsigned long long)st.caret_line,
+                                 (unsigned long long)st.caret_column);
+                    cui_status_bar_item(ui, p->stat[5], .tooltip = "光标位置");
+                }
+
                 lv_fmt_bytes((unsigned long long)st.size, p->stat[1], sizeof p->stat[1]);
                 snprintf(p->stat[0], sizeof p->stat[0], u8"字节 %s", p->stat[1]);
-                cui_status_bar_text(ui, p->stat[0]);
+                cui_status_bar_item(ui, p->stat[0], .tooltip = "文件大小");
 
                 lv_fmt_count((unsigned long long)st.known_lines, p->stat[1], sizeof p->stat[1]);
                 if (st.index_complete)
                     snprintf(p->stat[2], sizeof p->stat[2], u8"%s 行", p->stat[1]);
                 else
                     snprintf(p->stat[2], sizeof p->stat[2], u8"%s 行（索引中）", p->stat[1]);
-                cui_status_bar_text(ui, p->stat[2]);
+                cui_status_bar_item(ui, p->stat[2]);
 
                 /* 索引进度：只在没完成时出现，避免常驻噪音 */
                 if (!st.index_complete && st.layout_total > 0) {
@@ -689,7 +706,7 @@ static void lv_status(cui_ctx *ui, lv_page *p) {
                 }
 
                 snprintf(p->stat[3], sizeof p->stat[3], "%.0f px", st.requested_size);
-                cui_status_bar_text(ui, p->stat[3]);
+                cui_status_bar_item(ui, p->stat[3], .tooltip = "字体大小");
 
                 cui_logview_search_state occ;
                 memset(&occ, 0, sizeof occ);
@@ -698,7 +715,7 @@ static void lv_status(cui_ctx *ui, lv_page *p) {
                     char num[48];
                     lv_fmt_count((unsigned long long)occ.count, num, sizeof num);
                     snprintf(p->stat[4], sizeof p->stat[4], u8"%s 处同词", num);
-                    cui_status_bar_text(ui, p->stat[4]);
+                    cui_status_bar_item(ui, p->stat[4]);
                 }
             }
         }
@@ -715,7 +732,7 @@ static void lv_tabs(cui_ctx *ui, lv_page *p) {
     memset(tabs, 0, sizeof tabs);
     for (int i = 0; i < p->count; i++) {
         tabs[i].title = p->tabs[i].title;
-        tabs[i].icon = CUI_CODICON_FILE;
+        tabs[i].icon = CUI_ICON_FILE_TEXT;
         tabs[i].tooltip = p->tabs[i].path[0] ? p->tabs[i].path : "空白标签页";
         tabs[i].dirty = false;
     }

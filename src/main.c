@@ -100,7 +100,7 @@
  *  **数组顺序 = 下标**，与下面的 nav_index 一一对应。
  * ==========================================================================*/
 static const cui_sidenav_entry k_nav[] = {
-    { .icon = CUI_CODICON_FILE, .label = "日志查看器", .compact_label = "日志" },
+    { .icon = CUI_ICON_FILE_TEXT, .label = "日志查看器", .compact_label = "日志" },
     /* 设置：动作型条目，钉在面板底部 */
     { .kind = CUI_SIDENAV_ACTION, .bottom = true,
       .icon = CUI_CODICON_SETTINGS_GEAR,
@@ -254,7 +254,7 @@ int main(void) {
     app_state s;
     memset(&s, 0, sizeof s);
     s.page = PAGE_LOGVIEW;
-    s.nav_mode = CUI_SIDENAV_EXPANDED;
+    s.nav_mode = CUI_SIDENAV_COMPACT;
 
     char initial_path[1024];
     parse_arguments(&s, initial_path, sizeof initial_path);
@@ -275,19 +275,6 @@ int main(void) {
     if (!s.app) return 1;
 
     cui_ctx *ui = cui_app_ui(s.app);
-
-    /* 中文界面必须有中文字体：CUI 内置的 Inter 不含 CJK，按钮和状态栏会方框。
-     * 微软雅黑是 Win7 以后都在的系统字体；加载失败就退回默认（英文界面仍可用）。 */
-#ifdef _WIN32
-    char font_path[1024];
-    const char *root = getenv("WINDIR");
-    snprintf(font_path, sizeof font_path, "%s/Fonts/msyh.ttc", root ? root : "C:/Windows");
-    cui_font cjk = cui_font_load_file(ui, font_path);
-    if (cjk >= 0) {
-        cui_font_set_role(ui, CUI_FONT_BODY, cjk);
-        cui_font_set_role(ui, CUI_FONT_MEDIUM, cjk);
-    }
-#endif
 
     /* 页面：内部编译高亮规则，并自带一个空标签页，等用户点开或拖入文件 */
     s.logview = logview_page_create(s.light);

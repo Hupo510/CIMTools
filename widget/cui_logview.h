@@ -704,6 +704,9 @@ typedef struct cui_logview_view_state {
     bool loading, following, index_complete;
     cui_logview_status status, copy_status, append_status;
     uint64_t layout_completed, layout_total;
+    /* 光标位置：1 基逻辑行号与 1 基字符列（按字素计数，软换行不重置列）。
+     * 光标不在已排版区或行号尚未索引时为 0，调用方据此决定是否显示。 */
+    uint64_t caret_line, caret_column;
 } cui_logview_view_state;
 
 /* UI 线程初始化字体并启动排版/文件线程；正文不在 UI 线程读取。

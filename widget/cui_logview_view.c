@@ -212,7 +212,7 @@ cui_logview_status cui_logview_view_create(cui_ctx *ui, const cui_logview_view_d
     v->size = d->font_size > 0 ? d->font_size : 14;
     if (!isfinite(v->size)) v->size = 14;
     if (v->size < 8) v->size = 8;
-    if (v->size > 48) v->size = 48;
+    if (v->size > 24) v->size = 24;
     v->copy_limit = d->copy_limit ? d->copy_limit : 1024 * 1024;
     if (v->copy_limit > 4 * 1024 * 1024) v->copy_limit = 4 * 1024 * 1024;
     v->dirty = true; v->pref_x = -1; v->status = CUI_LOGVIEW_PENDING;
@@ -525,7 +525,7 @@ void lv_reveal_match(cui_logview_view *v, uint64_t offset) {
 void cui_logview_view_font_size(cui_logview_view *v, float size) {
     if (!v || !isfinite(size)) return;
     if (size < 8) size = 8;
-    if (size > 48) size = 48;
+    if (size > 24) size = 24;
     if (v->size != size) { v->size = size; v->prefetch = false; v->scroll_pending = 0; lv_request(v); }
 }
 
@@ -605,6 +605,35 @@ cui_logview_status cui_logview_view_copy(cui_logview_view *v) {
     return status;
 }
 
+/* 光标行列：行号取排版快照里的逻辑行号（未索引时为 0，与行号栏的 "..."
+ * 一致）；列按逻辑行内的字素计数，软换行不把列号打回 1。光标不在已排版区
+ * 时无法定位；字节 0 是唯一不需要快照就能确定的锚点。 */
+static void lv_caret_position(cui_logview_view *v, uint64_t *line, uint64_t *column) {
+    *line = 0; *column = 0;
+    if (v->caret == 0) { *line = 1; *column = 1; }
+    lv_snapshot *s = v->shown;
+    if (!s) return;
+    int row = -1;
+    for (unsigned i = 0; i < s->count; i++)
+        if (v->caret >= s->rows[i].start && v->caret <= s->rows[i].end) row = (int)i;
+    if (row < 0) return;
+    lv_row *r = &s->rows[row];
+    if (r->number_known) *line = r->number + 1;
+    int first = row;
+    while (first > 0 && s->rows[first - 1].logical_start == r->logical_start) first--;
+    uint64_t col = 1;
+    for (int i = first; i <= row; i++) {
+        lv_row *rr = &s->rows[i];
+        bool stop = false;
+        for (unsigned j = 0; j < rr->count; j++) {
+            if (rr->cells[j].start >= v->caret) { stop = true; break; }
+            col++;
+        }
+        if (stop) break;
+    }
+    *column = col;
+}
+
 /* 对外状态快照：只复制值，不泄露任何工作线程内部指针。 */
 void cui_logview_view_get_state(cui_logview_view *v, cui_logview_view_state *out) {
     if (!v || !out) return;
@@ -614,6 +643,7 @@ void cui_logview_view_get_state(cui_logview_view *v, cui_logview_view_state *out
     out->size = v->info.size; out->known_lines = v->info.known_lines;
     out->following = v->following; out->index_complete = v->info.index_complete;
     out->status = v->status; out->copy_status = v->copy_status; out->append_status = v->append_status;
+    lv_caret_position(v, &out->caret_line, &out->caret_column);
     if (v->shown) {
         out->displayed_generation = v->shown->generation; out->displayed_size = v->shown->font_size;
         out->displayed_width = v->shown->width;
