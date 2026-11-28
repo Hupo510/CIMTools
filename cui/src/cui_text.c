@@ -1415,11 +1415,67 @@ float cui__font_cap_height(cui_ctx *ui, cui_font font, float size) {
     return ceilf(fd && fd->cap_height>0 ? fd->cap_height*size : size);
 }
 
+/* 光学校正直接读栅格化后的位图墨迹，取字形记录的函数定义在文件后部。 */
+static cui_glyph *cui__glyph_get(cui_ctx *ui, cui_font font, int gi, float px_size, int subpx);
+
+/**
+ * @brief 取一行文本的栅格化墨迹带，单位为逻辑点、相对基线（上负下正）。
+ *
+ * 逐字形取位图框并计入回退下沉，与绘制端严格同源；图标字形不参与。
+ * 含降部的混排把下沿收拢到基线，得到"视觉正文带"，汉字才不会被降部顶高。
+ *
+ * @param ui 上下文，不可为 NULL
+ * @param font 公开字体 ID
+ * @param size 字号，逻辑点
+ * @param text UTF-8 单行文本
+ * @param len 字节数；负数按 `strlen`
+ * @param top 输出墨迹带上沿
+ * @param bottom 输出墨迹带下沿
+ * @return 有可用墨迹返回 true；空串、换行或全为空白返回 false
+ */
+static bool cui__text_ink_band(cui_ctx *ui, cui_font font, float size, const char *text, int len,
+                               float *top, float *bottom) {
+#if defined(CUI_WIN_TEXT) && CUI_WIN_TEXT_AUTO_CENTER
+    int real=cui__resolve_font(ui,font);
+    if (real<0 || !text || !*text || ui->fonts[real].is_icon) return false;
+    if (len<0) len=(int)strlen(text);
+    float s=ui->scale>0 ? ui->scale : 1.0f;
+    cui__glyph_iter it; cui__iter_init(&it,ui,real,size,text,len,false);
+    float t=1e30f,b=-1e30f;
+    while(cui__iter_next(&it)) {
+        if (it.cp=='\n') return false;
+        if (!it.gi || it.cp==' ' || it.cp=='\t') continue;
+        cui_font_data *f=&ui->fonts[it.gfont];
+        if (f->is_icon) continue; /* 图标字形按图标自身的居中规则处理 */
+        float px=it.gsize*s;
+        if (px<1.0f) continue;
+        cui_glyph *g=cui__glyph_get(ui,it.gfont,it.gi,px,0);
+        if (!g || !g->w || !g->h) continue;
+        /* 位图框以整数基线为原点；回退字形（汉字）绘制时会下沉，按同样
+         * 规则把位移计入墨迹，保证与绘制端严格同源。 */
+        int dy=it.gfont!=real ? (int)roundf(cui__fallback_shift(&ui->fonts[real],f)*size*s) : 0;
+        t=CUI_MIN(t,(g->y0+dy)/s);
+        b=CUI_MAX(b,(float)(g->y0+g->h+dy)/s);
+    }
+    if (t>b) return false;
+    /* 带降部的混排若按全部墨迹居中，汉字会被上抬；把墨迹收拢到基线一侧
+     * 再平分，视觉上与纯汉字行一致，也与状态栏/导航栏的图标中心对得上。 */
+    if (t<0.0f) b=CUI_MIN(b,0.0f);
+    else if (b>0.0f) t=CUI_MAX(t,0.0f);
+    *top=t; *bottom=b;
+    return true;
+#else
+    (void)ui;(void)font;(void)size;(void)text;(void)len;(void)top;(void)bottom;
+    return false;
+#endif
+}
+
 /**
  * @brief 计算单行文本的光学垂直居中修正量。
  *
- * 用逐字形墨迹上下界求真实视觉中心，再与行框中心比较，结果在栅格化前
- * 一次性加到基线，不改字体度量。含换行或全为空白时返回 0。
+ * 取逐字形栅格化位图的上下界求真实视觉中心，再与行框中心比较，结果在
+ * 栅格化前一次性加到基线，不改字体度量。带降部的混排只按基线上方墨迹
+ * 居中，避免汉字被抬高。含换行或全为空白时返回 0。
  *
  * @param ui 上下文，不可为 NULL
  * @param font 公开字体 ID
@@ -1430,35 +1486,9 @@ float cui__font_cap_height(cui_ctx *ui, cui_font font, float size) {
  * @note 只有 DW 路径做实际计算，其他构建里参数全部未使用
  */
 float cui__text_center_offset(cui_ctx *ui, cui_font font, float size, const char *text, int len) {
-#if defined(CUI_WIN_TEXT) && CUI_WIN_TEXT_AUTO_CENTER
-    int real=cui__resolve_font(ui,font);
-    if (real<0 || !text || !*text || ui->fonts[real].is_icon) return 0;
-    if (len<0) len=(int)strlen(text);
-    cui__glyph_iter it; cui__iter_init(&it,ui,real,size,text,len,false);
-    float top=1e30f,bottom=-1e30f;
-    while(cui__iter_next(&it)) {
-        if (it.cp=='\n') return 0;
-        if (!it.gi || it.cp==' ' || it.cp=='\t') continue;
-        cui_font_data *f=&ui->fonts[it.gfont];
-        unsigned slot=(unsigned)it.gi%128;
-        if (f->ink_cache[slot].glyph!=it.gi) {
-            f->ink_cache[slot].glyph=it.gi;
-            f->ink_cache[slot].valid=cui_dw_ink_bounds(f->dw,it.gi,&f->ink_cache[slot].top,&f->ink_cache[slot].bottom)!=0;
-        }
-        if (f->ink_cache[slot].valid) {
-            /* 与绘制端同源：回退字形（汉字）绘制时会整体下沉，这里把同样的
-             * 位移计入墨迹，否则"按未下沉的墨迹居中 + 绘制时下沉"会叠加成
-             * 整体偏低。纯中文单行因此仍按自己的墨迹居中，位置不变。 */
-            float dy = it.gfont != real ? cui__fallback_shift(&ui->fonts[real], f) * it.gsize : 0;
-            top=CUI_MIN(top,f->ink_cache[slot].top*it.gsize+dy);
-            bottom=CUI_MAX(bottom,f->ink_cache[slot].bottom*it.gsize+dy);
-        }
-    }
-    if (top>bottom) return 0;
+    float top,bottom;
+    if (!cui__text_ink_band(ui,font,size,text,len,&top,&bottom)) return 0;
     return cui__font_line_height(ui,font,size)*.5f - cui__font_ascent(ui,font,size) - (top+bottom)*.5f;
-#else
-    (void)ui;(void)font;(void)size;(void)text;(void)len;return 0;
-#endif
 }
 
 /**
@@ -2273,8 +2303,8 @@ paint:
  * 文字基线由 `cui__font_ascent` 推出后一次取整，所有字形共用同一整数基线，
  * 避免逐字抖动。水平按 1/3 像素量化相位取图集变体；图标分两种：整段都是
  * 图标时按"墨迹盒"在行框内垂直居中（图标字体只约定 16px 网格，字形在 em
- * 框里的位置各不相同，按基线摆会整体偏下），正文里混进的图标则以 cap 高度
- * 居中；DW 掩码标记为 `CUI_SHADE_WIN_TEXT` 以防重复 gamma。
+ * 框里的位置各不相同，按基线摆会整体偏下），正文里混进的图标则与同行文字
+ * 的正文墨迹带共用视觉中心；DW 掩码标记为 `CUI_SHADE_WIN_TEXT` 以防重复 gamma。
  *
  * @param ui 上下文，不可为 NULL
  * @param font 公开字体 ID，内部解析
@@ -2308,6 +2338,9 @@ static void cui__draw_run(cui_ctx *ui, cui_font font, float size, float x, float
     if (base->is_icon) baseline = y + size;
     float by_px = roundf(baseline * s);
     float inv_w = 1.0f / (float)ui->atlas_w, inv_h = 1.0f / (float)ui->atlas_h;
+    /* 行内图标的落点依赖整段正文的墨迹带，首次遇到图标字形时算一次。 */
+    float band_top = 0, band_bottom = 0;
+    int band_state = 0;   /* 0=未算 1=可用 2=不可用 */
     cui__glyph_iter it;
     cui__iter_init(&it, ui, font, size, text, len, tabular);
     while (cui__iter_next(&it)) {
@@ -2324,15 +2357,10 @@ static void cui__draw_run(cui_ctx *ui, cui_font font, float size, float x, float
          * 1 像素宽的笔画摊到相邻像素上，16px 的 "Aa" 于是发灰、发毛，看起来
          * "画得不对"。强制相位 0，笔画才落在整像素上，与原始 codicon 一致。 */
         if (gfd->is_icon) subpx = 0;
-        /* 整段都是图标（请求字体本身就是图标字体）：真正的纵坐标要等位图栅格
-         * 化之后按墨迹盒算，见下面按位图盒定位的分支，这里先留一个占位值。 */
-        if (gfd->is_icon && base->is_icon) {
+        /* 图标字形的纵坐标要等位图栅格化之后按墨迹盒算，见下方分支；
+         * 这里先留占位值。 */
+        if (gfd->is_icon) {
             gy = 0;
-        } else if (gfd->is_icon) {
-            /* 行内图标（正文里混进一个图标字形）：按请求字体的 cap 高度居中，
-             * 让它与同行文字的大写字母同高。 */
-            float center = baseline - base->cap_height * size * 0.5f;
-            gy = roundf((center + it.gsize * 0.5f) * s);
         } else if (it.gfont != font) {
             /* 回退字形（绝大多数是汉字）：按墨迹中心对齐整体下沉。共基线不等于
              * 视觉对齐——汉字的字身框几乎顶满、下沿就在基线上，而拉丁字母还有
@@ -2349,21 +2377,32 @@ static void cui__draw_run(cui_ctx *ui, cui_font font, float size, float x, float
             fx_dy = roundf(dy * s);
         }
         cui_glyph *g = cui__glyph_get(ui, it.gfont, it.gi, gs_px, subpx);
-        if (!g || !g->w) continue;
-        /* 整段图标按"墨迹盒"定位，而不是按基线。
-         *
-         * 图标字体（codicon / Lucide）只保证"16px 网格"这一个约定，字形在
+        if (!g || !g->w || !g->h) continue;
+        /* 图标字体（codicon / Lucide）只保证"16px 网格"这一个约定，字形在
          * em 框里的位置由各自的设计决定：codicon 的 16px 字形墨迹普遍落在
          * 第 4..15 行，中心比 em 框中心低 1.5 像素左右；而 CUI_FONT_ICONS
          * 的"请求字体"是 Lucide、实际字形来自 Codicon，按 Lucide 的 cap 高度
-         * 去对齐只会差得更多。两者叠加，就是"图标尺寸对了、但整块偏下"。
+         * 去对齐只会差得更多。所以一律按栅格化后的位图盒定位：
          *
-         * 所以这里直接用栅格化后的位图盒：让墨迹的垂直中心落在行框
-         * （y .. y+size）的中心上。位图盒含抗锯齿边缘，比设计度量更贴近肉眼
-         * 看到的那块墨；同时 `g->y0` 仍是相对基线的偏移，补偿后依然整像素对齐。 */
-        if (gfd->is_icon && base->is_icon) {
-            float box_center = (y + size * 0.5f) * s;
-            gy = roundf(box_center - (float)g->h * 0.5f) - (float)g->y0;
+         *   墨迹像素中心 = round(目标中心 - (h-1)/2) + (h-1)/2
+         *
+         * 用 `(h-1)` 而不是 `h`：位图盒高度为偶数时，按 `h` 求中心会把整块
+         * 图标向上偏 1 像素——这正是"文字居中了、图标却偏高"的来源。 */
+        if (gfd->is_icon) {
+            float center;
+            if (base->is_icon) {
+                /* 整段图标：墨迹盒中心落在行框（y .. y+size）中心。 */
+                center = (y + size * 0.5f) * s;
+            } else {
+                /* 行内图标：与同行文字共用正文墨迹带的视觉中心；取不到时
+                 * 退回 cap 高度，与文字大写字母同高。 */
+                if (!band_state)
+                    band_state = cui__text_ink_band(ui, font + CUI__USER_FONT_BASE, size, text, len,
+                                                    &band_top, &band_bottom) ? 1 : 2;
+                center = (baseline + (band_state == 1 ? (band_top + band_bottom) * 0.5f
+                                                      : -base->cap_height * size * 0.5f)) * s;
+            }
+            gy = roundf(center - (float)(g->h - 1) * 0.5f) - (float)g->y0;
         }
         gy += fx_dy;   /* 文字效果（描边/阴影副本）的位移放在最后，不覆盖上面的居中 */
         float qx0 = fl + g->x0, qy0 = gy + g->y0;

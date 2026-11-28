@@ -200,7 +200,7 @@ static bool cui__em_open(cui_ctx *ui, cui__emoji *e) {
             e->mem = m; e->owned = true;
             fclose(e->file); e->file = NULL;
         }
-        e->tt = cui__tt_open(ui, e->mem, (int)e->base);
+        e->tt = cui__tt_open(ui, e->mem, (size_t)e->size, (int)e->base);
         if (!e->tt) return false;
         e->mono_font = !e->colr;
     }
