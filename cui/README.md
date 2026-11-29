@@ -97,6 +97,110 @@ stb 单头库保持上游英文原文——它们是 vendored 代码，改了以
 | `src/cui_text.c` | 67 | 807 | 260 | 40 | 40 |
 | `src/cui_theme.c` | 26 | 265 | 48 | 19 | 10 |
 
+## 字体度量与垂直基线（2026-11-29）
+
+`src/cui_dw_bridge.cpp` 现在取全量字体度量，不再只用 advance 和 outline：
+
+| 来源 | 字段 | 用途 |
+|---|---|---|
+| `DWRITE_FONT_METRICS` | `ascent` / `descent` / `lineGap` / `capHeight` / **`xHeight`** | 行框、垂直居中 |
+| `DWRITE_FONT_METRICS1` | `glyphBoxLeft/Top/Right/Bottom` | 字体极限盒、水平界 |
+| OS/2 表 | `sTypoAscender/Descender/LineGap`、`usWinAscent/Descent` | 设计者意图行距、Windows 裁剪界 |
+| `IDWriteTextLayout` | `DWRITE_LINE_METRICS.baseline/height` | 验收对照（诊断用，不进热路径） |
+
+符号约定是**实测**确认的，不要按文档推断：`glyphBoxTop` 是**正值**（基线以上
+高度，Segoe UI 为 1.298em），`glyphBoxBottom` 也是正值（0.411em）。CUI 的
+line box 靠「top 正 / bottom 负」求上下界，所以 bottom 在 `layout_metrics()`
+里取反——**改这两个符号会让所有行高变化、整页重排**。
+
+### 垂直居中：两套基线
+
+单行文本不再"画出来再量墨迹"，而是按基线类型取字体常量：
+
+```c
+offset = fh * 0.5f - ascent + half
+half   = (baseline == IDEOGRAPHIC ? ideo_height : cap_height) * 0.5f
+```
+
+- `CUI_BASELINE_ALPHABETIC`：西文与数字，锚在 `capHeight / 2`
+- `CUI_BASELINE_IDEOGRAPHIC`：中日韩，锚在汉字字身框 `cjk_top / 2`
+- `CUI_BASELINE_AUTO`：扫前 32 个码点自动判定（默认）
+
+两套基线在含汉字的字体上差 **0.48 点**（13 号字），这正是"中文看着偏上"
+的量化答案；纯拉丁字体两者差值为 0。
+
+```c
+/* 普通标签 */
+float off = cui__text_center_offset(ui, font, size, text, len);
+/* 同一排控件强制共用一条基线：表格行、工具栏、图标按钮组 */
+float off = cui__text_center_offset_ex(ui, font, size, text, len,
+                                       CUI_BASELINE_ALPHABETIC);
+```
+
+### 一排文字共用一条基线
+
+逐条按内容选基线时，含汉字的那条走表意式、纯西文那条走字母式，两条基线差
+`(ideo − cap) / 2 ≈ 0.08em`——12px 下正好 1 像素，单看每条都居中，并排看就是
+"参差"。布局期由**行容器**统一决定并写入子节点 `n->baseline`
+（`cui__row_baseline`，`cui_layout.c`）：
+
+- 从行容器向下最多收两层文本（状态栏的真实结构是"行 → 条目行 → 文本"）；
+- 跳过图标字体，避免私用区码点把纯西文行误判成表意式；
+- 在同字号文本之间投票：只要一条含汉字，整组按表意式；
+- 布局是先序，外层结论压过内层，整条状态栏因此共用一条基线。
+
+### 图标：按字形设计框中心，不测位图
+
+```c
+/* 绘制端：中心取自设计框，目标中心取同行文字的光学中心 */
+gy = roundf(center + cui__glyph_center_above(ui, font, glyph) * size * scale);
+```
+
+- `cui__glyph_center_above` 读 `GetDesignGlyphMetrics` 的上下界，按 em 求中心，
+  缓存进 `cui_font_data.center_cache[128]`；
+- 不再用栅格化位图盒（`g->h / g->y0`）。位图盒随字号取整与 hinting 变化，
+  同一个图标在 12px 与 13px 下差零点几像素，正是"图标时高时低"的来源；
+- 图标节点跳过 `cui__text_center_offset`（`cui__font_is_icon`）：图标是图形，
+  按 cap/汉字字身框居中会让它随字体度量偏移。
+
+本机实测（日志查看器状态栏，"ℹ 已打开: sample.log"）：
+
+| | 图标墨迹 | 文字墨迹 | 差 |
+|---|---|---|---|
+| 改动前 | 779..790（中心 784.5） | 782..792（中心 787.0） | 2.5 点 |
+| 改动后 | 780..791（中心 785.5） | 781..791（中心 786.0） | 0.5 点 |
+
+### 回退字形与主字体同基线
+
+`cui__fallback_shift` 已删除。汉字不再相对西文整体下沉 0.13em：回退字体就像
+"内嵌"在主字体里，两者共用 DWrite 给出的唯一基线。历史上的下沉是为了让两种
+文字的墨迹中心对齐，代价是行内基线不唯一、字形随文案上下浮动，且与浏览器、
+Skia、GPUI 的行为都不一致。
+
+### 度量探针
+
+```c
+cui_app_frame(app);
+cui__font_metrics_dump(cui_app_ui(app));   /* 一行一字体，含原始与派生度量 */
+```
+
+完整示例见 `cui/tests/probe_metrics.c`（用 `build_msvc.sh` 编译后直接运行，
+隐藏窗口、不占屏幕），输出形如：
+
+```
+font[2] upem=2048 asc=1.0156 desc=-0.2544 ink_top=1.0361 ink_bottom=0.2554
+        line_asc=1.0361 line_desc=-0.2554 cap=0.7563 xh=0.5400 cjk_top=0.8442
+    size=13.0  lh=18.79  ascent=14.47  off_latin=-0.07  off_ideo=0.41  cap=10.00  ideo=10.98
+```
+
+改动任何与基线有关的代码前先跑它看数值，不要目测调 ±1。
+
+### 尚未完成
+
+无。文本路径已不含任何"绘制后测量"：居中、图标定位、回退混排全部读字体设计
+度量。若后续要接多栏排版，建议再加 `StrutStyle`（固定 `line_ascent/line_descent`），
+让多行行距不再依赖字体 hhea 值。
+
 ## 组件实验室（hello.c）
 
 顶部一条工具条：版本徽标、8 个 accent 色板（可点）、Light/Dark 分段控件（`Ctrl+J` 也能切）。

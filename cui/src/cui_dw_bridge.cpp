@@ -19,6 +19,10 @@ struct cui_dw_font {
     IDWriteFontFileLoader *loader = nullptr;
     bool registered = false;
     float upem = 1;
+    /* 系统字体族名与字重：cui_dw_line_metrics 需要用它们重建 TextFormat。
+     * 文件字体与内存字体没有族名，保留空串，此时 line metrics 返回 0。 */
+    wchar_t family[64] = {};
+    int weight = 400;
     /* 固定容量直接映射缓存：碰撞仅影响命中率，不会无限保留中文字符。 */
     struct IndexEntry { uint32_t key = 0; UINT16 value = 0; } indices[256];
     struct AdvanceEntry { uint32_t key = 0; float value = 0; } advances[256];
@@ -43,14 +47,60 @@ static int table_short(const unsigned char *p) {
     return v>=32768 ? static_cast<int>(v)-65536 : static_cast<int>(v);
 }
 
-/* 保留DirectWrite原始排版度量；墨迹边界独立获取，不再无条件覆盖为OS/2 typo。
-   top为基线上方的正距离、bottom为基线下方的正距离，供安全行框使用。 */
+/* 读取 OpenType 无符号大端整数。OS/2 的 winAscent / winDescent 是无符号量，
+ * 用 table_short 会把大于 32767 的设计单位读成负数。 */
+static unsigned table_ushort(const unsigned char *p) {
+    return (static_cast<unsigned>(p[0]) << 8) | p[1];
+}
+
+/* 读 OS/2 表的 typo / win 两组行度量。
+ *
+ * DWRITE_FONT_METRICS 只暴露 hhea 一组（ascent / descent / lineGap），但
+ * 排版意图往往写在 OS/2：typo 三值描述设计者希望的行框，win 两值是
+ * Windows 的裁剪界。CJK 字体的 hhea 常被拉到能容纳全部字形，直接用会
+ * 带来多余行距；typo 更接近正文观感。只在字体加载期读一次，不进热路径。
+ *
+ * @param f   已创建的字体，`face` 必须非空
+ * @param out 度量输出；写入 typo_* / win_* 与 has_typo
+ * @note 表不存在或长度不足 78 字节时什么都不写，has_typo 保持 0
+ */
+static void os2_metrics(cui_dw_font *f, cui_dw_metrics *out) {
+    const void *data = nullptr; void *context = nullptr; UINT32 bytes = 0; BOOL exists = FALSE;
+    if (FAILED(f->face->TryGetFontTable(DWRITE_MAKE_OPENTYPE_TAG('O','S','/','2'),
+                                        &data, &bytes, &context, &exists)) || !exists) return;
+    if (data && bytes >= 78) {
+        auto p = static_cast<const unsigned char *>(data);
+        out->typo_ascent  = table_short(p + 68) / f->upem;
+        out->typo_descent = -table_short(p + 70) / f->upem;
+        out->typo_gap     = table_short(p + 72) / f->upem;
+        out->win_ascent   = table_ushort(p + 74) / f->upem;
+        out->win_descent  = table_ushort(p + 76) / f->upem;
+        /* 两者同为正才算有效：部分旧字体把 typo 三值全填 0。 */
+        out->has_typo = (out->typo_ascent > 0 && out->typo_descent > 0) ? 1u : 0u;
+    }
+    f->face->ReleaseFontTable(context);
+}
+
+/* 保留 DirectWrite 原始排版度量，并补齐字形框的水平界。
+ *
+ * 符号约定（实测确认，勿凭文档推断）：
+ *   glyphBoxTop    是基线以上的高度，**正值**，如 Segoe UI 为 1.298em；
+ *   glyphBoxBottom 是基线以下的深度，同样是**正值**，如 0.411em。
+ * CUI 的 line box 依赖「top 为正、bottom 为负」这一对相反符号来求上下界，
+ * 因此 bottom 在这里取反。改动这两个符号会直接改变所有行高，进而整页重排。 */
 static void layout_metrics(cui_dw_font *f, cui_dw_metrics *out) {
-    out->top = out->ascent; out->bottom = -out->descent;
+    out->top = out->ascent;
+    out->bottom = -out->descent;
+    out->has_glyph_box = 0;
     if (f->face1) {
         DWRITE_FONT_METRICS1 m; f->face1->GetMetrics(&m);
-        out->top = static_cast<float>(m.glyphBoxTop) / f->upem;
-        out->bottom = -static_cast<float>(m.glyphBoxBottom) / f->upem;
+        if (m.glyphBoxTop || m.glyphBoxBottom) {
+            out->top         =  static_cast<float>(m.glyphBoxTop) / f->upem;
+            out->bottom      = -static_cast<float>(m.glyphBoxBottom) / f->upem;
+            out->glyph_left  =  static_cast<float>(m.glyphBoxLeft) / f->upem;
+            out->glyph_right =  static_cast<float>(m.glyphBoxRight) / f->upem;
+            out->has_glyph_box = 1;
+        }
     } else {
         const void *data=nullptr; void *context=nullptr; UINT32 bytes=0; BOOL exists=FALSE;
         if (SUCCEEDED(f->face->TryGetFontTable(DWRITE_MAKE_OPENTYPE_TAG('h','e','a','d'),
@@ -62,6 +112,21 @@ static void layout_metrics(cui_dw_font *f, cui_dw_metrics *out) {
             f->face->ReleaseFontTable(context);
         }
     }
+    os2_metrics(f, out);
+}
+
+/* 系统、文件、内存三条打开路径共用的度量填充入口。
+ * 先按 hhea 填基础五项，再交给 layout_metrics 覆盖字形框并补 OS/2。 */
+static void fill_metrics(cui_dw_font *f, const DWRITE_FONT_METRICS &m, cui_dw_metrics *out) {
+    memset(out, 0, sizeof *out);
+    f->upem = static_cast<float>(m.designUnitsPerEm);
+    out->upem     = f->upem;
+    out->ascent   =  m.ascent    / f->upem;
+    out->descent  = -m.descent   / f->upem;
+    out->gap      =  m.lineGap   / f->upem;
+    out->cap      =  m.capHeight / f->upem;
+    out->x_height =  m.xHeight   / f->upem;
+    layout_metrics(f, out);
 }
 /* DirectWrite1 提供原生等宽标记；旧系统回退到 post.isFixedPitch。
    系统、文件和内存字体共用此入口，仅在字体注册时执行。 */
@@ -107,12 +172,14 @@ cui_dw_font *cui_dw_open(const char *name, int weight, cui_dw_metrics *out) {
     if (collection) collection->Release();
     if (FAILED(hr)) { cui_dw_close(f); return nullptr; }
     f->face->QueryInterface(__uuidof(IDWriteFontFace1), reinterpret_cast<void **>(&f->face1));
+    /* 记下族名与字重，line_metrics 要用它们重建 TextFormat。
+     * 手工拷贝而非 wcsncpy_s：这里只需截断到 63 个码元，不引入额外头。 */
+    for (int i = 0; i < 63 && family[i]; ++i) f->family[i] = family[i];
+    f->family[63] = 0;
+    f->weight = weight;
     DWRITE_FONT_METRICS m; f->face->GetMetrics(&m);
-    f->upem = static_cast<float>(m.designUnitsPerEm);
-    if (f->upem <= 0) { cui_dw_close(f); return nullptr; }
-    *out = {f->upem, m.ascent / f->upem, -m.descent / f->upem,
-            m.lineGap / f->upem, m.capHeight / f->upem};
-    layout_metrics(f,out);
+    if (m.designUnitsPerEm == 0) { cui_dw_close(f); return nullptr; }
+    fill_metrics(f, m, out);
     return f;
 }
 
@@ -177,10 +244,9 @@ static cui_dw_font *finish_file(cui_dw_font *f, IDWriteFontFile *file, cui_dw_me
     if (SUCCEEDED(hr)) hr=f->factory->CreateRenderingParams(&f->params);
     if (FAILED(hr)) { cui_dw_close(f); return nullptr; }
     f->face->QueryInterface(__uuidof(IDWriteFontFace1),reinterpret_cast<void **>(&f->face1));
-    DWRITE_FONT_METRICS m; f->face->GetMetrics(&m); f->upem=static_cast<float>(m.designUnitsPerEm);
-    if (!(f->upem>0)) { cui_dw_close(f); return nullptr; }
-    *out={f->upem,m.ascent/f->upem,-m.descent/f->upem,m.lineGap/f->upem,m.capHeight/f->upem};
-    layout_metrics(f,out);
+    DWRITE_FONT_METRICS m; f->face->GetMetrics(&m);
+    if (m.designUnitsPerEm == 0) { cui_dw_close(f); return nullptr; }
+    fill_metrics(f,m,out);
     return f;
 }
 
@@ -287,6 +353,52 @@ int cui_dw_ink_bounds(cui_dw_font *f, int glyph, float *top, float *bottom) {
     *top=(static_cast<float>(m.topSideBearing)-m.verticalOriginY)/f->upem;
     *bottom=(static_cast<float>(m.advanceHeight)-m.bottomSideBearing-m.verticalOriginY)/f->upem;
     return *bottom>*top;
+}
+
+/* 用系统排版器自己排一遍，取它算出的行基线。
+ *
+ * 手推的 ascent 只是「hhea 值 × 字号 + 1」，而系统排版还会叠加行距分配、
+ * 网格拟合与 CJK 字体的额外行高，两者的差就是"算出来的居中与实际观感
+ * 不一致"的来源。这个接口把真实基线暴露出来，供 --metrics 探针做对照。
+ * 每次调用都会新建 TextFormat / TextLayout 对象，只用于诊断与验收。
+ *
+ * @param f        已打开的系统字体；族名为空（文件/内存字体）时返回 0
+ * @param utf16    UTF-16 文本
+ * @param units    UTF-16 码元数，必须 > 0
+ * @param size     字号，逻辑点（DIP）
+ * @param baseline 输出：行顶到基线的距离，可为 NULL
+ * @param height   输出：行高，可为 NULL
+ * @return 成功 1，失败 0
+ * @note 不换行（NO_WRAP），宽度给足 1e6，确保单行结果
+ */
+int cui_dw_line_metrics(cui_dw_font *f, const void *utf16, int units, float size,
+                        float *baseline, float *height) {
+    if (!f || !f->factory || !utf16 || units <= 0 || size <= 0) return 0;
+    if (!f->family[0]) return 0;
+    IDWriteTextFormat *format = nullptr;
+    IDWriteTextLayout *layout = nullptr;
+    int ok = 0;
+    HRESULT hr = f->factory->CreateTextFormat(f->family, nullptr,
+        static_cast<DWRITE_FONT_WEIGHT>(f->weight), DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_STRETCH_NORMAL, size, L"zh-cn", &format);
+    if (SUCCEEDED(hr)) {
+        format->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        hr = f->factory->CreateTextLayout(static_cast<const WCHAR *>(utf16),
+                                          static_cast<UINT32>(units), format,
+                                          1.0e6f, size * 4.0f, &layout);
+    }
+    if (SUCCEEDED(hr)) {
+        DWRITE_LINE_METRICS lm = {};
+        UINT32 count = 0;
+        if (SUCCEEDED(layout->GetLineMetrics(&lm, 1, &count)) && count > 0) {
+            if (baseline) *baseline = lm.baseline;
+            if (height)   *height   = lm.height;
+            ok = 1;
+        }
+    }
+    if (layout) layout->Release();
+    if (format) format->Release();
+    return ok;
 }
 static unsigned char *bitmap_impl(cui_dw_font *f, int id, float size, float shift,
                             int *x, int *y, int *w, int *h, bool icon) {

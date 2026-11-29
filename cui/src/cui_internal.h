@@ -165,12 +165,48 @@ typedef struct cui_text_layout_line { int start, end; float width; } cui_text_la
 bool cui__text_needs_shaping(cui_ctx *ui, const char *text, int len);
 #endif
 /* 用于布局的字形度量，单位为点。 */
+/* 垂直对齐用的基线类型。两套基线对应两种文字的不同视觉重心，
+ * 不是"两种实现"，调用方按内容语义二选一，或交给 AUTO 判定。
+ *
+ * 为什么必须分开：西文大写字母的视觉范围是基线以上的 capHeight，
+ * 汉字墨迹却几乎顶满字身框、下沿正好落在基线上（无降部）。用 cap 居中
+ * 会让汉字整体偏上约 0.07em（13 号字下约 0.9 点），这正是"中英混排
+ * 看着不对"的根源。 */
+typedef enum cui_baseline {
+    CUI_BASELINE_ALPHABETIC   = 0,  /* 西文与数字：锚在 capHeight 的一半 */
+    CUI_BASELINE_IDEOGRAPHIC  = 1,  /* 中日韩：锚在汉字字身框的一半 */
+    CUI_BASELINE_AUTO         = 2   /* 按首个非 ASCII 码点自动判定 */
+} cui_baseline;
 float cui__font_line_height(cui_ctx *ui, cui_font font, float size);
 /* 单行控件的光学居中偏移，正文/多行基线不受影响。 */
 float cui__text_center_offset(cui_ctx *ui, cui_font font, float size, const char *text, int len);
+/* 指定基线类型求居中偏移。与上一函数的区别只在基线选择：
+ * 自动判定适合普通标签，显式指定适合"同一排控件必须共用一条基线"的场合
+ * （表格行、工具栏、图标按钮组），此时传入 CUI_BASELINE_ALPHABETIC
+ * 可保证整排一致，不受各自文案影响。 */
+float cui__text_center_offset_ex(cui_ctx *ui, cui_font font, float size,
+                                 const char *text, int len, cui_baseline baseline);
 float cui__font_ascent(cui_ctx *ui, cui_font font, float size);
 /* 大写字母高度，用于控制字符反显框，不改变正文基线。 */
 float cui__font_cap_height(cui_ctx *ui, cui_font font, float size);
+/* 公开字体 ID 是否解析到图标字体。图标不参加文字的光学居中，改由字形
+ * 设计框中心对齐（见 cui__draw_run），调用方据此跳过居中修正。 */
+bool cui__font_is_icon(cui_ctx *ui, cui_font font);
+/* 小写 x 高度（基线上方，正）；字体缺该度量时按 cap 的 0.72 估算。
+ * 用于正文密集排布与图标基线校正，不参与行框计算。 */
+float cui__font_x_height(cui_ctx *ui, cui_font font, float size);
+/* 表意字（CJK）的视觉高度（基线上方，正）；取不到汉字墨迹时退化为 cap。
+ * 汉字下沿落在基线上，用 cap 居中会偏高，故单独提供这组度量。 */
+float cui__font_ideo_height(cui_ctx *ui, cui_font font, float size);
+/* 把所有字体槽的原始度量与派生值打印到 stdout，一行一字体。
+ *
+ * 用于判断"为什么这一行看起来偏了"：直接看 ascent/ink/line/cap 的实际
+ * 数值，而不是靠目测调偏移。不建节点树、不渲染，可在无窗口环境调用。
+ *
+ * @param ui 上下文；为 NULL 时不做任何事
+ * @note 会先刷新行框缓存；输出格式稳定，可被脚本解析
+ */
+void cui__font_metrics_dump(cui_ctx *ui);
 /* 把字体切到"编辑器行框"：ascent/descent 改用可打印 ASCII 的真实墨迹
  * 上下界（而不是整字体极限盒），并在换算成像素时上下各留 1 逻辑点。
  * 用于日志/代码正文这类需要紧凑、视觉居中且字形可预期的场景。
@@ -315,6 +351,9 @@ typedef struct cui_node {
     float font_size;
     float line_height;        /* 倍数 */
     uint8_t text_align;      /* 文本或行单元格内容的对齐 */
+    uint8_t baseline;        /* 垂直锚定：0 = 自动；否则是 cui_baseline 的值。
+                              * 由行容器在布局期写入，子文本读取，用来保证同一排
+                              * 条目共用一条视觉基线（见 cui__row_baseline）。 */
     cui_color text_color;
 
     /* 样式 */
@@ -708,6 +747,8 @@ struct cui_ctx {
     void *text_fx_data;
     int text_fx_base;              /* 正在绘制的那一行的字节偏移 */
     float text_fx_line_y;
+    uint8_t text_baseline;         /* 当前文本节点的垂直锚定（cui_baseline），
+                                    * 供同一串里的行内图标复用，0 = 自动 */
 };
 
 /* ---- 主题 ---- */

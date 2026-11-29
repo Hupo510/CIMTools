@@ -531,6 +531,96 @@ static int cui__eff_align(cui_node *parent, cui_node *child) {
 static float cui__text_line_px(cui_ctx *ui, cui_node *n) { return CUI_MAX(n->font_size * n->line_height, cui__font_line_height(ui,n->font,n->font_size)); }
 
 /**
+ * @brief 判断一段 UTF-8 文本是否含汉字/假名等表意字符。
+ *
+ * 只扫前 128 字节：这个函数用于给"一行标签"挑基线，标签不会有长段落；
+ * 也避免为了一段正文在布局期遍历整串。
+ *
+ * @param text UTF-8 文本，可为 NULL
+ * @param len 字节数；负数按 `strlen`
+ * @return 含表意字符返回 true
+ */
+static bool cui__has_ideograph(const char *text, int len) {
+    if (!text) return false;
+    if (len < 0) len = (int)strlen(text);
+    for (int i = 0; i < len && i < 128; ) {
+        uint32_t cp = 0;
+        int step = cui__utf8_decode(text + i, len - i, &cp);
+        if (step <= 0) step = 1;
+        if (cp >= 0x2e80) return true;   /* 部首、假名、汉字、全角标点、扩展区 */
+        i += step;
+    }
+    return false;
+}
+
+/* 一行里参与基线选择的文本节点上限；超出的部分不参与决策，只继承结果。 */
+#define CUI__BASELINE_SET 24
+
+/**
+ * @brief 收集一行内可用于判定基线的文本节点（最多向下两层）。
+ *
+ * 为什么不只看直接子节点：状态栏、工具栏、分段控件的实际结构是
+ * "行 → 条目行 → 文本"，文字在第二层；只看第一层就只剩一堆容器，选不出
+ * 基线。限制两层也避免了把整棵子树卷进来——列容器不会调用本函数，标题
+ * 与正文不会互相牵连。
+ *
+ * 图标字体的文本（私用区码点）不参与：它们按设计框对齐，不定义文字基线，
+ * 参与投票会把纯西文行误判成表意式。
+ *
+ * @param ui 上下文，不可为 NULL
+ * @param node 当前节点下标
+ * @param depth 已下探层数，入口传 0
+ * @param out 输出数组，至少 `CUI__BASELINE_SET` 项
+ * @param count 输入输出：已收集数量
+ */
+static void cui__collect_row_text(cui_ctx *ui, int node, int depth, int *out, int *count) {
+    for (int c = ui->nodes[node].first; c >= 0; c = ui->nodes[c].next) {
+        cui_node *ch = &ui->nodes[c];
+        if ((ch->flags & CUI_NF_TEXT) && ch->text && ch->text_len > 0) {
+            if (!cui__font_is_icon(ui, ch->font) && *count < CUI__BASELINE_SET)
+                out[(*count)++] = c;
+        } else if (depth < 2 && ch->first >= 0) {
+            cui__collect_row_text(ui, c, depth + 1, out, count);
+        }
+    }
+}
+
+/**
+ * @brief 给一行的文本子节点指定统一的垂直锚定。
+ *
+ * 目的：同一排里的"行1, 列1"和"15 px"不该各差 1 像素。逐条按内容选基线时，
+ * 含汉字的那条走表意式、纯西文那条走字母式，两条基线差 (ideo−cap)/2
+ * ≈ 0.08em，12px 下正好 1 像素——单看每一条都居中，并排看就是"参差"。
+ *
+ * 规则：在同一行内、**同字号**的文本之间投票——只要有一条含表意字符，
+ * 整组都按表意式锚定；否则按字母式。按字号分组是为了让"40px 标题 + 12px
+ * 副标题"这种并排布局各自保持自己的锚点，标题不会因为旁边有中文而下沉。
+ *
+ * 由外向内生效：布局是先序（父节点先摆位，再递归子节点），外层容器先
+ * 看到整排文字并写入锚点，内层条目行随后跳过已写过的节点。因此"整个
+ * 状态栏共用一条基线"能压过"单个条目自己那条"。
+ *
+ * @param ui 上下文，不可为 NULL
+ * @param row 行容器节点，不可为 NULL
+ * @note 布局期调用；节点在创建时清零，所以"非 0"等价于"本帧已有外层结论"
+ */
+static void cui__row_baseline(cui_ctx *ui, cui_node *row) {
+    int nodes[CUI__BASELINE_SET], count = 0;
+    cui__collect_row_text(ui, (int)(row - ui->nodes), 0, nodes, &count);
+    for (int k = 0; k < count; k++) {
+        cui_node *a = &ui->nodes[nodes[k]];
+        if (a->baseline) continue;   /* 外层已经决定，内层不覆盖 */
+        int mode = CUI_BASELINE_ALPHABETIC;
+        for (int j = 0; j < count; j++) {
+            cui_node *b = &ui->nodes[nodes[j]];
+            if (fabsf(b->font_size - a->font_size) > 0.01f) continue;
+            if (cui__has_ideograph(b->text, b->text_len)) { mode = CUI_BASELINE_IDEOGRAPHIC; break; }
+        }
+        a->baseline = (uint8_t)mode;
+    }
+}
+
+/**
  * @brief 网格当前实际使用的列数。
  *
  * 优先用第 2 趟按可用宽度算出的 `grid_cols`，没有则退回配置
@@ -1177,6 +1267,9 @@ static void cui__place(cui_ctx *ui, int i) {
             }
         } else if (n->dir == CUI_ROW || n->dir == CUI_COLUMN) {
             bool row = n->dir == CUI_ROW;
+            /* 行内文字先统一锚点，再摆位置：绘制期直接用这个结论，
+             * 不再逐条按文案各算各的。 */
+            if (row) cui__row_baseline(ui, n);
             float total = 0;
             for (int c = n->first; c >= 0; c = ui->nodes[c].next) total += row ? ui->nodes[c].rect.w : ui->nodes[c].rect.h;
             float gap = n->gap;
@@ -1442,6 +1535,7 @@ static void cui__paint_text_lines(cui_ctx *ui, cui_node *n);
 static void cui__paint_text(cui_ctx *ui, cui_node *n) {
     ui->text_fx = n->text_fx;
     ui->text_fx_data = n->text_fx_data;
+    ui->text_baseline = n->baseline;   /* 行内图标与文字共用同一锚点 */
 #ifdef CUI_TEXT_SHAPING
     ui->text_direction = n->rtl ? CUI_DIRECTION_RTL : CUI_DIRECTION_LTR;
     ui->text_paragraph_len = n->text_len;
@@ -1453,6 +1547,7 @@ static void cui__paint_text(cui_ctx *ui, cui_node *n) {
 #endif
     ui->text_fx = NULL;
     ui->text_fx_base = 0;
+    ui->text_baseline = 0;
 }
 
 /**
@@ -1470,9 +1565,14 @@ static void cui__paint_text_lines(cui_ctx *ui, cui_node *n) {
     float lh = cui__text_line_px(ui,n);
     float fh = cui__font_line_height(ui, n->font, n->font_size);
     float top_pad = (lh - fh) * 0.5f;
-    /* 仅单行控件/标签视觉居中；多行正文共用稳定排版基线。 */
-    if (n->text && n->text_len>0 && (!n->lines || n->text_lines<=1) && !memchr(n->text,'\n',(size_t)n->text_len))
-        top_pad += cui__text_center_offset(ui,n->font,n->font_size,n->text,n->text_len);
+    /* 仅单行控件/标签视觉居中；多行正文共用稳定排版基线。
+     * 图标字体跳过：图标是图形，按 cap/汉字字身框居中会让它随字体度量偏移，
+     * 交给绘制端用字形设计框中心定位，才与同行文字共用一条线。
+     * 锚点优先用行容器指定的那个（同一排条目共用一条基线），没有才按内容判。 */
+    if (n->text && n->text_len>0 && (!n->lines || n->text_lines<=1) &&
+        !memchr(n->text,'\n',(size_t)n->text_len) && !cui__font_is_icon(ui, n->font))
+        top_pad += cui__text_center_offset_ex(ui, n->font, n->font_size, n->text, n->text_len,
+                                              n->baseline ? (cui_baseline)n->baseline : CUI_BASELINE_AUTO);
     bool tab = (n->flags & CUI_NF_TABULAR) != 0;
     int align = n->text_align;
     if (align == CUI_TEXT_START) align = n->rtl ? CUI_TEXT_RIGHT : CUI_TEXT_LEFT;
