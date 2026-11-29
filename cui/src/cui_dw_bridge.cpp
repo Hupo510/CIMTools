@@ -2,6 +2,9 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+/* IDWriteGeometrySink 继承自 ID2D1SimplifiedGeometrySink，必须先把 D2D 的
+ * 类型定义引进来；这里只用类型，不创建任何 D2D 对象，因此无需链接 d2d1.lib。 */
+#include <d2d1.h>
 #include <dwrite_2.h>
 #include <new>
 #include <cstdlib>
@@ -345,14 +348,124 @@ static DWRITE_RENDERING_MODE rendering_mode(cui_dw_font *f, float size) {
 }
 
 /* 生成 3 通道掩码，大小受限；位图只在图集缓存未命中时分配。 */
-/* 单字形墨迹范围用于控件视觉居中，不能用整个字体的极限包围盒替代。 */
+
+/* ------------------------------------------------------------------------ */
+/* 字形墨迹包围盒：走轮廓几何，不用 DWRITE_GLYPH_METRICS                      */
+/* ------------------------------------------------------------------------ */
+
+/* 为什么不用 DWRITE_GLYPH_METRICS 的 topSideBearing / verticalOriginY：
+ * 那两个字段是**竖排**语义（相对竖排行顶），横排字形按它算出的下沿恒等于
+ * 基线（实测所有字形 bottom 都是 0），上沿则偏差随字形而异。以 Lucide 的
+ * X（U+E1B2）为例：这样算出的中心是 0.396em，而实际栅格化墨迹中心是
+ * 0.54em，13px 下差 1.85px——正是"图标明显偏高"的来源。
+ *
+ * 轮廓几何与排版方向无关，是唯一可靠来源。GetGlyphRunOutline 走一次设计
+ * 单位的路径，下面这个 sink 顺手记下包围盒；每个字形只算一次，结果进缓存。 */
+
+/* 三次贝塞尔在单轴上的极值：端点 + 导数零点，避免用控制点凸包近似。 */
+static void add_cubic_extent(float p0, float p1, float p2, float p3,
+                             float *lo, float *hi) {
+    auto eval = [&](float t) {
+        float u = 1 - t;
+        return u*u*u*p0 + 3*u*u*t*p1 + 3*u*t*t*p2 + t*t*t*p3;
+    };
+    for (float v : {p0, p3}) { if (v < *lo) *lo = v; if (v > *hi) *hi = v; }
+    /* u'(t)/3 = c + b t + a t²，其中 a = -p0+3p1-3p2+p3 等 */
+    float a = -p0 + 3*p1 - 3*p2 + p3;
+    float b = 2*(p0 - 2*p1 + p2);
+    float c = p1 - p0;
+    float roots[2]; int n = 0;
+    if (std::fabs(a) < 1e-6f) {
+        if (std::fabs(b) > 1e-6f) roots[n++] = -c / b;
+    } else {
+        float d = b*b - 4*a*c;
+        if (d >= 0) {
+            float sq = std::sqrt(d);
+            roots[n++] = (-b + sq) / (2*a);
+            roots[n++] = (-b - sq) / (2*a);
+        }
+    }
+    for (int i = 0; i < n; ++i) {
+        if (!(roots[i] > 0 && roots[i] < 1)) continue;
+        float v = eval(roots[i]);
+        if (v < *lo) *lo = v;
+        if (v > *hi) *hi = v;
+    }
+}
+
+/* 极简几何 sink：只为统计包围盒，不保存路径，也不做任何渲染。 */
+struct InkSink final : IDWriteGeometrySink {
+    LONG ref = 1;
+    float minx = 1e30f, miny = 1e30f, maxx = -1e30f, maxy = -1e30f;
+    D2D1_POINT_2F cur = {0, 0};
+
+    void add(float x, float y) {
+        if (x < minx) minx = x;
+        if (x > maxx) maxx = x;
+        if (y < miny) miny = y;
+        if (y > maxy) maxy = y;
+    }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void **obj) override {
+        if (!obj) return E_POINTER;
+        if (iid == __uuidof(IUnknown) || iid == __uuidof(IDWriteGeometrySink)) {
+            *obj = static_cast<IDWriteGeometrySink *>(this);
+            AddRef();
+            return S_OK;
+        }
+        *obj = nullptr;
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override {
+        return static_cast<ULONG>(InterlockedIncrement(&ref));
+    }
+    ULONG STDMETHODCALLTYPE Release() override {
+        LONG left = InterlockedDecrement(&ref);
+        if (!left) delete this;
+        return static_cast<ULONG>(left);
+    }
+    void STDMETHODCALLTYPE SetFillMode(D2D1_FILL_MODE) override {}
+    void STDMETHODCALLTYPE SetSegmentFlags(D2D1_PATH_SEGMENT) override {}
+    void STDMETHODCALLTYPE BeginFigure(D2D1_POINT_2F p, D2D1_FIGURE_BEGIN) override {
+        add(p.x, p.y);
+        cur = p;
+    }
+    void STDMETHODCALLTYPE AddLines(const D2D1_POINT_2F *pts, UINT32 n) override {
+        if (!pts) return;
+        for (UINT32 i = 0; i < n; ++i) add(pts[i].x, pts[i].y);
+        if (n) cur = pts[n - 1];
+    }
+    void STDMETHODCALLTYPE AddBeziers(const D2D1_BEZIER_SEGMENT *segs, UINT32 n) override {
+        if (!segs) return;
+        for (UINT32 i = 0; i < n; ++i) {
+            const D2D1_BEZIER_SEGMENT &s = segs[i];
+            add_cubic_extent(cur.x, s.point1.x, s.point2.x, s.point3.x, &minx, &maxx);
+            add_cubic_extent(cur.y, s.point1.y, s.point2.y, s.point3.y, &miny, &maxy);
+            cur = s.point3;
+        }
+    }
+    void STDMETHODCALLTYPE EndFigure(D2D1_FIGURE_END) override {}
+    HRESULT STDMETHODCALLTYPE Close() override { return S_OK; }
+};
+
+/* 单字形墨迹范围用于控件视觉居中，不能用整个字体的极限包围盒替代。
+ * 返回值沿用"上负下正"的有符号约定：top 是墨迹上沿的 y（基线上方为负），
+ * bottom 是下沿的 y（基线下方为正），两者相减即为墨迹高度。 */
 int cui_dw_ink_bounds(cui_dw_font *f, int glyph, float *top, float *bottom) {
-    if (!f || glyph<=0 || f->upem<=0) return 0;
-    UINT16 index=static_cast<UINT16>(glyph); DWRITE_GLYPH_METRICS m={};
-    if (FAILED(f->face->GetDesignGlyphMetrics(&index,1,&m,FALSE))) return 0;
-    *top=(static_cast<float>(m.topSideBearing)-m.verticalOriginY)/f->upem;
-    *bottom=(static_cast<float>(m.advanceHeight)-m.bottomSideBearing-m.verticalOriginY)/f->upem;
-    return *bottom>*top;
+    if (!f || glyph <= 0 || f->upem <= 0) return 0;
+    UINT16 index = static_cast<UINT16>(glyph);
+    InkSink *sink = new (std::nothrow) InkSink();
+    if (!sink) return 0;
+    /* emSize 直接给 upem，得到的坐标就是设计单位；trueType 的 y 向下为正。 */
+    HRESULT hr = f->face->GetGlyphRunOutline(f->upem, &index, nullptr, nullptr, 1,
+                                             FALSE, FALSE, sink);
+    int ok = 0;
+    if (SUCCEEDED(hr) && sink->maxx >= sink->minx && sink->maxy >= sink->miny) {
+        if (top) *top = sink->miny / f->upem;
+        if (bottom) *bottom = sink->maxy / f->upem;
+        ok = 1;
+    }
+    sink->Release();
+    return ok;
 }
 
 /* 用系统排版器自己排一遍，取它算出的行基线。

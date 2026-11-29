@@ -43,6 +43,11 @@ link /nologo /SUBSYSTEM:CONSOLE /OPT:REF /OPT:ICF /OUT:test_sidenav.exe obj\*.ob
 | `dwrite.lib` | DW 桥接层的链接依赖 |
 | `/SUBSYSTEM:CONSOLE` | 测试要打印；应用用 `WINDOWS` + `/ENTRY:mainCRTStartup` |
 
+默认构建**不含** `CUI_TEXT_PROBE`。只有在编 `tests/probe_metrics.c`、
+`tests/probe_icon_ink.c` 这类度量探针时才加 `/DCUI_TEXT_PROBE=1`——它负责把
+`cui__font_metrics_dump` / `cui__font_glyph_dump` 编进来，其余情况这两个函数
+连声明都没有（用法见 `text-rendering.md` 第 8.1 节）。
+
 组件源文件清单：`cui/src/*.c` + `cui/src/render/*.c` + `cui/src/platform/*.c`
 + `cui/src/cui_dw_bridge.cpp`（`CUI_WIN_TEXT` 时必须）。`third_party` 的头是以
 `../third_party/xxx.h` 相对引用的，加 `-I` 只是保险。

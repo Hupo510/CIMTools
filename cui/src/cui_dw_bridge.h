@@ -54,7 +54,13 @@ int cui_dw_is_monospace(cui_dw_font *font);
 /* Unicode 标量到 glyph ID；0 交给 CUI 原有回退链处理。 */
 int cui_dw_index(cui_dw_font *font, uint32_t codepoint);
 float cui_dw_advance(cui_dw_font *font, int glyph);
-/* 字形真实设计边界，相对基线；不栅格化、不创建位图。 */
+/* 字形墨迹边界，相对基线，em 单位，**上负下正**（基线上方为负）。
+ *
+ * 走 `GetGlyphRunOutline` 的轮廓几何，不用 `DWRITE_GLYPH_METRICS`：后者的
+ * `topSideBearing` / `verticalOriginY` / `advanceHeight` 是竖排语义，横排
+ * 字形套用会得到"下沿恒等于基线"的退化结果，上沿则随字形乱偏——图标因此
+ * 整体偏高 1.5–2 像素。轮廓与排版方向无关，是唯一可靠的来源。
+ * 不栅格化、不创建位图；每个字形只算一次，调用方自行缓存。 */
 int cui_dw_ink_bounds(cui_dw_font *font, int glyph, float *top, float *bottom);
 /* 用 IDWriteTextLayout 排一行，取系统排版器自己算出的基线。
  *

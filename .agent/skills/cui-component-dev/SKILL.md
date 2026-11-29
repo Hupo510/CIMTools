@@ -122,8 +122,11 @@ bool cui_xxx_ex(cui_ctx *ui, const xxx_entry *items, int count, const xxx_opts *
    行容器统一写 `n->baseline`，绘制端自动沿用，不用你手算。
    （`measure().height` 的 1.45 倍是排版魔数，见分册。）
    **图标不要套这套偏移**：图标节点跳过 `cui__text_center_offset`，绘制端按
-   字形设计框中心定位（`cui__glyph_center_above`），目标中心取同行文字的光学
-   中心。给图标手写 `-1`/`-2` 之类的补偿，一定会随字号漂移。
+   字形**轮廓包围盒**中心定位（`cui__glyph_center_above` → `cui_dw_ink_bounds`
+   → `GetGlyphRunOutline`），目标中心取同行文字的光学中心。注意两点：
+   边界不能用 `DWRITE_GLYPH_METRICS`（竖排语义，会让图标整体偏上 1.5–2 像素）；
+   私用区码点 `U+E000..U+F8FF` 不是汉字，不能按码点大小判表意式。
+   给图标手写 `-1`/`-2` 之类的补偿，一定会随字号漂移。
    **回退字形不要加下沉**：汉字与西文共用 DWrite 的一条基线，`cui__fallback_shift`
    已删除，别再复活它。
 5. **`CUI_FILL` 不是"等于剩余空间"**：空间不足时会被冻结到 `max(minc, min_h)`，

@@ -198,6 +198,11 @@ float cui__font_x_height(cui_ctx *ui, cui_font font, float size);
 /* 表意字（CJK）的视觉高度（基线上方，正）；取不到汉字墨迹时退化为 cap。
  * 汉字下沿落在基线上，用 cap 居中会偏高，故单独提供这组度量。 */
 float cui__font_ideo_height(cui_ctx *ui, cui_font font, float size);
+/* ---- 开发期探针（默认不编译） --------------------------------------------
+ * 只在定义了 CUI_TEXT_PROBE 时存在，用于把字体度量/字形边界打成可对比的
+ * 数字，不参与排版与绘制。正式构建不带这个宏，函数体与声明都不存在。
+ * 打开方式：编译时加 /DCUI_TEXT_PROBE=1，且必须对库源码同时生效。 */
+#if defined(CUI_TEXT_PROBE) && CUI_TEXT_PROBE
 /* 把所有字体槽的原始度量与派生值打印到 stdout，一行一字体。
  *
  * 用于判断"为什么这一行看起来偏了"：直接看 ascent/ink/line/cap 的实际
@@ -207,6 +212,12 @@ float cui__font_ideo_height(cui_ctx *ui, cui_font font, float size);
  * @note 会先刷新行框缓存；输出格式稳定，可被脚本解析
  */
 void cui__font_metrics_dump(cui_ctx *ui);
+/* 单个字形的设计边界与位图盒对照，开发期核对图标/文字对齐用。
+ * @param font 字体的内部索引（不是公开 cui_font）
+ * @param cp   Unicode 码点
+ * @note 会创建并立即释放位图，不可放在每帧路径 */
+void cui__font_glyph_dump(cui_ctx *ui, int font, uint32_t cp);
+#endif /* CUI_TEXT_PROBE */
 /* 把字体切到"编辑器行框"：ascent/descent 改用可打印 ASCII 的真实墨迹
  * 上下界（而不是整字体极限盒），并在换算成像素时上下各留 1 逻辑点。
  * 用于日志/代码正文这类需要紧凑、视觉居中且字形可预期的场景。

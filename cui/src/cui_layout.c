@@ -547,6 +547,9 @@ static bool cui__has_ideograph(const char *text, int len) {
         uint32_t cp = 0;
         int step = cui__utf8_decode(text + i, len - i, &cp);
         if (step <= 0) step = 1;
+        /* 私用区（E000..F8FF）是图标码点，不是表意文字；这类文本另有
+         * 图标分支处理，若在此判成汉字，整排都会被拉去按汉字字身框居中。 */
+        if (cp >= 0xe000 && cp <= 0xf8ff) { i += step; continue; }
         if (cp >= 0x2e80) return true;   /* 部首、假名、汉字、全角标点、扩展区 */
         i += step;
     }
@@ -557,36 +560,39 @@ static bool cui__has_ideograph(const char *text, int len) {
 #define CUI__BASELINE_SET 24
 
 /**
- * @brief 收集一行内可用于判定基线的文本节点（最多向下两层）。
+ * @brief 收集一行内的文本节点（最多向下两层），可分选"图标文本"。
  *
  * 为什么不只看直接子节点：状态栏、工具栏、分段控件的实际结构是
  * "行 → 条目行 → 文本"，文字在第二层；只看第一层就只剩一堆容器，选不出
  * 基线。限制两层也避免了把整棵子树卷进来——列容器不会调用本函数，标题
  * 与正文不会互相牵连。
  *
- * 图标字体的文本（私用区码点）不参与：它们按设计框对齐，不定义文字基线，
- * 参与投票会把纯西文行误判成表意式。
+ * 图标文本（私用区码点）**不参与投票**，只**继承**结论：图标按设计框对齐，
+ * 不定义文字基线，参与投票会把纯西文行误判成表意式；但它同样需要知道
+ * 这一排锚在哪，否则只能按自己那一串私用区码点去猜，结果一律猜成表意式。
  *
  * @param ui 上下文，不可为 NULL
  * @param node 当前节点下标
  * @param depth 已下探层数，入口传 0
+ * @param icons true 只收图标文本，false 只收普通文本
  * @param out 输出数组，至少 `CUI__BASELINE_SET` 项
  * @param count 输入输出：已收集数量
  */
-static void cui__collect_row_text(cui_ctx *ui, int node, int depth, int *out, int *count) {
+static void cui__collect_row_text(cui_ctx *ui, int node, int depth, bool icons,
+                                  int *out, int *count) {
     for (int c = ui->nodes[node].first; c >= 0; c = ui->nodes[c].next) {
         cui_node *ch = &ui->nodes[c];
         if ((ch->flags & CUI_NF_TEXT) && ch->text && ch->text_len > 0) {
-            if (!cui__font_is_icon(ui, ch->font) && *count < CUI__BASELINE_SET)
+            if (cui__font_is_icon(ui, ch->font) == icons && *count < CUI__BASELINE_SET)
                 out[(*count)++] = c;
         } else if (depth < 2 && ch->first >= 0) {
-            cui__collect_row_text(ui, c, depth + 1, out, count);
+            cui__collect_row_text(ui, c, depth + 1, icons, out, count);
         }
     }
 }
 
 /**
- * @brief 给一行的文本子节点指定统一的垂直锚定。
+ * @brief 给一行的文本与图标指定统一的垂直锚定。
  *
  * 目的：同一排里的"行1, 列1"和"15 px"不该各差 1 像素。逐条按内容选基线时，
  * 含汉字的那条走表意式、纯西文那条走字母式，两条基线差 (ideo−cap)/2
@@ -595,6 +601,8 @@ static void cui__collect_row_text(cui_ctx *ui, int node, int depth, int *out, in
  * 规则：在同一行内、**同字号**的文本之间投票——只要有一条含表意字符，
  * 整组都按表意式锚定；否则按字母式。按字号分组是为了让"40px 标题 + 12px
  * 副标题"这种并排布局各自保持自己的锚点，标题不会因为旁边有中文而下沉。
+ * 图标不分字号分组，一律继承整排的结论：图标与旁边文字同处一条视觉中线，
+ * 字号不同的图标（18px 关闭按钮）也应当跟着文字走，而不是自成一套。
  *
  * 由外向内生效：布局是先序（父节点先摆位，再递归子节点），外层容器先
  * 看到整排文字并写入锚点，内层条目行随后跳过已写过的节点。因此"整个
@@ -605,8 +613,17 @@ static void cui__collect_row_text(cui_ctx *ui, int node, int depth, int *out, in
  * @note 布局期调用；节点在创建时清零，所以"非 0"等价于"本帧已有外层结论"
  */
 static void cui__row_baseline(cui_ctx *ui, cui_node *row) {
-    int nodes[CUI__BASELINE_SET], count = 0;
-    cui__collect_row_text(ui, (int)(row - ui->nodes), 0, nodes, &count);
+    int nodes[CUI__BASELINE_SET], icons[CUI__BASELINE_SET];
+    int count = 0, icon_count = 0, here = (int)(row - ui->nodes);
+    cui__collect_row_text(ui, here, 0, false, nodes, &count);
+    cui__collect_row_text(ui, here, 0, true, icons, &icon_count);
+    /* 整排的结论：任何一条同批文字含汉字，就全排按表意式。 */
+    int row_mode = CUI_BASELINE_ALPHABETIC;
+    for (int j = 0; j < count; j++)
+        if (cui__has_ideograph(ui->nodes[nodes[j]].text, ui->nodes[nodes[j]].text_len)) {
+            row_mode = CUI_BASELINE_IDEOGRAPHIC;
+            break;
+        }
     for (int k = 0; k < count; k++) {
         cui_node *a = &ui->nodes[nodes[k]];
         if (a->baseline) continue;   /* 外层已经决定，内层不覆盖 */
@@ -616,7 +633,15 @@ static void cui__row_baseline(cui_ctx *ui, cui_node *row) {
             if (fabsf(b->font_size - a->font_size) > 0.01f) continue;
             if (cui__has_ideograph(b->text, b->text_len)) { mode = CUI_BASELINE_IDEOGRAPHIC; break; }
         }
-        a->baseline = (uint8_t)mode;
+        /* 存 `mode + 1`：0 必须留给"尚未决定"。ALPHABETIC 的枚举值就是 0，
+         * 直接存 0 会与"没结论"混为一谈——读取端退回按文案自动判定，
+         * 已经统一的整排又会被拆散。 */
+        a->baseline = (uint8_t)(mode + 1);
+    }
+    for (int k = 0; k < icon_count; k++) {
+        cui_node *a = &ui->nodes[icons[k]];
+        if (a->baseline) continue;
+        a->baseline = (uint8_t)(row_mode + 1);
     }
 }
 
@@ -1572,7 +1597,7 @@ static void cui__paint_text_lines(cui_ctx *ui, cui_node *n) {
     if (n->text && n->text_len>0 && (!n->lines || n->text_lines<=1) &&
         !memchr(n->text,'\n',(size_t)n->text_len) && !cui__font_is_icon(ui, n->font))
         top_pad += cui__text_center_offset_ex(ui, n->font, n->font_size, n->text, n->text_len,
-                                              n->baseline ? (cui_baseline)n->baseline : CUI_BASELINE_AUTO);
+                                              n->baseline ? (cui_baseline)(n->baseline - 1) : CUI_BASELINE_AUTO);
     bool tab = (n->flags & CUI_NF_TABULAR) != 0;
     int align = n->text_align;
     if (align == CUI_TEXT_START) align = n->rtl ? CUI_TEXT_RIGHT : CUI_TEXT_LEFT;

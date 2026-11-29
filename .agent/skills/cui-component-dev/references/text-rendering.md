@@ -2,6 +2,18 @@
 
 这一页解释"为什么文本总是偏下约 1 点"，以及如何一次性写对。结论先给：
 
+> **2026-11-29 修订（第三次）**：修掉两个"越改越偏"的坑。
+>
+> 1. `cui_dw_ink_bounds` 原先用 `DWRITE_GLYPH_METRICS` 的 `topSideBearing /
+>    verticalOriginY / advanceHeight` 求边界——那三个是**竖排**字段，横排字形
+>    套用时下沿恒等于基线，上沿随字形乱偏（Lucide 的 × 中心算成 0.396em，
+>    实际 0.54em，13px 下偏 1.85 像素）。现在改走 `GetGlyphRunOutline` 求轮廓
+>    包围盒，所有图标都是 0.500em。
+> 2. 私用区码点不再当成汉字：否则图标按汉字字身框居中，比 cap 中心高 0.09em。
+>    图标不参与整排投票，但继承整排结论。
+>
+> 下面第 3.6 / 3.6.1 节是修订后的机制；文中若与旧描述冲突，以那两节为准。
+
 > **2026-11-29 修订（第二次）**：与基线有关的计算全部改由 DirectWrite 的设计度量
 > 决定，绘制阶段不再测量任何位图：
 >
@@ -183,31 +195,57 @@ float off = cui__text_center_offset_ex(ui, font, size, text, len,
 
 `cui_baseline` 定义在 `cui_internal.h`：`ALPHABETIC` / `IDEOGRAPHIC` / `AUTO`。
 
-### 3.6 图标：用字形设计框中心，不测位图
+### 3.6 图标：用字形轮廓几何定位
 
-图标字体（Lucide / Codicon）只约定"16px 网格"，字形在 em 框里的位置由各家设计
+图标字体（Lucide / Codicon）只约定"1em 网格"，字形在 em 框里的位置由各家设计
 决定，所以图标不能按文字基线摆。但**也不能按栅格化后的位图盒摆**——位图盒的高度
 随字号取整与 hinting 变化，同一个图标在 12px 与 13px 下算出的中心差零点几像素，
 表现出来就是"图标时而偏高、换一版界面又偏了"。
 
-现在统一读 DWrite 的设计框：
-
 ```c
 /* cui_text.c：绘制端 */
-gy = roundf(center + cui__glyph_center_above(ui, it.gfont, it.gi) * size * s);
+gy = roundf(center + cui__glyph_center_above(ui, it.gfont, it.gi) * gs_px + 0.5f);
 ```
 
-`cui__glyph_center_above` 取 `cui_dw_ink_bounds`（`GetDesignGlyphMetrics`）的上下界，
-按 em 求中心，缓存进 `cui_font_data.center_cache[128]`（`glyph % 128` 直接映射，
-命中只做一次整数比较）。目标中心 `center` 分两种：
+`cui__glyph_center_above` 取 `cui_dw_ink_bounds` 的上下界，按 em 求中心，缓存进
+`cui_font_data.center_cache[128]`（`glyph % 128` 直接映射，命中只做一次整数比较）。
+目标中心 `center` 分两种：
 
 | 场景 | 目标中心 |
 |---|---|
 | 整段都是图标（`cui__icon_node`） | 自身行框中心 `y + size/2` |
 | 正文里混进图标 | 同行文字的光学中心 `baseline − half`，`half` 取节点的 `n->baseline` |
 
+**边界必须来自轮廓，不能来自 `DWRITE_GLYPH_METRICS`。** 后者的 `topSideBearing`
+与 `verticalOriginY` 是竖排语义；横排字形套用时下沿恒等于基线（实测所有字形
+`bottom == 0`），上沿则随字形乱偏。Lucide 的 ×（U+E1B2）按它算出的中心是
+`0.396em`，实际墨迹中心是 `0.54em`——13px 下差 1.85 像素，看起来就是"叉明显
+偏高"。现在 `cui_dw_ink_bounds` 改走 `IDWriteFontFace::GetGlyphRunOutline`，用
+一个极简 sink 求包围盒（三次/二次贝塞尔取导数零点，不用控制点凸包近似），
+所有图标都得到 `0.500em`。
+
+另外两处容易漏的细节：
+
+- **用 `gs_px`（实际栅格化尺寸）而不是 `size`**：正文里混入的图标会被放大
+  1.15 倍，用请求字号算设计中心会少算 15% 的高度，图标整体偏上。
+- **`+ 0.5f` 是像素中心约定**：位图原点落在像素上边界，而"中心"指像素中心，
+  两者差半个像素；不加这一项所有图标统一偏高 0.5 像素。图标墨迹高为偶数时
+  中心只能落在半像素上，所以 0.5 是这类对齐的下限，不必再抠。
+
 图标节点**跳过** `cui__text_center_offset`（`cui__font_is_icon` 判断）：图标是图形，
 按 cap/汉字字身框居中会让它随字体度量偏移，等于把"文字那套"硬套到图标上。
+
+### 3.6.1 私用区码点不是汉字
+
+`U+E000..U+F8FF` 是 Lucide / Codicon 的图标码点，两处判定都必须排除：
+
+- `cui__text_baseline_auto`：否则纯图标节点会被判成表意式，图标按汉字字身框
+  居中，比拉丁字母的 cap 中心高约 `0.09em`（13px 下 1.2 像素）；
+- `cui__has_ideograph`：否则一行里只要有个图标，整排文字都会被拉去按表意式锚定。
+
+图标不投票、但要**继承**整排结论（`cui__row_baseline` 里第二遍写入）：图标与
+旁边的文字同处一条视觉中线，18px 的关闭按钮也应当跟着 13px 的文字走，而不是
+按自己那串私用区码点另算一套。
 
 ### 3.7 回退字形：与主字体共用一条基线
 
@@ -341,7 +379,25 @@ MEDIUM   11.9 1      22.53   22.53   16.45  -0.927     0.93    -0.00
 ### 8.1 库内置的度量转储（2026-11-29 新增）
 
 `cui__font_metrics_dump(ui)` 一行打一个字体槽，给原始度量与派生值。
-最省事的用法见 `build/probe_metrics.c`：建隐藏窗口、跑一帧、调用即可。
+这两个转储函数（连同 `cui__font_glyph_dump`）用宏 `CUI_TEXT_PROBE` 包着，
+**默认构建不编译**：正式产物里既没有函数体，也没有声明。启用方式：
+
+```bash
+bash .agent/skills/cui-component-dev/scripts/build_msvc.sh \
+     -o build/probe_metrics.exe -s "cui/tests/probe_metrics.c" \
+     --objdir build/obj_metrics -D "/DCUI_TEXT_PROBE=1"
+```
+
+要点：
+
+- 宏必须对 **CUI 库源码**生效，不能只在探针文件里 `#define`——否则
+  `cui_text.c` 里函数体被裁掉，链接期报 `LNK2019`；
+- 探针文件顶部写了 `#if !defined(CUI_TEXT_PROBE)` + `#error`，忘记加宏会
+  直接给出可读的提示；
+- 因为共用 `build_msvc.sh` 的 `--objdir`，探针的中间文件应单独放一个目录，
+  避免与正式构建共用同一批 `.obj` 而混用宏。
+
+最省事的用法见 `cui/tests/probe_metrics.c`：建隐藏窗口、跑一帧、调用即可。
 
 ```
 font[2] upem=2048 asc=1.0156 desc=-0.2544 ink_top=1.0361 ink_bottom=0.2554
@@ -387,6 +443,10 @@ python measure_png.py shot.png bbox --x0 25 --y0 0 --x1 62 --y1 70 --color red  
 | 中文比西文低约 0.5 点 | 正常：两套基线本就有差（13 号 0.48 点） | 同排控件统一传 `CUI_BASELINE_ALPHABETIC` |
 | 换字体后整体位置跳 0.45 点 | 汉字度量回退路径与 `cap_height` 取整不一致 | 已修：无汉字时直接复用 `cap_height` |
 | 图标与文字差 1 点且随文案变 | 图标曾按「整行墨迹带中心」定位 | 已修：图标按字形设计框中心，目标中心取同行文字的光学中心 |
+| **图标整体偏高 1.5–2 像素**（芯片上的 × 最明显） | `cui_dw_ink_bounds` 曾用 `DWRITE_GLYPH_METRICS` 的竖排字段算横排边界 | 已修：改走 `GetGlyphRunOutline` 求轮廓包围盒（见 3.6） |
+| 图标统一偏高 0.5 像素 | 位图原点在像素上边界，与"像素中心"差半格 | 已修：定位时 `+ 0.5f` |
+| 图标偏高约 1.2 像素且只在中文环境出现 | 私用区码点被判成汉字，图标按汉字字身框居中 | 已修：`U+E000..U+F8FF` 不算表意字符（见 3.6.1） |
+| 图标随字号偏 | 用了请求字号 `size` 而不是实际栅格化尺寸 `gs_px` | 用 `gs_px` 算设计中心 |
 | 状态栏相邻条目基线差 1 像素 | 每条各自按内容选基线 | 已修：行容器统一写 `n->baseline`（见 3.5） |
 | 图标比文字高 2.5 像素 | 图标节点被当成文本做了光学居中 | 已修：`cui__font_is_icon` 跳过居中，图标按设计框定位 |
 | 汉字看起来比数字高 | 回退字体被整体下沉补偿 | 已修：删除 `cui__fallback_shift`，同基线落字（见 3.7） |

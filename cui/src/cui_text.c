@@ -1,7 +1,7 @@
 ﻿/* 字体与文本：基于 stb_truetype 的 TrueType 栅格化，带亚像素定位的字形图集、
  * 字距调整、字体回退（图标位于独立字体中，可在任意字符串内使用），以及测量与折行。 */
 #include "cui_internal.h"
-#include <stdio.h>   /* 仅 cui__font_metrics_dump 使用 */
+#include <stdio.h>   /* 字体文件读取（fopen）与 CUI_TEXT_PROBE 下的度量转储 */
 #ifdef CUI_WIN_TEXT
 #include "cui_dw_bridge.h"
 #include "cui/cui_wintext.h"
@@ -287,18 +287,18 @@ static void cui__font_scan_cjk(cui_font_data *fd) {
 }
 
 /**
- * @brief 取字形设计框中心相对基线的高度，单位 em，向上为正。
+ * @brief 取字形墨迹中心相对基线的高度，单位 em，向上为正。
  *
  * 图标定位的唯一数据来源。为什么不用栅格化后的位图盒（`cui_glyph.y0/h`）：
  * 位图盒受字号取整、hinting、亚像素相位影响，同一个图标在 12px 与 13px 下
- * 算出的中心会差零点几像素，图标与文字就会时高时低；设计框只由字体决定，
+ * 算出的中心会差零点几像素，图标与文字就会时高时低；轮廓几何只由字体决定，
  * 与渲染无关，因此可以被缓存、可以跨字号复用，也才能和文字用同一套度量
  * 对齐。这正是"把对齐交给 DirectWrite"的落点：字体说字形在哪，就按它摆。
  *
  * @param ui 上下文，不可为 NULL
  * @param font 内部字体索引（不是公开 `cui_font`）
  * @param glyph 字形 ID；0 或越界返回 0
- * @return 设计框中心高度，em，向上为正；取不到度量返回 0
+ * @return 墨迹中心高度，em，向上为正；取不到边界返回 0
  * @note 结果按 `glyph % 128` 缓存，命中时只有一次整数比较
  */
 static float cui__glyph_center_above(cui_ctx *ui, int font, int glyph) {
@@ -1505,6 +1505,18 @@ float cui__font_ideo_height(cui_ctx *ui, cui_font font, float size) {
     return cui__font_cap_height(ui,font,size);
 }
 
+/* ---------------------------------------------------------------------------
+ * 开发期探针：只在定义了 CUI_TEXT_PROBE 时编译。
+ *
+ * 这两个函数只是"把数值打出来"，不参与排版与绘制，但会拖进 stdio、创建位图、
+ * 并进入字体的栅格化路径；正式构建不需要它们，因此整段用宏关掉（默认不开）。
+ * 需要时在编译命令里加 /DCUI_TEXT_PROBE=1（build_msvc.sh 用 -D "/DCUI_TEXT_PROBE=1"），
+ * 必须与库源码一起定义——只给探针源文件定义会因函数体被裁掉而链接失败。
+ * 用法见 cui/README.md「度量探针」与
+ * .agent/skills/cui-component-dev/references/text-rendering.md 第 8.1 节。
+ * ------------------------------------------------------------------------- */
+#if defined(CUI_TEXT_PROBE) && CUI_TEXT_PROBE
+
 /**
  * @brief 把所有字体槽的原始度量与派生值打印到 stdout。
  *
@@ -1538,6 +1550,62 @@ void cui__font_metrics_dump(cui_ctx *ui) {
     }
 }
 
+/**
+ * @brief 打印单个字形的设计边界与位图盒，用于核对图标/文字是否真的对齐。
+ *
+ * 两个量必须能互相印证：设计中心（`cui__glyph_center_above`）决定代码把
+ * 基线放在哪，位图盒决定像素最后落在哪。两者差多少，就是图标"偏高几像素"
+ * 的确切数值。开发期用 `cui/tests/probe_icon_ink.c` 调用。
+ *
+ * @param ui   上下文，不可为 NULL
+ * @param real 字体的内部索引（不是公开 `cui_font`）
+ * @param cp   Unicode 码点
+ * @note 会创建并立即释放位图，不可放在每帧路径
+ */
+void cui__font_glyph_dump(cui_ctx *ui, int real, uint32_t cp) {
+    if (!ui || real < 0 || real >= ui->font_count) return;
+    cui_font_data *fd = &ui->fonts[real];
+    int gi = cui__glyph_index(fd, cp);
+    if (gi <= 0) { printf("  U+%04X 无字形（font=%d）\n", cp, real); return; }
+    float above = cui__glyph_center_above(ui, real, gi);
+    float top = 0, bottom = 0;
+#ifdef CUI_WIN_TEXT
+    int ok = fd->dw ? cui_dw_ink_bounds(fd->dw, gi, &top, &bottom) : 0;
+#else
+    int x0, y0, x1, y1, ok = 0;
+    if (stbtt_GetGlyphBox(&fd->info, gi, &x0, &y0, &x1, &y1) && fd->upem > 0) {
+        top = (float)y1 / fd->upem; bottom = (float)-y0 / fd->upem; ok = 1;
+    }
+#endif
+    printf("  U+%04X gid=%d icon=%d 设计上=%.4f 设计下=%.4f 设计中心=%.4f%s\n",
+           cp, gi, (int)fd->is_icon, top, bottom, above, ok ? "" : " (取不到设计边界)");
+    static const float sizes[4] = {12.0f, 13.0f, 14.0f, 16.0f};
+    for (int k = 0; k < 4; ++k) {
+        float px = sizes[k] * ui->scale;
+        int x0 = 0, y0 = 0, w = 0, h = 0;
+        unsigned char *bits = NULL;
+#ifdef CUI_WIN_TEXT
+        if (fd->dw)
+            bits = fd->is_icon ? cui_dw_icon_bitmap(fd->dw, gi, px, 0, &x0, &y0, &w, &h)
+                               : cui_dw_bitmap(fd->dw, gi, px, 0, &x0, &y0, &w, &h);
+#else
+        (void)px; (void)x0; (void)y0; (void)w; (void)h;
+#endif
+        if (!bits) { printf("    %.0fpx: 无位图\n", sizes[k]); continue; }
+        /* 按设计中心定位后，墨迹中心相对目标的偏差（像素）：正是肉眼看到的错位量。 */
+        float target = 0.0f;                    /* 假设目标中心为 0，只看相对差 */
+        float gy = target + above * px;
+        float ink_center = gy + (float)y0 + (float)(h - 1) * 0.5f;
+        printf("    %.0fpx: 位图盒 y0=%d h=%d  墨迹中心=%.2f  设计中心定位后=%.2f  偏差=%.2f px\n",
+               sizes[k], y0, h, (float)y0 + (float)(h - 1) * 0.5f, ink_center, ink_center - target);
+#ifdef CUI_WIN_TEXT
+        cui_dw_free_bitmap(bits);
+#endif
+    }
+}
+
+#endif /* CUI_TEXT_PROBE */
+
 #if defined(CUI_WIN_TEXT) && CUI_WIN_TEXT_AUTO_CENTER
 /**
  * @brief 按内容判定该用哪套基线（字母式还是表意式）。
@@ -1558,6 +1626,10 @@ static cui_baseline cui__text_baseline_auto(const char *text, int len) {
         uint32_t cp = 0;
         int step = cui__utf8_decode(text + i, len - i, &cp);
         if (step <= 0) step = 1;
+        /* 私用区是图标（Lucide / Codicon），不是表意文字。只看码点大小会把
+         * 图标判成中文，图标随即按汉字字身框居中，比拉丁字母的 cap 中心高
+         * 约 0.09em（13px 下 1.2 像素）——"图标总比文字高一点"的根源之一。 */
+        if (cp >= 0xe000 && cp <= 0xf8ff) { i += step; continue; }
         /* 2E80 起依次是 CJK 部首、假名、汉字、全角标点与扩展区。 */
         if (cp >= 0x2e80) return CUI_BASELINE_IDEOGRAPHIC;
         if (cp != ' ' && cp != '\t') ++seen;
@@ -2504,10 +2576,6 @@ static void cui__draw_run(cui_ctx *ui, cui_font font, float size, float x, float
          * 1 像素宽的笔画摊到相邻像素上，16px 的 "Aa" 于是发灰、发毛，看起来
          * "画得不对"。强制相位 0，笔画才落在整像素上，与原始 codicon 一致。 */
         if (gfd->is_icon) subpx = 0;
-        /* 图标字形的纵坐标要等设计度量算出来，见下方分支；这里先留占位值。 */
-        if (gfd->is_icon) {
-            gy = 0;
-        }
         /* 回退字形不再做任何下沉：与主字体共用 DirectWrite 给出的同一基线。
          * 横向混排的"汉字偏上"是字体的设计差异，不是错位；补偿它会让同一行
          * 的字随内容上下浮动，也会让回退字体表现得不像"内嵌"。 */
@@ -2542,15 +2610,23 @@ static void cui__draw_run(cui_ctx *ui, cui_font font, float size, float x, float
                 /* 与所在节点共用锚点：节点由行容器指定（同一排共用一条基线），
                  * 缺省时才按这一串文字自己判定。 */
                 half = cui__baseline_half(ui, font + CUI__USER_FONT_BASE, size,
-                                          ui->text_baseline ? (cui_baseline)ui->text_baseline
+                                          ui->text_baseline ? (cui_baseline)(ui->text_baseline - 1)
                                                             : cui__text_baseline_auto(text, len));
 #else
                 half = cui__font_cap_height(ui, font + CUI__USER_FONT_BASE, size) * 0.5f;
 #endif
                 center = (baseline - half) * s;
             }
-            /* 中心在基线上方 above 处（y 轴向下），所以基线 = 目标中心 + above。 */
-            gy = roundf(center + cui__glyph_center_above(ui, it.gfont, it.gi) * size * s);
+            /* 中心在基线上方 above 处（y 轴向下），所以墨迹顶 = 目标中心 + above。
+             *
+             * 两处细节都不能省：
+             *   1. 用 `gs_px`（实际栅格化尺寸）而不是 `size * s`：正文里混入的
+             *      图标会被放大 1.15 倍，用请求字号算设计中心会少算 15% 的高度，
+             *      图标随之整体偏上。
+             *   2. `+ 0.5f`：位图原点落在像素的**上边界**，而"中心"指像素中心，
+             *      两者差半个像素。不加这一项，所有图标会统一偏高 0.5 像素——
+             *      单个看不出来，与文字并排时就是"图标总是压着上沿"。 */
+            gy = roundf(center + cui__glyph_center_above(ui, it.gfont, it.gi) * gs_px + 0.5f);
         }
         gy += fx_dy;   /* 文字效果（描边/阴影副本）的位移放在最后，不覆盖上面的居中 */
         float qx0 = fl + g->x0, qy0 = gy + g->y0;
