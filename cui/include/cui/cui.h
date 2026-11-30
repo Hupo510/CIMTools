@@ -3328,6 +3328,7 @@ typedef struct cui_doc_tab {
     const char *icon;
     const char *tooltip;
     bool dirty;                /* 未保存的改动：以圆点代替 x，指针悬停时 x 恢复 */
+    bool no_close;             /* 这一页常驻：不画 x，中键、Delete 与 Ctrl+W 也关不掉 */
 } cui_doc_tab;
 typedef struct cui_doc_tabs_opts {
     int _;

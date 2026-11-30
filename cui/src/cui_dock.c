@@ -591,6 +591,7 @@ static void cui__dk_build_leaf(cui_ctx *ui, cui__dk_build *b, int i) {
         tabs[k].icon = p->icon[0] ? p->icon : NULL;
         tabs[k].tooltip = NULL;
         tabs[k].dirty = p->dirty;
+        tabs[k].no_close = !p->closable;
         closable = closable || p->closable;
         b->tab_vis[vis[k]] = true;
         b->tab_id[vis[k]] = cui__dk_tab_id(ui, n->uid, p->label);
@@ -835,6 +836,7 @@ static void cui__dk_build_compact(cui_ctx *ui, cui__dk_build *b) {
     for (int k = 0; k < vn; k++) {
         cui__dk_panel *p = &st->panels[list[k]];
         tabs[k].title = p->label; tabs[k].icon = p->icon[0] ? p->icon : NULL; tabs[k].tooltip = NULL; tabs[k].dirty = p->dirty;
+        tabs[k].no_close = !p->closable;
         closable = closable || p->closable;
         b->tab_vis[list[k]] = true;
         b->tab_id[list[k]] = cui__dk_tab_id(ui, 0xC0A7u, p->label);
