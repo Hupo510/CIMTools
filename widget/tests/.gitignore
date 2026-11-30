@@ -2,6 +2,8 @@
 obj/
 # logview 自检的独立产物目录（build_logview.bat 生成）
 obj_logview/
+# cui_status_ext 自检的独立产物目录（build_status_ext.bat 生成）
+obj_status/
 *.exe
 *.pdb
 *.ilk

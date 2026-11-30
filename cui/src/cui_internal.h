@@ -821,6 +821,9 @@ int cui__initials(const char *name, char *out);   /* 姓名最多两个首字母
 /* 为正在构建的工具栏（cui_chrome.c）中宽度为 w 的自定义项预留空间；放不下时返回
  * false，调用方应省略该项。没有工具栏时总是有空间。 */
 bool cui__toolbar_reserve(cui_ctx *ui, float w);
+/* 状态栏：为一个条目预留宽度（cui_chrome.c）。*icon_only 表示栏太窄、应省掉文字；
+ * 返回 false 表示该条目放不下、应整条略过。状态栏扩展组件也走这笔预算。 */
+bool cui__status_fits(cui_ctx *ui, float label_w, bool has_icon, float extra, bool *icon_only);
 int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_input_opts *o, bool multiline, int style, const char *trailing_icon_default);
 int cui__edit_lines(cui_ctx *ui, cui_font f, float size, const char *buf, int len, float width, cui_text_layout_line **out);   /* 编辑缓冲区的折行 */
 void cui__label_text(cui_ctx *ui, const char *label, cui_font font, float size, cui_color color);

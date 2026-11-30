@@ -824,8 +824,9 @@ void cui_status_bar_end(cui_ctx *ui) {
     cui__close(ui);
 }
 
-/* 预留一个条目的宽度。*icon_only 表示去掉它的文字；返回 false 表示略过该条目。 */
-static bool cui__status_fits(cui_ctx *ui, float label_w, bool has_icon, float extra, bool *icon_only) {
+/* 预留一个条目的宽度。*icon_only 表示去掉它的文字；返回 false 表示略过该条目。
+ * 状态栏扩展组件（widget/cui_status_ext.c）也用它，好与栏自己的预算保持一致。 */
+bool cui__status_fits(cui_ctx *ui, float label_w, bool has_icon, float extra, bool *icon_only) {
     struct cui_status_build *b = (struct cui_status_build *)ui->building.status_bar;
     *icon_only = false;
     if (!b) return true;
