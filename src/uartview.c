@@ -116,6 +116,14 @@ typedef enum uv_param {
 /* 数据结构                                                                 */
 /* ------------------------------------------------------------------------ */
 
+/* 波特率。表内项只记下标，自定义值把原文与实际速率一起记下来：
+ * index 落在表里时以表为准，等于 UV_BAUD_CUSTOM 时由 text / rate 说了算。 */
+typedef struct uv_baud {
+    int index;       /* 0..UV_BAUD_COUNT-1 是表内项；UV_BAUD_CUSTOM 是自定义 */
+    int rate;        /* 实际速率：打开串口、实时调整与格式化都读它 */
+    char text[16];   /* 自定义输入的原文；同时是下拉的自定义值缓冲 */
+} uv_baud;
+
 /* 一路串口。缓冲区与临界区跟着槽位走（关掉再开不重新申请 1 MB），
  * 其余字段每次打开时重置。 */
 typedef struct uv_port {
@@ -127,8 +135,9 @@ typedef struct uv_port {
     char description[UV_PORT_DESC_CAP];
     char title[UV_TITLE_CAP];        /* "COM3###uart_p0"：标题会变，身份不变 */
 
-    int baud_index, data_bits_index, stop_bits_index, parity_index;
-    int applied_baud, applied_data_bits, applied_stop_bits, applied_parity;
+    uv_baud baud, applied_baud;      /* applied_* 是上一次真正写进 DCB 的值 */
+    int data_bits_index, stop_bits_index, parity_index;
+    int applied_data_bits, applied_stop_bits, applied_parity;
 
     win_serial_handle serial;
     HANDLE reader;
@@ -172,7 +181,8 @@ struct uv_page {
 
     /* 主页上待打开的那一组参数 */
     int setup_port;
-    int setup_baud, setup_data_bits, setup_stop_bits, setup_parity;
+    uv_baud setup_baud;
+    int setup_data_bits, setup_stop_bits, setup_parity;
 
     uv_port slots[UV_MAX_PORTS];
     int active_slot;                 /* 状态栏描述谁：-1 表示停在主页 */
@@ -206,6 +216,11 @@ static const char *const k_bauds[] = {
     "1200", "2400", "4800", "9600", "19200", "38400",
     "57600", "115200", "230400", "460800", "921600"
 };
+#define UV_BAUD_COUNT  ((int)(sizeof k_bauds / sizeof k_bauds[0]))
+/* 下拉里“自定义”那一项的下标：越界一位，正好和表内项区分开 */
+#define UV_BAUD_CUSTOM UV_BAUD_COUNT
+/* 校验失败时的说明：格式（整数字符）与范围各说清楚一句 */
+#define UV_BAUD_ERROR  "波特率应为 50 – 4000000 之间的整数。"
 static const char *const k_data_bits[] = { "5", "6", "7", "8" };
 static const char *const k_stop_bits[] = { "1", "1.5", "2" };
 static const char *const k_parities[] = { "无", "奇", "偶", "标记", "空格" };
@@ -227,10 +242,43 @@ static const win_serial_parity k_parity_values[] = {
 /* 参数取值                                                                 */
 /* ------------------------------------------------------------------------ */
 
-static int uv_baud_value(int index) {
-    int n = (int)(sizeof k_bauds / sizeof k_bauds[0]);
-    if (index < 0 || index >= n) index = 7;
-    return atoi(k_bauds[index]);
+/* 表内项按下标取值；自定义项返回记下来的实际速率。越界一律退回 115200，
+ * 与旧的“下标不合法就用默认值”保持一致。 */
+static int uv_baud_rate(const uv_baud *b) {
+    if (b->index >= 0 && b->index < UV_BAUD_COUNT) return atoi(k_bauds[b->index]);
+    if (b->index == UV_BAUD_CUSTOM && b->rate > 0) return b->rate;
+    return 115200;
+}
+
+/* 选了一项之后把 rate / text 跟上：表内项清掉自定义文本，避免下次进编辑时
+ * 预填一个已经不在用的旧值。 */
+static void uv_baud_select(uv_baud *b, int index) {
+    b->index = index;
+    if (index >= 0 && index < UV_BAUD_COUNT) {
+        b->rate = atoi(k_bauds[index]);
+        b->text[0] = 0;
+    } else if (index == UV_BAUD_CUSTOM) {
+        b->rate = atoi(b->text);
+        if (b->rate <= 0) {
+            b->index = 7;
+            b->rate = 115200;
+            b->text[0] = 0;
+        }
+    }
+}
+
+/* 下拉的自定义输入校验：只收纯数字，范围按常见串口驱动能给到的上限与下限。
+ * 返回 false 时控件会轻提示（文案见 UV_BAUD_ERROR）并回退到编辑前的值。 */
+static bool uv_baud_check(const char *text, void *user) {
+    (void)user;
+    if (!text || !*text) return false;
+    long long v = 0;
+    for (const char *c = text; *c; c++) {
+        if (*c < '0' || *c > '9') return false;
+        v = v * 10 + (*c - '0');
+        if (v > 100000000LL) return false;
+    }
+    return v >= 50 && v <= 4000000;
 }
 
 static win_serial_byte_size uv_data_bits_value(int index) {
@@ -263,13 +311,13 @@ static char uv_parity_code(win_serial_parity parity) {
 }
 
 /* "115200 8N1"：状态栏和日志里用的是同一串 */
-static void uv_format_line(int baud_index, int data_bits_index, int stop_bits_index,
+static void uv_format_line(const uv_baud *b, int data_bits_index, int stop_bits_index,
                            int parity_index, char *out, size_t cap) {
     int db = data_bits_index;
     int sb = stop_bits_index;
     if (db < 0 || db >= (int)(sizeof k_data_bits / sizeof k_data_bits[0])) db = 3;
     if (sb < 0 || sb >= (int)(sizeof k_stop_bits / sizeof k_stop_bits[0])) sb = 0;
-    snprintf(out, cap, "%d %s%c%s", uv_baud_value(baud_index), k_data_bits[db],
+    snprintf(out, cap, "%d %s%c%s", uv_baud_rate(b), k_data_bits[db],
              uv_parity_code(uv_parity_value(parity_index)), k_stop_bits[sb]);
 }
 
@@ -353,11 +401,11 @@ static uv_port *uv_slot_alloc(uv_page *p) {
         a->used = true;
         a->panel_open = true;
         a->name[0] = a->description[0] = a->title[0] = 0;
-        a->baud_index = p->setup_baud;
+        a->baud = p->setup_baud;
         a->data_bits_index = p->setup_data_bits;
         a->stop_bits_index = p->setup_stop_bits;
         a->parity_index = p->setup_parity;
-        a->applied_baud = a->baud_index;
+        a->applied_baud = a->baud;
         a->applied_data_bits = a->data_bits_index;
         a->applied_stop_bits = a->stop_bits_index;
         a->applied_parity = a->parity_index;
@@ -689,19 +737,18 @@ static void uv_toast_open_failed(cui_ctx *ui, const uv_port *a, const char *line
 static bool uv_port_open_serial(cui_ctx *ui, uv_page *p, uv_port *a) {
     if (a->serial) return true;
     char line[64];
-    uv_format_line(a->baud_index, a->data_bits_index, a->stop_bits_index, a->parity_index,
+    uv_format_line(&a->baud, a->data_bits_index, a->stop_bits_index, a->parity_index,
                    line, sizeof line);
 
     win_serial_timeout timeout = {100, 1000, 10};
     SetLastError(ERROR_SUCCESS);
-    a->serial = win_serial_open(a->name, (DWORD)uv_baud_value(a->baud_index),
+    a->serial = win_serial_open(a->name, (DWORD)uv_baud_rate(&a->baud),
                                 uv_data_bits_value(a->data_bits_index),
                                 uv_stop_bits_value(a->stop_bits_index),
                                 uv_parity_value(a->parity_index), &timeout);
     if (!a->serial) {
         DWORD error = GetLastError();
         uv_msg_at(p, a->slot, "无法打开 %s @ %s（系统错误 %lu）", a->name, line, (unsigned long)error);
-        uv_logf(a, "\r\n[系统] 打开 %s 失败，系统错误 %lu\r\n", a->name, (unsigned long)error);
         uv_toast_open_failed(ui, a, line, error);
         return false;
     }
@@ -713,12 +760,11 @@ static bool uv_port_open_serial(cui_ctx *ui, uv_page *p, uv_port *a) {
         win_serial_destroy(a->serial);
         a->serial = NULL;
         uv_msg_at(p, a->slot, "无法创建 %s 的接收线程（系统错误 %lu）", a->name, (unsigned long)error);
-        uv_logf(a, "\r\n[系统] 接收线程创建失败，系统错误 %lu\r\n", (unsigned long)error);
         uv_toast_open_failed(ui, a, line, error);
         return false;
     }
 
-    a->applied_baud = a->baud_index;
+    a->applied_baud = a->baud;
     a->applied_data_bits = a->data_bits_index;
     a->applied_stop_bits = a->stop_bits_index;
     a->applied_parity = a->parity_index;
@@ -731,15 +777,13 @@ static void uv_port_toggle_power(cui_ctx *ui, uv_page *p, uv_port *a, bool on) {
     if (on) {
         if (!uv_port_open_serial(ui, p, a)) return;   /* 失败原因已写进日志、状态栏与轻提示 */
         char line[64];
-        uv_format_line(a->baud_index, a->data_bits_index, a->stop_bits_index, a->parity_index,
+        uv_format_line(&a->baud, a->data_bits_index, a->stop_bits_index, a->parity_index,
                        line, sizeof line);
         uv_msg_at(p, a->slot, "已重新打开 %s @ %s", a->name, line);
-        uv_logf(a, "\r\n[系统] 已重新打开 %s @ %s\r\n", a->name, line);
         return;
     }
     uv_port_stop_serial(a);
     uv_msg_at(p, a->slot, "已临时关闭 %s", a->name);
-    uv_logf(a, "\r\n[系统] 已临时关闭 %s（面板与日志保留）\r\n", a->name);
 }
 
 /* 串口的接收数据往日志视图里灌：每帧搬一块，剩下的留到下一帧。 */
@@ -828,15 +872,14 @@ static bool uv_switch_port(cui_ctx *ui, uv_page *p, uv_port *a, const char *name
         snprintf(a->description, sizeof a->description, "%s", desc);
         uv_port_title(a);
         uv_port_open_serial(ui, p, a);
-        uv_logf(a, "\r\n[系统] 切换到 %s 失败，已退回 %s\r\n", name, old);
+        uv_msg_at(p, a->slot, "切换到 %s 失败，已退回 %s", name, old);
         return false;
     }
 
     char line[64];
-    uv_format_line(a->baud_index, a->data_bits_index, a->stop_bits_index, a->parity_index,
+    uv_format_line(&a->baud, a->data_bits_index, a->stop_bits_index, a->parity_index,
                    line, sizeof line);
     uv_msg_at(p, a->slot, "已切换到 %s @ %s", a->name, line);
-    uv_logf(a, "\r\n[系统] 已切换到 %s @ %s\r\n", a->name, line);
     return true;
 }
 
@@ -846,9 +889,9 @@ static void uv_apply_param(uv_page *p, uv_port *a, uv_param which) {
         /* 临时关掉的串口改参数不用报错：新的值记在面板上，重新打开时照它打开，
          * 这里只把这件事写进日志，免得看着像没生效 */
         char line[64];
-        uv_format_line(a->baud_index, a->data_bits_index, a->stop_bits_index, a->parity_index,
+        uv_format_line(&a->baud, a->data_bits_index, a->stop_bits_index, a->parity_index,
                        line, sizeof line);
-        uv_logf(a, "\r\n[配置] 串口未打开，参数改为 %s，重新打开时生效\r\n", line);
+        uv_msg_at(p, a->slot, "串口未打开，参数改为 %s，重新打开时生效", line);
         return;
     }
 
@@ -857,8 +900,10 @@ static void uv_apply_param(uv_page *p, uv_port *a, uv_param which) {
     int *shown = NULL, *applied = NULL;
     switch (which) {
         case UV_PARAM_BAUD:
-            ok = win_serial_set_baud_rate(a->serial, (DWORD)uv_baud_value(a->baud_index));
-            name = "波特率"; shown = &a->baud_index; applied = &a->applied_baud;
+            /* 波特率不是单个下标：自定义时 index 与 rate / text 要一起回退，
+             * 所以在下面的失败分支里单独处理 */
+            ok = win_serial_set_baud_rate(a->serial, (DWORD)uv_baud_rate(&a->baud));
+            name = "波特率";
             break;
         case UV_PARAM_DATA_BITS:
             ok = win_serial_set_byte_size(a->serial, uv_data_bits_value(a->data_bits_index));
@@ -877,17 +922,24 @@ static void uv_apply_param(uv_page *p, uv_port *a, uv_param which) {
     if (!ok) {
         DWORD error = GetLastError();
         if (shown && applied) *shown = *applied;
+        if (which == UV_PARAM_BAUD) {
+            /* 驱动不接受这个速率（自定义值常见）：连同文本一起退回上一次生效的 */
+            int requested = uv_baud_rate(&a->baud);
+            a->baud = a->applied_baud;
+            uv_msg_at(p, a->slot, "波特率 %d 不被设备接受，已退回 %d（系统错误 %lu）",
+                      requested, uv_baud_rate(&a->baud), (unsigned long)error);
+            return;
+        }
         uv_msg_at(p, a->slot, "%s实时调整失败（系统错误 %lu）", name, (unsigned long)error);
-        uv_logf(a, "\r\n[配置] %s实时调整失败，系统错误 %lu\r\n", name, (unsigned long)error);
         return;
     }
     if (applied && shown) *applied = *shown;
+    if (which == UV_PARAM_BAUD) a->applied_baud = a->baud;
 
     char line[64];
-    uv_format_line(a->baud_index, a->data_bits_index, a->stop_bits_index, a->parity_index,
+    uv_format_line(&a->baud, a->data_bits_index, a->stop_bits_index, a->parity_index,
                    line, sizeof line);
     uv_msg_at(p, a->slot, "%s已调整为 %s", name, line);
-    uv_logf(a, "\r\n[配置] %s已调整为 %s\r\n", name, line);
 }
 
 static void uv_send(uv_page *p, uv_port *a) {
@@ -1052,6 +1104,23 @@ static bool uv_field(cui_ctx *ui, const char *label, const char *id,
     return changed;
 }
 
+/* 波特率一行：下拉末尾带「自定义…」，双击也能直接进编辑。校验与回退由控件
+ * 负责（失败会弹轻提示并把文本还原），这里只在下标定下来之后同步实际速率。 */
+static bool uv_baud_field(cui_ctx *ui, const char *label, const char *id, uv_baud *b, bool disabled) {
+    bool changed = false;
+    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 10, .align = CUI_ALIGN_CENTER) {
+        cui_text(ui, label, .width = CUI_PX(58), .size = 12, .nowrap = true,
+                 .color = CUI_COLOR_TEXT_SECONDARY);
+        changed = cui_select(ui, id, k_bauds, UV_BAUD_COUNT, &b->index,
+                             .width = CUI_FILL, .disabled = disabled,
+                             .editable = true, .custom_label = "自定义…",
+                             .custom_value = b->text, .custom_value_cap = sizeof b->text,
+                             .custom_check = uv_baud_check, .custom_error = UV_BAUD_ERROR);
+    }
+    if (changed) uv_baud_select(b, b->index);
+    return changed;
+}
+
 static bool uv_port_start(cui_ctx *ui, uv_page *p) {
     if (!p->ports || p->setup_port < 0 || (size_t)p->setup_port >= p->ports->length) {
         uv_msg(p, "请先选择一个串口设备");
@@ -1088,9 +1157,8 @@ static bool uv_port_start(cui_ctx *ui, uv_page *p) {
     }
 
     char line[64];
-    uv_format_line(a->baud_index, a->data_bits_index, a->stop_bits_index, a->parity_index,
+    uv_format_line(&a->baud, a->data_bits_index, a->stop_bits_index, a->parity_index,
                    line, sizeof line);
-    uv_logf(a, "\r\n[系统] 已打开 %s @ %s\r\n", a->name, line);
     uv_msg_at(p, a->slot, "已打开 %s @ %s", a->name, line);
     cui_logview_view_reveal(a->view, UINT64_MAX, true);
 
@@ -1146,8 +1214,7 @@ static void uv_draw_setup(cui_ctx *ui, uv_page *p) {
                              .width = CUI_FILL, .size = 11, .color = CUI_COLOR_TEXT_MUTED);
                 } else {
                     uv_field(ui, "串口设备", "uart.setup.port", p->choices, n, &p->setup_port, false);
-                    uv_field(ui, "波特率", "uart.setup.baud", k_bauds,
-                             (int)(sizeof k_bauds / sizeof k_bauds[0]), &p->setup_baud, false);
+                    uv_baud_field(ui, "波特率", "uart.setup.baud", &p->setup_baud, false);
                     uv_field(ui, "数据位", "uart.setup.data_bits", k_data_bits,
                              (int)(sizeof k_data_bits / sizeof k_data_bits[0]), &p->setup_data_bits, false);
                     uv_field(ui, "停止位", "uart.setup.stop_bits", k_stop_bits,
@@ -1333,9 +1400,15 @@ static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
         if (sel >= 0 && sel < n) uv_switch_port(ui, p, a, p->bar_choices[sel]);
     }
 
-    if (cui_status_bar_select(ui, "uart.bar.baud", k_bauds,
-                              (int)(sizeof k_bauds / sizeof k_bauds[0]),
-                              &a->baud_index, .label = "波特率:")) {
+    if (cui_status_bar_select(ui, "uart.bar.baud", k_bauds, UV_BAUD_COUNT,
+                              &a->baud.index, .label = "波特率:",
+                              .editable = true, .custom_label = "自定义…",
+                              .custom_value = a->baud.text,
+                              .custom_value_cap = sizeof a->baud.text,
+                              .custom_check = uv_baud_check,
+                              .custom_error = UV_BAUD_ERROR,
+                              .tooltip = "下拉选常用值；双击可直接输入自定义波特率")) {
+        uv_baud_select(&a->baud, a->baud.index);
         uv_apply_param(p, a, UV_PARAM_BAUD);
     }
 
@@ -1382,7 +1455,6 @@ static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
                                                             : "在每行开头显示数据到达的时间")) {
             a->show_time = show_time;
             uv_msg_at(p, a->slot, "行首时间戳已%s", show_time ? "打开" : "关闭");
-            uv_logf(a, "\r\n[显示] 行首时间戳已%s\r\n", show_time ? "打开" : "关闭");
         }
     }
 
@@ -1398,8 +1470,6 @@ static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
         a->hex_fresh = true;
         a->last_rx_tick = 0;
         uv_msg_at(p, a->slot, "接收显示已切换为 %s", k_formats[a->fmt_index]);
-        uv_logf(a, "\r\n[显示] 接收数据改为%s显示\r\n",
-                a->fmt_index == UV_FMT_HEX ? "十六进制" : "文本");
     }
 
     cui_separator(ui);
@@ -1505,7 +1575,8 @@ uv_page *uartview_page_create(cui_ctx *ui, bool light) {
 
     p->light = light;
     p->setup_port = -1;
-    p->setup_baud = 7;          /* 115200 */
+    p->setup_baud.index = 7;    /* 115200 */
+    p->setup_baud.rate = 115200;
     p->setup_data_bits = 3;     /* 8 */
     p->setup_stop_bits = 0;     /* 1 */
     p->setup_parity = 0;        /* 无 */

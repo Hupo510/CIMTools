@@ -599,7 +599,7 @@ static cui__edit_result cui__edit_logic(cui_ctx *ui, cui_id id, cui_edit_state *
 
 /* ---- 输入框外观 ---- */
 
-typedef enum { CUI__FIELD_BOXED = 0, CUI__FIELD_BARE = 1 } cui__field_style;
+/* 外观取值见 cui_internal.h 的 CUI__FIELD_*（内联编辑态也要用） */
 
 int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_input_opts *o, bool multiline, int style, const char *trailing_icon_default);
 
@@ -669,7 +669,11 @@ int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_inp
 
     int len = (int)strlen(buf);
     bool has_error = o->error && *o->error;
-    float h = multiline ? (o->height > 0 ? o->height : 96) : CUI_MAX(cui__control_height(ui, o->size), line_h + 4);
+    /* 单行的正高度是给内联编辑用的：把它放进一个更矮的宿主（状态栏的 18 点
+     * 条目）时，不能让输入框按 control_sm 把宿主撑高。 */
+    float h = multiline ? (o->height > 0 ? o->height : 96)
+                        : (o->height > 0 ? o->height
+                                         : CUI_MAX(cui__control_height(ui, o->size), line_h + 4));
 
     int outer = -1;
     if (style == CUI__FIELD_BOXED && (o->label || o->hint || o->error)) {
@@ -689,7 +693,9 @@ int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_inp
     bn->h = fill_h ? CUI_FILL : CUI_PX(h);
     if (fill_h) bn->min_h = 80;
     bn->w = outer >= 0 ? CUI_FILL : (o->width.kind ? o->width : CUI_FILL);
-    bn->min_w = 80;
+    /* 带框的字段至少 80 点宽（要让占位文字读得出来）；裸编辑器是内联进别的
+     * 控件用的，宽度由宿主决定，不该反过来把宿主撑开。 */
+    bn->min_w = style == CUI__FIELD_BARE ? 40.0f : 80.0f;
     if (style == CUI__FIELD_BOXED) {
         float rad = CUI_MIN(ui->theme.radius_control, h * 0.5f);
         bn->radius = CUI_CORNERS(rad);

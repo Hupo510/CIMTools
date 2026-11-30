@@ -109,6 +109,17 @@ static bool node_exists(cui_ctx *ui, cui_id id) {
     return false;
 }
 
+/* 自定义输入框的 id：控件把 (int)触发器 id 压进 id 栈，再用 "#custom" 取名。 */
+static cui_id sel_edit_id(cui_ctx *ui) {
+    cui_id sel = sel_id(ui);          /* 先算触发器 id：它自己会压一层栏作用域 */
+    cui_push_id(ui, BAR_ID);
+    cui_push_id_int(ui, (int)sel);
+    cui_id id = cui_make_id(ui, "#custom");
+    cui_pop_id(ui);
+    cui_pop_id(ui);
+    return id;
+}
+
 /* ------------------------------------------------------------------------ */
 /* 断言                                                                      */
 /* ------------------------------------------------------------------------ */
@@ -121,6 +132,8 @@ typedef struct {
     bool enc_selected;         /* 控件报告过 *index 变化 */
     bool frame_changed;        /* 组合设置条报告过变化 */
     bool mode_changed;         /* 分段开关组报告过选择变化 */
+    char custom[16];           /* 下拉的自定义值缓冲 */
+    bool edit_seen;            /* 双击后真的出现了内联输入框 */
 } run;
 
 static void check(run *t, bool ok, const char *fmt, ...) {
@@ -133,6 +146,15 @@ static void check(run *t, bool ok, const char *fmt, ...) {
     if (!ok) t->fails++;
     printf("  [%s] %s\n", ok ? "PASS" : "FAIL", msg);
     fflush(stdout);
+}
+
+/* 测试用校验：只收 4 位纯数字，方便把“非法 → 轻提示并回退”这一路跑出来。 */
+static bool test_check(const char *text, void *user) {
+    (void)user;
+    if (!text || strlen(text) != 4) return false;
+    for (const char *c = text; *c; c++)
+        if (*c < '0' || *c > '9') return false;
+    return true;
 }
 
 /* 合成一次点击：先移动（命中测试用的是上一帧的矩形），再按下、抬起。 */
@@ -176,6 +198,22 @@ static void selftest_frame(cui_ctx *ui, run *t) {
         if (chip.w > 0) click_at(ui, t, 64, chip.x + chip.w * 0.5f, chip.y + chip.h * 0.5f);
     }
 
+    /* 自定义输入：先点空白收掉设置条浮层，再双击触发器进编辑。
+     * 第一次故意输一个非法值（带字母），第二次输合法值。 */
+    if (rsel.w > 0) {
+        if (t->f == 74) click_at(ui, t, 74, 300, 60);   /* 空白处：收掉设置条浮层 */
+        if (t->f >= 80 && t->f < 96) click_at(ui, t, 80, rsel.x + rsel.w * 0.5f, rsel.y + rsel.h * 0.5f);
+        if (t->f >= 82 && t->f < 96) click_at(ui, t, 85, rsel.x + rsel.w * 0.5f, rsel.y + rsel.h * 0.5f);
+        if (t->f >= 106 && t->f < 126) click_at(ui, t, 106, rsel.x + rsel.w * 0.5f, rsel.y + rsel.h * 0.5f);
+        if (t->f >= 108 && t->f < 126) click_at(ui, t, 111, rsel.x + rsel.w * 0.5f, rsel.y + rsel.h * 0.5f);
+    }
+    if (t->f == 92) cui_input_text(ui, "77K");       /* 非法：带字母 */
+    if (t->f == 94) cui_input_key(ui, CUI_KEY_ENTER, true, 0);
+    if (t->f == 96) cui_input_key(ui, CUI_KEY_ENTER, false, 0);
+    if (t->f == 118) cui_input_text(ui, "2500");     /* 合法 */
+    if (t->f == 120) cui_input_key(ui, CUI_KEY_ENTER, true, 0);
+    if (t->f == 122) cui_input_key(ui, CUI_KEY_ENTER, false, 0);
+
     /* ---- 画 ---- */
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .bg = CUI_COLOR_BACKGROUND) {
         cui_spacer(ui);
@@ -186,7 +224,13 @@ static void selftest_frame(cui_ctx *ui, run *t) {
             cui_status_bar_switch(ui, "live", "跟随", &t->live);
             cui_status_bar_radio_group(ui, "align", k_aligns, 3, &t->align);
             if (cui_status_bar_toggle_group(ui, "mode", k_modes, 3, &t->mode)) t->mode_changed = true;
-            if (cui_status_bar_select(ui, "enc", k_encs, 3, &t->enc, .label = "编码:", .tooltip = "编码"))
+            if (cui_status_bar_select(ui, "enc", k_encs, 3, &t->enc,
+                                      .label = "编码:", .tooltip = "编码",
+                                      .editable = true, .custom_label = "自定义…",
+                                      .custom_value = t->custom,
+                                      .custom_value_cap = sizeof t->custom,
+                                      .custom_check = test_check,
+                                      .custom_error = "编码应为 4 位数字"))
                 t->enc_selected = true;
             {
                 int *vals[3] = { &t->db, &t->sb, &t->par };
@@ -244,7 +288,25 @@ static void selftest_frame(cui_ctx *ui, run *t) {
               pop.y + pop.h, trig.y);
     }
 
-    if (t->f == 76) t->f = 1000;   /* 结束 */
+    if (t->f == 90) {
+        printf("[自定义输入]\n");
+        cui_rect ed = cui_get_rect(ui, sel_edit_id(ui));
+        t->edit_seen = ed.h > 0;
+        check(t, t->edit_seen, "双击触发器后出现内联输入框");
+        check(t, ed.h > 0 && ed.h <= 18.5f, "输入框高 %.1f 未撑高状态栏", ed.h);
+    }
+
+    if (t->f == 102) {
+        check(t, t->enc == 1, "非法输入被拒绝，下标回退为 1（实际 %d）", t->enc);
+        check(t, t->custom[0] == 0, "非法输入没有写进自定义缓冲");
+    }
+
+    if (t->f == 128) {
+        check(t, t->enc == 3, "合法输入被接受 → *index = count（实际 %d）", t->enc);
+        check(t, !strcmp(t->custom, "2500"), "自定义缓冲 = \"%s\"", t->custom);
+        check(t, !node_exists(ui, sel_edit_id(ui)), "提交后退出编辑态");
+        t->f = 1000;   /* 结束 */
+    }
 }
 
 static int run_selftest(void) {

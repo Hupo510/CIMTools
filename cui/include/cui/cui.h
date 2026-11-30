@@ -696,7 +696,7 @@ typedef struct cui_input_opts {
     bool read_only;
     cui_control_size size;
     cui_size width;
-    float height;              /* textarea：高度，单位为点；负值填满空间 */
+    float height;              /* 高度，单位为点；正数对单行也生效（内联编辑用），负值填满空间 */
     const char *prefix;        /* 值之前的弱化文本，例如 "$" 或 "https://" */
     const char *suffix;        /* 值之后的弱化文本，例如 "USD" 或 "kg" */
 } cui_input_opts;
@@ -726,6 +726,10 @@ CUI_API bool cui_number_ex(cui_ctx *ui, const char *id, double *value, double mi
 /* 选择器、组合框、日期选择器 */
 /* ------------------------------------------------------------------------ */
 
+/* 自定义输入的校验回调：text 已去掉首尾空白。返回 false 表示格式不合法，
+ * 控件会弹一条轻提示并回退到进入编辑前的值。user 是 opts 里的 custom_user。 */
+typedef bool (*cui_text_check_fn)(const char *text, void *user);
+
 typedef struct cui_select_opts {
     int _;
     const char *label;
@@ -734,6 +738,17 @@ typedef struct cui_select_opts {
     bool searchable;           /* 组合框：键入以过滤选项 */
     bool disabled;
     cui_size width;
+    /* 允许自定义输入：列表末尾多一项「自定义…」，选中后触发器就地变成输入框；
+     * 双击触发器也能直接进入。回车提交，Esc 或失焦取消。
+     * 提交成功后 *index 写回 count（即越界的那个下标）表示“当前是自定义值”，
+     * 文本落在 custom_value 里；校验失败则轻提示并回退到进入编辑前的下标与文本。 */
+    bool editable;
+    const char *custom_label;  /* 自定义项的文字，默认「自定义…」 */
+    char *custom_value;        /* 自定义值缓冲，editable 时必须给 */
+    size_t custom_value_cap;
+    cui_text_check_fn custom_check;
+    void *custom_user;
+    const char *custom_error;  /* 校验失败时轻提示的描述 */
 } cui_select_opts;
 /* Enter 打开列表或选中高亮项。可搜索的选择器在列表关闭后把聚焦返回其触发器。 */
 CUI_API bool cui_select_ex(cui_ctx *ui, const char *id, const char *const *items, int count, int *index, const cui_select_opts *opts);

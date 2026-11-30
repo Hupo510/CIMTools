@@ -40,10 +40,10 @@
 /* 一行的高度：状态栏条目 22，上下各留 2 点。 */
 #define CUI__SBC_ROW_H 18.0f
 /* 复选框与单选按钮的方框边长。 */
-#define CUI__SBC_BOX 12.0f
+#define CUI__SBC_BOX 14.0f
 /* 开关轨道。 */
 #define CUI__SBC_SWITCH_W 22.0f
-#define CUI__SBC_SWITCH_H 12.0f
+#define CUI__SBC_SWITCH_H 14.0f
 /* 控件与文字之间。 */
 #define CUI__SBC_GAP 5.0f
 #define CUI__SBC_SWITCH_GAP 6.0f
@@ -433,7 +433,25 @@ bool cui_status_bar_toggle_group_ex(cui_ctx *ui, const char *id_str, const char 
 /* 下拉选择                                                                 */
 /* ------------------------------------------------------------------------ */
 
-typedef struct { float hover, focus; float open; } cui__sbc_select_state;
+typedef struct {
+    float hover, focus;
+    float open;
+    /* 自定义输入的编辑态：draft 是草稿，backup / backup_index 是进入编辑前的
+     * 值，校验失败或取消时原样还回去。 */
+    char draft[64];
+    char backup[64];
+    int backup_index;
+    bool editing;
+    bool want_edit;   /* 下一帧再进编辑：避开"关列表"同帧清焦点 */
+} cui__sbc_select_state;
+
+/* 去掉首尾空白，返回缓冲内部的起点。 */
+static char *cui__sbc_trim(char *s) {
+    while (*s == ' ' || *s == '\t') s++;
+    char *e = s + strlen(s);
+    while (e > s && (e[-1] == ' ' || e[-1] == '\t')) *--e = 0;
+    return s;
+}
 
 /* 列表里的一项：24 点高、text_sm、右缘一个对勾。走与 cui_menu_item 相同的键盘高亮
  * 机制（nav->highlight / Enter），只是尺寸更紧。 */
@@ -489,8 +507,40 @@ bool cui_status_bar_select_ex(cui_ctx *ui, const char *id_str, const char *const
     memset(&d, 0, sizeof d);
     if (!o) o = &d;
     if (!items) count = 0;
+    cui_id id = cui_make_id(ui, id_str);
+    cui_id pid = id ^ 0x5E1Bu;
+    /* 内联编辑器的 id：与触发器同一个作用域，避免和外层同名的输入框共用状态 */
+    cui_push_id_int(ui, (int)id);
+    cui_id eid = cui_make_id(ui, "#custom");
+    cui_pop_id(ui);
+    cui__sbc_select_state *st = cui_state(ui, id, sizeof *st);
+    bool disabled = o->disabled || cui_is_disabled(ui);
+    /* 没有缓冲就谈不上自定义：退回普通下拉，列表里也不出现那一项 */
+    bool editable = o->editable && o->custom_value && o->custom_value_cap > 0;
+    if (st->editing && (!editable || disabled)) st->editing = false;
+    /* 进入编辑晚一帧：双击或点「自定义…」的那一帧正在收列表，弹层的收尾逻辑会
+     * 把焦点清掉；等它收干净，下一帧再把焦点交给输入框。 */
+    if (st->want_edit) {
+        st->want_edit = false;
+        if (editable && !disabled) {
+            st->editing = true;
+            ui->focus = eid;
+            ui->edit = NULL;
+            ui->tf_select_all = eid;
+            ui->focus_visible = false;
+            /* 列表的收场弹簧就地归零：编辑期间不调 popup_begin，弹簧会冻在
+             * 半路，等编辑结束再继续衰减——那时会冒出一段没头没尾的残影。 */
+            cui_popup *lp = cui__popup_get(ui, pid, false);
+            if (lp) { lp->open = false; lp->s.x = 0; lp->s.v = 0; }
+        }
+    }
+
     bool has = count > 0 && *index >= 0 && *index < count;
-    const char *shown = has ? items[*index] : (o->placeholder && o->placeholder[0] ? o->placeholder : "—");
+    bool is_custom = editable && *index == count;
+    const char *shown = has ? items[*index]
+                            : (is_custom && o->custom_value[0]
+                                   ? o->custom_value
+                                   : (o->placeholder && o->placeholder[0] ? o->placeholder : "—"));
     const char *label = o->label ? o->label : "";
     float labw = cui__sbc_text_w(ui, label);
     /* 标签与触发器之间留 5 点：比控件内部间距略大，视觉上才是一句话 + 一个框 */
@@ -502,25 +552,40 @@ bool cui_status_bar_select_ex(cui_ctx *ui, const char *id_str, const char *const
      * 这样悬停底把「串口:」和它的值圈成同一个控件，宽度预算也只记一笔 */
     float content = lead + 6 + 5 + (icon ? 12 + 4 : 0) + tw + 4 + 10;
     if (o->width > 0) content = CUI_MAX(content, lead + o->width);
-    cui_id id = cui_make_id(ui, id_str);
-    cui_id pid = id ^ 0x5E1Bu;
     bool icon_only = false;
     if (!cui__status_fits(ui, content, false, 0, &icon_only)) {
         /* 栏太窄、该项被整条省掉时，顺手收起它的列表：否则窗口一缩，浮层还挂在
-         * 一个已经不存在的位置上 */
+         * 一个已经不存在的位置上。编辑中被打断按取消处理，值回退。 */
+        if (st->editing) {
+            snprintf(o->custom_value, o->custom_value_cap, "%s", st->backup);
+            *index = st->backup_index;
+            st->editing = false;
+            ui->edit = NULL;
+        }
         cui_popup *pc = cui__popup_get(ui, pid, false);
         if (pc && pc->open) cui__popup_set(ui, pid, false);
         return false;
     }
     cui_popup *p = cui__popup_get(ui, pid, true);
-    bool disabled = o->disabled || cui_is_disabled(ui);
     cui_push_disabled(ui, disabled);
     cui_interact r = cui__interact(ui, id, CUI_IF_FOCUSABLE);
     cui_pop_disabled(ui);
 
+    int old = *index;
+    bool changed = false;
+
+    /* 双击触发器直接进入编辑：不必先点开列表、再移到末尾那一项 */
+    if (editable && !disabled && r.double_clicked && !st->editing) {
+        if (p && p->open) cui__popup_set(ui, pid, false);
+        st->backup_index = *index;
+        snprintf(st->backup, sizeof st->backup, "%s", o->custom_value);
+        snprintf(st->draft, sizeof st->draft, "%s", has ? items[*index] : o->custom_value);
+        st->want_edit = true;
+    }
+
     bool open = p && p->open;
     /* 列表已打开且这次回车是给列表的（选中高亮项）：不在触发器上再收一次 */
-    if (r.clicked && p && !(open && r.keyboard_activate)) {
+    if (!st->editing && r.clicked && p && !(open && r.keyboard_activate)) {
         cui__popup_set(ui, pid, !open);
         p->at_mouse = false;
         if (!open) {
@@ -530,7 +595,7 @@ bool cui_status_bar_select_ex(cui_ctx *ui, const char *id_str, const char *const
             if (r.keyboard_activate) ui->kpressed[CUI_KEY_ENTER] = 0;   /* 用于打开列表的 Enter 不会再同时选择 */
         }
     }
-    if (p && !p->open && r.focus_visible && count > 0 && !disabled &&
+    if (!st->editing && p && !p->open && r.focus_visible && count > 0 && !disabled &&
         (cui_key_pressed(ui, CUI_KEY_DOWN) || cui_key_pressed(ui, CUI_KEY_UP))) {
         cui__popup_set(ui, pid, true);
         cui__menu_nav *nav = cui_state(ui, pid ^ 0x4E4156u, sizeof *nav);
@@ -538,15 +603,15 @@ bool cui_status_bar_select_ex(cui_ctx *ui, const char *id_str, const char *const
         ui->kpressed[CUI_KEY_DOWN] = ui->kpressed[CUI_KEY_UP] = 0;   /* 该按键用于打开列表，不再移动高亮 */
     }
     open = p && p->open;
-    cui__sbc_select_state *st = cui_state(ui, id, sizeof *st);
     cui__tween(ui, &st->hover, r.hovered ? 1.0f : 0.0f, CUI__T_HOVER);
     /* 焦点环只跟键盘走：列表打开时触发器已经有 ACTIVE 底 + 向上翻转的箭头，再套一圈
      * 强调色会让状态栏里多出一块比控件本身还重的蓝框 */
     cui__tween(ui, &st->focus, r.focus_visible ? 1.0f : 0.0f, CUI__T_FOCUS);
     cui__tween(ui, &st->open, open ? 1.0f : 0.0f, CUI__T_HOVER);
 
-    int old = *index;
     float k = cui__clampf(CUI_MAX(st->hover, st->open), 0, 1);
+    /* 编辑态沿用上一帧的整格宽度：跟着草稿长度走会让状态栏每帧抖一下 */
+    float prev_w = cui__prev_rect(ui, id).w;
     int i = cui__node_new(ui, id);
     cui_node *n = &ui->nodes[i];
     n->dir = CUI_ROW; n->align = CUI_ALIGN_CENTER; n->gap = 4;
@@ -554,8 +619,15 @@ bool cui_status_bar_select_ex(cui_ctx *ui, const char *id_str, const char *const
     n->pad[1] = 6; n->pad[3] = 5;
     n->radius = CUI_CORNERS(4.5f);
     n->self_align = CUI__ALIGN_NOSTRETCH;
-    if (o->width > 0) n->w = CUI_PX(o->width + lead); else n->w = CUI_FIT;
-    n->bg = open ? cui_alpha(CUI_C(ui, ACTIVE), 0.85f) : cui_alpha(CUI_C(ui, HOVER), st->hover);
+    if (st->editing) {
+        n->w = CUI_PX(prev_w > 0 ? prev_w : content);
+        n->bg = CUI_C(ui, SURFACE);
+        n->border = 1;
+        n->border_color = cui__edge_on(ui);
+    } else {
+        if (o->width > 0) n->w = CUI_PX(o->width + lead); else n->w = CUI_FIT;
+        n->bg = open ? cui_alpha(CUI_C(ui, ACTIVE), 0.85f) : cui_alpha(CUI_C(ui, HOVER), st->hover);
+    }
     n->opacity = disabled ? CUI__DISABLED : 1.0f;
     cui__mark_interactive(ui, i, CUI_IF_FOCUSABLE);
     if (r.hovered && !disabled) cui__set_cursor(ui, CUI_CURSOR_HAND);
@@ -566,21 +638,60 @@ bool cui_status_bar_select_ex(cui_ctx *ui, const char *id_str, const char *const
                                 cui__fs(ui, ui->theme.text_sm), CUI_C(ui, TEXT_MUTED), false);
         ui->nodes[lt].line_height = 1.25f;
     }
-    if (icon) cui__icon_node(ui, icon, 12, CUI_C(ui, TEXT_SECONDARY));
-    int t = cui__text_node(ui, shown, cui__display_len(shown), CUI_FONT_BODY, cui__fs(ui, ui->theme.text_sm),
-                           has ? cui_mix(CUI_C(ui, TEXT_SECONDARY), CUI_C(ui, FOREGROUND), k) : CUI_C(ui, TEXT_MUTED), false);
-    ui->nodes[t].line_height = 1.25f;
-    if (o->width > 0) ui->nodes[t].w = CUI_FILL;
-    cui__chevron_node(ui, st->open * CUI_PI, 10, CUI_C(ui, TEXT_MUTED));
+    if (st->editing) {
+        /* 触发器原地变成输入框：高度按 18 点条目压住，不能按 control_sm 把栏撑高 */
+        cui_input_opts io;
+        memset(&io, 0, sizeof io);
+        io.size = CUI_SIZE_SM;
+        io.width = CUI_FILL;
+        io.height = CUI__SBC_SELECT_H;
+        io.placeholder = o->placeholder ? o->placeholder : "";
+        int ef = cui__text_field(ui, eid, st->draft, sizeof st->draft, &io, false, CUI__FIELD_BARE, NULL);
+        if (ef & CUI_SUBMITTED) {
+            char *text = cui__sbc_trim(st->draft);
+            bool committed = text[0] != 0 &&
+                             (!o->custom_check || o->custom_check(text, o->custom_user));
+            if (committed) {
+                snprintf(o->custom_value, o->custom_value_cap, "%s", text);
+                *index = count;
+                changed = true;
+            } else {
+                cui_toast(ui, "输入无效",
+                          .description = o->custom_error && *o->custom_error
+                                             ? o->custom_error : "请检查输入格式后重试。",
+                          .tone = CUI_TONE_DANGER, .duration = 4);
+                /* 报错即回退：把进入编辑前的那一份值原样还回去 */
+                snprintf(o->custom_value, o->custom_value_cap, "%s", st->backup);
+                *index = st->backup_index;
+            }
+            st->editing = false;
+            ui->edit = NULL;
+            ui->focus = id;
+        } else if (ef & CUI_BLURRED) {
+            /* Esc 或点了别处：静默取消，不动值 */
+            snprintf(o->custom_value, o->custom_value_cap, "%s", st->backup);
+            *index = st->backup_index;
+            st->editing = false;
+            ui->edit = NULL;
+            ui->focus = id;
+        }
+    } else {
+        if (icon) cui__icon_node(ui, icon, 12, CUI_C(ui, TEXT_SECONDARY));
+        int t = cui__text_node(ui, shown, cui__display_len(shown), CUI_FONT_BODY, cui__fs(ui, ui->theme.text_sm),
+                               has || is_custom ? cui_mix(CUI_C(ui, TEXT_SECONDARY), CUI_C(ui, FOREGROUND), k) : CUI_C(ui, TEXT_MUTED), false);
+        ui->nodes[t].line_height = 1.25f;
+        if (o->width > 0) ui->nodes[t].w = CUI_FILL;
+        cui__chevron_node(ui, st->open * CUI_PI, 10, CUI_C(ui, TEXT_MUTED));
+    }
     cui__close(ui);
-    cui__focus_ring(ui, i, st->focus);
+    if (!st->editing) cui__focus_ring(ui, i, st->focus);
     ui->last_id = id;
 
     /* 列表展开时不再弹提示气泡：气泡从触发器下缘弹出，正好压在刚展开的列表上，
      * 把要选的那几项遮住。展开本身就是最清楚的提示。 */
-    if (o->tooltip && !open) cui_tooltip(ui, o->tooltip);
+    if (o->tooltip && !open && !st->editing) cui_tooltip(ui, o->tooltip);
 
-    if (count > 0) {
+    if (!st->editing && (count > 0 || editable)) {
         /* 列表按最长的一项定宽：比菜单默认的 180 点窄，但仍以触发器的内容为下限 */
         float w = 0;
         for (int j = 0; j < count; j++) {
@@ -588,19 +699,37 @@ bool cui_status_bar_select_ex(cui_ctx *ui, const char *id_str, const char *const
             if (o->icons && o->icons[j]) lw += 16;
             w = CUI_MAX(w, lw + CUI__SBC_MENU_PAD * 2 + 6 + 12);
         }
+        const char *custom_label = o->custom_label && *o->custom_label ? o->custom_label : "自定义…";
+        int list_count = count + (editable ? 1 : 0);
+        if (editable) w = CUI_MAX(w, cui__sbc_text_w(ui, custom_label) + CUI__SBC_MENU_PAD * 2 + 6 + 12);
         w = cui__clampf(CUI_MAX(w, content - 11), 120.0f, 320.0f);
         bool building = cui__popup_begin(ui, pid, id, CUI_PLACE_TOP_START, w, 4, 2, true);
         if (building) {
             cui__menu_nav *nav = cui_state(ui, pid ^ 0x4E4156u, sizeof *nav);
-            for (int j = 0; j < count; j++) {
+            for (int j = 0; j < list_count; j++) {
+                bool custom = j >= count;
+                const char *text = custom ? custom_label : items[j];
                 cui_push_id_int(ui, j);
-                if (cui__sbc_menu_item(ui, items[j], o->icons ? o->icons[j] : NULL, j == *index, j, nav)) *index = j;
+                /* 末尾那一项不直接改下标：它只负责把控件推进编辑态，值要等回车
+                 * 校验通过才落下来 */
+                if (cui__sbc_menu_item(ui, text, custom ? NULL : (o->icons ? o->icons[j] : NULL),
+                                       j == *index, j, nav)) {
+                    if (!custom) {
+                        *index = j;
+                    } else {
+                        st->backup_index = *index;
+                        snprintf(st->backup, sizeof st->backup, "%s", o->custom_value);
+                        snprintf(st->draft, sizeof st->draft, "%s",
+                                 (*index >= 0 && *index < count) ? items[*index] : o->custom_value);
+                        st->want_edit = true;
+                    }
+                }
                 cui_pop_id(ui);
             }
             cui__popup_end(ui);
         }
     }
-    return *index != old;
+    return changed || *index != old;
 }
 
 /* ------------------------------------------------------------------------ */

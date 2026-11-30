@@ -67,7 +67,13 @@ CUI_API bool cui_status_bar_toggle_group_ex(cui_ctx *ui, const char *id, const c
 
 /* 下拉选择。列表朝上打开（状态栏在窗口底部），项高 24。
  * `label` 画在触发器左边，说明这一格是什么（"串口:"、"波特率:"）：
- * 状态栏空间紧，用标签代替悬停提示，不必先悬停才知道看的是哪个值。 */
+ * 状态栏空间紧，用标签代替悬停提示，不必先悬停才知道看的是哪个值。
+ *
+ * 自定义输入（editable）：列表末尾多一项「自定义…」，双击触发器也能直接进入；
+ * 触发器原地换成 18 点高的输入框，回车提交、Esc 或失焦取消。提交时先过
+ * custom_check，不通过就弹一条轻提示并把下标与文本回退到进入编辑前的内容。
+ * 提交成功后 *index 写回 count（即越界下标）表示“当前是自定义值”，文本在
+ * custom_value 里；调用方按 *index == count 读取它即可。 */
 typedef struct cui_status_select_opts {
     int _;
     const char *tooltip;
@@ -76,9 +82,16 @@ typedef struct cui_status_select_opts {
     const char *placeholder;    /* 未选中时显示的文字，默认 "—" */
     float width;                /* 触发器的最小宽度（点）；0 表示按内容 */
     const char *label;          /* 触发器左边的描述文字，可为 NULL */
+    bool editable;              /* 允许自定义输入 */
+    const char *custom_label;   /* 自定义项的文字，默认「自定义…」 */
+    char *custom_value;         /* 自定义值缓冲，editable 时必须给 */
+    size_t custom_value_cap;
+    cui_text_check_fn custom_check;   /* 回车校验；NULL 表示非空即可 */
+    void *custom_user;
+    const char *custom_error;   /* 校验失败时轻提示的描述 */
 } cui_status_select_opts;
 
-/* *index 变化时返回 true。 */
+/* *index 变化（或自定义值被接受）时返回 true。 */
 CUI_API bool cui_status_bar_select_ex(cui_ctx *ui, const char *id, const char *const *items, int count, int *index, const cui_status_select_opts *opts);
 
 /* 组合设置条：一格条目，文字是各组当前值的拼接（默认 "设置:8,1,无"）。
