@@ -467,7 +467,7 @@ bool cui_select_ex(cui_ctx *ui, const char *id_str, const char *const *items, in
 /* 提示气泡 */
 /* ------------------------------------------------------------------------ */
 
-typedef struct { char text[256]; cui_id anchor, shown; cui_spring t, ox, oy; double last_shown; bool visible, passive; } cui__tooltip_state;
+typedef struct { char text[256]; cui_id anchor, shown, block; cui_spring t, ox, oy; double last_shown; bool visible, passive; } cui__tooltip_state;
 static cui__tooltip_state *cui__tooltip_get(cui_ctx *ui) { return cui_state(ui, 0x7001717u, sizeof(cui__tooltip_state)); }
 
 /** 提示气泡真正出现之前，悬停处于冷启动状态。 */
@@ -475,7 +475,24 @@ void cui_tooltip(cui_ctx *ui, const char *text) {
     cui_id anchor = ui->last_id;
     if (!anchor || !text) return;
     cui__tooltip_state *tt = cui__tooltip_get(ui);
+    /* 已经被点过的控件，在指针离开之前不再弹提示：按下的那一刻气泡就收了，
+     * 松开时指针还停在原处，暖态延迟是 0，气泡会立刻又冒出来，来回闪。
+     * 解除条件只有一个——指针移出这个控件。 */
+    if (tt->block == anchor) {
+        if (ui->hot != anchor) tt->block = 0;
+        else {
+            if (ui->tooltip_id == anchor) ui->tooltip_id = 0;
+            return;
+        }
+    }
     bool hovered = ui->hot == anchor && ui->active == 0 && !ui->mdown[0];
+    if (ui->hot == anchor && (ui->active == anchor || ui->mdown[0])) {
+        /* 按住期间就记账，而不是等"点击"事件：气泡在按下时已经消失，
+         * 松开那一帧来不及阻止它重新出现。 */
+        tt->block = anchor;
+        if (ui->tooltip_id == anchor) ui->tooltip_id = 0;
+        return;
+    }
     if (hovered) {
         if (ui->tooltip_id != anchor) {
             ui->tooltip_id = anchor;
@@ -520,6 +537,9 @@ void cui__tooltip_passive(cui_ctx *ui, cui_id anchor, const char *text) {
 
 static void cui__tooltip_render(cui_ctx *ui) {
     cui__tooltip_state *tt = cui__tooltip_get(ui);
+    /* 屏蔽只对"指针还停在原控件上"有效；指针离开后再回来，提示照常触发。
+     * 归零放在渲染里而不是 cui_tooltip 里：指针移走后控件不再调用提示接口。 */
+    if (tt->block && ui->hot != tt->block) tt->block = 0;
     bool show = tt->visible && (tt->passive || ui->hot == tt->anchor);
     cui__spring(ui, &tt->t, show ? 1.0f : 0.0f, show ? 0.2f : 0.12f, 0.0f);
     if (show) tt->last_shown = ui->time;
