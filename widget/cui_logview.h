@@ -744,7 +744,10 @@ cui_logview_status cui_logview_view_search_remove(cui_logview_view *view, uint32
 void cui_logview_view_search_state(cui_logview_view *view, cui_logview_search_state *out);
 /* 前后定位并选中结果；rule_id=0 用合并顺序，末尾循环。 */
 bool cui_logview_view_search_next(cui_logview_view *view, uint32_t rule_id, bool backwards);
-/* 显示搜索栏；peek=true 同时打开全文档宽的合并结果面板。 */
+/* 显示搜索栏；peek=true 同时打开全文档宽的合并结果面板。
+ * 关栏（栏上的 × 或第二次 Esc）只是"停止这次查找"：正文里的命中高亮与后台
+ * 扫描停止，查询条件本身留着，下次打开时原样回来并重新开始查找。
+ * 会话内的查询历史仍然保留。 */
 void cui_logview_view_search_open(cui_logview_view *view, bool peek);
 /* Ctrl+F 同款：有选区时后台读入选区填进查询框并开始搜索；无选区只展开搜索栏。 */
 void cui_logview_view_search_open_selection(cui_logview_view *view);

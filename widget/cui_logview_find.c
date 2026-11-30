@@ -38,7 +38,9 @@
  *  · tags 是"附加条件"（其它规则），点历史里的勾选框会增加一条；
  *  · 三条规则（Aa/ab/.*）是当前输入框自己的选项，影响后台如何编译；
  *  · count 是"当前选区在合并结果里的序号 / 总数"；
- *  · ↑↓ 导航、× 关闭（保留条件，下次 Ctrl+F 直接复用）。
+ *  · ↑↓ 导航、× 关闭（停止这次查找：高亮与后台扫描结束，条件保留，
+ *    下次 Ctrl+F 原样回来并重新查找，见 lf_stop_search）。
+ *    会话历史仍然保留：下次 Ctrl+F 展开下拉就能把刚才的词捡回来。
  *  输入框用 cui__text_field 直接内嵌在自绘行里（不用 cui_input），原因是
  *  我们需要把三个开关按钮画在**输入框的边框内部**，公开 API 无法表达。
  *
@@ -271,13 +273,18 @@ bool cui_logview_view_search_next(cui_logview_view *v, uint32_t id, bool backwar
     return ok;
 }
 
+static void lv_find_resume(cui_logview_view *v);
+
 /* 打开搜索栏（peek=true 同时打开结果面板）。
  * 结果面板的锚点是"当前光标"，不是第一条命中：用户从某处按 Ctrl+F，
  * 期望看到的是自己附近的结果，而不是文件开头的。 */
 void cui_logview_view_search_open(cui_logview_view *v, bool peek) {
     if (!v) return;
-    lv_find *f = &v->find; f->open = true; f->focus = true;
+    lv_find *f = &v->find;
+    bool was_open = f->open;
+    f->open = true; f->focus = true;
     if (!f->rules[f->active].id) { f->rules[f->active].id = lf_new_id(f); f->rules[f->active].enabled = true; }
+    else if (!was_open) lv_find_resume(v);   /* 上次关栏时条件留在槽位里，这里接着重新查找 */
     if (peek) {
         f->peek = true; f->filter = 0;
         f->near_byte = f->zone_anchor = f->result_caret = v->caret;
@@ -290,6 +297,48 @@ void cui_logview_view_search_open(cui_logview_view *v, bool peek) {
 
 /* 公开包装：与 Ctrl+F 完全同一条路径，供右键菜单的"查找"使用。 */
 void cui_logview_view_search_open_selection(cui_logview_view *v) { lv_find_open_selection(v); }
+
+/* 关掉搜索栏 = 停止这一次查找，条件本身留着。
+ *
+ * 关栏意味着"先看看正文"，不是"把查询忘了"：所以要从引擎里摘掉规则，让命中
+ * 高亮和后台扫描一起停下（否则看不见的条件还在默默占着扫描线程），但输入框里
+ * 的文本、Aa/ab/.* 这些选项、以及当前是哪一条规则，都原样留在本地槽位里。
+ * 下次 Ctrl+F 打开时 lv_find_resume() 会把同一个 id 重新提交回引擎，查找从
+ * 头开始跑。会话历史（MRU）同样不动。 */
+static void lf_stop_search(cui_logview_view *v) {
+    lv_find *f = &v->find;
+    f->open = f->peek = false;
+    /* 逐条从引擎摘掉规则。打开栏就分配了 id、但还没提交过文本的规则，引擎
+     * 那边返回 NOT_FOUND，这正是预期：本地槽位不用动。 */
+    for (unsigned i = 0; i < CUI_LOGVIEW_SEARCH_RULES; i++)
+        if (f->rules[i].id) cui_logview_search_remove(f->engine, f->rules[i].id);
+    /* 筛选与在途导航属于"这一次"的临时状态，条件回来时应该从合并结果重新开始 */
+    f->filter = 0;
+    f->edited = f->pending_nav = f->pending_history = false;
+    f->nav_valid = false;
+    /* 立刻放开快照，否则编号/高亮要等下一帧轮询才发现引擎变了 */
+    cui_logview_search_release(f->snapshot); f->snapshot = NULL;
+    f->snapshot_revision = f->snapshot_generation = 0;
+    f->snapshot_at = 0;
+}
+
+/* 重新展开搜索栏时把留在槽位里的条件重新提交回引擎，查找从头再跑一遍。
+ * 附加 tag 也是条件的一部分，所以一条条都恢复，而不只是当前输入框那一条；
+ * 没有文本的规则跳过：空条件在引擎里没有可做的事，还会让计数栏闪一下。 */
+static void lv_find_resume(cui_logview_view *v) {
+    lv_find *f = &v->find;
+    bool any = false;
+    for (unsigned i = 0; i < CUI_LOGVIEW_SEARCH_RULES; i++) {
+        lv_find_rule *r = &f->rules[i];
+        if (!r->id || !r->text[0]) continue;
+        cui_logview_search_rule rule = {r->id, r->text, r->sensitive, r->whole, r->regex, r->enabled};
+        if (cui_logview_search_set(f->engine, &rule) == CUI_LOGVIEW_OK) any = true;
+    }
+    if (!any) return;
+    f->edited = false;
+    f->pending_history = false;
+    f->pending_nav = true; f->pending_backwards = false;
+}
 
 /* Ctrl+F：把当前选区异步读成查询词。
  * 不直接 memcpy 正文：正文只在磁盘上，读它必须走后台；而且选区可能含 NUL
@@ -484,15 +533,10 @@ void lv_find_poll(cui_ctx *ui, cui_logview_view *v) {
     cui_logview_result result = {0};
     if (f->query_id && cui_logview_worker_take(v->io, f->query_id, &result) == CUI_LOGVIEW_OK) {
         f->query_id = 0;
-        fprintf(stderr, "[diag] take ok: rule_match=%d status=%d size=%llu nul=%d\n",
-            f->query_rule == f->rules[f->active].id, (int)result.progress.status,
-            (unsigned long long)result.data_size,
-            result.data ? (memchr(result.data, 0, result.data_size) != NULL) : -1);
         if (f->query_rule == f->rules[f->active].id && result.progress.status == CUI_LOGVIEW_OK &&
             result.data_size < CUI_LOGVIEW_SEARCH_QUERY && !memchr(result.data, 0, result.data_size)) {
             lv_find_rule *r = &f->rules[f->active];
             memcpy(r->text, result.data, result.data_size); r->text[result.data_size] = 0;
-            fprintf(stderr, "[diag] filled query: %s\n", r->text);
             /* 选区当查询词时默认按字面量、区分大小写：用户选的是原文，
              * 期望"找同样的这段字"，不是"按正则解释它"。 */
             r->regex = false; r->enabled = true; lf_submit(v); f->focus = true;
@@ -987,6 +1031,9 @@ void lv_find_draw(cui_ctx *ui, cui_logview_view *v, cui_id canvas_id) {
     bool shift = (cui_key_mods(ui) & CUI_MOD_SHIFT) != 0;
     cui_id pid = cui_make_id(ui, "history-popup"), history_anchor = 0;
     cui_id input_id = 0; uint32_t remove = 0;
+    /* 关栏（点 ×，或第二次 Esc）要等这一帧画完再处理：本帧的节点还指着输入框
+     * 缓冲，半途改状态会让还没提交的绘制读到不一致的内容。 */
+    bool close_bar = false;
     if (!f->rules[f->active].id) {
         f->rules[f->active].id = lf_new_id(f);
         f->rules[f->active].enabled = true;
@@ -1164,8 +1211,11 @@ void lv_find_draw(cui_ctx *ui, cui_logview_view *v, cui_id canvas_id) {
             if (lf_icon(ui, f, "previous", LV_ICON_UP, "上一个结果", false)) { f->filter = 0; cui_logview_view_search_next(v, 0, true); }
             if (lf_icon(ui, f, "next", LV_ICON_DOWN, "下一个结果", false)) { f->filter = 0; cui_logview_view_search_next(v, 0, false); }
             cui_pop_disabled(ui);
-            if (lf_icon(ui, f, "close", LV_ICON_CLOSE, "关闭查找栏（保留条件）", false)) {
-                f->open = f->peek = false; cui__popup_set(ui, pid, false);
+            if (lf_icon(ui, f, "close", LV_ICON_CLOSE, "关闭查找栏（停止查找，条件保留）", false)) {
+                close_bar = true; cui__popup_set(ui, pid, false);
+                /* 输入框一关，焦点就没人接了；不还给正文的话，接着按 Ctrl+F /
+                 * F3 都没反应，得先点一下正文才行。与 Esc 分支保持一致。 */
+                cui_request_component_focus(ui, canvas_id);
             }
         }
         /* Alt+C / Alt+W / Alt+R：给不离开键盘的用户准备的快捷开关。 */
@@ -1192,12 +1242,16 @@ void lv_find_draw(cui_ctx *ui, cui_logview_view *v, cui_id canvas_id) {
     lf_history_popup(ui, v, pid, history_anchor, history_field.w > 0 ? history_field.w : fminf(w, 360));
     if (owns_keys && cui_key_pressed(ui, CUI_KEY_ESCAPE)) {
         /* Esc 分两级：先关 Peek 面板，再关搜索栏。一次全关会让用户
-         * "只想收起结果"时丢掉搜索栏，还得重新按 Ctrl+F。 */
+         * "只想收起结果"时丢掉搜索栏，还得重新按 Ctrl+F。
+         * 关到搜索栏这一级时与 × 同一个语义：停止查找，条件留着。 */
         if (f->peek) f->peek = false;
-        else f->open = false;
+        else close_bar = true;
         cui_request_component_focus(ui, canvas_id);
     }
     cui__float_end(ui); cui_pop_id(ui); cui_pop_id(ui);
+    /* 关栏 = 停止这次查找：撤掉引擎里的规则，高亮与后台扫描随之停下，
+     * 输入框里的条件留在槽位里（见 lf_stop_search / lv_find_resume）。 */
+    if (close_bar) lf_stop_search(v);
 }
 
 /* 释放所有搜索快照后停止搜索线程；尚未消费的预览 READ 由文件 worker 销毁回收。 */

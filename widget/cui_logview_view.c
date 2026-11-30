@@ -331,6 +331,13 @@ void lv_poll(cui_ctx *ui, cui_logview_view *v) {
     if (v->open_id && cui_logview_worker_take(v->io, v->open_id, &r) == CUI_LOGVIEW_OK) {
         v->open_id = 0; v->status = r.progress.status;
         v->opened = v->status == CUI_LOGVIEW_OK; lv_info(v, &r.progress);
+        /* 打开时是空文件（串口日志就是新建一个空临时文件）：默认贴住末尾跟随。
+         * 判据取打开那一刻的文件长度，而不是"首份快照装不装得下一屏"——首份
+         * 快照落到哪一帧不确定，那时视口可能还没量过（height 为 0），拿它判会把
+         * 空日志判成"装不下"，于是数据一到就沉到视口下面。已有内容的大文件
+         * 仍然从文件头开始看，不能一打开就跳到结尾。 */
+        if (v->opened && !v->shown && r.progress.file_info_valid && r.progress.file.size == 0)
+            v->following = true;
         cui_logview_result_dispose(&r); changed = v->opened;
     }
     for (unsigned i = 0; i < 32; i++) if (v->writes[i] && cui_logview_worker_take(v->io, v->writes[i], &r) == CUI_LOGVIEW_OK) {
