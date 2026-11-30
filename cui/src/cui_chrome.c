@@ -1,17 +1,17 @@
-/* App chrome: the menu bar, toolbar, status bar and document tabs of a
- * desktop style window. Menus reuse the dropdown menu machinery of
- * cui_overlay.c (popups, keyboard highlight, menu items); the tabs reuse the
- * reorder pattern of the reorderable list, laid on its side. */
+/* 应用外壳：桌面风格窗口的菜单栏、工具栏、状态栏和文档标签页。
+ * 菜单复用 cui_overlay.c 的下拉菜单机制（弹层、键盘高亮、菜单项）；
+ * 标签页复用可重排列表的重排模式，
+ * 只是把它横过来摆放。 */
 #include "cui_internal.h"
 
 
-/* the menu bar and toolbar being built (they do not nest) */
+/* 正在构建的菜单栏与工具栏（二者不嵌套） */
 typedef struct cui__menubar_state cui__menubar_state;
 typedef struct cui__toolbar_build cui__toolbar_build;
 typedef struct { cui__menubar_state *bar; cui__toolbar_build *tb; } cui__chrome_slots;
 static cui__chrome_slots *cui__slots(cui_ctx *ui) { return cui_state(ui, 0xC4203E5u, sizeof(cui__chrome_slots)); }
 
-/* a hairline along one edge of a bar */
+/* 沿着栏的一条边缘的细线 */
 typedef struct { cui_color c; bool top; } cui__bar_edge_paint;
 static void cui__paint_edge(cui_ctx *ui, cui_node *n, void *data) {
     cui__bar_edge_paint *p = data;
@@ -56,25 +56,25 @@ static int cui__key_for_char(char c) {
 }
 
 /* ------------------------------------------------------------------------ */
-/* Menu bar                                                                 */
+/* 菜单栏                                                                   */
 /* ------------------------------------------------------------------------ */
 
 #define CUI__BAR_MAX 16
 
 struct cui__menubar_state {
     bool init;
-    int open;                  /* open menu, -1 for none */
-    int hl;                    /* keyboard highlight while the bar has focus */
-    bool kbd;                  /* the bar has keyboard focus (Alt, F10, a mnemonic, Esc from a menu) */
-    bool alt_prev, alt_armed;  /* Alt pressed and released on its own toggles the bar */
-    bool esc;                  /* Esc arrived this frame, before an open menu ate it */
+    int open;                  /* 打开中的菜单，-1 表示没有 */
+    int hl;                    /* 栏有焦点时的键盘高亮项 */
+    bool kbd;                  /* 栏持有键盘焦点（Alt、F10、助记符、从菜单按 Esc 回来） */
+    bool alt_prev, alt_armed;  /* 单独按下再松开 Alt 会开关栏的键盘焦点 */
+    bool esc;                  /* 本帧到达的 Esc，尚未被打开中的菜单吃掉 */
     bool alt_now;
-    int count;                 /* menus built last frame */
+    int count;                 /* 上一帧构建的菜单数 */
     cui_id trig[CUI__BAR_MAX], pid[CUI__BAR_MAX];
     char mn[CUI__BAR_MAX];
     bool dis[CUI__BAR_MAX];
-    cui_id saved_focus;        /* restored when the bar lets go of the keyboard */
-    /* while building */
+    cui_id saved_focus;        /* 栏交还键盘焦点时恢复它 */
+    /* 构建期间 */
     int build;
     int cur;
     bool cur_was_open;
@@ -125,15 +125,15 @@ static void cui__bar_open(cui_ctx *ui, cui__menubar_state *st, int k, bool keys)
     cui__popup_set(ui, st->pid[k], true);
     cui_popup *p = cui__popup_get(ui, st->pid[k], false);
     if (p) p->at_mouse = false;
-    if (keys) {   /* opened from the keyboard: the first item is ready for Enter */
+    if (keys) {   /* 从键盘打开：第一项已就绪，可直接回车 */
         cui__menu_nav *nav = cui_state(ui, st->pid[k] ^ 0x4E4156u, sizeof *nav);
         nav->highlight = 0;
         nav->keyboard = true;
     }
 }
 
-/* the open menu closed itself: Esc steps back to the bar, anything else
- * (a chosen item, a click elsewhere) gives the keyboard back */
+/* 打开中的菜单自己关掉了：按 Esc 退回栏上，其他原因
+ * （选中某一项、点到别处）则交还键盘 */
 static void cui__bar_menu_closed(cui_ctx *ui, cui__menubar_state *st, int k) {
     if (st->open != k) return;
     st->open = -1;
@@ -152,15 +152,15 @@ void cui_menu_bar_begin(cui_ctx *ui, const char *id_str, const cui_menu_bar_opts
     if (st->open >= n) st->open = -1;
     if (st->hl >= n) st->hl = 0;
     st->esc = cui_key_pressed(ui, CUI_KEY_ESCAPE);
-    /* the bar cleared the focus when it took the keys; anything focused since
-     * (Tab, a click) means the keyboard moved on */
+    /* 栏接管键盘时清空了焦点；之后又有东西获得焦点
+     * （Tab、点击）说明键盘已经转移到别处 */
     if (st->kbd && ui->focus) { st->kbd = false; st->saved_focus = 0; }
-    /* closed by something we did not see (another popup, a context menu) */
+    /* 被我们没看到的事件关掉（别的弹层、右键菜单） */
     if (st->open >= 0) {
         cui_popup *p = cui__popup_get(ui, st->pid[st->open], false);
         if (!p || !p->open) { st->open = -1; cui__bar_release_keys(ui, st); }
     }
-    bool covered_by_other = false;   /* a popup that is not ours is on top */
+    bool covered_by_other = false;   /* 有个不属于我们的弹层压在上面 */
     if (st->open >= 0) {
         cui_popup *mine = cui__popup_get(ui, st->pid[st->open], false);
         for (int i = 0; i < ui->popup_count; i++) {
@@ -171,13 +171,13 @@ void cui_menu_bar_begin(cui_ctx *ui, const char *id_str, const cui_menu_bar_opts
         covered_by_other = cui__keys_covered(ui);
     }
 
-    /* Alt on its own (pressed and released with nothing in between) or F10 */
+    /* 单独按 Alt（按下到松开之间没有别的操作）或 F10 */
     int mods = ui->mods;
     bool alt = (mods & CUI_MOD_ALT) != 0;
     bool other = ui->mpressed[0] || ui->mpressed[1] || ui->mpressed[2];
     for (int k = 1; k < CUI_KEY_COUNT && !other; k++) if (ui->kpressed[k]) other = true;
     if (alt && !st->alt_prev) st->alt_armed = true;
-    if (other || !ui->window_focused) st->alt_armed = false;   /* Alt+Tab away is not a tap */
+    if (other || !ui->window_focused) st->alt_armed = false;   /* Alt+Tab 切走不算轻点 Alt */
     bool toggle = cui_key_pressed(ui, CUI_KEY_F10) && !(mods & (CUI_MOD_CTRL | CUI_MOD_ALT | CUI_MOD_SUPER | CUI_MOD_SHIFT));
     if (!alt && st->alt_prev && st->alt_armed) toggle = true;
     if (!alt) st->alt_armed = false;
@@ -189,7 +189,7 @@ void cui_menu_bar_begin(cui_ctx *ui, const char *id_str, const cui_menu_bar_opts
         else { cui__bar_take_keys(ui, st); st->hl = st->dis[0] ? cui__bar_step(st, 0, 1) : 0; }
     }
 
-    /* mnemonics: Alt+letter anywhere, the bare letter while the bar has focus */
+    /* 助记符：任何位置 Alt+字母；栏有焦点时直接按字母 */
     if (n > 0 && !covered_by_other) {
         bool alt_only = alt && !(mods & (CUI_MOD_CTRL | CUI_MOD_SUPER));
         bool bare = st->kbd && st->open < 0 && !(mods & (CUI_MOD_CTRL | CUI_MOD_ALT | CUI_MOD_SUPER));
@@ -206,7 +206,7 @@ void cui_menu_bar_begin(cui_ctx *ui, const char *id_str, const cui_menu_bar_opts
         }
     }
 
-    /* keys while the bar has focus and no menu is open */
+    /* 栏有焦点且没有菜单打开时的按键 */
     if (st->kbd && st->open < 0 && n > 0 && !covered_by_other) {
         if (cui_key_pressed(ui, CUI_KEY_LEFT)) { st->hl = cui__bar_step(st, st->hl, -1); ui->kpressed[CUI_KEY_LEFT] = 0; }
         if (cui_key_pressed(ui, CUI_KEY_RIGHT)) { st->hl = cui__bar_step(st, st->hl, 1); ui->kpressed[CUI_KEY_RIGHT] = 0; }
@@ -221,7 +221,7 @@ void cui_menu_bar_begin(cui_ctx *ui, const char *id_str, const cui_menu_bar_opts
         if (cui_key_pressed(ui, CUI_KEY_TAB)) cui__bar_release_keys(ui, st);
     }
 
-    /* Left and Right in an open menu move to the neighbouring menu */
+    /* 菜单打开时，左右方向键切换到相邻菜单 */
     if (st->open >= 0 && n > 1 && !covered_by_other) {
         int dir = cui_key_pressed(ui, CUI_KEY_LEFT) ? -1 : cui_key_pressed(ui, CUI_KEY_RIGHT) ? 1 : 0;
         if (dir) {
@@ -230,7 +230,7 @@ void cui_menu_bar_begin(cui_ctx *ui, const char *id_str, const cui_menu_bar_opts
         }
     }
 
-    /* the pointer: press opens or closes, hovering switches while one is open */
+    /* 指针：按下打开或关闭；已有菜单打开时悬停即切换 */
     int hov = -1;
     for (int k = 0; k < n; k++) if (st->trig[k] && ui->hot == st->trig[k]) hov = k;
     if (ui->mpressed[CUI_MOUSE_LEFT]) {
@@ -295,7 +295,7 @@ bool cui_menu_bar_menu_begin(cui_ctx *ui, const char *label, const cui_menu_bar_
     n->h = CUI_PX(h);
     n->pad[1] = n->pad[3] = 10;
     n->radius = CUI_CORNERS(CUI__R_CONTROL(ui, h));
-    /* a trigger that anchors a menu answers with color, not scale */
+    /* 作为菜单锚点的触发器用颜色回应，不用缩放 */
     n->bg = open ? CUI_C(ui, ACTIVE) : cui_alpha(CUI_C(ui, HOVER), ts->hover);
     n->opacity = disabled ? CUI__DISABLED : 1.0f;
     n->self_align = CUI__ALIGN_NOSTRETCH;
@@ -324,7 +324,7 @@ bool cui_menu_bar_menu_begin(cui_ctx *ui, const char *label, const cui_menu_bar_
     if (p && p->open != open) cui__popup_set(ui, pid, open);
     bool was_open = p && p->open;
     bool shown = cui__popup_begin(ui, pid, tid, CUI_PLACE_BOTTOM_START, o->width, 6, 0, true);
-    if (was_open && !p->open) cui__bar_menu_closed(ui, st, k);   /* Esc or a click elsewhere */
+    if (was_open && !p->open) cui__bar_menu_closed(ui, st, k);   /* Esc 或点到了别处 */
     st->cur = k;
     st->cur_was_open = p && p->open;
     ui->last_id = tid;
@@ -336,19 +336,19 @@ void cui_menu_bar_menu_end(cui_ctx *ui) {
     cui__menubar_state *st = cui__slots(ui)->bar;
     if (!st || !st->cur_was_open || st->cur < 0 || st->cur >= CUI__BAR_MAX) return;
     cui_popup *p = cui__popup_get(ui, st->pid[st->cur], false);
-    if (!p || !p->open) cui__bar_menu_closed(ui, st, st->cur);   /* an item was chosen */
+    if (!p || !p->open) cui__bar_menu_closed(ui, st, st->cur);   /* 选中了某一项 */
 }
 
 /* ------------------------------------------------------------------------ */
-/* Toolbar                                                                  */
+/* 工具栏                                                                   */
 /* ------------------------------------------------------------------------ */
 
 #define CUI__TOOL_GAP 2.0f
 #define CUI__TOOL_OVERFLOW_MAX 64
-#define CUI__TOOL_PILL_PAD 5.0f     /* grouped and floating: between the pill's edge and its items */
-#define CUI__TOOL_WELL_PAD 3.0f     /* grouped: inside a raised group */
-#define CUI__TOOL_WELL_GAP 6.0f     /* grouped: between groups and the primary action */
-#define CUI__TOOL_GROUPED_W 40.0f   /* grouped: icon buttons are a little wider than tall */
+#define CUI__TOOL_PILL_PAD 5.0f     /* 分组与浮动样式：胶囊边缘到其条目之间 */
+#define CUI__TOOL_WELL_PAD 3.0f     /* 分组样式：凸起分组底框的内边距 */
+#define CUI__TOOL_WELL_GAP 6.0f     /* 分组样式：分组之间以及与主操作之间 */
+#define CUI__TOOL_GROUPED_W 40.0f   /* 分组样式：图标按钮略宽于高 */
 
 typedef struct { float total; int fire; float avail; } cui__toolbar_state;
 typedef struct { float hover, focus; } cui__cycle_state;
@@ -363,18 +363,18 @@ struct cui__toolbar_build {
     cui__tool_entry over[CUI__TOOL_OVERFLOW_MAX];
     int over_count;
     cui_toolbar_style style;
-    float item_w;              /* an icon button's width */
-    bool in_group;             /* between cui_toolbar_group_begin and _end */
-    bool group_open;           /* ...and its well was built (it was not in the overflow) */
+    float item_w;              /* 图标按钮的宽度 */
+    bool in_group;             /* 处于 cui_toolbar_group_begin 与 _end 之间 */
+    bool group_open;           /* ……且它的底框已构建（没有被收进溢出菜单） */
 };
 
-/* the gap before the next item: groups in the grouped style sit further apart than items */
+/* 下一个条目之前的间距：分组样式里分组之间比条目之间更疏 */
 static float cui__tool_gap(cui__toolbar_build *b) {
     return b->style == CUI_TOOLBAR_GROUPED && !b->in_group ? CUI__TOOL_WELL_GAP : CUI__TOOL_GAP;
 }
 
-/* Room for one more item of width w? Items are measured the same way every
- * frame, visible or not, so the total (and the overflow decision) is stable. */
+/* 还放得下宽 w 的一个条目吗？每帧都用同样的方式量条目，
+ * 无论可见与否，所以总宽（以及溢出判断）是稳定的。 */
 static bool cui__tool_place(cui__toolbar_build *b, float w) {
     b->x += (b->any ? cui__tool_gap(b) : 0) + w;
     b->any = true;
@@ -382,7 +382,7 @@ static bool cui__tool_place(cui__toolbar_build *b, float w) {
     return !b->hiding;
 }
 
-/* the width of a text button in the toolbar, measured the way the button lays itself out */
+/* 工具栏文字按钮的宽度，按按钮自己排布的方式量 */
 static float cui__tool_text_w(cui_ctx *ui, cui__toolbar_build *b, const char *label, bool icon) {
     bool roomy = b && b->style != CUI_TOOLBAR_PLAIN;
     float pad = roomy ? 14.0f : 11.0f, fs = roomy ? ui->theme.text_body : ui->theme.text_sm;
@@ -395,8 +395,8 @@ static cui_control_size cui__tool_size(cui__toolbar_build *b) {
     return b && b->style != CUI_TOOLBAR_PLAIN ? CUI_SIZE_MD : CUI_SIZE_SM;
 }
 
-/* A pill as wide as its items cannot tell from its own width that it ran out of
- * room, so it records what its parent offers (only layout knows), for the next frame. */
+/* 宽度由条目撑出的胶囊，无法从自身宽度看出空间已经不够，
+ * 所以它记下父级给出的空间（只有布局知道），供下一帧使用。 */
 static void cui__paint_tool_measure(cui_ctx *ui, cui_node *n, void *data) {
     cui__toolbar_state *st = data;
     if (n->parent < 0) return;
@@ -424,7 +424,7 @@ void cui_toolbar_begin(cui_ctx *ui, const char *id_str, const cui_toolbar_opts *
     if (b->style == CUI_TOOLBAR_PLAIN) {
         if (cui__has_prev_rect(ui, b->id)) {
             float avail = cui__prev_rect(ui, b->id).w - 2 * pad_x;
-            if (b->st->total > avail + 0.5f) b->budget = avail - (b->h + CUI__TOOL_GAP);   /* leave room for "more" */
+            if (b->st->total > avail + 0.5f) b->budget = avail - (b->h + CUI__TOOL_GAP);   /* 给“更多”留出位置 */
         }
         row = cui__bar_row(ui, b->id, 3, pad_x, !o->no_border, false);
     } else {
@@ -453,11 +453,11 @@ void cui_toolbar_begin(cui_ctx *ui, const char *id_str, const cui_toolbar_opts *
 static void cui__tool_overflow(cui_ctx *ui, cui__toolbar_build *b, const char *label, const char *icon, bool disabled, bool checked, bool sep, int index) {
     if (b->over_count >= CUI__TOOL_OVERFLOW_MAX) return;
     cui__tool_entry *e = &b->over[b->over_count++];
-    e->label = label ? cui__frame_strdup(ui, label, -1) : NULL;   /* the caller's buffer may be reused before the menu is built */
+    e->label = label ? cui__frame_strdup(ui, label, -1) : NULL;   /* 调用方的缓冲区可能在菜单构建前就被复用 */
     e->icon = icon; e->disabled = disabled; e->checked = checked; e->sep = sep; e->index = index;
 }
 
-/* the next item's index, and whether it was chosen from the overflow menu last frame */
+/* 下一个条目的下标，以及它上一帧是否从溢出菜单里被选中 */
 static int cui__tool_index(cui__toolbar_build *b, bool *fired) {
     int index = b ? b->index++ : 0;
     *fired = b && b->st->fire == index + 1;
@@ -507,7 +507,7 @@ bool cui_toolbar_button_ex(cui_ctx *ui, const char *icon, const cui_tool_opts *o
     return clicked;
 }
 
-/* the floating style's separators run the full height of the bar, from edge to edge */
+/* 浮动样式的分隔线贯穿栏的整高，从一边到另一边 */
 static void cui__paint_tool_divider(cui_ctx *ui, cui_node *n, void *data) {
     cui_color c = *(cui_color *)data;
     float top = n->rect.y, bottom = n->rect.y + n->rect.h;
@@ -555,7 +555,7 @@ void cui_toolbar_group_begin(cui_ctx *ui) {
         b->in_group = true;
         return;
     }
-    /* the well's padding and edge count toward the width, like an item */
+    /* 底框的内边距和边线也像条目一样计入宽度 */
     b->x += (b->any ? CUI__TOOL_WELL_GAP : 0) + 2 * (CUI__TOOL_WELL_PAD + 1);
     if (!b->hiding && b->x > b->budget) b->hiding = true;
     b->any = false;
@@ -598,7 +598,7 @@ bool cui_toolbar_radio_ex(cui_ctx *ui, const char *id_str, const char *const *ic
     }
     cui_control_size size = cui__tool_size(b);
     float h = cui__control_height(ui, size);
-    if (!b || cui__tool_place(b, count * (h - 6) + 6)) {   /* the segmented control's square segments, inside its 3 point inset */
+    if (!b || cui__tool_place(b, count * (h - 6) + 6)) {   /* 分段控件的方形分段，位于它 3 点的内缩之内 */
         const char **none = cui__frame_alloc(ui, sizeof(const char *) * (size_t)count);
         memset((void*)none, 0, sizeof(const char *) * (size_t)count);
         cui_segmented_opts so;
@@ -638,7 +638,7 @@ bool cui_toolbar_primary_ex(cui_ctx *ui, const char *icon, const cui_tool_opts *
         bo.color = CUI_C(ui, BACKGROUND);
         if (has_label) { bo.icon = icon; clicked = cui_button_ex(ui, o->label, &bo); }
         else clicked = cui_icon_button_ex(ui, icon ? icon : CUI_ICON_SPARKLES, &bo);
-        /* filled with the text color rather than the accent: the one solid thing on the bar */
+        /* 用文字色而不是强调色填充：栏上唯一一块实心色块 */
         cui_node *n = &ui->nodes[ui->last_node];
         cui_color fg = CUI_C(ui, FOREGROUND), bg = CUI_C(ui, BACKGROUND);
         n->bg = ui->active == ui->last_id ? cui_mix(fg, bg, 0.06f) : ui->hot == ui->last_id ? cui_mix(fg, bg, 0.14f) : fg;
@@ -662,11 +662,11 @@ bool cui_toolbar_cycle_ex(cui_ctx *ui, const char *id_str, const char *const *it
     const char *cur = items[*index] ? items[*index] : "";
     bool disabled = o->disabled || cui_is_disabled(ui);
     bool clicked = false;
-    /* tighter than a text button: a value and a small chevron, so a row of pickers stays short */
+    /* 比文字按钮更紧凑：一个值加一个小箭头，一排选择器才不会太长 */
     float h = b ? b->h : ui->theme.control_sm, fs = cui__fs(ui, b && b->style != CUI_TOOLBAR_PLAIN ? ui->theme.text_body : ui->theme.text_sm);
     float w = 10 + ceilf(cui__text_width(ui, CUI_FONT_MEDIUM, fs, cur, -1, false)) + 4 + 14 + 6;
     if (!b || cui__tool_place(b, w)) {
-        cui_id cid = cui_make_id(ui, id_str);   /* the id stays while the label changes, so focus stays on it */
+        cui_id cid = cui_make_id(ui, id_str);   /* 标签变化时 id 不变，焦点才会留在它上面 */
         cui_push_disabled(ui, disabled);
         cui_interact r = cui__interact(ui, cid, CUI_IF_FOCUSABLE);
         cui_pop_disabled(ui);
@@ -710,7 +710,7 @@ bool cui__toolbar_reserve(cui_ctx *ui, float w) {
     return !b || cui__tool_place(b, w);
 }
 
-/* a small triangle tucked into the end-side bottom corner of a button */
+/* 塞在按钮末端下角的小三角 */
 typedef struct { int anchor; cui_color c; } cui__flyout_paint;
 static void cui__paint_flyout_mark(cui_ctx *ui, cui_node *n, void *data) {
     (void)n;
@@ -730,13 +730,13 @@ void cui_flyout_mark(cui_ctx *ui) {
     if (a < 0 || a >= ui->node_count) return;
     int m = cui__absolute(ui, 0, 0, 0, 0, 0);
     ui->nodes[m].abs_anchor = a;
-    ui->nodes[m].flags |= CUI_NF_OVERLAY;   /* over the button's hover fill */
+    ui->nodes[m].flags |= CUI_NF_OVERLAY;   /* 盖在按钮的悬停底色之上 */
     cui__flyout_paint *p = CUI_PAINT_DATA(ui, cui__flyout_paint);
     p->anchor = a;
     p->c = cui_alpha(CUI_C(ui, TEXT_MUTED), 0.9f);
     ui->nodes[m].paint = cui__paint_flyout_mark;
     ui->nodes[m].paint_data = p;
-    ui->last_node = a;   /* the mark is part of the component: it stays the previous one */
+    ui->last_node = a;   /* 标记属于组件本身：上一个节点保持不变 */
 }
 
 void cui_toolbar_end(cui_ctx *ui) {
@@ -757,7 +757,7 @@ void cui_toolbar_end(cui_ctx *ui) {
         bo.tooltip = "More tools";
         if (b->item_w != b->h) bo.width = CUI_PX(b->item_w);
         bool clicked = cui_icon_button_ex(ui, CUI_ICON_ELLIPSIS, &bo);
-        ui->nodes[ui->last_node].scale = 1.0f;   /* a menu trigger answers with color */
+        ui->nodes[ui->last_node].scale = 1.0f;   /* 菜单触发器用颜色回应 */
         cui_id anchor = ui->last_id;
         bool key_activate = ui->focus == anchor && ui->focus_visible && (cui_key_pressed(ui, CUI_KEY_ENTER) || cui_key_pressed(ui, CUI_KEY_SPACE));
         if (clicked && p && !(p->open && key_activate)) cui__popup_set(ui, pid, !p->open);
@@ -787,14 +787,14 @@ void cui_toolbar_end(cui_ctx *ui) {
 }
 
 /* ------------------------------------------------------------------------ */
-/* Status bar                                                               */
+/* 状态栏                                                                   */
 /* ------------------------------------------------------------------------ */
 
 #define CUI__STATUS_ITEM_H 22.0f
 
-/* A status bar narrower than its items (a phone, a narrow window) first shows icons without their
-   labels, then leaves out items from the end, as editors do; nothing is squeezed to "Sa...".
-   The budget is last frame's width; `need` is what every item asked for, also last frame. */
+/* 比条目还窄的状态栏（手机、窄窗口）先只显示图标、不显示
+   文字，再从末尾开始省掉条目，像编辑器那样；任何东西都不会被挤成“Sa…”。
+   预算取上一帧的宽度；`need` 是每个条目要求的宽度，也来自上一帧。 */
 typedef struct { float need; } cui__status_bar_state;
 struct cui_status_build { float avail, used, need; bool compact; cui__status_bar_state *st; struct cui_status_build *prev; };
 
@@ -824,7 +824,7 @@ void cui_status_bar_end(cui_ctx *ui) {
     cui__close(ui);
 }
 
-/* Books an item's width. *icon_only says to drop its label; false means leave the item out. */
+/* 预留一个条目的宽度。*icon_only 表示去掉它的文字；返回 false 表示略过该条目。 */
 static bool cui__status_fits(cui_ctx *ui, float label_w, bool has_icon, float extra, bool *icon_only) {
     struct cui_status_build *b = (struct cui_status_build *)ui->building.status_bar;
     *icon_only = false;
@@ -854,7 +854,7 @@ static int cui__status_row(cui_ctx *ui, cui_id id) {
 static void cui__status_label(cui_ctx *ui, const char *text, int len, cui_color c) {
     int t = cui__text_node(ui, text, len, CUI_FONT_BODY, cui__fs(ui, ui->theme.text_sm), c, false);
     ui->nodes[t].line_height = 1.3f;
-    ui->nodes[t].flags |= CUI_NF_TABULAR;   /* "Ln 12, Col 4" keeps its width as it counts */
+    ui->nodes[t].flags |= CUI_NF_TABULAR;   /* “Ln 12, Col 4” 在数字变化时保持宽度 */
 }
 
 void cui_status_bar_text_ex(cui_ctx *ui, const char *text, const cui_status_item_opts *o) {
@@ -904,7 +904,7 @@ bool cui_status_bar_item_ex(cui_ctx *ui, const char *label, const cui_status_ite
     ui->last_id = id;
     ui->last_node = i;
     if (o->tooltip) cui_tooltip(ui, o->tooltip);
-    else if (icon_only) cui_tooltip(ui, label);   /* the label it no longer shows */
+    else if (icon_only) cui_tooltip(ui, label);   /* 它已不再显示的那段文字 */
     return r.clicked && !disabled;
 }
 
@@ -917,7 +917,7 @@ static void cui__paint_status_progress(cui_ctx *ui, cui_node *n, void *data) {
     cui_draw_rect(ui, r, CUI_CORNERS(rad), p->track);
     if (p->indeterminate) {
         float w = r.w * 0.4f;
-        float x = r.x + (r.w - w) * 0.5f;   /* reduced motion: a still segment in the middle */
+        float x = r.x + (r.w - w) * 0.5f;   /* 减弱动效时：停在中间的一段 */
         if (p->motion > 0) {
             float t = (float)fmod(p->time * 0.75 / p->motion, 1.0);
             x = r.x - w + (r.w + w) * (t * t * (3 - 2 * t));
@@ -958,25 +958,25 @@ void cui_status_bar_progress_ex(cui_ctx *ui, float value, const cui_status_progr
 }
 
 /* ------------------------------------------------------------------------ */
-/* Document tabs                                                            */
+/* 文档标签页                                                               */
 /* ------------------------------------------------------------------------ */
 
 #define CUI__DTAB_H 32.0f
 #define CUI__DTAB_GAP 2.0f
-/* the tab row's top padding: a tab is CUI__DTAB_H tall, aligned to the row's
- * bottom, so its content centre sits this far below the strip's centre. The
- * trailing + uses it to line up with the tabs' close icons (see below). */
+/* 标签行的上内边距：标签高 CUI__DTAB_H、对齐到行的底部，
+ * 所以它的内容中心比条带中心低这么多。末尾的 + 用它
+ * 来对齐标签里的关闭叉号（见下文）。 */
 #define CUI__DTAB_TOPPAD 4.0f
 
 typedef struct {
     bool init;
-    int from, to;              /* dragged tab and where it would land, -1 when idle */
+    int from, to;              /* 被拖动的标签及其落点，空闲时为 -1 */
     float grab, press_x;
     bool pending;
     int press_pos;
     cui_spring lift;
-    int last_sel;              /* last selected + 1, to scroll a new selection into view */
-    uint32_t seq;              /* bumped on a drop so every tab re-seats once */
+    int last_sel;              /* 上次选中的下标 + 1，用来把新选中项滚进视野 */
+    uint32_t seq;              /* 每次落子递增，让每个标签重排一次 */
     uint64_t seq_frame;
     cui_id dropped;
     float drop_off;
@@ -986,8 +986,8 @@ typedef struct { float hover, slot_hover, xshow, focus; cui_spring x; uint32_t s
 
 typedef struct { cui_color bg, border; float r; bool full; } cui__folder_paint;
 
-/* the selected tab: a raised sheet that opens into the content below, so its
- * bottom edge is left out and its fill covers the strip's baseline */
+/* 选中的标签：一张向下方正文敞开的凸起纸片，所以不画下边缘，
+ * 用填充盖住条带的基线 */
 static void cui__paint_folder(cui_ctx *ui, cui_node *n, void *data) {
     cui__folder_paint *p = data;
     cui_rect r = n->rect;
@@ -1006,24 +1006,24 @@ static void cui__paint_dirty_dot(cui_ctx *ui, cui_node *n, void *data) {
     cui_draw_circle(ui, ctr, 4.0f, cui_alpha(p->c, p->alpha));
 }
 
-/* one frame of the tab strip: what its phases share */
+/* 标签条的一帧：各阶段共享的东西 */
 typedef struct {
     cui_ctx *ui;
     const cui_doc_tabs_opts *o;
     cui_doc_tabs_result *res;
-    cui_id id, sid;                     /* the strip, its scroll area */
+    cui_id id, sid;                     /* 条带本身及其滚动区 */
     cui__dtabs_state *st;
     const cui_doc_tab *tabs; int count;
-    int *selected;                      /* the app's selection, drawn this frame */
-    int sel;                            /* the selection after this frame's input */
-    cui_id *tid;                        /* each tab's id */
-    float *left, *wid;                  /* each tab's x and width, last frame */
-    bool have;                          /* every tab has last frame's geometry */
-    int pose_from, pose_to;             /* a drag in progress: the tab, where it would land */
-    float pose_x;                       /* and the dragged tab's x */
+    int *selected;                      /* 应用给出的选中项，本帧就按它绘制 */
+    int sel;                            /* 处理完本帧输入后的选中项 */
+    cui_id *tid;                        /* 每个标签的 id */
+    float *left, *wid;                  /* 每个标签的 x 和宽度（上一帧） */
+    bool have;                          /* 每个标签都有上一帧的几何 */
+    int pose_from, pose_to;             /* 正在拖动：拖的是哪个标签、会落在哪里 */
+    float pose_x;                       /* 以及被拖动标签的 x */
 } cui__dtf;
 
-/* identities and last frame's geometry */
+/* 身份与上一帧的几何 */
 static void cui__dtf_geometry(cui__dtf *f) {
     cui_ctx *ui = f->ui;
     int count = f->count;
@@ -1040,8 +1040,8 @@ static void cui__dtf_geometry(cui__dtf *f) {
     }
 }
 
-/* window wide shortcuts (opt in): Ctrl+Tab and Ctrl+PageDown, Ctrl+Shift+Tab and
- * Ctrl+PageUp, Ctrl+W closes */
+/* 窗口级快捷键（需显式开启）：Ctrl+Tab 与 Ctrl+PageDown、Ctrl+Shift+Tab 与
+ * Ctrl+PageUp；Ctrl+W 关闭 */
 static void cui__dtf_shortcuts(cui__dtf *f) {
     cui_ctx *ui = f->ui;
     int count = f->count, cur = *f->selected;
@@ -1056,10 +1056,10 @@ static void cui__dtf_shortcuts(cui__dtf *f) {
     }
     if (!f->o->no_close && valid && cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_W)) { f->res->close = cur; ui->kpressed[CUI_KEY_W] = 0; }
     if (f->o->new_tab && cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_T)) { f->res->new_tab = true; ui->kpressed[CUI_KEY_T] = 0; }
-    if (f->sel != cur && valid && ui->focus == f->tid[cur]) ui->focus = f->tid[f->sel];   /* focus follows when it was on the strip */
+    if (f->sel != cur && valid && ui->focus == f->tid[cur]) ui->focus = f->tid[f->sel];   /* 焦点原本在条带上时跟随移动 */
 }
 
-/* after a drop or a move: the moved tab glides from where it was, from `from_x` */
+/* 落子或移动之后：被移动的标签从原处滑过去，起点为 `from_x` */
 static void cui__dtf_glide_moved(cui__dtf *f, int from, int to, float from_x) {
     float new_x = to > from ? f->left[to] + f->wid[to] - f->wid[from] : f->left[to];
     f->st->dropped = f->tid[from];
@@ -1068,8 +1068,8 @@ static void cui__dtf_glide_moved(cui__dtf *f, int from, int to, float from_x) {
     f->st->seq_frame = f->ui->frame + 1;
 }
 
-/* keys on the focused tab (only the selected tab is in the Tab order): arrows, Home and End
- * select, Shift+arrows move the tab, Delete closes it */
+/* 焦点标签上的按键（只有选中的标签在 Tab 序列里）：方向键、Home 和 End
+ * 用于选择，Shift+方向键移动标签，Delete 关闭它 */
 static void cui__dtf_keys(cui__dtf *f) {
     cui_ctx *ui = f->ui;
     int sel = f->sel, count = f->count;
@@ -1082,7 +1082,7 @@ static void cui__dtf_keys(cui__dtf *f) {
     if (cui_key_pressed(ui, CUI_KEY_END) && !m) to = count - 1;
     if (to >= 0 && (m == 0 || move) && to != sel) {
         if (move && !f->o->no_reorder) {
-            /* selection follows below; the moved tab glides from its old slot */
+            /* 选中项在下面跟随；被移动的标签从原槽位滑过去 */
             f->res->move_from = sel; f->res->move_to = to;
             if (f->have) cui__dtf_glide_moved(f, sel, to, f->left[sel]);
         } else if (!move) {
@@ -1095,7 +1095,7 @@ static void cui__dtf_keys(cui__dtf *f) {
     ui->kpressed[CUI_KEY_LEFT] = ui->kpressed[CUI_KEY_RIGHT] = ui->kpressed[CUI_KEY_HOME] = ui->kpressed[CUI_KEY_END] = 0;
 }
 
-/* dragging a tab: the pattern of the reorderable list, along x */
+/* 拖动标签：可重排列表的模式，只是沿 x 轴 */
 static void cui__dtf_drag(cui__dtf *f) {
     cui_ctx *ui = f->ui;
     cui__dtabs_state *st = f->st;
@@ -1111,13 +1111,13 @@ static void cui__dtf_drag(cui__dtf *f) {
         int from = st->from;
         float lo = left[0], hi = left[count - 1] + wid[count - 1] - wid[from];
         float x0 = cui__clampf(ui->mx - st->grab, lo, CUI_MAX(lo, hi));
-        /* tabs differ in width, so the leading edge decides: a tab is passed
-         * once the dragged tab's edge crosses its middle */
+        /* 标签宽度不一致，所以由前缘决定：被拖标签的边缘越过
+         * 某个标签的中线，就算越过了它 */
         int to = from;
         for (int k = from + 1; k < count; k++) if (x0 + wid[from] > left[k] + wid[k] * 0.5f) to = k;
         for (int k = from - 1; k >= 0; k--) if (x0 < left[k] + wid[k] * 0.5f) to = k;
         st->to = to;
-        /* near an edge of a strip that scrolls, keep scrolling */
+        /* 靠近可滚动条带的边缘时，继续滚动 */
         cui_rect vr = cui__prev_rect(ui, f->sid);
         cui_scroll_state *ss = cui_state(ui, f->sid, sizeof *ss);
         if (vr.w > 0 && ss->content_w > ss->view_w + 0.5f) {
@@ -1126,23 +1126,23 @@ static void cui__dtf_drag(cui__dtf *f) {
             if (ui->mx > vr.x + vr.w - edge) { ss->tx += speed; ui->animating = true; }
         }
         f->pose_from = from; f->pose_to = to; f->pose_x = x0;
-        if (!ui->mdown[0]) {   /* the drop */
+        if (!ui->mdown[0]) {   /* 落子 */
             cui__dtab_state *ds = cui_state(ui, f->tid[from] ^ 0x1u, sizeof *ds);
             if (to != from) {
                 f->res->move_from = from; f->res->move_to = to;
                 cui__dtf_glide_moved(f, from, to, x0);
             } else {
-                ds->x.x = x0 - left[from]; ds->x.v = 0;   /* glides back to its slot */
+                ds->x.x = x0 - left[from]; ds->x.v = 0;   /* 滑回自己的槽位 */
                 f->pose_from = f->pose_to = -1;
             }
             st->from = -1;
         }
     }
     if (st->from >= 0 && !ui->mdown[0]) st->from = -1;
-    if (st->from >= 0) ui->active = f->id;   /* keep the pointer while dragging */
+    if (st->from >= 0) ui->active = f->id;   /* 拖动期间保持指针 */
 }
 
-/* the strip scrolls sideways: a newly selected tab comes into view, a plain wheel scrolls */
+/* 条带横向滚动：新选中的标签滚进视野，普通滚轮直接滚 */
 static void cui__dtf_scroll_strip(cui__dtf *f, cui_scroll_state *ss) {
     cui_ctx *ui = f->ui;
     cui__dtabs_state *st = f->st;
@@ -1153,8 +1153,8 @@ static void cui__dtf_scroll_strip(cui__dtf *f, cui_scroll_state *ss) {
             float margin = 24;
             if (f->left[shown_sel] < vr.x) ss->tx -= vr.x - f->left[shown_sel] + margin;
             else if (f->left[shown_sel] + f->wid[shown_sel] > vr.x + vr.w) ss->tx += f->left[shown_sel] + f->wid[shown_sel] - (vr.x + vr.w) + margin;
-            /* only remember it once it could actually be honoured: on the frame
-             * new tabs appear, content_w still describes the previous strip */
+            /* 只在它真能兑现时才记住：新标签出现的那一帧，
+             * content_w 描述的仍是上一条带 */
             st->last_sel = shown_sel + 1;
         }
     }
@@ -1168,12 +1168,12 @@ static void cui__dtf_scroll_strip(cui__dtf *f, cui_scroll_state *ss) {
     }
 }
 
-/* where tab k slides: after a drop every tab re-seats once; while dragging, the tabs between
- * the dragged tab's slot and where it would land make room */
+/* 标签 k 滑向哪里：落子后每个标签重排一次；拖动过程中，位于
+ * 被拖标签槽位与落点之间的标签会让位 */
 static void cui__dtf_tab_motion(cui__dtf *f, cui__dtab_state *ts, int k) {
     cui_ctx *ui = f->ui;
     cui__dtabs_state *st = f->st;
-    if (ts->seq != st->seq && ui->frame >= st->seq_frame) {   /* after a drop: every tab is already in its new slot */
+    if (ts->seq != st->seq && ui->frame >= st->seq_frame) {   /* 落子之后：每个标签已经在新槽位上 */
         ts->x.x = f->tid[k] == st->dropped ? st->drop_off : 0;
         ts->x.v = 0;
         ts->seq = st->seq;
@@ -1189,8 +1189,8 @@ static void cui__dtf_tab_motion(cui__dtf *f, cui__dtab_state *ts, int k) {
     else cui__spring(ui, &ts->x, target, CUI_SPRING_SMOOTH);
 }
 
-/* the close button's slot: an x that shows on hover, focus or the selected tab, and in its
- * place a dot for unsaved changes */
+/* 关闭按钮的槽位：悬停、获得焦点或标签被选中时显示叉号；标签有
+ * 未保存改动时，这个位置显示一个圆点 */
 static void cui__dtf_build_close(cui_ctx *ui, const cui_doc_tab *tb, const cui__dtab_state *ts, cui_id cid, cui_interact sr) {
     int slot = cui__node_new(ui, cid);
     cui_node *s = &ui->nodes[slot];
@@ -1213,7 +1213,7 @@ static void cui__dtf_build_close(cui_ctx *ui, const cui_doc_tab *tb, const cui__
     cui__close(ui);
 }
 
-/* tab k: input (select, start a drag, close with the middle button or the x), motion, nodes */
+/* 标签 k：输入（选中、起拖、用中键或叉号关闭）、动效、节点 */
 static void cui__dtf_build_tab(cui__dtf *f, int k, int vis_sel, float rad, float fs) {
     cui_ctx *ui = f->ui;
     const cui_doc_tabs_opts *o = f->o;
@@ -1290,8 +1290,8 @@ static void cui__dtf_build_tab(cui__dtf *f, int k, int vis_sel, float rad, float
     if (tb->tooltip && st->from < 0) cui_tooltip(ui, tb->tooltip);
 }
 
-/* the trailing + button: Chrome puts it right after the last tab, and keeps it on
- * screen when the strip overflows (the tabs then scroll underneath it) */
+/* 末尾的 + 按钮：Chrome 把它摆在最后一个标签之后，条带溢出时也
+ * 让它留在屏幕上（此时标签从它下面滚过） */
 typedef struct { float hover; } cui__dtab_add_state;
 
 static void cui__dtf_build_new_tab(cui__dtf *f, float side) {
@@ -1303,23 +1303,23 @@ static void cui__dtf_build_new_tab(cui__dtf *f, float side) {
     if (r.hovered) cui__set_cursor(ui, CUI_CURSOR_HAND);
     if (r.clicked) f->res->new_tab = true;
 
-    /* where it goes: just past the last tab's right edge, but never off the
-     * strip — the row keeps a slot of its own for it, so the tabs stop before
-     * it and it is always on screen (see the spacer at the row's right end) */
+    /* 放在哪里：紧接最后一个标签的右边缘，但绝不超出条带 ——
+     * 行给它留了自己的槽位，所以标签会在它之前停住，
+     * 它也就总在屏幕上（见行右端的占位块） */
     cui_rect vr = cui__prev_rect(ui, f->sid);
     float x = 4.0f;
     if (f->count > 0 && f->have) x = f->left[f->count - 1] + f->wid[f->count - 1] - vr.x + 4;
     if (vr.w > 0) x = cui__clampf(x, 4.0f, CUI_MAX(4.0f, vr.w));
 
-    /* the frame stays on the strip's centre line, the glyph does the moving: at
-     * rest a bare + has no box to look centred in, so it drops by one row
-     * padding to sit on the tabs' own centre (level with their close icons);
-     * hovered or pressed the rounded frame fades in and the + rises into it */
+    /* 底框留在条带中线上，动的是字形本身：静息时一个光秃秃的 +
+     * 没有框可对中，于是下沉一个行内边距，落在标签自己的中心上
+     * （与它们的关闭叉号同高）；悬停或按下时圆角底框淡入，
+     * + 升进框中 */
     float rest = (1.0f - st->hover) * CUI__DTAB_TOPPAD;
 
     int i = cui__absolute(ui, pid, x, (CUI__DTAB_H - side) * 0.5f, side, side);
     cui_node *n = &ui->nodes[i];
-    n->flags |= CUI_NF_OVERLAY;   /* over the scroller: the tabs never bleed under it */
+    n->flags |= CUI_NF_OVERLAY;   /* 盖在滚动区之上：标签不会渗到它下面 */
     n->dir = CUI_STACK; n->align = CUI_ALIGN_CENTER; n->justify = CUI_JUSTIFY_CENTER;
     n->radius = CUI_CORNERS(CUI__R_SMALL);
     n->bg = r.pressed ? CUI_C(ui, ACTIVE) : cui_alpha(CUI_C(ui, HOVER), st->hover * 1.6f);
@@ -1327,7 +1327,7 @@ static void cui__dtf_build_new_tab(cui__dtf *f, float side) {
     cui__open(ui, i);
     cui__icon_node(ui, CUI_CODICON_ADD, 14,
                    cui_mix(CUI_C(ui, TEXT_SECONDARY), CUI_C(ui, FOREGROUND), st->hover));
-    ui->nodes[ui->node_count - 1].ty = rest;   /* slides within the frame, the hit box never moves */
+    ui->nodes[ui->node_count - 1].ty = rest;   /* 在框内滑动，命中框始终不动 */
     cui__close(ui);
     ui->last_id = pid;
     if (r.hovered) cui_tooltip(ui, "新建标签页");
@@ -1356,25 +1356,25 @@ cui_doc_tabs_result cui_doc_tabs_ex(cui_ctx *ui, const char *id_str, const cui_d
     cui__dtf_geometry(&f);
     f.sel = *selected;
 
-    /* input */
+    /* 输入 */
     if (o->shortcuts && (count > 0 || o->new_tab)) cui__dtf_shortcuts(&f);
     bool valid = *selected >= 0 && *selected < count;
     if (valid && f.sel == *selected && ui->focus == f.tid[f.sel] && !cui__keys_covered(ui)) cui__dtf_keys(&f);
     f.pose_from = f.pose_to = -1;
     if (!o->no_reorder) cui__dtf_drag(&f);
     cui__spring(ui, &st->lift, st->from >= 0 ? 1.0f : 0.0f, CUI_SPRING_SNAPPY);
-    int vis_sel = *selected;   /* this frame is drawn in the order the app gave us */
+    int vis_sel = *selected;   /* 本帧按应用给出的顺序绘制 */
     cui_scroll_state *ss = cui_state(ui, f.sid, sizeof *ss);
     cui__dtf_scroll_strip(&f, ss);
 
-    /* build */
+    /* 构建 */
     bool plus = o->new_tab;
     float side = plus ? (o->new_tab_width > 0 ? o->new_tab_width : 24.0f) : 0;
     cui_box sb;
     memset(&sb, 0, sizeof sb);
     sb.width = CUI_FILL;
-    /* the + lives outside the scroller, so it must be anchored to something that
-     * spans the whole strip: a plain row, with the scroller filling it */
+    /* + 在滚动区之外，所以必须锚定在一个横跨整条带的东西上：
+     * 一个普通行，让滚动区填满它 */
     if (plus) {
         cui_box wb;
         memset(&wb, 0, sizeof wb);
@@ -1391,7 +1391,7 @@ cui_doc_tabs_result cui_doc_tabs_ex(cui_ctx *ui, const char *id_str, const cui_d
     cn->flags &= ~(uint32_t)CUI_NF_SCROLL_Y;
     cn->self_align = CUI_ALIGN_STRETCH;
     cui__bar_edge(ui, col, false);
-    ss->fade = cui__backdrop(ui);   /* the strip has no fill of its own: fade into what it sits on */
+    ss->fade = cui__backdrop(ui);   /* 条带自身没有填充：淡入它所处的位置 */
     int row = cui__node_new(ui, f.id ^ 0x5707u);
     cui_node *rn = &ui->nodes[row];
     rn->dir = CUI_ROW; rn->align = CUI_ALIGN_END; rn->gap = CUI__DTAB_GAP;
@@ -1403,15 +1403,15 @@ cui_doc_tabs_result cui_doc_tabs_ex(cui_ctx *ui, const char *id_str, const cui_d
     cui__close(ui);
     cui__scroll_end_ex(ui);
     if (plus) {
-        /* the + button's own slot: it takes width away from the scroller, so
-         * the tabs scroll in front of it instead of running underneath */
+        /* + 按钮自己的槽位：它从滚动区里拿走宽度，这样
+         * 标签是在它前面滚动，而不是钻到它下面 */
         cui__leaf(ui, 0, CUI_PX(side + 4), CUI_FIT);
         cui__dtf_build_new_tab(&f, side);
         cui_box_end(ui);
     }
     cui_pop_id(ui);
 
-    /* selection follows a move, so the app only has to move its own array */
+    /* 选中项跟随移动，应用只需要挪自己的数组 */
     int sel = f.sel;
     if (res.move_from >= 0) {
         int mf = res.move_from, mt = res.move_to;
