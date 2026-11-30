@@ -369,7 +369,13 @@ static void add_cubic_extent(float p0, float p1, float p2, float p3,
         float u = 1 - t;
         return u*u*u*p0 + 3*u*u*t*p1 + 3*u*t*t*p2 + t*t*t*p3;
     };
-    for (float v : {p0, p3}) { if (v < *lo) *lo = v; if (v > *hi) *hi = v; }
+    /* 端点单独展开，不依赖 initializer_list 的 range-for：
+     * 工程未包含 <initializer_list> 时，`for (float v : {p0, p3})` 会被
+     * MSVC 判为非法（C3312 后级联一串语法错误）。 */
+    if (p0 < *lo) *lo = p0;
+    if (p0 > *hi) *hi = p0;
+    if (p3 < *lo) *lo = p3;
+    if (p3 > *hi) *hi = p3;
     /* u'(t)/3 = c + b t + a t²，其中 a = -p0+3p1-3p2+p3 等 */
     float a = -p0 + 3*p1 - 3*p2 + p3;
     float b = 2*(p0 - 2*p1 + p2);

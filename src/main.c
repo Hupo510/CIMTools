@@ -275,6 +275,7 @@ int main(void) {
     desc.height = 800;
     desc.min_width = 900;
     desc.min_height = 420;
+    desc.accent = CUI_ACCENT_BLUE;
     desc.theme = s.light ? CUI_THEME_LIGHT : CUI_THEME_DARK;
 
     s.app = cui_app_create(&desc);
