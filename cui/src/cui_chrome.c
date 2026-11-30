@@ -963,6 +963,10 @@ void cui_status_bar_progress_ex(cui_ctx *ui, float value, const cui_status_progr
 
 #define CUI__DTAB_H 32.0f
 #define CUI__DTAB_GAP 2.0f
+/* the tab row's top padding: a tab is CUI__DTAB_H tall, aligned to the row's
+ * bottom, so its content centre sits this far below the strip's centre. The
+ * trailing + uses it to line up with the tabs' close icons (see below). */
+#define CUI__DTAB_TOPPAD 4.0f
 
 typedef struct {
     bool init;
@@ -1307,6 +1311,12 @@ static void cui__dtf_build_new_tab(cui__dtf *f, float side) {
     if (f->count > 0 && f->have) x = f->left[f->count - 1] + f->wid[f->count - 1] - vr.x + 4;
     if (vr.w > 0) x = cui__clampf(x, 4.0f, CUI_MAX(4.0f, vr.w));
 
+    /* the frame stays on the strip's centre line, the glyph does the moving: at
+     * rest a bare + has no box to look centred in, so it drops by one row
+     * padding to sit on the tabs' own centre (level with their close icons);
+     * hovered or pressed the rounded frame fades in and the + rises into it */
+    float rest = (1.0f - st->hover) * CUI__DTAB_TOPPAD;
+
     int i = cui__absolute(ui, pid, x, (CUI__DTAB_H - side) * 0.5f, side, side);
     cui_node *n = &ui->nodes[i];
     n->flags |= CUI_NF_OVERLAY;   /* over the scroller: the tabs never bleed under it */
@@ -1317,6 +1327,7 @@ static void cui__dtf_build_new_tab(cui__dtf *f, float side) {
     cui__open(ui, i);
     cui__icon_node(ui, CUI_CODICON_ADD, 14,
                    cui_mix(CUI_C(ui, TEXT_SECONDARY), CUI_C(ui, FOREGROUND), st->hover));
+    ui->nodes[ui->node_count - 1].ty = rest;   /* slides within the frame, the hit box never moves */
     cui__close(ui);
     ui->last_id = pid;
     if (r.hovered) cui_tooltip(ui, "新建标签页");
@@ -1384,7 +1395,7 @@ cui_doc_tabs_result cui_doc_tabs_ex(cui_ctx *ui, const char *id_str, const cui_d
     int row = cui__node_new(ui, f.id ^ 0x5707u);
     cui_node *rn = &ui->nodes[row];
     rn->dir = CUI_ROW; rn->align = CUI_ALIGN_END; rn->gap = CUI__DTAB_GAP;
-    rn->pad[0] = 4; rn->pad[1] = rn->pad[3] = 6;
+    rn->pad[0] = CUI__DTAB_TOPPAD; rn->pad[1] = rn->pad[3] = 6;
     cui__open(ui, row);
     float rad = CUI__R_ITEM(ui);
     float fs = cui__fs(ui, ui->theme.text_body);
