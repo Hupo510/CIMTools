@@ -85,8 +85,16 @@ static void cui__paint_edit(cui_ctx *ui, cui_node *n, void *data) {
         }
         if (p->focused && s1 > s0) {
             float a = cui__x_at(ui, p, p->buf, p->len, s0), b = cui__x_at(ui, p, p->buf, p->len, s1);
-            cui_rect sr = { x + a, r.y + (r.h - fh) * 0.5f - 1, b - a, fh + 2 };
-            cui_draw_rect(ui, sr, CUI_CORNERS(3), p->selection);
+            /* 选区是「行高 + 2」的一条小圆角底。宿主比行高还矮时（状态栏 18 点
+             * 条目里的内联编辑）它会上下各冒出去一截，贴着边框看就是选中框溢出
+             * 了组件。这里把它夹进文本区的可用高度。 */
+            float sy = r.y + (r.h - fh) * 0.5f - 1, sh = fh + 2;
+            if (sy < r.y) { sh -= r.y - sy; sy = r.y; }
+            if (sy + sh > r.y + r.h) sh = r.y + r.h - sy;
+            if (sh > 0) {
+                cui_rect sr = { x + a, sy, b - a, sh };
+                cui_draw_rect(ui, sr, CUI_CORNERS(3), p->selection);
+            }
         }
         y += cui__text_center_offset(ui,p->font,p->size,shown,shown_len);
         cui__draw_text_line(ui, p->font, p->size, x, y, p->text, shown, shown_len, false);
@@ -106,7 +114,9 @@ static void cui__paint_edit(cui_ctx *ui, cui_node *n, void *data) {
              * 宽度恒为 1 物理像素，与多行文本区的光标完全一致。 */
             bool outside = cx < r.x;
             if (outside) cui_pop_clip(ui);
-            cui__draw_caret(ui, cx, r.y + (r.h - fh) * 0.5f, fh, cui_alpha(p->caret, a));
+            /* 光标同样按文本区高度收一收：行高比宿主还高时光标会顶出上下边框 */
+            float ch = CUI_MIN(fh, r.h);
+            cui__draw_caret(ui, cx, r.y + (r.h - ch) * 0.5f, ch, cui_alpha(p->caret, a));
             if (outside) cui_push_clip(ui, r);
         }
     } else {
@@ -730,7 +740,15 @@ int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_inp
         cui__icon_node(ui, icon, 16, CUI_C(ui, TEXT_MUTED));
         cui__close(ui);
     }
-    int ar = cui__leaf(ui, area_id, CUI_FILL, multiline ? CUI_FILL : CUI_PX(line_h));
+    /* 单行的文本区高度不能超过输入框本身。按行高（text_sm 约 19.5 点）铺开会
+     * 上下各溢出一截：内联进状态栏的 18 点条目时，选区和光标就露到边框外面。
+     * 去掉边框与竖直内边距，剩下的才是字真正能占的地方。 */
+    float leaf_h = line_h;
+    if (!multiline) {
+        float inset = 2.0f * (style == CUI__FIELD_BOXED ? 1.0f + bn->pad[0] : 0.0f);
+        leaf_h = CUI_MIN(line_h, CUI_MAX(6.0f, h - inset));
+    }
+    int ar = cui__leaf(ui, area_id, CUI_FILL, multiline ? CUI_FILL : CUI_PX(leaf_h));
     cui_node *an_ = &ui->nodes[ar];
     an_->self_align = multiline ? CUI_ALIGN_STRETCH : CUI_ALIGN_CENTER;
     cui__edit_paint *p = cui__frame_alloc(ui, sizeof *p);
