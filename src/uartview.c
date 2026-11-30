@@ -116,12 +116,11 @@ typedef enum uv_param {
 /* 数据结构                                                                 */
 /* ------------------------------------------------------------------------ */
 
-/* 波特率。表内项只记下标，自定义值把原文与实际速率一起记下来：
- * index 落在表里时以表为准，等于 UV_BAUD_CUSTOM 时由 text / rate 说了算。 */
+/* 波特率。速率是唯一权威值：候选表是全局有序的，下标每帧现算，用户自定义
+ * 的值确认后按大小插进表里，下次展开就是列表中的一项，而不是停在"自定义"。*/
 typedef struct uv_baud {
-    int index;       /* 0..UV_BAUD_COUNT-1 是表内项；UV_BAUD_CUSTOM 是自定义 */
     int rate;        /* 实际速率：打开串口、实时调整与格式化都读它 */
-    char text[16];   /* 自定义输入的原文；同时是下拉的自定义值缓冲 */
+    char text[16];   /* 下拉的自定义值缓冲（控件回车时写入） */
 } uv_baud;
 
 /* 一路串口。缓冲区与临界区跟着槽位走（关掉再开不重新申请 1 MB），
@@ -205,9 +204,9 @@ struct uv_page {
     char choice_text[UV_PORT_CHOICE_CAP][UV_PORT_NAME_CAP + UV_PORT_DESC_CAP + 4];
     const char *choices[UV_PORT_CHOICE_CAP];
     int choice_index;
-    /* 状态栏那一格只有 100 来点宽，写不下 "COM36:com0com - serial port emulator"，
-     * 硬写就成了 "COM36:com0…"。所以栏里只列端口号，完整描述留给悬停提示
-     * 与主页那张卡片上的下拉。 */
+    /* 状态栏那一格与主页卡片同格式（"COM3:设备描述"），切换时按冒号取端口号。
+     * 单独一份缓冲：两处下拉不在同一帧出现，但分开放省得互相覆盖。 */
+    char bar_text[UV_PORT_CHOICE_CAP][UV_PORT_NAME_CAP + UV_PORT_DESC_CAP + 4];
     const char *bar_choices[UV_PORT_CHOICE_CAP];
     int bar_index;
 };
@@ -217,8 +216,8 @@ static const char *const k_bauds[] = {
     "57600", "115200", "230400", "460800", "921600"
 };
 #define UV_BAUD_COUNT  ((int)(sizeof k_bauds / sizeof k_bauds[0]))
-/* 下拉里“自定义”那一项的下标：越界一位，正好和表内项区分开 */
-#define UV_BAUD_CUSTOM UV_BAUD_COUNT
+/* 候选表最多存这么多档：11 个常用值 + 十几档自定义，够用了 */
+#define UV_BAUD_POOL_MAX 24
 /* 校验失败时的说明：格式（整数字符）与范围各说清楚一句 */
 #define UV_BAUD_ERROR  "波特率应为 50 – 4000000 之间的整数。"
 static const char *const k_data_bits[] = { "5", "6", "7", "8" };
@@ -242,29 +241,60 @@ static const win_serial_parity k_parity_values[] = {
 /* 参数取值                                                                 */
 /* ------------------------------------------------------------------------ */
 
-/* 表内项按下标取值；自定义项返回记下来的实际速率。越界一律退回 115200，
- * 与旧的“下标不合法就用默认值”保持一致。 */
-static int uv_baud_rate(const uv_baud *b) {
-    if (b->index >= 0 && b->index < UV_BAUD_COUNT) return atoi(k_bauds[b->index]);
-    if (b->index == UV_BAUD_CUSTOM && b->rate > 0) return b->rate;
-    return 115200;
+/* 波特率候选表：常用值起步，用户自定义的值按数值大小插进来，主页卡片与状态栏
+ * 两处下拉共用同一张表 —— 在哪边输入过一个速率，另一边也能直接选到。
+ *
+ * 表里存整数而不是字符串：插入时只需挪动 int，字符串每帧按需格式化到
+ * uv_baud_label 里，既不用维护一堆固定长度的文本格，也不会出现指针失效。 */
+static int uv_baud_rates[UV_BAUD_POOL_MAX];
+static char uv_baud_label[UV_BAUD_POOL_MAX][12];
+static const char *uv_baud_items[UV_BAUD_POOL_MAX];
+static int uv_baud_n;
+
+static void uv_baud_pool_init(void) {
+    if (uv_baud_n > 0) return;
+    for (int i = 0; i < UV_BAUD_COUNT && uv_baud_n < UV_BAUD_POOL_MAX; i++)
+        uv_baud_rates[uv_baud_n++] = atoi(k_bauds[i]);
 }
 
-/* 选了一项之后把 rate / text 跟上：表内项清掉自定义文本，避免下次进编辑时
- * 预填一个已经不在用的旧值。 */
-static void uv_baud_select(uv_baud *b, int index) {
-    b->index = index;
-    if (index >= 0 && index < UV_BAUD_COUNT) {
-        b->rate = atoi(k_bauds[index]);
-        b->text[0] = 0;
-    } else if (index == UV_BAUD_CUSTOM) {
-        b->rate = atoi(b->text);
-        if (b->rate <= 0) {
-            b->index = 7;
-            b->rate = 115200;
-            b->text[0] = 0;
-        }
+/* 速率在表里的位置；不在表里返回 -1 */
+static int uv_baud_find(int rate) {
+    uv_baud_pool_init();
+    for (int i = 0; i < uv_baud_n; i++) if (uv_baud_rates[i] == rate) return i;
+    return -1;
+}
+
+/* 按数值大小插入，返回它插入后的下标；已在表里就返回原位。 */
+static int uv_baud_intern(int rate) {
+    uv_baud_pool_init();
+    int pos = 0;
+    while (pos < uv_baud_n && uv_baud_rates[pos] < rate) pos++;
+    if (pos < uv_baud_n && uv_baud_rates[pos] == rate) return pos;
+    if (uv_baud_n >= UV_BAUD_POOL_MAX) {
+        /* 表满：挤掉数值最大的那一格——用户刚输入的通常比它更常用 */
+        uv_baud_n--;
+        if (pos > uv_baud_n) pos = uv_baud_n;
     }
+    memmove(uv_baud_rates + pos + 1, uv_baud_rates + pos,
+            sizeof uv_baud_rates[0] * (size_t)(uv_baud_n - pos));
+    uv_baud_rates[pos] = rate;
+    uv_baud_n++;
+    return pos;
+}
+
+/* 把整数表铺成下拉要的字符串数组，返回项数。每帧调一次，开销可以忽略。 */
+static int uv_baud_items_build(const char **items) {
+    uv_baud_pool_init();
+    for (int i = 0; i < uv_baud_n; i++) {
+        snprintf(uv_baud_label[i], sizeof uv_baud_label[i], "%d", uv_baud_rates[i]);
+        items[i] = uv_baud_label[i];
+    }
+    return uv_baud_n;
+}
+
+/* 越界或未设值一律退回 115200，与旧的「下标不合法就用默认值」保持一致。 */
+static int uv_baud_rate(const uv_baud *b) {
+    return b->rate > 0 ? b->rate : 115200;
 }
 
 /* 下拉的自定义输入校验：只收纯数字，范围按常见串口驱动能给到的上限与下限。
@@ -1037,23 +1067,41 @@ static int uv_port_choices(uv_page *p, const uv_port *a) {
     return n;
 }
 
-/* 状态栏那一格用的候选：只写端口号。指针直接借端口列表里的字符串（那边在
- * 刷新之前一直有效），拔掉的设备借自己槽位里的名字。 */
+/* 从 "COM3:设备描述" 里取出端口号。冒号是固定分隔符，没有冒号就是整串。 */
+static void uv_choice_port_name(const char *choice, char *out, size_t cap) {
+    size_t i = 0;
+    if (!choice) { out[0] = 0; return; }
+    while (choice[i] && choice[i] != ':' && i + 1 < cap) { out[i] = choice[i]; i++; }
+    out[i] = 0;
+}
+
+/* 状态栏那一格用的候选：与主页卡片同格式（"COM3:设备描述"），切换时按冒号取
+ * 端口号。当前打开的设备如果已经拔掉，同样放在最前面，免得看起来像悄悄换了端口。 */
 static int uv_bar_choices(uv_page *p, const uv_port *a) {
     int n = 0;
     p->bar_index = -1;
     if (p->ports) {
-        for (size_t i = 0; i < p->ports->length && n < UV_PORT_CHOICE_CAP; i++) {
-            const char *name = p->ports->items[i] ? p->ports->items[i]->port_name : NULL;
+        for (size_t i = 0; i < p->ports->length && n < UV_PORT_CHOICE_CAP - 1; i++) {
+            const win_serial_port_info *item = p->ports->items[i];
+            const char *name = item ? item->port_name : NULL;
             if (!name) continue;
-            p->bar_choices[n] = name;
+            const char *desc = item->device_description;
+            if (desc && desc[0])
+                snprintf(p->bar_text[n], sizeof p->bar_text[n], "%s:%s", name, desc);
+            else
+                snprintf(p->bar_text[n], sizeof p->bar_text[n], "%s", name);
+            p->bar_choices[n] = p->bar_text[n];
             if (a && !strcmp(name, a->name)) p->bar_index = n;
             n++;
         }
     }
     if (a && p->bar_index < 0) {
+        /* 拔掉的设备放在最前面。文字借最后一格缓冲：那一格不参与枚举 */
         memmove(p->bar_choices + 1, p->bar_choices, sizeof p->bar_choices[0] * (size_t)n);
-        p->bar_choices[0] = a->name;
+        char *text = p->bar_text[UV_PORT_CHOICE_CAP - 1];
+        if (a->description[0]) snprintf(text, sizeof p->bar_text[0], "%s:%s", a->name, a->description);
+        else snprintf(text, sizeof p->bar_text[0], "%s", a->name);
+        p->bar_choices[0] = text;
         p->bar_index = 0;
         n++;
     }
@@ -1105,19 +1153,31 @@ static bool uv_field(cui_ctx *ui, const char *label, const char *id,
 }
 
 /* 波特率一行：下拉末尾带「自定义…」，双击也能直接进编辑。校验与回退由控件
- * 负责（失败会弹轻提示并把文本还原），这里只在下标定下来之后同步实际速率。 */
+ * 负责（失败会弹轻提示并把文本还原）；确认的自定义值按大小插进候选表，所以
+ * 之后展开列表能看到它排在应有的位置，而不是停在「自定义…」那一项上。 */
 static bool uv_baud_field(cui_ctx *ui, const char *label, const char *id, uv_baud *b, bool disabled) {
     bool changed = false;
+    /* 当前速率不在表里就先补进去（例如初始化给的默认值被改过），再铺字符串 */
+    int idx = uv_baud_find(uv_baud_rate(b));
+    if (idx < 0) idx = uv_baud_intern(uv_baud_rate(b));
+    const char *items[UV_BAUD_POOL_MAX];
+    int n = uv_baud_items_build(items);
     cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 10, .align = CUI_ALIGN_CENTER) {
         cui_text(ui, label, .width = CUI_PX(58), .size = 12, .nowrap = true,
                  .color = CUI_COLOR_TEXT_SECONDARY);
-        changed = cui_select(ui, id, k_bauds, UV_BAUD_COUNT, &b->index,
+        changed = cui_select(ui, id, items, n, &idx,
                              .width = CUI_FILL, .disabled = disabled,
                              .editable = true, .custom_label = "自定义…",
                              .custom_value = b->text, .custom_value_cap = sizeof b->text,
                              .custom_check = uv_baud_check, .custom_error = UV_BAUD_ERROR);
     }
-    if (changed) uv_baud_select(b, b->index);
+    if (changed) {
+        /* idx 落在表内就是选了那一项；等于 n 表示刚提交了自定义值（控件把原文
+         * 写进了 b->text），把它插进表里，下标下次现算就能对上 */
+        if (idx >= 0 && idx < n) b->rate = atoi(items[idx]);
+        else if (b->text[0]) b->rate = atoi(b->text);
+        if (b->rate > 0) uv_baud_intern(b->rate);
+    }
     return changed;
 }
 
@@ -1394,22 +1454,38 @@ static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
     }
 
     int sel = p->bar_index < 0 ? 0 : p->bar_index;
+    /* 和主页卡片同格式（"COM4:设备描述"），所以这一格要比只写端口号时宽：
+     * 描述长的时候仍会被省略号截断，但"COM4:USB-Enhanc…"已经能分清是哪个设备。
+     * 栏真的放不下时由宽度预算整条省掉，不会挤掉后面的格。 */
     if (cui_status_bar_select(ui, "uart.bar.port", p->bar_choices, n, &sel,
-                              .label = "串口:", .width = 78,
+                              .label = "串口:", .width = 168,
                               .tooltip = a->description[0] ? a->description : a->name)) {
-        if (sel >= 0 && sel < n) uv_switch_port(ui, p, a, p->bar_choices[sel]);
+        if (sel >= 0 && sel < n) {
+            /* 候选写的是 "COM3:设备描述"，切换只认冒号前面那截 */
+            char name[UV_PORT_NAME_CAP];
+            uv_choice_port_name(p->bar_choices[sel], name, sizeof name);
+            uv_switch_port(ui, p, a, name);
+        }
     }
 
-    if (cui_status_bar_select(ui, "uart.bar.baud", k_bauds, UV_BAUD_COUNT,
-                              &a->baud.index, .label = "波特率:",
-                              .editable = true, .custom_label = "自定义…",
-                              .custom_value = a->baud.text,
-                              .custom_value_cap = sizeof a->baud.text,
-                              .custom_check = uv_baud_check,
-                              .custom_error = UV_BAUD_ERROR,
-                              .tooltip = "下拉选常用值；双击可直接输入自定义波特率")) {
-        uv_baud_select(&a->baud, a->baud.index);
-        uv_apply_param(p, a, UV_PARAM_BAUD);
+    {
+        int idx = uv_baud_find(uv_baud_rate(&a->baud));
+        if (idx < 0) idx = uv_baud_intern(uv_baud_rate(&a->baud));
+        const char *items[UV_BAUD_POOL_MAX];
+        int bn = uv_baud_items_build(items);
+        if (cui_status_bar_select(ui, "uart.bar.baud", items, bn, &idx, .label = "波特率:",
+                                  .editable = true, .custom_label = "自定义…",
+                                  .custom_value = a->baud.text,
+                                  .custom_value_cap = sizeof a->baud.text,
+                                  .custom_check = uv_baud_check,
+                                  .custom_error = UV_BAUD_ERROR,
+                                  .tooltip = "下拉选常用值；双击可直接输入自定义波特率")) {
+            /* 自定义值同样按大小插回候选表，展开时它就在该在的位置上 */
+            if (idx >= 0 && idx < bn) a->baud.rate = atoi(items[idx]);
+            else if (a->baud.text[0]) a->baud.rate = atoi(a->baud.text);
+            if (a->baud.rate > 0) uv_baud_intern(a->baud.rate);
+            uv_apply_param(p, a, UV_PARAM_BAUD);
+        }
     }
 
     /* 数据位 / 停止位 / 校验位合成一格：一行塞三个下拉太挤，而这三项总是一起调。
@@ -1430,7 +1506,7 @@ static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
         if (di < 0 || di >= (int)(sizeof k_data_bits / sizeof k_data_bits[0])) di = 3;
         if (si < 0 || si >= (int)(sizeof k_stop_bits / sizeof k_stop_bits[0])) si = 0;
         if (pi < 0 || pi >= (int)(sizeof k_parities / sizeof k_parities[0])) pi = 0;
-        snprintf(p->stat[8], sizeof p->stat[8], "当前 %s 数据位、%s 停止位、%s校验",
+        snprintf(p->stat[8], sizeof p->stat[8], "%s数据位、%s停止位、%s校验",
                  k_data_bits[di], k_stop_bits[si], k_parities[pi]);
 
         /* 宽度按内容走：校验位选“标记”时这一格会变宽，宁可整格挪一点，
@@ -1575,7 +1651,6 @@ uv_page *uartview_page_create(cui_ctx *ui, bool light) {
 
     p->light = light;
     p->setup_port = -1;
-    p->setup_baud.index = 7;    /* 115200 */
     p->setup_baud.rate = 115200;
     p->setup_data_bits = 3;     /* 8 */
     p->setup_stop_bits = 0;     /* 1 */
