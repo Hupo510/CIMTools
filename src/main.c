@@ -29,8 +29,8 @@
  *  cui_sidenav 的 selected 就是 entries 数组的下标，且是双向的（用户点击会写
  *  回）。把页面 id 定义成同一个顺序的枚举，路由就是一次 switch，不需要维护
  *  "id → 回调"的映射表。新增页面时只有两处要改：k_nav 加一条、switch 加一个
- *  case。目前只有一个页面，所以用 default 兜底；等页面多到会漏 case 的时候，
- *  把 default 去掉，让 /W4 的 C4061 替你发现漏写的那一支。
+ *  case。switch 里留着 default 兜底（落在串口页）：下标越界时宁可画第一页，
+ *  也不要留一屏空白。
  *
  *  三、"设置"为什么是 ACTION，为什么钉在底部
  * ----------------------------------------------------------------------------
@@ -40,7 +40,7 @@
  *  没了高亮。
  *
  *  `.bottom = true` 让它脱离滚动列表、钉在面板底部（cui_sidenav 会多画一条
- *  分隔线）。数组下标仍然是 1，selected 的语义不受影响——只是这个下标永远
+ *  分隔线）。数组下标仍然是 2，selected 的语义不受影响——只是这个下标永远
  *  不会被写进 selected。
  *
  *  四、浮层为什么要紧跟侧栏调用
@@ -87,6 +87,14 @@
 #include <shellapi.h>   /* CommandLineToArgvW：按 UTF-16 取命令行，中文路径不乱码 */
 #endif
 
+/* 调试注入钩子。定义 CIM_HARNESS 宏时才参与编译：`tools/build_app.sh -h` 会额外
+ * 编进 `tools/harness/inject.c`，由它按 CIM_SCRIPT 往帧里灌鼠标和键盘，配合
+ * `CUI_SCREENSHOT` 就能在无人值守下复现「点哪里、输入什么、看到什么」。
+ * 正式构建没有这个宏，这两行不产生任何代码。实现说明见 AGENTS.md「调试」。 */
+#ifdef CIM_HARNESS
+void cim_inject(cui_app *app, cui_ctx *ui, int frame);
+#endif
+
 /* ============================================================================
  *  一、导航条目
  * ----------------------------------------------------------------------------
@@ -99,8 +107,8 @@
  *  **数组顺序 = 下标**，与下面的 nav_index 一一对应。
  * ==========================================================================*/
 static const cui_sidenav_entry k_nav[] = {
-    { .icon = CUI_ICON_FILE_TEXT, .label = "日志查看器", .compact_label = "日志" },
     { .icon = CUI_CODICON_PLUG, .label = "串口调试器", .compact_label = "串口" },
+    { .icon = CUI_ICON_FILE_TEXT, .label = "日志查看器", .compact_label = "日志" },
     /* 设置：动作型条目，钉在面板底部 */
     { .kind = CUI_SIDENAV_ACTION, .bottom = true,
       .icon = CUI_CODICON_SETTINGS_GEAR,
@@ -109,16 +117,16 @@ static const cui_sidenav_entry k_nav[] = {
 
 /* 侧栏下标。前 PAGE_COUNT 个依次对应页面，后面的都是动作。 */
 typedef enum {
-    NAV_LOGVIEW = 0,        /* 与 PAGE_LOGVIEW 同值，共用一套下标 */
-    NAV_UARTVIEW,
+    NAV_UARTVIEW = 0,       /* 与 PAGE_UARTVIEW 同值，共用一套下标 */
+    NAV_LOGVIEW,
     NAV_SETTINGS,
     NAV_COUNT
 } nav_index;
 
 /* 页面 id。顺序必须与 k_nav 的前几项一致。 */
 typedef enum {
-    PAGE_LOGVIEW = 0,
-    PAGE_UARTVIEW,
+    PAGE_UARTVIEW = 0,
+    PAGE_LOGVIEW,
     PAGE_COUNT
 } page_id;
 
@@ -151,6 +159,7 @@ static void draw_page(app_state *s, cui_ctx *ui, int page) {
             logview_page_draw(ui, s->logview);
             break;
         case PAGE_UARTVIEW:
+        default:
             uartview_page_draw(ui, s->uartview);
             break;
     }
@@ -208,7 +217,7 @@ static void draw(app_state *s, cui_ctx *ui) {
         int nav_act = -1;
         /* 侧边栏：宽度由它自己管（拖右缘或双击在折叠/展开之间切换）。
          * selected 双向：用户点击后这里会拿到新的下标。 */
-        if (s->page < 0 || s->page >= PAGE_COUNT) s->page = PAGE_LOGVIEW;
+        if (s->page < 0 || s->page >= PAGE_COUNT) s->page = PAGE_UARTVIEW;
         cui_sidenav(ui, k_nav, NAV_COUNT,
                     .id = "main/nav", .mode = &s->nav_mode, .selected = &s->page,
                     .activated = &nav_act);
@@ -259,7 +268,7 @@ static void parse_arguments(app_state *s, char *path, size_t cap) {
 int main(void) {
     app_state s;
     memset(&s, 0, sizeof s);
-    s.page = PAGE_LOGVIEW;
+    s.page = PAGE_UARTVIEW;
     s.nav_mode = CUI_SIDENAV_COMPACT;
 
     char initial_path[1024];
@@ -296,10 +305,24 @@ int main(void) {
         cui_app_destroy(s.app);
         return 5;
     }
-    /* 命令行给了路径就直接打开（走页面的排队机制，第一帧生效） */
-    if (initial_path[0]) logview_page_open(s.logview, initial_path);
+    /* 命令行给了路径就直接打开（走页面的排队机制，第一帧生效），并切到日志页：
+     * 默认页是串口，用户显式给了一个日志文件，就该落在能看见它的那一页 */
+    if (initial_path[0]) {
+        s.page = PAGE_LOGVIEW;
+        logview_page_open(s.logview, initial_path);
+    }
 
+#ifdef CIM_HARNESS
+    /* 注入必须在本帧 draw 之前：draw 内部才读输入、写控件状态。frame 从 0 递增，
+     * 脚本里的帧号就是它的值。 */
+    int hf = 0;
+    while (cui_app_frame(s.app)) {
+        cim_inject(s.app, ui, hf++);
+        draw(&s, ui);
+    }
+#else
     while (cui_app_frame(s.app)) draw(&s, ui);
+#endif
 
     /* 退出顺序不能反：页面借用 CUI 的字体与绘制上下文，必须先于 app 销毁。
      * 页面内部会把日志视图、标签、高亮规则一起收掉。 */
