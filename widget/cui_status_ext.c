@@ -56,6 +56,12 @@
 #define CUI__SBC_MENU_H 24.0f
 #define CUI__SBC_MENU_PAD 8.0f
 #define CUI__SBC_R 4.0f
+/* 分段开关组：整组一个底框，里面每段 14 点高。 */
+#define CUI__SBC_SEG_H 14.0f
+#define CUI__SBC_SEG_PAD 7.0f
+#define CUI__SBC_SEG_INSET 2.0f
+#define CUI__SBC_SEG_R 4.0f
+#define CUI__SBC_GROUP_R 5.0f
 
 /* ------------------------------------------------------------------------ */
 /* 复选框 / 开关 / 单选按钮                                                  */
@@ -279,6 +285,151 @@ bool cui_status_bar_radio_group_ex(cui_ctx *ui, const char *id_str, const char *
 }
 
 /* ------------------------------------------------------------------------ */
+/* 分段开关组                                                               */
+/* ------------------------------------------------------------------------ */
+
+/* 与单选组同一件事（一组里只有一个值），但表现成「一体式分段控件」：整组一个
+ * 灰底，选中段是一块浮起来的白色小胶囊，切换时胶囊从旧位置滑过去。状态栏里
+ * 两三个短选项用它比一排圆点更省地方，也更好扫。 */
+typedef struct {
+    cui_spring l, r;      /* 选中胶囊的左右边，各自一条弹簧：前进的一边先走，后退的稍慢 */
+    float hover[16];
+    float focus;
+    bool init;
+} cui__sbc_seg_state;
+
+typedef struct { cui_color bg, ring; float radius; } cui__sbc_seg_paint;
+
+static void cui__sbc_paint_seg(cui_ctx *ui, cui_node *n, void *data) {
+    cui__sbc_seg_paint *p = data;
+    cui_corners rad = CUI_CORNERS(p->radius);
+    cui_vec2 o = { 0, 1 };
+    /* 一像素的下投影：胶囊要看起来浮在轨道的灰底上，而不是贴在它里面 */
+    cui_draw_shadow(ui, n->rect, rad, 2, 0, o, cui__rgba(0, 0, 0, ui->mode == CUI_THEME_DARK ? 90 : 24));
+    cui_draw_rect_border(ui, n->rect, rad, p->bg, p->ring, 0.5f);
+}
+
+bool cui_status_bar_toggle_group_ex(cui_ctx *ui, const char *id_str, const char *const *items, int count,
+                                    int *index, const cui_status_check_opts *o) {
+    cui_status_check_opts d;
+    memset(&d, 0, sizeof d);
+    if (!o) o = &d;
+    if (!items || count <= 0 || !index) return false;
+    if (count > 16) count = 16;
+    if (*index < 0) *index = 0;
+    if (*index >= count) *index = count - 1;
+
+    /* 整组一笔账：分段控件的一半在小屏上比不上一整个选项有意义 */
+    float total = CUI__SBC_SEG_INSET * 2;
+    for (int k = 0; k < count; k++)
+        total += CUI__SBC_SEG_PAD * 2 + cui__sbc_text_w(ui, items[k]);
+    bool icon_only = false;
+    if (!cui__status_fits(ui, total, false, 0, &icon_only)) return false;
+
+    cui_id gid = cui_make_id(ui, id_str) ^ 0x5CB00005u;
+    cui__sbc_seg_state *st = cui_state(ui, gid, sizeof *st);
+    bool disabled = o->disabled || cui_is_disabled(ui);
+    int old = *index;
+    cui_id item_id[16];
+    cui_interact ir[16];
+    bool any_focus = false;
+    cui_push_disabled(ui, disabled);
+    for (int k = 0; k < count; k++) {
+        item_id[k] = cui__hash(&k, sizeof k, gid);
+        ir[k] = cui__interact(ui, item_id[k], CUI_IF_FOCUSABLE);
+        any_focus |= ir[k].focus_visible;
+        cui__tween(ui, &st->hover[k], ir[k].hovered ? 1.0f : 0.0f, CUI__T_HOVER);
+        if (ir[k].clicked && !disabled) *index = k;
+    }
+    /* 键盘：左右键在段之间移动，焦点跟着走（与 cui_segmented 一致） */
+    if (!disabled) {
+        int focused = -1;
+        for (int k = 0; k < count; k++) if (ui->focus == item_id[k]) focused = k;
+        if (focused >= 0 && ui->focus_visible) {
+            if (cui_key_pressed(ui, CUI_KEY_RIGHT) && focused < count - 1) {
+                ui->focus = item_id[focused + 1];
+                *index = focused + 1;
+            }
+            if (cui_key_pressed(ui, CUI_KEY_LEFT) && focused > 0) {
+                ui->focus = item_id[focused - 1];
+                *index = focused - 1;
+            }
+        }
+    }
+    cui_pop_disabled(ui);
+
+    /* 胶囊的位置取上一帧的几何：先让每段按自然宽度排好，下一帧就知道该滑到哪里 */
+    cui_rect cr = cui__prev_rect(ui, gid);
+    cui_rect sr = cui__prev_rect(ui, item_id[*index]);
+    bool have = cr.w > 0 && sr.w > 0;
+    if (have) {
+        float tx = sr.x - cr.x, tw = sr.w;
+        if (!st->init) { st->l.x = tx; st->r.x = tx + tw; st->init = true; }
+        bool right = tx + tw > st->r.x + 0.5f, left = tx < st->l.x - 0.5f;
+        cui__spring(ui, &st->l, tx, left ? 0.26f : 0.42f, left ? 0.0f : 0.14f);
+        cui__spring(ui, &st->r, tx + tw, right ? 0.26f : 0.42f, right ? 0.0f : 0.14f);
+        if (st->r.x - st->l.x < 4) st->r.x = st->l.x + 4;
+    }
+    cui__tween(ui, &st->focus, any_focus ? 1.0f : 0.0f, CUI__T_FOCUS);
+
+    int row = cui__node_new(ui, gid);
+    cui_node *rn = &ui->nodes[row];
+    rn->dir = CUI_ROW;
+    rn->align = CUI_ALIGN_CENTER;
+    rn->gap = 0;
+    rn->h = CUI_PX(CUI__SBC_ROW_H);
+    rn->pad[0] = rn->pad[1] = rn->pad[2] = rn->pad[3] = CUI__SBC_SEG_INSET;
+    rn->radius = CUI_CORNERS(CUI__SBC_GROUP_R);
+    rn->self_align = CUI__ALIGN_NOSTRETCH;
+    /* 与 cui_segmented 的轨道同色：前景色 6% 的灰度，深浅主题各自动算 */
+    rn->bg = cui_alpha(CUI_C(ui, FOREGROUND), 0.06f);
+    rn->opacity = disabled ? CUI__DISABLED : 1.0f;
+    cui__mark_interactive(ui, row, CUI_IF_FOCUSABLE);
+    if (!disabled)
+        for (int k = 0; k < count; k++) if (ir[k].hovered) cui__set_cursor(ui, CUI_CURSOR_HAND);
+    cui__open(ui, row);
+    if (have) {
+        int hl = cui__absolute(ui, 0, st->l.x, CUI__SBC_SEG_INSET,
+                               CUI_MAX(4.0f, st->r.x - st->l.x), CUI__SBC_SEG_H);
+        cui__sbc_seg_paint *pp = CUI_PAINT_DATA(ui, cui__sbc_seg_paint);
+        pp->bg = ui->mode == CUI_THEME_DARK ? cui_mix(CUI_C(ui, SURFACE_RAISED), CUI_C(ui, FOREGROUND), 0.17f)
+                                            : CUI_C(ui, SURFACE_RAISED);
+        pp->ring = ui->mode == CUI_THEME_DARK ? cui__rgba(255, 255, 255, 22) : cui__rgba(0, 0, 0, 16);
+        pp->radius = CUI__SBC_SEG_R;
+        ui->nodes[hl].paint = cui__sbc_paint_seg;
+        ui->nodes[hl].paint_data = pp;
+    }
+    for (int k = 0; k < count; k++) {
+        bool sel = k == *index;
+        int i = cui__node_new(ui, item_id[k]);
+        cui_node *n = &ui->nodes[i];
+        n->dir = CUI_ROW;
+        n->align = CUI_ALIGN_CENTER;
+        n->justify = CUI_JUSTIFY_CENTER;
+        n->h = CUI_PX(CUI__SBC_SEG_H);
+        n->pad[1] = n->pad[3] = CUI__SBC_SEG_PAD;
+        n->radius = CUI_CORNERS(CUI__SBC_SEG_R);
+        n->self_align = CUI__ALIGN_NOSTRETCH;
+        /* 选中段自己不画底：胶囊在它下面，跟着它一起动 */
+        if (!sel) n->bg = cui_alpha(CUI_C(ui, HOVER), st->hover[k]);
+        cui__mark_interactive(ui, i, CUI_IF_FOCUSABLE);
+        cui__open(ui, i);
+        /* 选中段直接站到前景色；未选中的段在悬停时由二级色向中间靠一点 */
+        float kk = sel ? 1.0f : cui__clampf(st->hover[k], 0, 1) * 0.45f;
+        int t = cui__text_node(ui, items[k], cui__display_len(items[k]), CUI_FONT_BODY,
+                               cui__fs(ui, ui->theme.text_sm),
+                               cui_mix(CUI_C(ui, TEXT_SECONDARY), CUI_C(ui, FOREGROUND), kk), false);
+        ui->nodes[t].line_height = 1.25f;
+        cui__close(ui);
+    }
+    cui__close(ui);
+    cui__focus_ring(ui, row, st->focus);
+    ui->last_id = gid;
+    if (o->tooltip) cui_tooltip(ui, o->tooltip);
+    return *index != old;
+}
+
+/* ------------------------------------------------------------------------ */
 /* 下拉选择                                                                 */
 /* ------------------------------------------------------------------------ */
 
@@ -340,12 +491,17 @@ bool cui_status_bar_select_ex(cui_ctx *ui, const char *id_str, const char *const
     if (!items) count = 0;
     bool has = count > 0 && *index >= 0 && *index < count;
     const char *shown = has ? items[*index] : (o->placeholder && o->placeholder[0] ? o->placeholder : "—");
+    const char *label = o->label ? o->label : "";
+    float labw = cui__sbc_text_w(ui, label);
+    /* 标签与触发器之间留 5 点：比控件内部间距略大，视觉上才是一句话 + 一个框 */
+    float lead = labw > 0 ? labw + 5 : 0;
     float tw = cui__sbc_text_w(ui, shown);
     const char *icon = has && o->icons ? o->icons[*index] : NULL;
 
-    /* 触发器宽度：内边距 6+5、图标、文字、间距 4、箭头 10 */
-    float content = 6 + 5 + (icon ? 12 + 4 : 0) + tw + 4 + 10;
-    if (o->width > 0) content = CUI_MAX(content, o->width);
+    /* 触发器宽度：内边距 6+5、图标、文字、间距 4、箭头 10；标签算在整格里面，
+     * 这样悬停底把「串口:」和它的值圈成同一个控件，宽度预算也只记一笔 */
+    float content = lead + 6 + 5 + (icon ? 12 + 4 : 0) + tw + 4 + 10;
+    if (o->width > 0) content = CUI_MAX(content, lead + o->width);
     cui_id id = cui_make_id(ui, id_str);
     cui_id pid = id ^ 0x5E1Bu;
     bool icon_only = false;
@@ -398,12 +554,18 @@ bool cui_status_bar_select_ex(cui_ctx *ui, const char *id_str, const char *const
     n->pad[1] = 6; n->pad[3] = 5;
     n->radius = CUI_CORNERS(4.5f);
     n->self_align = CUI__ALIGN_NOSTRETCH;
-    if (o->width > 0) n->w = CUI_PX(o->width); else n->w = CUI_FIT;
+    if (o->width > 0) n->w = CUI_PX(o->width + lead); else n->w = CUI_FIT;
     n->bg = open ? cui_alpha(CUI_C(ui, ACTIVE), 0.85f) : cui_alpha(CUI_C(ui, HOVER), st->hover);
     n->opacity = disabled ? CUI__DISABLED : 1.0f;
     cui__mark_interactive(ui, i, CUI_IF_FOCUSABLE);
     if (r.hovered && !disabled) cui__set_cursor(ui, CUI_CURSOR_HAND);
     cui__open(ui, i);
+    if (labw > 0) {
+        /* 标签比正文再淡一级：它是说明，值才是要读的东西 */
+        int lt = cui__text_node(ui, label, cui__display_len(label), CUI_FONT_BODY,
+                                cui__fs(ui, ui->theme.text_sm), CUI_C(ui, TEXT_MUTED), false);
+        ui->nodes[lt].line_height = 1.25f;
+    }
     if (icon) cui__icon_node(ui, icon, 12, CUI_C(ui, TEXT_SECONDARY));
     int t = cui__text_node(ui, shown, cui__display_len(shown), CUI_FONT_BODY, cui__fs(ui, ui->theme.text_sm),
                            has ? cui_mix(CUI_C(ui, TEXT_SECONDARY), CUI_C(ui, FOREGROUND), k) : CUI_C(ui, TEXT_MUTED), false);
@@ -414,7 +576,9 @@ bool cui_status_bar_select_ex(cui_ctx *ui, const char *id_str, const char *const
     cui__focus_ring(ui, i, st->focus);
     ui->last_id = id;
 
-    if (o->tooltip) cui_tooltip(ui, o->tooltip);
+    /* 列表展开时不再弹提示气泡：气泡从触发器下缘弹出，正好压在刚展开的列表上，
+     * 把要选的那几项遮住。展开本身就是最清楚的提示。 */
+    if (o->tooltip && !open) cui_tooltip(ui, o->tooltip);
 
     if (count > 0) {
         /* 列表按最长的一项定宽：比菜单默认的 180 点窄，但仍以触发器的内容为下限 */
@@ -437,4 +601,187 @@ bool cui_status_bar_select_ex(cui_ctx *ui, const char *id_str, const char *const
         }
     }
     return *index != old;
+}
+
+/* ------------------------------------------------------------------------ */
+/* 组合设置条                                                                */
+/* ------------------------------------------------------------------------ */
+
+/* 一排键值（"8"、"1.5"、"无"）在浮层里排成一行，选中的那枚是浮起来的小胶囊。
+ * 分组之间靠组名区分，所以每个芯片的 id 只在组内需要唯一——调用方按组
+ * 压了一层 id 作用域。 */
+#define CUI__SBS_CHIP_H 22.0f
+#define CUI__SBS_CHIP_PAD 8.0f
+#define CUI__SBS_CHIP_GAP 2.0f
+#define CUI__SBS_NAME_GAP 10.0f
+
+static bool cui__sbs_chip(cui_ctx *ui, const char *text, bool selected, float w, bool disabled) {
+    cui_id id = cui_make_id(ui, text);
+    cui_push_disabled(ui, disabled);
+    cui_interact r = cui__interact(ui, id, CUI_IF_FOCUSABLE);
+    cui_pop_disabled(ui);
+    float *hov = cui_state(ui, id ^ 0x43485021u, sizeof(float));
+    cui__tween(ui, hov, (r.hovered && !selected) ? 1.0f : 0.0f, CUI__T_HOVER);
+
+    int i = cui__node_new(ui, id);
+    cui_node *n = &ui->nodes[i];
+    n->dir = CUI_ROW; n->align = CUI_ALIGN_CENTER; n->justify = CUI_JUSTIFY_CENTER;
+    n->h = CUI_PX(CUI__SBS_CHIP_H);
+    n->w = CUI_PX(w);
+    n->radius = CUI_CORNERS(5);
+    /* 选中：与分段开关组同一套「浮起的小胶囊」——表面色 + 一圈极淡的描边，
+     * 在深色主题里比底轨亮一档，浅色主题里是白底压在灰底上；未选中：一层
+     * 极淡的前景底，悬停时再提亮一点。 */
+    n->bg = selected ? (ui->mode == CUI_THEME_DARK
+                            ? cui_mix(CUI_C(ui, SURFACE_RAISED), CUI_C(ui, FOREGROUND), 0.18f)
+                            : CUI_C(ui, SURFACE_RAISED))
+                     : cui_alpha(CUI_C(ui, FOREGROUND), 0.06f + 0.05f * cui__clampf(*hov, 0, 1));
+    if (selected) {
+        n->border = 1;
+        n->border_color = ui->mode == CUI_THEME_DARK ? cui__rgba(255, 255, 255, 22) : cui__rgba(0, 0, 0, 16);
+    }
+    n->opacity = disabled ? CUI__DISABLED : 1.0f;
+    cui__mark_interactive(ui, i, CUI_IF_FOCUSABLE);
+    if (r.hovered && !disabled) cui__set_cursor(ui, CUI_CURSOR_HAND);
+    cui__open(ui, i);
+    cui_color fg = selected ? CUI_C(ui, FOREGROUND)
+                            : cui_mix(CUI_C(ui, TEXT_SECONDARY), CUI_C(ui, FOREGROUND), *hov);
+    int t = cui__text_node(ui, text, cui__display_len(text), CUI_FONT_BODY, cui__fs(ui, ui->theme.text_sm), fg, false);
+    ui->nodes[t].line_height = 1.25f;
+    cui__close(ui);
+    return r.clicked && !disabled;
+}
+
+static const char *cui__sbs_value(const char *const *items, int count, int index) {
+    if (!items || count <= 0) return "—";
+    if (index < 0) index = 0;
+    if (index >= count) index = count - 1;
+    return items[index] ? items[index] : "—";
+}
+
+bool cui_status_bar_settings_ex(cui_ctx *ui, const char *id_str,
+                                const char *const *names,
+                                const char *const *const *items,
+                                const int *counts, int *const *values,
+                                int groups,
+                                const cui_status_settings_opts *o) {
+    cui_status_settings_opts d;
+    memset(&d, 0, sizeof d);
+    if (!o) o = &d;
+    if (!names || !items || !counts || !values || groups <= 0) return false;
+    if (groups > 4) groups = 4;
+
+    /* 触发器上的文字：把各组当前值拼成一行（"设置:8,1,无"）。拼不出完整一行时
+     * 退回前缀，至少还能点开。 */
+    const char *label = o->label ? o->label : "设置: ";
+    char shown[192];
+    size_t used = 0;
+    int w = snprintf(shown, sizeof shown, "%s", label);
+    used = w > 0 && (size_t)w < sizeof shown ? (size_t)w : 0;
+    for (int g = 0; g < groups && used < sizeof shown; g++) {
+        int k = values[g] ? *values[g] : 0;
+        const char *val = cui__sbs_value(items[g], counts[g], k);
+        w = snprintf(shown + used, sizeof shown - used, "%s%s", g ? "," : "", val);
+        if (w <= 0 || (size_t)w >= sizeof shown - used) { used = sizeof shown - 1; break; }
+        used += (size_t)w;
+    }
+
+    float tw = cui__sbc_text_w(ui, shown);
+    float content = 6 + 5 + tw + 4 + 10;
+    if (o->width > 0) content = CUI_MAX(content, o->width);
+    cui_id id = cui_make_id(ui, id_str);
+    cui_id pid = id ^ 0x5E72u;
+    bool icon_only = false;
+    if (!cui__status_fits(ui, content, false, 0, &icon_only)) {
+        cui_popup *pc = cui__popup_get(ui, pid, false);
+        if (pc && pc->open) cui__popup_set(ui, pid, false);
+        return false;
+    }
+
+    cui_popup *p = cui__popup_get(ui, pid, true);
+    bool disabled = o->disabled || cui_is_disabled(ui);
+    cui_push_disabled(ui, disabled);
+    cui_interact r = cui__interact(ui, id, CUI_IF_FOCUSABLE);
+    cui_pop_disabled(ui);
+
+    bool open = p && p->open;
+    if (r.clicked && p) {
+        cui__popup_set(ui, pid, !open);
+        p->at_mouse = false;
+        if (!open && r.keyboard_activate) ui->kpressed[CUI_KEY_ENTER] = 0;
+    }
+    open = p && p->open;
+
+    cui__sbc_select_state *st = cui_state(ui, id, sizeof *st);
+    cui__tween(ui, &st->hover, r.hovered ? 1.0f : 0.0f, CUI__T_HOVER);
+    cui__tween(ui, &st->focus, r.focus_visible ? 1.0f : 0.0f, CUI__T_FOCUS);
+    cui__tween(ui, &st->open, open ? 1.0f : 0.0f, CUI__T_HOVER);
+
+    float k = cui__clampf(CUI_MAX(st->hover, st->open), 0, 1);
+    int i = cui__node_new(ui, id);
+    cui_node *n = &ui->nodes[i];
+    n->dir = CUI_ROW; n->align = CUI_ALIGN_CENTER; n->gap = 4;
+    n->h = CUI_PX(CUI__SBC_SELECT_H);
+    n->pad[1] = 6; n->pad[3] = 5;
+    n->radius = CUI_CORNERS(4.5f);
+    n->self_align = CUI__ALIGN_NOSTRETCH;
+    if (o->width > 0) n->w = CUI_PX(o->width); else n->w = CUI_FIT;
+    n->bg = open ? cui_alpha(CUI_C(ui, ACTIVE), 0.85f) : cui_alpha(CUI_C(ui, HOVER), st->hover);
+    n->opacity = disabled ? CUI__DISABLED : 1.0f;
+    cui__mark_interactive(ui, i, CUI_IF_FOCUSABLE);
+    if (r.hovered && !disabled) cui__set_cursor(ui, CUI_CURSOR_HAND);
+    cui__open(ui, i);
+    int t = cui__text_node(ui, shown, cui__display_len(shown), CUI_FONT_BODY, cui__fs(ui, ui->theme.text_sm),
+                           cui_mix(CUI_C(ui, TEXT_SECONDARY), CUI_C(ui, FOREGROUND), k), false);
+    ui->nodes[t].line_height = 1.25f;
+    if (o->width > 0) ui->nodes[t].w = CUI_FILL;
+    cui__chevron_node(ui, st->open * CUI_PI, 10, CUI_C(ui, TEXT_MUTED));
+    cui__close(ui);
+    cui__focus_ring(ui, i, st->focus);
+    ui->last_id = id;
+
+    /* 浮层展开时收起提示气泡：气泡正好弹在浮层上方，会盖住第一行选项 */
+    if (o->tooltip && !open) cui_tooltip(ui, o->tooltip);
+
+    /* 浮层尺寸：组名一列 + 最长的一组芯片。芯片数不同也按最宽的那组定，
+     * 三行的选择区左缘才对得齐。 */
+    float name_w = 0, chips_max = 0;
+    for (int g = 0; g < groups; g++) {
+        name_w = CUI_MAX(name_w, cui__sbc_text_w(ui, names[g]));
+        float row = 0;
+        for (int j = 0; j < counts[g]; j++) {
+            float cw = cui__sbc_text_w(ui, cui__sbs_value(items[g], counts[g], j)) + CUI__SBS_CHIP_PAD * 2;
+            row += CUI_MAX(cw, 30.0f);
+            if (j) row += CUI__SBS_CHIP_GAP;
+        }
+        chips_max = CUI_MAX(chips_max, row);
+    }
+    float pw = 8 * 2 + name_w + CUI__SBS_NAME_GAP + chips_max;
+
+    bool changed = false;
+    if (cui__popup_begin(ui, pid, id, CUI_PLACE_TOP_START, pw, 8, 6, false)) {
+        for (int g = 0; g < groups; g++) {
+            cui_row(ui, .width = CUI_FILL, .height = CUI_PX(CUI__SBS_CHIP_H), .gap = CUI__SBS_NAME_GAP,
+                    .align = CUI_ALIGN_CENTER) {
+                cui_text(ui, names[g], .width = CUI_PX(name_w), .size = 12, .nowrap = true,
+                         .color = CUI_COLOR_TEXT_SECONDARY);
+                cui_row(ui, .width = CUI_FIT, .height = CUI_PX(CUI__SBS_CHIP_H), .gap = CUI__SBS_CHIP_GAP,
+                        .align = CUI_ALIGN_CENTER) {
+                    cui_push_id_int(ui, g);
+                    for (int j = 0; j < counts[g]; j++) {
+                        const char *val = cui__sbs_value(items[g], counts[g], j);
+                        float cw = CUI_MAX(cui__sbc_text_w(ui, val) + CUI__SBS_CHIP_PAD * 2, 30.0f);
+                        bool sel = values[g] && *values[g] == j;
+                        if (cui__sbs_chip(ui, val, sel, cw, disabled) && values[g] && *values[g] != j) {
+                            *values[g] = j;
+                            changed = true;
+                        }
+                    }
+                    cui_pop_id(ui);
+                }
+            }
+        }
+        cui__popup_end(ui);
+    }
+    return changed;
 }

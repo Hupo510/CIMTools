@@ -266,15 +266,16 @@ int main(void) {
     parse_arguments(&s, initial_path, sizeof initial_path);
 
     /* 深色优先：日志阅读长时间盯屏，深底浅字更省眼；侧栏"设置 → 主题"或
-     * 工具栏上的太阳/月亮按钮可随时切换。最小 900×420 是因为要放下侧边栏
-     * 216 + 工具栏 6 个按钮。 */
+     * 工具栏上的太阳/月亮按钮可随时切换。最小 900×560 是为了同时放下侧边栏
+     * 216 + 工具栏 6 个按钮，以及串口页空面板那张约 420 点高的卡片（再矮就会
+     * 把"打开串口"裁掉）。 */
     cui_app_desc desc;
     memset(&desc, 0, sizeof desc);
     desc.title = "CIMTools";
     desc.width = 1200;
     desc.height = 800;
     desc.min_width = 900;
-    desc.min_height = 420;
+    desc.min_height = 560;
     desc.accent = CUI_ACCENT_BLUE;
     desc.theme = s.light ? CUI_THEME_LIGHT : CUI_THEME_DARK;
 

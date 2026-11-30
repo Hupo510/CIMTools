@@ -1,26 +1,52 @@
 /* ============================================================================
  *  uartview.c —— 串口调试器页面
  * ----------------------------------------------------------------------------
- *  页面结构：
+ *  页面结构：上面是停靠空间，下面是状态栏。
  *
- *      ┌──────────────┬──────────────────────────────────────────────────┐
- *      │ 串口设备     │ 接收日志（cui_logview）                          │
- *      │ 端口 / 参数  ├──────────────────────────────────────────────────┤
- *      │ 打开 / 关闭  │ 发送数据                                         │
- *      ├──────────────┴──────────────────────────────────────────────────┤
- *      │ cui_status_bar：当前焦点面板状态 / 连接状态 / RX / TX             │
- *      └─────────────────────────────────────────────────────────────────┘
+ *      ┌──────────────────────────────────────────────────────────────┐
+ *      │ 串口连接 │ COM3 │ COM5 │          ← 每个已打开的串口一个面板 │
+ *      ├──────────────────────────────────────────────────────────────┤
+ *      │  ┌──────────────────────────────────────┐                    │
+ *      │  │ ⏻  串口连接                    ⟳     │  ← 空面板：一张卡片 │
+ *      │  │    选择设备与通信参数                │                    │
+ *      │  │    ─────────────────────────────     │                    │
+ *      │  │    串口设备  [ COM3            ▾ ]   │                    │
+ *      │  │    波特率    [ 115200          ▾ ]   │                    │
+ *      │  │    数据位    [ 8               ▾ ]   │                    │
+ *      │  │    停止位    [ 1               ▾ ]   │                    │
+ *      │  │    校验位    [ 无              ▾ ]   │                    │
+ *      │  │    [          打开串口            ]  │                    │
+ *      │  └──────────────────────────────────────┘                    │
+ *      ├──────────────────────────────────────────────────────────────┤
+ *      │ ℹ 就绪  │            5 个串口可用      ← 空面板时的状态栏        │
+ *      │ 串口:COM3 ▾ 已打开 波特率:115200 ▾ 设置:8,1,无 ▾ │☑时间│      │
+ *      │ ◉ASCII ○HEX │ 字节 12.4 KB  803 行                           │
+ *      │               ← 串口面板时的状态栏：左边是这一路的配置，       │
+ *      │                 分割线右边是这一路日志的状态                   │
+ *      └──────────────────────────────────────────────────────────────┘
  *
- *  串口读取在后台线程完成，数据先进入有界环形缓冲，再由 UI 线程按帧提交给
- *  cui_logview_view_append。这样设备暂时没有数据或波特率较低时，主循环不会
- *  被 ReadFile 的超时拖住。
+ *  规则
+ *  ----
+ *   · 打开一个串口就新建一个面板，里面是它的接收日志（cui_logview）；
+ *     面板标签上的 x 关掉这个串口。关掉最后一个串口时，空面板回来——
+ *     一个面板都没有的页面没有意义，所以空面板在“没有串口打开”时不给关闭按钮。
+ *   · 状态栏描述的是**当前激活的面板**：那一路串口的设备、波特率、数据位、
+ *     停止位、校验位，就地可改（改完立刻写回 DCB，不用关掉重开）；
+ *     中间那个开关只是临时松开/接回句柄，面板和日志都留着；
+ *     分隔线右边是这一路日志视图自己的状态（字节、行数、索引进度、丢弃）。
+ *     消息（"已打开""已发送"）都带着所属串口，只在说的那个面板上显示。
+ *   · 接收数据既可以按文本看，也可以按十六进制看，行首还能带上到达时间——
+ *     两种格式的做法都取自 NoteSerial 的 notelog.c（TIME_FORMAT 与 16 字节一行
+ *     的 XX … | 字符 布局）。格式是每一路串口自己的，切换只影响之后收到的数据。
+ *   · 每个串口一套后台读取线程 + 环形缓冲 + 日志视图：一个串口没有数据、
+ *     或波特率很低，都不会拖住别的串口，也不会拖住主循环。
  * ==========================================================================*/
 
 #include <cui/cui.h>
-#include <cui/cui_app.h>
 #include <cui/cui_icons.h>
 
 #include "cui_logview.h"
+#include "cui_status_ext.h"
 #include "logview.h"
 #include "uartview.h"
 #include "win_listports.h"
@@ -42,64 +68,60 @@
 #  define UV_MAX(a, b) ((a) > (b) ? (a) : (b))
 #endif
 
-#define UV_RX_CAP             (4u * 1024u * 1024u)
-#define UV_PENDING_MAX        (1u * 1024u * 1024u)
+/* 同时可以打开几路串口（也是面板数上限，停靠空间本身最多 48 个）。 */
+#define UV_MAX_PORTS          8
+/* 每一路的环形缓冲：日志正文另外落在临时文件里，这里只放“还没交给视图”的数据。 */
+#define UV_RX_CAP             (1u * 1024u * 1024u)
+#define UV_PENDING_MAX        (256u * 1024u)
 #define UV_DRAW_RX_LIMIT      (256u * 1024u)
 #define UV_RX_CHUNK           65536u
 #define UV_LOG_FLUSH_MS       80u
 #define UV_LOG_RETRY_MS       20u
-#define UV_LOG_FLUSH_BYTES    (256u * 1024u)
-#define UV_FOCUS_ID_CAP       96
+#define UV_LOG_FLUSH_BYTES    (128u * 1024u)
+#define UV_PORT_NAME_CAP      64
+#define UV_PORT_DESC_CAP      192
+#define UV_TITLE_CAP          96
+#define UV_LOG_PATH_CAP       1024
 #define UV_PORT_CHOICE_CAP    64
-#define UV_PORT_NAME_CAP      256
-#define UV_LOG_PATH_CAP       2048
+#define UV_SEND_CAP           2048
 
-#define UV_DEVICE_TITLE       "串口设备###uart_ports"
-#define UV_RECEIVE_TITLE      "接收日志###uart_receive"
-#define UV_SEND_TITLE         "发送###uart_send"
+/* 接收数据的两套显示格式（顺序即状态栏那一格的选项顺序） */
+#define UV_FMT_HEX            0
+#define UV_FMT_ASCII          1
+/* 十六进制一行放几个字节，以及这一行最多多长：16*3 + 1 空格 + 16*2(·占两字节) + 换行 */
+#define UV_HEX_BLOCK          16
+#define UV_HEX_ROW_CAP        (UV_HEX_BLOCK * 3 + 1 + UV_HEX_BLOCK * 2 + 1)
+/* 两次接收之间超过这个间隔，十六进制视图就认为“这是新的一轮”，先空一行 */
+#define UV_RX_GAP_MS          200u
 
-typedef enum uv_focus_panel {
-    UV_FOCUS_DEVICES = 0,
-    UV_FOCUS_RECEIVE,
-    UV_FOCUS_SEND,
-    UV_FOCUS_COUNT
-} uv_focus_panel;
+#define UV_DOCK_ID            "uartview/dockspace"
+#define UV_SETUP_NAME         "uart_setup"
+#define UV_SETUP_TITLE        "串口连接###" UV_SETUP_NAME
 
-typedef enum uv_config_field {
-    UV_CONFIG_BAUD = 0,
-    UV_CONFIG_DATA_BITS,
-    UV_CONFIG_STOP_BITS,
-    UV_CONFIG_PARITY
-} uv_config_field;
+typedef enum uv_param {
+    UV_PARAM_BAUD = 0,
+    UV_PARAM_DATA_BITS,
+    UV_PARAM_STOP_BITS,
+    UV_PARAM_PARITY
+} uv_param;
 
-typedef struct uv_rx_snapshot {
-    unsigned long long received;
-    unsigned long long dropped;
-} uv_rx_snapshot;
+/* ------------------------------------------------------------------------ */
+/* 数据结构                                                                 */
+/* ------------------------------------------------------------------------ */
 
-struct uv_page {
-    cui_logview_view *view;
-    cui_logview_rules *rules;
-    char log_path[UV_LOG_PATH_CAP];
-    wchar_t log_path_w[1024];
+/* 一路串口。缓冲区与临界区跟着槽位走（关掉再开不重新申请 1 MB），
+ * 其余字段每次打开时重置。 */
+typedef struct uv_port {
+    bool used;
+    bool panel_open;                 /* 交给停靠空间的关闭开关：它为 false 就是标签上的 x 被点了 */
+    int slot;
 
-    win_serial_port_list *ports;
-    int selected_port;
-    int baud_index;
-    int data_bits_index;
-    int stop_bits_index;
-    int parity_index;
-    int applied_baud_index;
-    int applied_data_bits_index;
-    int applied_stop_bits_index;
-    int applied_parity_index;
-    int applied_selected_port;
-    ULONGLONG next_refresh;
-    ULONGLONG next_log_flush;
-    bool light;
-    bool newline;
-    bool horizontal;
-    bool layout_dirty;
+    char name[UV_PORT_NAME_CAP];     /* "COM3" */
+    char description[UV_PORT_DESC_CAP];
+    char title[UV_TITLE_CAP];        /* "COM3###uart_p0"：标题会变，身份不变 */
+
+    int baud_index, data_bits_index, stop_bits_index, parity_index;
+    int applied_baud, applied_data_bits, applied_stop_bits, applied_parity;
 
     win_serial_handle serial;
     HANDLE reader;
@@ -108,30 +130,64 @@ struct uv_page {
     CRITICAL_SECTION rx_lock;
     bool rx_lock_ready;
     unsigned char *rx;
-    size_t rx_cap;
-    size_t rx_head;
-    size_t rx_tail;
-    size_t rx_used;
-    unsigned long long rx_total;
-    unsigned long long rx_dropped;
-    unsigned long long log_dropped;
-    volatile LONG64 tx_total;
-
-    /* 日志视图最多接受 32 个未完成追加；WOULD_BLOCK 时把数据留到下一帧。 */
+    size_t rx_cap, rx_head, rx_tail, rx_used;
+    unsigned long long rx_total, rx_dropped, log_dropped;
     unsigned char *pending;
-    size_t pending_len;
-    size_t pending_cap;
-    cui_logview_status append_status;
+    size_t pending_len, pending_cap;
+    ULONGLONG next_log_flush;
+
+    cui_logview_view *view;
+    cui_logview_rules *rules;
+    char log_path[UV_LOG_PATH_CAP];
+    wchar_t log_path_w[1024];
+
+    /* 接收数据的显示格式。默认 ASCII + 行首时间戳，和 NoteSerial 的默认一致 */
+    int fmt_index;                   /* UV_FMT_HEX / UV_FMT_ASCII */
+    bool show_time;                  /* 每行开头补 [时:分:秒.毫秒] */
+    bool line_start;                 /* 下一个字节落在一行开头，该补时间戳了 */
+    unsigned char hex_block[UV_HEX_BLOCK];   /* 还没凑满一行的字节 */
+    int hex_len;
+    bool hex_fresh;                  /* 下一块数据前先空一行（新一轮接收的起点） */
+    ULONGLONG last_rx_tick;          /* 上一块数据的到达时刻，用来判断“新一轮” */
+
+    char send[UV_SEND_CAP];
+    bool newline;
     unsigned char drain[UV_RX_CHUNK];
 
-    uv_focus_panel focus;
-    cui_id focus_ids[UV_FOCUS_COUNT][UV_FOCUS_ID_CAP];
-    int focus_count[UV_FOCUS_COUNT];
+    cui_id tab_id;                   /* 本帧这个面板的标签 id，用来判断焦点是不是在它上面 */
+} uv_port;
 
-    char send[8192];
+struct uv_page {
+    bool light;
+
+    win_serial_port_list *ports;
+    ULONGLONG next_refresh;
+
+    /* 空面板上待打开的那一组参数 */
+    int setup_port;
+    int setup_baud, setup_data_bits, setup_stop_bits, setup_parity;
+    bool setup_open;
+
+    uv_port slots[UV_MAX_PORTS];
+    int active_slot;                 /* 状态栏描述谁：-1 表示空面板 */
+    int built_port;                  /* 本帧画出来的端口面板，-1 表示没有 */
+    bool built_setup;
+
+    bool layout_dirty;
+    char layout[512];
+
     char message[256];
-    char stat[5][192];
-    const char *port_choices[UV_PORT_CHOICE_CAP];
+    int msg_slot;                    /* 这条消息属于哪一路串口：-1 表示与具体串口无关 */
+    char stat[9][192];
+    /* 下拉里显示的是 "COM3:设备描述"：描述有时很长，缓冲按名字 + 描述的最大长度定 */
+    char choice_text[UV_PORT_CHOICE_CAP][UV_PORT_NAME_CAP + UV_PORT_DESC_CAP + 4];
+    const char *choices[UV_PORT_CHOICE_CAP];
+    int choice_index;
+    /* 状态栏那一格只有 100 来点宽，写不下 "COM36:com0com - serial port emulator"，
+     * 硬写就成了 "COM36:com0…"。所以栏里只列端口号，完整描述留给悬停提示
+     * 与空面板那张卡片上的下拉。 */
+    const char *bar_choices[UV_PORT_CHOICE_CAP];
+    int bar_index;
 };
 
 static const char *const k_bauds[] = {
@@ -141,6 +197,8 @@ static const char *const k_bauds[] = {
 static const char *const k_data_bits[] = { "5", "6", "7", "8" };
 static const char *const k_stop_bits[] = { "1", "1.5", "2" };
 static const char *const k_parities[] = { "无", "奇", "偶", "标记", "空格" };
+/* 接收显示的两种格式。顺序与 UV_FMT_HEX / UV_FMT_ASCII 一致 */
+static const char *const k_formats[] = { "HEX", "ASCII" };
 
 static const win_serial_byte_size k_data_bit_values[] = {
     WIN_SERIAL_FIVE_BITS, WIN_SERIAL_SIX_BITS, WIN_SERIAL_SEVEN_BITS, WIN_SERIAL_EIGHT_BITS
@@ -153,28 +211,32 @@ static const win_serial_parity k_parity_values[] = {
     WIN_SERIAL_MARK_PARITY, WIN_SERIAL_SPACE_PARITY
 };
 
-static int uv_baud_value(const uv_page *p) {
-    int i = p->baud_index;
-    if (i < 0 || i >= (int)(sizeof k_bauds / sizeof k_bauds[0])) i = 7;
-    return atoi(k_bauds[i]);
+/* ------------------------------------------------------------------------ */
+/* 参数取值                                                                 */
+/* ------------------------------------------------------------------------ */
+
+static int uv_baud_value(int index) {
+    int n = (int)(sizeof k_bauds / sizeof k_bauds[0]);
+    if (index < 0 || index >= n) index = 7;
+    return atoi(k_bauds[index]);
 }
 
-static win_serial_byte_size uv_data_bits_value(const uv_page *p) {
-    int i = p->data_bits_index;
-    if (i < 0 || i >= (int)(sizeof k_data_bit_values / sizeof k_data_bit_values[0])) i = 3;
-    return k_data_bit_values[i];
+static win_serial_byte_size uv_data_bits_value(int index) {
+    int n = (int)(sizeof k_data_bit_values / sizeof k_data_bit_values[0]);
+    if (index < 0 || index >= n) index = 3;
+    return k_data_bit_values[index];
 }
 
-static win_serial_stop_bits uv_stop_bits_value(const uv_page *p) {
-    int i = p->stop_bits_index;
-    if (i < 0 || i >= (int)(sizeof k_stop_bit_values / sizeof k_stop_bit_values[0])) i = 0;
-    return k_stop_bit_values[i];
+static win_serial_stop_bits uv_stop_bits_value(int index) {
+    int n = (int)(sizeof k_stop_bit_values / sizeof k_stop_bit_values[0]);
+    if (index < 0 || index >= n) index = 0;
+    return k_stop_bit_values[index];
 }
 
-static win_serial_parity uv_parity_value(const uv_page *p) {
-    int i = p->parity_index;
-    if (i < 0 || i >= (int)(sizeof k_parity_values / sizeof k_parity_values[0])) i = 0;
-    return k_parity_values[i];
+static win_serial_parity uv_parity_value(int index) {
+    int n = (int)(sizeof k_parity_values / sizeof k_parity_values[0]);
+    if (index < 0 || index >= n) index = 0;
+    return k_parity_values[index];
 }
 
 static char uv_parity_code(win_serial_parity parity) {
@@ -188,15 +250,25 @@ static char uv_parity_code(win_serial_parity parity) {
     }
 }
 
-static void uv_format_line(const uv_page *p, char *out, size_t cap) {
-    int data_bits = p->data_bits_index;
-    int stop_bits = p->stop_bits_index;
-    if (data_bits < 0 || data_bits >= (int)(sizeof k_data_bits / sizeof k_data_bits[0]))
-        data_bits = 3;
-    if (stop_bits < 0 || stop_bits >= (int)(sizeof k_stop_bits / sizeof k_stop_bits[0]))
-        stop_bits = 0;
-    snprintf(out, cap, "%d %s%c%s", uv_baud_value(p), k_data_bits[data_bits],
-             uv_parity_code(uv_parity_value(p)), k_stop_bits[stop_bits]);
+/* "115200 8N1"：状态栏和日志里用的是同一串 */
+static void uv_format_line(int baud_index, int data_bits_index, int stop_bits_index,
+                           int parity_index, char *out, size_t cap) {
+    int db = data_bits_index;
+    int sb = stop_bits_index;
+    if (db < 0 || db >= (int)(sizeof k_data_bits / sizeof k_data_bits[0])) db = 3;
+    if (sb < 0 || sb >= (int)(sizeof k_stop_bits / sizeof k_stop_bits[0])) sb = 0;
+    snprintf(out, cap, "%d %s%c%s", uv_baud_value(baud_index), k_data_bits[db],
+             uv_parity_code(uv_parity_value(parity_index)), k_stop_bits[sb]);
+}
+
+/* 状态栏第一格的那句话。slot 记下它说的是哪一路串口：切到别的面板时
+ * 这条消息就不该再显示，否则会看着像面板配错了设备。 */
+static void uv_msg_at(uv_page *p, int slot, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(p->message, sizeof p->message, fmt, ap);
+    va_end(ap);
+    p->msg_slot = slot;
 }
 
 static void uv_msg(uv_page *p, const char *fmt, ...) {
@@ -204,163 +276,37 @@ static void uv_msg(uv_page *p, const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(p->message, sizeof p->message, fmt, ap);
     va_end(ap);
+    p->msg_slot = -1;
 }
 
-static void uv_focus(uv_page *p, uv_focus_panel panel) {
-    if (panel >= 0 && panel < UV_FOCUS_COUNT) p->focus = panel;
+static void uv_fmt_bytes(unsigned long long v, char *out, size_t cap) {
+    if (v < 1024ull) snprintf(out, cap, "%llu B", v);
+    else if (v < 1024ull * 1024ull) snprintf(out, cap, "%.1f KB", (double)v / 1024.0);
+    else snprintf(out, cap, "%.1f MB", (double)v / (1024.0 * 1024.0));
 }
 
-static void uv_add_focus_id(uv_page *p, uv_focus_panel panel, cui_id id) {
-    if (!p || !id || panel < 0 || panel >= UV_FOCUS_COUNT ||
-        p->focus_count[panel] >= UV_FOCUS_ID_CAP)
-        return;
-    p->focus_ids[panel][p->focus_count[panel]++] = id;
+static void uv_fmt_count(unsigned long long v, char *out, size_t cap) {
+    if (v < 1000ull) snprintf(out, cap, "%llu", v);
+    else if (v < 1000000ull) snprintf(out, cap, "%.1f K", (double)v / 1000.0);
+    else snprintf(out, cap, "%.1f M", (double)v / 1000000.0);
 }
 
-static void uv_note_id(uv_page *p, cui_ctx *ui, uv_focus_panel panel) {
-    if (!p || panel < 0 || panel >= UV_FOCUS_COUNT) return;
-    uv_add_focus_id(p, panel, cui_last_id(ui));
+static int uv_open_count(const uv_page *p) {
+    int n = 0;
+    for (int i = 0; i < UV_MAX_PORTS; i++) if (p->slots[i].used) n++;
+    return n;
 }
 
-static void uv_begin_focus_frame(uv_page *p) {
-    memset(p->focus_count, 0, sizeof p->focus_count);
+static uv_port *uv_active_port(uv_page *p) {
+    if (p->active_slot < 0 || p->active_slot >= UV_MAX_PORTS) return NULL;
+    uv_port *a = &p->slots[p->active_slot];
+    return a->used ? a : NULL;
 }
 
-static void uv_sync_focus(uv_page *p, cui_ctx *ui) {
-    cui_id focused = cui_focused_id(ui);
-    if (!focused) return;
-    for (int panel = 0; panel < UV_FOCUS_COUNT; panel++) {
-        for (int i = 0; i < p->focus_count[panel]; i++) {
-            if (p->focus_ids[panel][i] == focused) {
-                p->focus = (uv_focus_panel)panel;
-                return;
-            }
-        }
-    }
-}
-
-static void uv_theme(uv_page *p) {
-    if (!p->view) return;
-    cui_logview_theme t;
-    if (p->light) cui_logview_theme_light(&t);
-    else          cui_logview_theme_default(&t);
-    cui_logview_view_set_theme(p->view, &t);
-}
-
-static bool uv_grow_pending(uv_page *p, size_t need) {
-    if (need <= p->pending_cap) return true;
-    size_t cap = p->pending_cap ? p->pending_cap : UV_RX_CHUNK;
-    while (cap < need && cap < UV_PENDING_MAX) cap *= 2;
-    if (cap > UV_PENDING_MAX) cap = UV_PENDING_MAX;
-    if (cap < need) return false;
-    unsigned char *next = (unsigned char *)realloc(p->pending, cap);
-    if (!next) return false;
-    p->pending = next;
-    p->pending_cap = cap;
-    return true;
-}
-
-/* 数据先放进待提交缓冲；视图任务槽满时下一次 draw 再试。 */
-static void uv_queue_log(uv_page *p, const void *data, size_t length) {
-    if (!p || !data || !length) return;
-    if (!uv_grow_pending(p, p->pending_len + length)) {
-        p->log_dropped += length;
-        uv_msg(p, "接收缓冲已满，丢弃 %llu 字节", (unsigned long long)length);
-        return;
-    }
-    memcpy(p->pending + p->pending_len, data, length);
-    p->pending_len += length;
-}
-
-static void uv_flush_log(uv_page *p) {
-    if (!p || !p->view || !p->pending_len) return;
-    cui_logview_status st = cui_logview_view_append(p->view, p->pending, p->pending_len);
-    p->append_status = st;
-    if (st == CUI_LOGVIEW_OK || st == CUI_LOGVIEW_PENDING) {
-        p->pending_len = 0;
-        /* 视图在 following 状态下会跟随新长度自动重排，不在这里每帧强制跳尾。 */
-        p->next_log_flush = GetTickCount64() + UV_LOG_FLUSH_MS;
-    } else if (st == CUI_LOGVIEW_WOULD_BLOCK) {
-        p->next_log_flush = GetTickCount64() + UV_LOG_RETRY_MS;
-    } else {
-        p->log_dropped += p->pending_len;
-        uv_msg(p, "日志视图追加失败（%d），丢弃 %llu 字节",
-               (int)st, (unsigned long long)p->pending_len);
-        p->pending_len = 0;
-        p->next_log_flush = GetTickCount64() + UV_LOG_FLUSH_MS;
-    }
-}
-
-static void uv_log_text(uv_page *p, const char *text) {
-    uv_queue_log(p, text, strlen(text));
-    uv_flush_log(p);
-}
-
-static void uv_logf(uv_page *p, const char *fmt, ...) {
-    char line[512];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(line, sizeof line, fmt, ap);
-    va_end(ap);
-    uv_log_text(p, line);
-}
-
-static void uv_restore_config_selection(uv_page *p, uv_config_field field) {
-    switch (field) {
-        case UV_CONFIG_BAUD:      p->baud_index = p->applied_baud_index; break;
-        case UV_CONFIG_DATA_BITS: p->data_bits_index = p->applied_data_bits_index; break;
-        case UV_CONFIG_STOP_BITS: p->stop_bits_index = p->applied_stop_bits_index; break;
-        case UV_CONFIG_PARITY:    p->parity_index = p->applied_parity_index; break;
-    }
-}
-
-static void uv_mark_config_applied(uv_page *p, uv_config_field field) {
-    switch (field) {
-        case UV_CONFIG_BAUD:      p->applied_baud_index = p->baud_index; break;
-        case UV_CONFIG_DATA_BITS: p->applied_data_bits_index = p->data_bits_index; break;
-        case UV_CONFIG_STOP_BITS: p->applied_stop_bits_index = p->stop_bits_index; break;
-        case UV_CONFIG_PARITY:    p->applied_parity_index = p->parity_index; break;
-    }
-}
-
-/* 串口打开后仍允许修改参数：选择控件变化时立即调用 DCB 配置接口。 */
-static void uv_apply_live_config(uv_page *p, uv_config_field field) {
-    if (!p->serial) return;
-
-    BOOL ok = FALSE;
-    SetLastError(ERROR_SUCCESS);
-    const char *name = "串口参数";
-    switch (field) {
-        case UV_CONFIG_BAUD:
-            ok = win_serial_set_baud_rate(p->serial, (DWORD)uv_baud_value(p));
-            name = "波特率";
-            break;
-        case UV_CONFIG_DATA_BITS:
-            ok = win_serial_set_byte_size(p->serial, uv_data_bits_value(p));
-            name = "数据位";
-            break;
-        case UV_CONFIG_STOP_BITS:
-            ok = win_serial_set_stop_bits(p->serial, uv_stop_bits_value(p));
-            name = "停止位";
-            break;
-        case UV_CONFIG_PARITY:
-            ok = win_serial_set_parity(p->serial, uv_parity_value(p));
-            name = "校验位";
-            break;
-    }
-
-    if (!ok) {
-        uv_restore_config_selection(p, field);
-        uv_msg(p, "%s实时调整失败（系统错误 %lu）", name,
-               (unsigned long)GetLastError());
-        return;
-    }
-
-    uv_mark_config_applied(p, field);
-    char line[64];
-    uv_format_line(p, line, sizeof line);
-    uv_msg(p, "%s已实时调整：%s", name, line);
-    uv_logf(p, "\r\n[配置] %s已调整为 %s\r\n", name, line);
+static int uv_find_slot(const uv_page *p, const char *name) {
+    for (int i = 0; i < UV_MAX_PORTS; i++)
+        if (p->slots[i].used && !strcmp(p->slots[i].name, name)) return i;
+    return -1;
 }
 
 static int uv_find_port_name(const uv_page *p, const char *name) {
@@ -372,11 +318,577 @@ static int uv_find_port_name(const uv_page *p, const char *name) {
     return -1;
 }
 
+/* ------------------------------------------------------------------------ */
+/* 槽位与日志视图                                                            */
+/* ------------------------------------------------------------------------ */
+
+/* 找一个空槽位并把要复用的缓冲接上。缓冲和临界区在页面存续期间一直留着，
+ * 所以反复开关串口不会反复申请/初始化。 */
+static uv_port *uv_slot_alloc(uv_page *p) {
+    for (int i = 0; i < UV_MAX_PORTS; i++) {
+        uv_port *a = &p->slots[i];
+        if (a->used) continue;
+        if (!a->rx_lock_ready) {
+            InitializeCriticalSection(&a->rx_lock);
+            a->rx_lock_ready = true;
+        }
+        if (!a->rx) {
+            a->rx = (unsigned char *)malloc(UV_RX_CAP);
+            if (!a->rx) return NULL;
+            a->rx_cap = UV_RX_CAP;
+        }
+        a->slot = i;
+        a->used = true;
+        a->panel_open = true;
+        a->name[0] = a->description[0] = a->title[0] = 0;
+        a->baud_index = p->setup_baud;
+        a->data_bits_index = p->setup_data_bits;
+        a->stop_bits_index = p->setup_stop_bits;
+        a->parity_index = p->setup_parity;
+        a->applied_baud = a->baud_index;
+        a->applied_data_bits = a->data_bits_index;
+        a->applied_stop_bits = a->stop_bits_index;
+        a->applied_parity = a->parity_index;
+        a->serial = NULL;
+        a->reader = NULL;
+        a->stop_reader = 0;
+        a->rx_head = a->rx_tail = a->rx_used = 0;
+        a->rx_total = a->rx_dropped = a->log_dropped = 0;
+        a->pending_len = 0;
+        a->next_log_flush = 0;
+        a->view = NULL;
+        a->rules = NULL;
+        a->log_path[0] = 0;
+        a->log_path_w[0] = 0;
+        a->fmt_index = UV_FMT_ASCII;   /* 默认文本显示 */
+        a->show_time = true;           /* 默认带行首时间戳 */
+        a->line_start = true;
+        a->hex_len = 0;
+        a->hex_fresh = true;
+        a->last_rx_tick = 0;
+        a->send[0] = 0;
+        a->newline = true;
+        a->tab_id = 0;
+        return a;
+    }
+    return NULL;
+}
+
+static void uv_port_title(uv_port *a) {
+    snprintf(a->title, sizeof a->title, "%s###uart_p%d", a->name[0] ? a->name : "串口", a->slot);
+}
+
+static void uv_port_theme(uv_port *a, bool light) {
+    if (!a->view) return;
+    cui_logview_theme t;
+    if (light) cui_logview_theme_light(&t);
+    else       cui_logview_theme_default(&t);
+    cui_logview_view_set_theme(a->view, &t);
+}
+
+/* 每一路日志一个临时文件（logview 的正文落在文件里），关掉串口时删掉。 */
+static bool uv_view_create(cui_ctx *ui, uv_port *a) {
+    wchar_t dir[1024];
+    DWORD n = GetTempPathW((DWORD)(sizeof dir / sizeof dir[0]), dir);
+    if (!n || n >= sizeof dir / sizeof dir[0] || !GetTempFileNameW(dir, L"uv", 0, a->log_path_w))
+        return false;
+    if (!WideCharToMultiByte(CP_UTF8, 0, a->log_path_w, -1, a->log_path, sizeof a->log_path, NULL, NULL))
+        return false;
+
+    cui_logview_view_desc desc;
+    memset(&desc, 0, sizeof desc);
+    desc.path = a->log_path;
+    desc.create = false;
+    desc.writable = true;
+    desc.font_size = 14;
+    if (cui_logview_view_create(ui, &desc, &a->view) != CUI_LOGVIEW_OK || !a->view) return false;
+    cui_logview_view_set_sgr(a->view, true);
+
+    char err[256] = {0};
+    if (logview_shared_rules_create(&a->rules, err, sizeof err) == CUI_LOGVIEW_OK) {
+        if (cui_logview_rules_attach(a->rules, ui, a->view) != CUI_LOGVIEW_OK) {
+            cui_logview_rules_destroy(a->rules);
+            a->rules = NULL;
+        }
+    } else {
+        a->rules = NULL;
+    }
+    return true;
+}
+
+/* 待提交缓冲：视图的任务槽满时留到下一帧，不丢数据。 */
+static bool uv_grow_pending(uv_port *a, size_t need) {
+    if (need <= a->pending_cap) return true;
+    size_t cap = a->pending_cap ? a->pending_cap : UV_RX_CHUNK;
+    while (cap < need && cap < UV_PENDING_MAX) cap *= 2;
+    if (cap > UV_PENDING_MAX) cap = UV_PENDING_MAX;
+    if (cap < need) return false;
+    unsigned char *next = (unsigned char *)realloc(a->pending, cap);
+    if (!next) return false;
+    a->pending = next;
+    a->pending_cap = cap;
+    return true;
+}
+
+static void uv_queue_log(uv_port *a, const void *data, size_t length) {
+    if (!a || !data || !length) return;
+    if (!uv_grow_pending(a, a->pending_len + length)) {
+        a->log_dropped += length;
+        return;
+    }
+    memcpy(a->pending + a->pending_len, data, length);
+    a->pending_len += length;
+}
+
+static void uv_flush_log(uv_port *a) {
+    if (!a || !a->view || !a->pending_len) return;
+    cui_logview_status st = cui_logview_view_append(a->view, a->pending, a->pending_len);
+    if (st == CUI_LOGVIEW_OK || st == CUI_LOGVIEW_PENDING) {
+        a->pending_len = 0;
+        a->next_log_flush = GetTickCount64() + UV_LOG_FLUSH_MS;
+    } else if (st == CUI_LOGVIEW_WOULD_BLOCK) {
+        a->next_log_flush = GetTickCount64() + UV_LOG_RETRY_MS;
+    } else {
+        a->log_dropped += a->pending_len;
+        a->pending_len = 0;
+        a->next_log_flush = GetTickCount64() + UV_LOG_FLUSH_MS;
+    }
+}
+
+/* ------------------------------------------------------------------------ */
+/* 接收数据的显示格式（参照 NoteSerial 的 notelog.c）                          */
+/* ------------------------------------------------------------------------ */
+
+/* 行首时间戳的格式，与 notelog.c 的 TIME_FORMAT 一字不差：时分秒 + 三位毫秒，
+ * 定宽所以一列时间戳的左缘是对齐的。 */
+static int uv_stamp(char *out, size_t cap) {
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    int n = snprintf(out, cap, "[%02d:%02d:%02d.%03d] ",
+                     t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+    return n > 0 ? n : 0;
+}
+
+static size_t uv_hex_byte(char *out, unsigned value) {
+    static const char digits[] = "0123456789ABCDEF";
+    out[0] = digits[(value >> 4) & 0xF];
+    out[1] = digits[value & 0xF];
+    out[2] = ' ';
+    return 3;
+}
+
+/* 一行十六进制："41 42 43 «补齐到 16 个» ··· «空格» ABC····" + 换行。
+ * 右边那半是同一批字节的可打印形式，见 notelog.c 的 lexBlock2Hex：
+ * 0x20～0x7E 原样，其余用 U+00B7（"·"，两个字节）占位。 */
+static size_t uv_hex_row(const unsigned char *block, int len, char *out) {
+    /* U+00B7 的 UTF-8 编码，放在变量里再赋给 char：字面量直接转 char 会截断告警 */
+    static const unsigned char dot[2] = { 0xC2, 0xB7 };
+    size_t o = 0;
+    int i;
+    for (i = 0; i < len; i++) o += uv_hex_byte(out + o, block[i]);
+    for (; i < UV_HEX_BLOCK; i++) {
+        out[o++] = ' ';
+        out[o++] = ' ';
+        out[o++] = ' ';
+    }
+    out[o++] = ' ';
+    for (i = 0; i < len; i++) {
+        unsigned ch = block[i];
+        if (ch >= 0x20 && ch < 0x7F) {
+            out[o++] = (char)ch;
+        } else {
+            out[o++] = (char)dot[0];
+            out[o++] = (char)dot[1];
+        }
+    }
+    out[o++] = '\n';
+    return o;
+}
+
+/* 把攒着的半行先落下来：换格式、或者中间插一条系统消息之前都要做，
+ * 否则那几个字节要等下一轮数据到了才出现在日志里。 */
+static void uv_hex_flush(uv_port *a) {
+    if (a->hex_len <= 0) return;
+    char row[UV_HEX_ROW_CAP];
+    size_t o = uv_hex_row(a->hex_block, a->hex_len, row);
+    a->hex_len = 0;
+    uv_queue_log(a, row, o);
+    uv_flush_log(a);
+}
+
+/* 把收到的字节按当前格式排好再交给日志视图：
+ *  · ASCII：原样；开了时间显示就在每行开头补一个时间戳（行中间被切断的
+ *    数据不会补，所以一块数据被拆成几次读进来也只是一行）；
+ *  · HEX：每 16 字节一行，不满一行的留到下一批；一轮接收的开头空一行，
+ *    开了时间显示时那一行就是这轮数据到达的时刻。 */
+static void uv_rx_format(uv_port *a, const unsigned char *data, size_t len) {
+    char out[1024];
+    size_t o = 0;
+
+    if (a->fmt_index != UV_FMT_HEX) {
+        if (!a->show_time) {
+            uv_queue_log(a, data, len);
+            return;
+        }
+        for (size_t i = 0; i < len; i++) {
+            if (a->line_start) {
+                if (o + 16 > sizeof out) { uv_queue_log(a, out, o); o = 0; }
+                o += (size_t)uv_stamp(out + o, sizeof out - o);
+                a->line_start = false;
+            }
+            if (o == sizeof out) { uv_queue_log(a, out, o); o = 0; }
+            out[o++] = (char)data[i];
+            if (data[i] == '\n') a->line_start = true;
+        }
+        if (o) uv_queue_log(a, out, o);
+        return;
+    }
+
+    if (a->hex_fresh) {
+        a->hex_fresh = false;
+        if (a->show_time) {
+            o += (size_t)snprintf(out + o, sizeof out - o, "\n");
+            o += (size_t)uv_stamp(out + o, sizeof out - o);
+        }
+        out[o++] = '\n';
+    }
+    for (size_t i = 0; i < len; i++) {
+        a->hex_block[a->hex_len++] = data[i];
+        if (a->hex_len == UV_HEX_BLOCK) {
+            if (o + UV_HEX_ROW_CAP > sizeof out) { uv_queue_log(a, out, o); o = 0; }
+            o += uv_hex_row(a->hex_block, UV_HEX_BLOCK, out + o);
+            a->hex_len = 0;
+        }
+    }
+    if (o) uv_queue_log(a, out, o);
+}
+
+static void uv_log_text(uv_port *a, const char *text) {
+    /* 系统消息总是整行文本：先把攒着的半行十六进制落下来，再写这一行；
+     * 之后收到的数据从新的一行、新的一轮开始 */
+    uv_hex_flush(a);
+    uv_queue_log(a, text, strlen(text));
+    uv_flush_log(a);
+    a->line_start = true;
+    a->hex_fresh = true;
+}
+
+static void uv_logf(uv_port *a, const char *fmt, ...) {
+    char line[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof line, fmt, ap);
+    va_end(ap);
+    uv_log_text(a, line);
+}
+
+/* ------------------------------------------------------------------------ */
+/* 串口：打开 / 关闭 / 实时改参数                                             */
+/* ------------------------------------------------------------------------ */
+
+static DWORD WINAPI uv_reader_main(LPVOID user) {
+    uv_port *a = (uv_port *)user;
+    unsigned char chunk[4096];
+
+    while (!InterlockedCompareExchange(&a->stop_reader, 0, 0)) {
+        DWORD available = win_serial_in_waiting(a->serial);
+        if (!available) {
+            Sleep(10);
+            continue;
+        }
+        DWORD want = UV_MIN(available, (DWORD)sizeof chunk);
+        DWORD got = 0;
+        if (!win_serial_read(a->serial, chunk, want, &got, 50) || !got) continue;
+
+        EnterCriticalSection(&a->rx_lock);
+        if (got >= a->rx_cap) {
+            a->rx_dropped += a->rx_used;
+            memcpy(a->rx, chunk + got - a->rx_cap, a->rx_cap);
+            a->rx_head = 0;
+            a->rx_tail = 0;
+            a->rx_used = a->rx_cap;
+            a->rx_total += got;
+        } else {
+            size_t overflow = 0;
+            if (a->rx_used + got > a->rx_cap) overflow = a->rx_used + got - a->rx_cap;
+            if (overflow) {
+                a->rx_tail = (a->rx_tail + overflow) % a->rx_cap;
+                a->rx_used -= overflow;
+                a->rx_dropped += overflow;
+            }
+            size_t first = UV_MIN((size_t)got, a->rx_cap - a->rx_head);
+            memcpy(a->rx + a->rx_head, chunk, first);
+            if (first < got) memcpy(a->rx, chunk + first, got - first);
+            a->rx_head = (a->rx_head + got) % a->rx_cap;
+            a->rx_used += got;
+            a->rx_total += got;
+        }
+        LeaveCriticalSection(&a->rx_lock);
+    }
+    return 0;
+}
+
+/* 只停线程与句柄，保留视图和参数（状态栏里换设备时用）。 */
+static void uv_port_stop_serial(uv_port *a) {
+    if (!a->serial && !a->reader) return;
+    InterlockedExchange(&a->stop_reader, 1);
+    if (a->serial) win_serial_cancel_read(a->serial);
+    if (a->reader) {
+        WaitForSingleObject(a->reader, 2000);
+        CloseHandle(a->reader);
+        a->reader = NULL;
+    }
+    if (a->serial) {
+        win_serial_destroy(a->serial);
+        a->serial = NULL;
+    }
+    InterlockedExchange(&a->stop_reader, 0);
+}
+
+static bool uv_port_open_serial(uv_page *p, uv_port *a) {
+    if (a->serial) return true;
+    char line[64];
+    uv_format_line(a->baud_index, a->data_bits_index, a->stop_bits_index, a->parity_index,
+                   line, sizeof line);
+
+    win_serial_timeout timeout = {100, 1000, 10};
+    SetLastError(ERROR_SUCCESS);
+    a->serial = win_serial_open(a->name, (DWORD)uv_baud_value(a->baud_index),
+                                uv_data_bits_value(a->data_bits_index),
+                                uv_stop_bits_value(a->stop_bits_index),
+                                uv_parity_value(a->parity_index), &timeout);
+    if (!a->serial) {
+        DWORD error = GetLastError();
+        uv_msg_at(p, a->slot, "无法打开 %s @ %s（系统错误 %lu）", a->name, line, (unsigned long)error);
+        uv_logf(a, "\r\n[系统] 打开 %s 失败，系统错误 %lu\r\n", a->name, (unsigned long)error);
+        return false;
+    }
+
+    InterlockedExchange(&a->stop_reader, 0);
+    a->reader = CreateThread(NULL, 0, uv_reader_main, a, 0, NULL);
+    if (!a->reader) {
+        DWORD error = GetLastError();
+        win_serial_destroy(a->serial);
+        a->serial = NULL;
+        uv_msg_at(p, a->slot, "无法创建 %s 的接收线程（系统错误 %lu）", a->name, (unsigned long)error);
+        uv_logf(a, "\r\n[系统] 接收线程创建失败，系统错误 %lu\r\n", (unsigned long)error);
+        return false;
+    }
+
+    a->applied_baud = a->baud_index;
+    a->applied_data_bits = a->data_bits_index;
+    a->applied_stop_bits = a->stop_bits_index;
+    a->applied_parity = a->parity_index;
+    return true;
+}
+
+/* 状态栏上的开关：临时松开 / 接回串口句柄。面板、日志、参数都留着，
+ * 让出设备或暂停接收之后还能接着看原来的日志。 */
+static void uv_port_toggle_power(uv_page *p, uv_port *a, bool on) {
+    if (on) {
+        if (!uv_port_open_serial(p, a)) return;   /* 失败原因已写进日志与状态栏 */
+        char line[64];
+        uv_format_line(a->baud_index, a->data_bits_index, a->stop_bits_index, a->parity_index,
+                       line, sizeof line);
+        uv_msg_at(p, a->slot, "已重新打开 %s @ %s", a->name, line);
+        uv_logf(a, "\r\n[系统] 已重新打开 %s @ %s\r\n", a->name, line);
+        return;
+    }
+    uv_port_stop_serial(a);
+    uv_msg_at(p, a->slot, "已临时关闭 %s", a->name);
+    uv_logf(a, "\r\n[系统] 已临时关闭 %s（面板与日志保留）\r\n", a->name);
+}
+
+/* 串口的接收数据往日志视图里灌：每帧搬一块，剩下的留到下一帧。 */
+static void uv_port_drain(uv_port *a) {
+    if (!a->view) return;
+
+    size_t total = 0;
+    ULONGLONG now = 0;
+    while (total < UV_DRAW_RX_LIMIT) {
+        size_t take = 0;
+        EnterCriticalSection(&a->rx_lock);
+        take = UV_MIN(a->rx_used, UV_RX_CHUNK);
+        if (take) {
+            size_t first = UV_MIN(take, a->rx_cap - a->rx_tail);
+            memcpy(a->drain, a->rx + a->rx_tail, first);
+            if (first < take) memcpy(a->drain + first, a->rx, take - first);
+            a->rx_tail = (a->rx_tail + take) % a->rx_cap;
+            a->rx_used -= take;
+        }
+        LeaveCriticalSection(&a->rx_lock);
+        if (!take) break;
+        now = GetTickCount64();
+        /* 停了这么久又来数据：十六进制视图把它当成新的一轮，先空一行，
+         * 配上时间戳就能一眼看出每一轮是什么时候到的 */
+        if (a->last_rx_tick && now - a->last_rx_tick > UV_RX_GAP_MS) {
+            uv_hex_flush(a);          /* 上一轮末尾那半行先落地 */
+            a->hex_fresh = true;
+        }
+        uv_rx_format(a, a->drain, take);
+        a->last_rx_tick = now;
+        total += take;
+    }
+    ULONGLONG tick = GetTickCount64();
+    /* 十六进制视图攒着的半行：一串数据就这么结束了（后面没有新字节来触发上面的
+     * 判断）也要落下来，否则最后那几字节要等到下一轮才出现 */
+    if (a->hex_len > 0 && a->last_rx_tick && tick - a->last_rx_tick > UV_RX_GAP_MS)
+        uv_hex_flush(a);
+    if (a->pending_len >= UV_LOG_FLUSH_BYTES || tick >= a->next_log_flush) uv_flush_log(a);
+}
+
+/* 关掉一路串口：线程、句柄、视图、临时文件全部收干净。 */
+static void uv_port_stop(uv_page *p, uv_port *a, bool announce) {
+    uv_port_stop_serial(a);
+    if (a->view) {
+        cui_logview_view_destroy(a->view);
+        a->view = NULL;
+    }
+    if (a->rules) {
+        cui_logview_rules_destroy(a->rules);
+        a->rules = NULL;
+    }
+    if (a->log_path_w[0]) {
+        DeleteFileW(a->log_path_w);
+        a->log_path_w[0] = 0;
+    }
+    a->log_path[0] = 0;
+    /* 关闭是「这一路已经不在了」，所以这条消息不再属于某个槽位 */
+    if (announce) uv_msg(p, "已关闭 %s", a->name);
+    else if (p->msg_slot == a->slot) p->msg_slot = -1;   /* 槽位会被下一路复用，别把旧消息带过去 */
+    a->used = false;
+    a->panel_open = false;
+    a->tab_id = 0;
+}
+
+/* 状态栏里的设备下拉选了另一个口：用同样的参数换设备，失败就把原来的开回来。 */
+static bool uv_switch_port(uv_page *p, uv_port *a, const char *name) {
+    if (!name || !name[0] || !strcmp(name, a->name)) return false;
+
+    char old[UV_PORT_NAME_CAP];
+    snprintf(old, sizeof old, "%s", a->name);
+    uv_port_stop_serial(a);
+
+    snprintf(a->name, sizeof a->name, "%s", name);
+    int idx = uv_find_port_name(p, name);
+    const char *desc = idx >= 0 && p->ports->items[idx]->device_description
+                           ? p->ports->items[idx]->device_description : "";
+    snprintf(a->description, sizeof a->description, "%s", desc);
+    uv_port_title(a);
+
+    if (!uv_port_open_serial(p, a)) {
+        /* 新口开不了：回到原来的设备，别把一个能用的串口换成死面板 */
+        snprintf(a->name, sizeof a->name, "%s", old);
+        idx = uv_find_port_name(p, old);
+        desc = idx >= 0 && p->ports->items[idx]->device_description
+                   ? p->ports->items[idx]->device_description : "";
+        snprintf(a->description, sizeof a->description, "%s", desc);
+        uv_port_title(a);
+        uv_port_open_serial(p, a);
+        uv_logf(a, "\r\n[系统] 切换到 %s 失败，已退回 %s\r\n", name, old);
+        return false;
+    }
+
+    char line[64];
+    uv_format_line(a->baud_index, a->data_bits_index, a->stop_bits_index, a->parity_index,
+                   line, sizeof line);
+    uv_msg_at(p, a->slot, "已切换到 %s @ %s", a->name, line);
+    uv_logf(a, "\r\n[系统] 已切换到 %s @ %s\r\n", a->name, line);
+    return true;
+}
+
+/* 打开后改参数：直接写 DCB，不用关掉重开；失败就把下拉恢复成实际生效的值。 */
+static void uv_apply_param(uv_page *p, uv_port *a, uv_param which) {
+    if (!a->serial) {
+        /* 临时关掉的串口改参数不用报错：新的值记在面板上，重新打开时照它打开，
+         * 这里只把这件事写进日志，免得看着像没生效 */
+        char line[64];
+        uv_format_line(a->baud_index, a->data_bits_index, a->stop_bits_index, a->parity_index,
+                       line, sizeof line);
+        uv_logf(a, "\r\n[配置] 串口未打开，参数改为 %s，重新打开时生效\r\n", line);
+        return;
+    }
+
+    BOOL ok = FALSE;
+    const char *name = "串口参数";
+    int *shown = NULL, *applied = NULL;
+    switch (which) {
+        case UV_PARAM_BAUD:
+            ok = win_serial_set_baud_rate(a->serial, (DWORD)uv_baud_value(a->baud_index));
+            name = "波特率"; shown = &a->baud_index; applied = &a->applied_baud;
+            break;
+        case UV_PARAM_DATA_BITS:
+            ok = win_serial_set_byte_size(a->serial, uv_data_bits_value(a->data_bits_index));
+            name = "数据位"; shown = &a->data_bits_index; applied = &a->applied_data_bits;
+            break;
+        case UV_PARAM_STOP_BITS:
+            ok = win_serial_set_stop_bits(a->serial, uv_stop_bits_value(a->stop_bits_index));
+            name = "停止位"; shown = &a->stop_bits_index; applied = &a->applied_stop_bits;
+            break;
+        case UV_PARAM_PARITY:
+            ok = win_serial_set_parity(a->serial, uv_parity_value(a->parity_index));
+            name = "校验位"; shown = &a->parity_index; applied = &a->applied_parity;
+            break;
+    }
+
+    if (!ok) {
+        DWORD error = GetLastError();
+        if (shown && applied) *shown = *applied;
+        uv_msg_at(p, a->slot, "%s实时调整失败（系统错误 %lu）", name, (unsigned long)error);
+        uv_logf(a, "\r\n[配置] %s实时调整失败，系统错误 %lu\r\n", name, (unsigned long)error);
+        return;
+    }
+    if (applied && shown) *applied = *shown;
+
+    char line[64];
+    uv_format_line(a->baud_index, a->data_bits_index, a->stop_bits_index, a->parity_index,
+                   line, sizeof line);
+    uv_msg_at(p, a->slot, "%s已调整为 %s", name, line);
+    uv_logf(a, "\r\n[配置] %s已调整为 %s\r\n", name, line);
+}
+
+static void uv_send(uv_page *p, uv_port *a) {
+    if (!a->serial) {
+        uv_msg_at(p, a->slot, "%s 已经关闭了", a->name);
+        return;
+    }
+    size_t len = strlen(a->send);
+    bool add_newline = a->newline;
+    if (!len && !add_newline) {
+        uv_msg_at(p, a->slot, "发送内容为空");
+        return;
+    }
+
+    size_t total = len + (add_newline ? 2 : 0);
+    unsigned char *data = (unsigned char *)malloc(total);
+    if (!data) {
+        uv_msg_at(p, a->slot, "内存不足，无法发送");
+        return;
+    }
+    memcpy(data, a->send, len);
+    if (add_newline) {
+        data[len] = '\r';
+        data[len + 1] = '\n';
+    }
+
+    DWORD n = (DWORD)total;
+    BOOL ok = win_serial_write(a->serial, data, &n);
+    free(data);
+    if (!ok) {
+        uv_msg_at(p, a->slot, "发送失败（系统错误 %lu）", (unsigned long)win_serial_get_last_error(a->serial));
+        return;
+    }
+    uv_msg_at(p, a->slot, "%s 已发送 %lu 字节", a->name, (unsigned long)n);
+}
+
+/* ------------------------------------------------------------------------ */
+/* 设备枚举                                                                  */
+/* ------------------------------------------------------------------------ */
+
 static void uv_refresh_ports(uv_page *p, bool announce) {
     char keep[UV_PORT_NAME_CAP] = "";
-    if (p->ports && p->selected_port >= 0 &&
-        (size_t)p->selected_port < p->ports->length) {
-        const char *name = p->ports->items[p->selected_port]->port_name;
+    if (p->ports && p->setup_port >= 0 && (size_t)p->setup_port < p->ports->length) {
+        const char *name = p->ports->items[p->setup_port]->port_name;
         if (name) snprintf(keep, sizeof keep, "%s", name);
     }
 
@@ -386,530 +898,479 @@ static void uv_refresh_ports(uv_page *p, bool announce) {
 
     int selected = uv_find_port_name(p, keep);
     if (selected < 0 && p->ports && p->ports->length) selected = 0;
-    p->selected_port = selected;
+    p->setup_port = selected;
     p->next_refresh = GetTickCount64() + 2500;
+
     if (announce) {
         uv_msg(p, "设备列表已刷新：%llu 个串口",
                (unsigned long long)(p->ports ? p->ports->length : 0));
     }
 }
 
-static DWORD WINAPI uv_reader_main(LPVOID user) {
-    uv_page *p = (uv_page *)user;
-    unsigned char chunk[4096];
-
-    while (!InterlockedCompareExchange(&p->stop_reader, 0, 0)) {
-        DWORD available = win_serial_in_waiting(p->serial);
-        if (!available) {
-            Sleep(10);
-            continue;
+/* 空面板卡片上的候选列表，文字是 "COM3:设备描述"：设备一多，光看端口号分不清
+ * 是哪个设备，描述跟在冒号后面。当前打开的设备如果已经拔掉，仍然放在最前面：
+ * 否则下拉会显示成别的端口，看着像悄悄换过设备。 */
+static int uv_port_choices(uv_page *p, const uv_port *a) {
+    int n = 0;
+    p->choice_index = -1;
+    if (p->ports) {
+        for (size_t i = 0; i < p->ports->length && n < UV_PORT_CHOICE_CAP - 1; i++) {
+            const win_serial_port_info *item = p->ports->items[i];
+            const char *name = item ? item->port_name : NULL;
+            if (!name) continue;
+            const char *desc = item->device_description;
+            if (desc && desc[0])
+                snprintf(p->choice_text[n], sizeof p->choice_text[n], "%s:%s", name, desc);
+            else
+                snprintf(p->choice_text[n], sizeof p->choice_text[n], "%s", name);
+            p->choices[n] = p->choice_text[n];
+            if (a && !strcmp(name, a->name)) p->choice_index = n;
+            n++;
         }
+    }
+    if (a && p->choice_index < 0) {
+        /* 拔掉的设备放在最前面。文字借最后一格缓冲：那一格不参与枚举
+         * （循环只用到 UV_PORT_CHOICE_CAP - 1） */
+        memmove(p->choices + 1, p->choices, sizeof p->choices[0] * (size_t)n);
+        char *text = p->choice_text[UV_PORT_CHOICE_CAP - 1];
+        if (a->description[0]) snprintf(text, sizeof p->choice_text[0], "%s:%s", a->name, a->description);
+        else snprintf(text, sizeof p->choice_text[0], "%s", a->name);
+        p->choices[0] = text;
+        p->choice_index = 0;
+        n++;
+    }
+    return n;
+}
 
-        DWORD want = UV_MIN(available, (DWORD)sizeof chunk);
-        DWORD got = 0;
-        if (!win_serial_read(p->serial, chunk, want, &got, 50) || !got)
-            continue;
-
-        EnterCriticalSection(&p->rx_lock);
-        if (got >= p->rx_cap) {
-            size_t drop = p->rx_used;
-            p->rx_tail = p->rx_head;
-            p->rx_used = 0;
-            p->rx_dropped += drop;
-            memcpy(p->rx, chunk + got - p->rx_cap, p->rx_cap);
-            p->rx_head = 0;
-            p->rx_used = p->rx_cap;
-            p->rx_total += got;
-        } else {
-            size_t overflow = 0;
-            if (p->rx_used + got > p->rx_cap)
-                overflow = p->rx_used + got - p->rx_cap;
-            if (overflow) {
-                p->rx_tail = (p->rx_tail + overflow) % p->rx_cap;
-                p->rx_used -= overflow;
-                p->rx_dropped += overflow;
-            }
-            size_t first = UV_MIN((size_t)got, p->rx_cap - p->rx_head);
-            memcpy(p->rx + p->rx_head, chunk, first);
-            if (first < got) memcpy(p->rx, chunk + first, got - first);
-            p->rx_head = (p->rx_head + got) % p->rx_cap;
-            p->rx_used += got;
-            p->rx_total += got;
+/* 状态栏那一格用的候选：只写端口号。指针直接借端口列表里的字符串（那边在
+ * 刷新之前一直有效），拔掉的设备借自己槽位里的名字。 */
+static int uv_bar_choices(uv_page *p, const uv_port *a) {
+    int n = 0;
+    p->bar_index = -1;
+    if (p->ports) {
+        for (size_t i = 0; i < p->ports->length && n < UV_PORT_CHOICE_CAP; i++) {
+            const char *name = p->ports->items[i] ? p->ports->items[i]->port_name : NULL;
+            if (!name) continue;
+            p->bar_choices[n] = name;
+            if (a && !strcmp(name, a->name)) p->bar_index = n;
+            n++;
         }
-        LeaveCriticalSection(&p->rx_lock);
     }
-    return 0;
+    if (a && p->bar_index < 0) {
+        memmove(p->bar_choices + 1, p->bar_choices, sizeof p->bar_choices[0] * (size_t)n);
+        p->bar_choices[0] = a->name;
+        p->bar_index = 0;
+        n++;
+    }
+    return n;
 }
 
-static uv_rx_snapshot uv_rx_counts(uv_page *p) {
-    uv_rx_snapshot s = {0};
-    EnterCriticalSection(&p->rx_lock);
-    s.received = p->rx_total;
-    s.dropped = p->rx_dropped;
-    LeaveCriticalSection(&p->rx_lock);
-    return s;
-}
+/* ------------------------------------------------------------------------ */
+/* 布局：面板的开关与选中                                                    */
+/* ------------------------------------------------------------------------ */
 
-static void uv_drain_rx(uv_page *p) {
-    if (!p->view) return;
+/* 把当前的面板集合写成一份布局（全部放在一个叶子里，标签页排列），并在要
+ * 选中的那个面板上打 *。只有在“打开新串口”这种结构性变化时才用：平时的
+ * 开关标签交给停靠空间自己修选中项，用户拖出来的分栏不会被我们抹平。 */
+static void uv_layout_refresh(uv_page *p, int select_slot) {
+    size_t cap = sizeof p->layout, n = 0;
+    int w;
 
-    size_t total = 0;
-    while (total < UV_DRAW_RX_LIMIT) {
-        size_t take = 0;
-        EnterCriticalSection(&p->rx_lock);
-        take = UV_MIN(p->rx_used, UV_RX_CHUNK);
-        if (take) {
-            size_t first = UV_MIN(take, p->rx_cap - p->rx_tail);
-            memcpy(p->drain, p->rx + p->rx_tail, first);
-            if (first < take) memcpy(p->drain + first, p->rx, take - first);
-            p->rx_tail = (p->rx_tail + take) % p->rx_cap;
-            p->rx_used -= take;
-        }
-        LeaveCriticalSection(&p->rx_lock);
-        if (!take) break;
-        uv_queue_log(p, p->drain, take);
-        total += take;
+    /* 格式是 "dock1 " + 一个节点：顶层就是叶子时直接写 [..]，括号只属于 h/v 分栏。
+     * 空格也是格式的一部分，少了它整串都解析失败。 */
+    w = snprintf(p->layout, cap, "dock1 [");
+    n = w > 0 ? (size_t)w : 0;
+    bool first = true;
+
+    if (p->setup_open) {
+        /* 空面板只在“该选中它”时带 *：同一片叶子里出现两个 * 会让解析失败 */
+        w = snprintf(p->layout + n, cap - n, "%s" UV_SETUP_NAME, select_slot < 0 ? "*" : "");
+        if (w > 0 && (size_t)w < cap - n) n += (size_t)w; else n = cap - 1;
+        first = false;
     }
-    ULONGLONG now = GetTickCount64();
-    if (p->pending_len >= UV_LOG_FLUSH_BYTES || now >= p->next_log_flush)
-        uv_flush_log(p);
-}
-
-static bool uv_open_port(uv_page *p) {
-    if (p->serial) return true;
-    if (!p->ports || p->selected_port < 0 ||
-        (size_t)p->selected_port >= p->ports->length) {
-        uv_msg(p, "请先选择一个串口设备");
-        return false;
+    for (int i = 0; i < UV_MAX_PORTS; i++) {
+        uv_port *a = &p->slots[i];
+        if (!a->used) continue;
+        w = snprintf(p->layout + n, cap - n, "%s%suart_p%d", first ? "" : ",",
+                     i == select_slot ? "*" : "", i);
+        if (w > 0 && (size_t)w < cap - n) n += (size_t)w; else { n = cap - 1; break; }
+        first = false;
     }
-
-    const char *name = p->ports->items[p->selected_port]->port_name;
-    int baud = uv_baud_value(p);
-    win_serial_byte_size data_bits = uv_data_bits_value(p);
-    win_serial_stop_bits stop_bits = uv_stop_bits_value(p);
-    win_serial_parity parity = uv_parity_value(p);
-    char line[64];
-    uv_format_line(p, line, sizeof line);
-    win_serial_timeout timeout = {100, 1000, 10};
-    SetLastError(ERROR_SUCCESS);
-    p->serial = win_serial_open(name, (DWORD)baud, data_bits, stop_bits,
-                                parity, &timeout);
-    if (!p->serial) {
-        DWORD error = GetLastError();
-        uv_msg(p, "无法打开 %s @ %s（系统错误 %lu）", name, line,
-               (unsigned long)error);
-        uv_logf(p, "\r\n[系统] 打开 %s 失败，系统错误 %lu\r\n", name,
-                (unsigned long)error);
-        return false;
+    if (first) {
+        /* 一个面板都没有是不允许的：空面板必须回来 */
+        p->setup_open = true;
+        w = snprintf(p->layout + n, cap - n, "*" UV_SETUP_NAME);
+        if (w > 0 && (size_t)w < cap - n) n += (size_t)w; else n = cap - 1;
     }
-
-    InterlockedExchange(&p->stop_reader, 0);
-    p->reader = CreateThread(NULL, 0, uv_reader_main, p, 0, NULL);
-    if (!p->reader) {
-        DWORD error = GetLastError();
-        win_serial_destroy(p->serial);
-        p->serial = NULL;
-        uv_msg(p, "无法创建串口接收线程（系统错误 %lu）", (unsigned long)error);
-        return false;
-    }
-
-    p->applied_baud_index = p->baud_index;
-    p->applied_data_bits_index = p->data_bits_index;
-    p->applied_stop_bits_index = p->stop_bits_index;
-    p->applied_parity_index = p->parity_index;
-    p->applied_selected_port = p->selected_port;
-    uv_msg(p, "已打开 %s @ %s", name, line);
-    uv_logf(p, "\r\n[系统] 已打开 %s @ %s\r\n", name, line);
-    return true;
-}
-
-static void uv_close_port(uv_page *p, bool announce) {
-    if (!p->serial && !p->reader) return;
-
-    InterlockedExchange(&p->stop_reader, 1);
-    if (p->serial) win_serial_cancel_read(p->serial);
-    if (p->reader) {
-        WaitForSingleObject(p->reader, 2000);
-        CloseHandle(p->reader);
-        p->reader = NULL;
-    }
-    if (p->serial) {
-        win_serial_destroy(p->serial);
-        p->serial = NULL;
-    }
-    InterlockedExchange(&p->stop_reader, 0);
-    if (announce) {
-        uv_msg(p, "串口已关闭");
-        uv_log_text(p, "\r\n[系统] 串口已关闭\r\n");
-    }
-}
-
-static void uv_send(uv_page *p) {
-    if (!p->serial) {
-        uv_msg(p, "请先打开串口");
-        return;
-    }
-
-    size_t len = strlen(p->send);
-    bool add_newline = p->newline;
-    if (!len && !add_newline) {
-        uv_msg(p, "发送内容为空");
-        return;
-    }
-
-    size_t total = len + (add_newline ? 2 : 0);
-    unsigned char *data = (unsigned char *)malloc(total);
-    if (!data) {
-        uv_msg(p, "内存不足，无法发送");
-        return;
-    }
-    memcpy(data, p->send, len);
-    if (add_newline) {
-        data[len] = '\r';
-        data[len + 1] = '\n';
-    }
-
-    DWORD n = (DWORD)total;
-    BOOL ok = win_serial_write(p->serial, data, &n);
-    free(data);
-    if (!ok) {
-        uv_msg(p, "发送失败（系统错误 %lu）",
-               (unsigned long)win_serial_get_last_error(p->serial));
-        return;
-    }
-    InterlockedAdd64(&p->tx_total, n);
-    uv_msg(p, "已发送 %lu 字节", (unsigned long)n);
-}
-
-static void uv_draw_config_controls(cui_ctx *ui, uv_page *p,
-                                    float baud_width, float data_width,
-                                    float stop_width, float parity_width) {
-    cui_text(ui, u8"波特率", .size = 12, .nowrap = true);
-    if (cui_select(ui, "uart.baud", k_bauds,
-                   (int)(sizeof k_bauds / sizeof k_bauds[0]),
-                   &p->baud_index, .width = CUI_PX(baud_width))) {
-        uv_focus(p, UV_FOCUS_DEVICES);
-        uv_apply_live_config(p, UV_CONFIG_BAUD);
-    }
-    uv_note_id(p, ui, UV_FOCUS_DEVICES);
-    uv_add_focus_id(p, UV_FOCUS_DEVICES, cui_make_id(ui, "uart.baud"));
-
-    cui_text(ui, u8"数据位", .size = 12, .nowrap = true);
-    if (cui_select(ui, "uart.data_bits", k_data_bits,
-                   (int)(sizeof k_data_bits / sizeof k_data_bits[0]),
-                   &p->data_bits_index, .width = CUI_PX(data_width))) {
-        uv_focus(p, UV_FOCUS_DEVICES);
-        uv_apply_live_config(p, UV_CONFIG_DATA_BITS);
-    }
-    uv_note_id(p, ui, UV_FOCUS_DEVICES);
-    uv_add_focus_id(p, UV_FOCUS_DEVICES, cui_make_id(ui, "uart.data_bits"));
-
-    cui_text(ui, u8"停止位", .size = 12, .nowrap = true);
-    if (cui_select(ui, "uart.stop_bits", k_stop_bits,
-                   (int)(sizeof k_stop_bits / sizeof k_stop_bits[0]),
-                   &p->stop_bits_index, .width = CUI_PX(stop_width))) {
-        uv_focus(p, UV_FOCUS_DEVICES);
-        uv_apply_live_config(p, UV_CONFIG_STOP_BITS);
-    }
-    uv_note_id(p, ui, UV_FOCUS_DEVICES);
-    uv_add_focus_id(p, UV_FOCUS_DEVICES, cui_make_id(ui, "uart.stop_bits"));
-
-    cui_text(ui, u8"校验", .size = 12, .nowrap = true);
-    if (cui_select(ui, "uart.parity", k_parities,
-                   (int)(sizeof k_parities / sizeof k_parities[0]),
-                   &p->parity_index, .width = CUI_PX(parity_width))) {
-        uv_focus(p, UV_FOCUS_DEVICES);
-        uv_apply_live_config(p, UV_CONFIG_PARITY);
-    }
-    uv_note_id(p, ui, UV_FOCUS_DEVICES);
-    uv_add_focus_id(p, UV_FOCUS_DEVICES, cui_make_id(ui, "uart.parity"));
-}
-
-static void uv_toggle_device_layout(uv_page *p) {
-    p->horizontal = !p->horizontal;
+    w = snprintf(p->layout + n, cap - n, "]");
+    (void)w;
     p->layout_dirty = true;
 }
 
-static bool uv_draw_layout_toggle(cui_ctx *ui, uv_page *p) {
-    bool clicked = cui_icon_button(ui, CUI_ICON_LAYOUT_DASHBOARD,
-                                   .size = CUI_SIZE_SM,
-                                   .tooltip = p->horizontal
-                                                  ? "切换为竖排设备列表"
-                                                  : "切换为横排设备工具栏");
-    if (clicked) {
-        uv_focus(p, UV_FOCUS_DEVICES);
-        uv_toggle_device_layout(p);
-    }
-    uv_note_id(p, ui, UV_FOCUS_DEVICES);
-    return clicked;
-}
-
-static int uv_prepare_port_choices(uv_page *p) {
-    int count = 0;
-    if (!p->ports) return 0;
-    for (size_t i = 0; i < p->ports->length && count < UV_PORT_CHOICE_CAP; i++) {
-        win_serial_port_info *info = p->ports->items[i];
-        if (info && info->port_name) p->port_choices[count++] = info->port_name;
-    }
-    return count;
-}
-
-static void uv_draw_devices(cui_ctx *ui, uv_page *p) {
-    cui_dock_panel(ui, UV_DEVICE_TITLE, NULL, .icon = CUI_CODICON_PLUG) {
-        uv_note_id(p, ui, UV_FOCUS_DEVICES);
-        bool connected = p->serial != NULL;
-
-        if (p->horizontal) {
-            cui_row(ui, .width = CUI_FILL, .height = CUI_FILL,
-                    .pad_x = 6, .pad_y = 4, .gap = 6,
-                    .align = CUI_ALIGN_CENTER) {
-                if (cui_button(ui, connected ? "关闭" : "打开",
-                               .variant = connected ? CUI_BUTTON_OUTLINE
-                                                    : CUI_BUTTON_PRIMARY,
-                               .size = CUI_SIZE_SM,
-                               .width = CUI_PX(62))) {
-                    uv_focus(p, UV_FOCUS_DEVICES);
-                    if (connected) uv_close_port(p, true);
-                    else uv_open_port(p);
-                }
-                uv_note_id(p, ui, UV_FOCUS_DEVICES);
-
-                int port_count = uv_prepare_port_choices(p);
-                if (port_count > 0) {
-                    if (cui_select(ui, "uart.port", p->port_choices, port_count,
-                                   &p->selected_port,
-                                   .placeholder = "串口",
-                                   .width = CUI_PX(112))) {
-                        uv_focus(p, UV_FOCUS_DEVICES);
-                        if (connected && p->selected_port != p->applied_selected_port) {
-                            p->selected_port = p->applied_selected_port;
-                            uv_msg(p, "请先关闭当前串口再切换设备");
-                        }
-                    }
-                    uv_note_id(p, ui, UV_FOCUS_DEVICES);
-                    uv_add_focus_id(p, UV_FOCUS_DEVICES, cui_make_id(ui, "uart.port"));
-                } else {
-                    cui_text(ui, u8"无串口", .size = 12, .nowrap = true);
-                }
-
-                uv_draw_config_controls(ui, p, 90, 48, 54, 64);
-
-                if (cui_icon_button(ui, CUI_ICON_REFRESH_CW,
-                                    .size = CUI_SIZE_SM,
-                                    .tooltip = "刷新设备列表",
-                                    .disabled = connected)) {
-                    uv_focus(p, UV_FOCUS_DEVICES);
-                    uv_refresh_ports(p, true);
-                }
-                uv_note_id(p, ui, UV_FOCUS_DEVICES);
-                uv_draw_layout_toggle(ui, p);
-            }
-        } else {
-            cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .pad = 4, .gap = 3) {
-            cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 6,
-                    .align = CUI_ALIGN_CENTER) {
-                snprintf(p->stat[0], sizeof p->stat[0], "端口 %llu",
-                         (unsigned long long)(p->ports ? p->ports->length : 0));
-                cui_text(ui, p->stat[0], .width = CUI_FILL, .size = 12,
-                         .color = CUI_COLOR_TEXT_SECONDARY);
-                if (cui_icon_button(ui, CUI_ICON_REFRESH_CW,
-                                    .size = CUI_SIZE_SM,
-                                    .tooltip = "刷新设备列表",
-                                    .disabled = connected)) {
-                    uv_focus(p, UV_FOCUS_DEVICES);
-                    uv_refresh_ports(p, true);
-                }
-                uv_note_id(p, ui, UV_FOCUS_DEVICES);
-                uv_draw_layout_toggle(ui, p);
-            }
-
-            if (!p->ports || !p->ports->length) {
-                cui_text(ui, "未发现串口设备", .width = CUI_FILL,
-                         .color = CUI_COLOR_TEXT_SECONDARY);
-            } else {
-                cui_scroll(ui, .id = "uart.ports.scroll", .width = CUI_FILL,
-                           .height = CUI_FILL, .gap = 3) {
-                    for (size_t i = 0; i < p->ports->length; i++) {
-                        win_serial_port_info *info = p->ports->items[i];
-                        if (!info || !info->port_name) continue;
-                        if (cui_list_item(ui, info->port_name,
-                                          .icon = CUI_CODICON_PLUG,
-                                          .trailing = connected &&
-                                                        p->selected_port == (int)i
-                                                        ? "已连接" : NULL,
-                                          .selected = p->selected_port == (int)i)) {
-                            uv_focus(p, UV_FOCUS_DEVICES);
-                            if (!connected) p->selected_port = (int)i;
-                            else if (p->selected_port != (int)i)
-                                uv_msg(p, "请先关闭当前串口再切换设备");
-                        }
-                        uv_note_id(p, ui, UV_FOCUS_DEVICES);
-                    }
-                }
-            }
-
-            if (p->ports && p->selected_port >= 0 &&
-                (size_t)p->selected_port < p->ports->length) {
-                const char *description =
-                    p->ports->items[p->selected_port]->device_description;
-                if (description && description[0])
-                    cui_text(ui, description, .width = CUI_FILL, .size = 11,
-                             .nowrap = true, .color = CUI_COLOR_TEXT_SECONDARY);
-            }
-
-            if (cui_button(ui, connected ? "关闭串口" : "打开串口",
-                           .variant = connected ? CUI_BUTTON_OUTLINE
-                                                : CUI_BUTTON_PRIMARY,
-                           .icon = connected ? CUI_CODICON_DEBUG_DISCONNECT
-                                             : CUI_CODICON_PLUG,
-                           .size = CUI_SIZE_SM,
-                           .full_width = true,
-                           .disabled = !connected &&
-                                       (!p->ports || !p->ports->length))) {
-                uv_focus(p, UV_FOCUS_DEVICES);
-                if (connected) uv_close_port(p, true);
-                else uv_open_port(p);
-            }
-            uv_note_id(p, ui, UV_FOCUS_DEVICES);
-        }
-    }
-}
-}
-
-static void uv_draw_receive(cui_ctx *ui, uv_page *p) {
-    cui_dock_panel(ui, UV_RECEIVE_TITLE, NULL, .icon = CUI_ICON_TERMINAL) {
-        uv_note_id(p, ui, UV_FOCUS_RECEIVE);
-        if (p->view) {
-            cui_logview_view_draw(ui, "uart.receive.log", p->view,
-                                  CUI_FILL, CUI_FILL);
-            uv_add_focus_id(p, UV_FOCUS_RECEIVE,
-                            cui_make_id(ui, "uart.receive.log"));
-            uv_note_id(p, ui, UV_FOCUS_RECEIVE);
-        } else {
-            cui_text(ui, "日志视图不可用", .width = CUI_FILL,
-                     .color = CUI_COLOR_TEXT_SECONDARY);
-        }
-    }
-}
-
-static void uv_draw_send(cui_ctx *ui, uv_page *p) {
-    cui_dock_panel(ui, UV_SEND_TITLE, NULL, .icon = CUI_ICON_SEND) {
-        uv_note_id(p, ui, UV_FOCUS_SEND);
-        bool connected = p->serial != NULL;
-        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .pad = 4, .gap = 3) {
-            int input = cui_textarea(ui, "uart.send.input", p->send, sizeof p->send,
-                                     .placeholder = connected ? "输入发送数据…"
-                                                              : "打开串口后可发送",
-                                     .size = CUI_SIZE_SM,
-                                     .height = -1,
-                                     .disabled = !connected);
-            if (input & (CUI_CHANGED | CUI_FOCUSED)) uv_focus(p, UV_FOCUS_SEND);
-            uv_add_focus_id(p, UV_FOCUS_SEND,
-                            cui_make_id(ui, "uart.send.input"));
-            uv_note_id(p, ui, UV_FOCUS_SEND);
-
-            cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8,
-                    .align = CUI_ALIGN_CENTER) {
-                if (cui_checkbox(ui, "CRLF", &p->newline)) {
-                    uv_focus(p, UV_FOCUS_SEND);
-                }
-                uv_note_id(p, ui, UV_FOCUS_SEND);
-                snprintf(p->stat[1], sizeof p->stat[1], "%llu 字节",
-                         (unsigned long long)strlen(p->send));
-                cui_text(ui, p->stat[1], .width = CUI_FILL,
-                         .color = CUI_COLOR_TEXT_SECONDARY);
-                if (cui_button(ui, "清空", .variant = CUI_BUTTON_GHOST,
-                               .size = CUI_SIZE_SM,
-                               .disabled = !connected || !p->send[0])) {
-                    uv_focus(p, UV_FOCUS_SEND);
-                    p->send[0] = 0;
-                }
-                uv_note_id(p, ui, UV_FOCUS_SEND);
-                if (cui_button(ui, "发送", .variant = CUI_BUTTON_PRIMARY,
-                               .icon = CUI_CODICON_SEND,
-                               .size = CUI_SIZE_SM,
-                               .disabled = !connected)) {
-                    uv_focus(p, UV_FOCUS_SEND);
-                    uv_send(p);
-                }
-                uv_note_id(p, ui, UV_FOCUS_SEND);
-            }
-        }
-    }
-}
-
-static void uv_config_bar(cui_ctx *ui, uv_page *p) {
-    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .pad_x = 8, .pad_y = 4,
-            .gap = 6, .align = CUI_ALIGN_CENTER, .wrap = true,
-            .bg = CUI_COLOR_SURFACE_MUTED) {
-        cui_text(ui, u8"串口配置", .size = 12, .nowrap = true,
+/* 空面板：设备与参数，外加“打开串口”。开出来的串口会成为新的标签页。 */
+static bool uv_field(cui_ctx *ui, const char *label, const char *id,
+                     const char *const *items, int count, int *index, bool disabled) {
+    bool changed = false;
+    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 10, .align = CUI_ALIGN_CENTER) {
+        cui_text(ui, label, .width = CUI_PX(58), .size = 12, .nowrap = true,
                  .color = CUI_COLOR_TEXT_SECONDARY);
-        uv_draw_config_controls(ui, p, 90, 50, 54, 70);
+        changed = cui_select(ui, id, items, count, index, .width = CUI_FILL, .disabled = disabled);
     }
+    return changed;
+}
+
+static bool uv_port_start(cui_ctx *ui, uv_page *p) {
+    if (!p->ports || p->setup_port < 0 || (size_t)p->setup_port >= p->ports->length) {
+        uv_msg(p, "请先选择一个串口设备");
+        return false;
+    }
+    const char *name = p->ports->items[p->setup_port]->port_name;
+    if (uv_find_slot(p, name) >= 0) {
+        uv_msg(p, "%s 已经打开了", name);
+        return false;
+    }
+
+    uv_port *a = uv_slot_alloc(p);
+    if (!a) {
+        uv_msg(p, "最多同时打开 %d 个串口", UV_MAX_PORTS);
+        return false;
+    }
+    snprintf(a->name, sizeof a->name, "%s", name ? name : "");
+    const char *desc = p->ports->items[p->setup_port]->device_description;
+    snprintf(a->description, sizeof a->description, "%s", desc ? desc : "");
+    uv_port_title(a);
+
+    if (!uv_view_create(ui, a)) {
+        uv_msg(p, "%s 的日志视图创建失败", a->name);
+        a->used = false;
+        a->panel_open = false;
+        return false;
+    }
+    uv_port_theme(a, p->light);
+
+    if (!uv_port_open_serial(p, a)) {
+        /* 错误已经写进 a->view 和状态栏了；把这一路收掉，回到空面板 */
+        uv_port_stop(p, a, false);
+        return false;
+    }
+
+    char line[64];
+    uv_format_line(a->baud_index, a->data_bits_index, a->stop_bits_index, a->parity_index,
+                   line, sizeof line);
+    uv_logf(a, "\r\n[系统] 已打开 %s @ %s\r\n", a->name, line);
+    uv_msg_at(p, a->slot, "已打开 %s @ %s", a->name, line);
+    cui_logview_view_reveal(a->view, UINT64_MAX, true);
+
+    uv_layout_refresh(p, a->slot);
+    p->active_slot = a->slot;
+    return true;
+}
+
+/* ------------------------------------------------------------------------ */
+/* 面板：空面板                                                              */
+/* ------------------------------------------------------------------------ */
+
+static void uv_draw_setup(cui_ctx *ui, uv_page *p) {
+    int open_count = uv_open_count(p);
+    /* 一个串口都没打开时不给关闭按钮：页面上至少留一个空面板 */
+    bool *openp = open_count > 0 ? &p->setup_open : NULL;
+
+    int n = uv_port_choices(p, NULL);
+    if (p->setup_port < 0 && n > 0) p->setup_port = 0;
+    if (p->setup_port >= n) p->setup_port = n > 0 ? 0 : -1;
+    bool no_port = n <= 0;
+    int free_slot = -1;
+    for (int i = 0; i < UV_MAX_PORTS; i++) if (!p->slots[i].used) { free_slot = i; break; }
+
+    cui_dock_panel(ui, UV_SETUP_TITLE, openp, .icon = CUI_CODICON_PLUG) {
+        p->built_setup = true;
+        /* 卡片约 420 点高，面板比它矮就会切掉“打开串口”：主程序的最小窗口高度
+         * 因此按这张卡片定（见 main.c 的 min_height） */
+        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .pad = 20,
+                   .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
+            cui_card(ui, .width = CUI_FILL, .max_width = 380, .pad = 18, .gap = 12) {
+                /* 标题行：图标 + 两行文字 + 右侧刷新 */
+                cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 12, .align = CUI_ALIGN_CENTER) {
+                    cui_column(ui, .width = CUI_PX(40), .height = CUI_PX(40),
+                               .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER,
+                               .bg = CUI_COLOR_ACCENT_SUBTLE, .radius = 10) {
+                        cui_icon(ui, CUI_CODICON_PLUG, 20, CUI_COLOR_ACCENT);
+                    }
+                    cui_column(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 2) {
+                        cui_text(ui, "串口连接", .size = 15, .color = CUI_COLOR_FOREGROUND);
+                        cui_text(ui, "选择设备与通信参数后打开", .size = 12,
+                                 .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
+                    }
+                    if (cui_icon_button(ui, CUI_ICON_REFRESH_CW, .size = CUI_SIZE_SM,
+                                        .tooltip = "重新枚举串口设备")) {
+                        uv_refresh_ports(p, true);
+                    }
+                }
+
+                cui_separator(ui);
+
+                if (no_port) {
+                    cui_text(ui, "未发现串口设备", .width = CUI_FILL, .size = 12,
+                             .color = CUI_COLOR_TEXT_SECONDARY);
+                    cui_text(ui, "接上设备后点右上角的刷新，或稍等两秒自动重新枚举。",
+                             .width = CUI_FILL, .size = 11, .color = CUI_COLOR_TEXT_MUTED);
+                } else {
+                    uv_field(ui, "串口设备", "uart.setup.port", p->choices, n, &p->setup_port, false);
+                    uv_field(ui, "波特率", "uart.setup.baud", k_bauds,
+                             (int)(sizeof k_bauds / sizeof k_bauds[0]), &p->setup_baud, false);
+                    uv_field(ui, "数据位", "uart.setup.data_bits", k_data_bits,
+                             (int)(sizeof k_data_bits / sizeof k_data_bits[0]), &p->setup_data_bits, false);
+                    uv_field(ui, "停止位", "uart.setup.stop_bits", k_stop_bits,
+                             (int)(sizeof k_stop_bits / sizeof k_stop_bits[0]), &p->setup_stop_bits, false);
+                    uv_field(ui, "校验位", "uart.setup.parity", k_parities,
+                             (int)(sizeof k_parities / sizeof k_parities[0]), &p->setup_parity, false);
+                }
+
+                if (cui_button(ui, "打开串口", .variant = CUI_BUTTON_PRIMARY,
+                               .icon = CUI_CODICON_PLUG, .full_width = true,
+                               .disabled = no_port || free_slot < 0)) {
+                    uv_port_start(ui, p);
+                }
+            }
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------ */
+/* 面板：一路串口的接收日志                                                   */
+/* ------------------------------------------------------------------------ */
+
+static void uv_draw_send_bar(cui_ctx *ui, uv_page *p, uv_port *a) {
+    char id[48];
+    snprintf(id, sizeof id, "uart.send.%d", a->slot);
+
+    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .pad_x = 8, .pad_y = 5, .gap = 6,
+            .align = CUI_ALIGN_CENTER, .bg = CUI_COLOR_SURFACE_MUTED) {
+        int r = cui_input(ui, id, a->send, sizeof a->send,
+                          .placeholder = a->serial ? "输入要发送的数据，回车发送"
+                                                   : "串口已关闭",
+                          .size = CUI_SIZE_SM, .width = CUI_FILL,
+                          .disabled = !a->serial);
+        if (r & CUI_SUBMITTED) uv_send(p, a);
+        if (cui_button(ui, "CRLF",
+                       .variant = a->newline ? CUI_BUTTON_SECONDARY : CUI_BUTTON_GHOST,
+                       .size = CUI_SIZE_SM, .selected = a->newline,
+                       .tooltip = "发送时追加回车换行")) {
+            a->newline = !a->newline;
+        }
+        if (cui_button(ui, "发送", .variant = CUI_BUTTON_PRIMARY, .icon = CUI_CODICON_SEND,
+                       .size = CUI_SIZE_SM, .disabled = !a->serial)) {
+            uv_send(p, a);
+        }
+    }
+}
+
+static void uv_draw_port(cui_ctx *ui, uv_page *p, uv_port *a) {
+    cui_dock_panel(ui, a->title, &a->panel_open, .icon = CUI_CODICON_PLUG) {
+        /* 面板建出来的这一帧，标签 id 就是刚提交的这个面板：焦点在它上面说明它被激活 */
+        a->tab_id = cui_last_id(ui);
+        p->built_port = a->slot;
+
+        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
+            if (a->view) {
+                char lid[48];
+                snprintf(lid, sizeof lid, "uart.log.%d", a->slot);
+                cui_logview_view_draw(ui, lid, a->view, CUI_FILL, CUI_FILL);
+            } else {
+                cui_text(ui, "日志视图不可用", .width = CUI_FILL,
+                         .color = CUI_COLOR_TEXT_SECONDARY);
+            }
+            uv_draw_send_bar(ui, p, a);
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------ */
+/* 状态栏                                                                    */
+/* ------------------------------------------------------------------------ */
+
+/* 左边：这一路串口的设备与参数，就地可改。每格前面带一行小字说明它是什么：
+ * 状态栏比表单矮，标签比悬停提示更直接。 */
+static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
+    int n = uv_bar_choices(p, a);
+    /* 临时开关：只松/接句柄，面板、日志、参数都留着。文字跟着状态走，
+     * 关掉之后这一格写的是「已关闭」，点它就是把串口接回来。 */
+    bool powered = a->serial != NULL;
+    if (cui_status_bar_switch(ui, "uart.bar.power", powered ? "已打开" : "已关闭", &powered,
+                              .tooltip = powered ? "关闭串口" : "打开串口")) {
+        uv_port_toggle_power(p, a, powered);
+    }
+
+    int sel = p->bar_index < 0 ? 0 : p->bar_index;
+    if (cui_status_bar_select(ui, "uart.bar.port", p->bar_choices, n, &sel,
+                              .label = "串口:", .width = 78,
+                              .tooltip = a->description[0] ? a->description : a->name)) {
+        if (sel >= 0 && sel < n) uv_switch_port(p, a, p->bar_choices[sel]);
+    }
+
+    if (cui_status_bar_select(ui, "uart.bar.baud", k_bauds,
+                              (int)(sizeof k_bauds / sizeof k_bauds[0]),
+                              &a->baud_index, .label = "波特率:")) {
+        uv_apply_param(p, a, UV_PARAM_BAUD);
+    }
+
+    /* 数据位 / 停止位 / 校验位合成一格：一行塞三个下拉太挤，而这三项总是一起调。
+     * 点开是一张浮层，每项一行、各一排选项，改完一项还能接着改下一项。 */
+    {
+        static const char *const names[3] = { "数据位", "停止位", "校验位" };
+        static const char *const *const groups[3] = { k_data_bits, k_stop_bits, k_parities };
+        const int counts[3] = {
+            (int)(sizeof k_data_bits / sizeof k_data_bits[0]),
+            (int)(sizeof k_stop_bits / sizeof k_stop_bits[0]),
+            (int)(sizeof k_parities / sizeof k_parities[0])
+        };
+        int *vals[3] = { &a->data_bits_index, &a->stop_bits_index, &a->parity_index };
+        int db = a->data_bits_index, sb = a->stop_bits_index, par = a->parity_index;
+        /* 提示里把那三项读全（"8 数据位、1 停止位、无校验"）：触发器上只有
+         * "8,1,无"三个数字，悬停能补上单位就不必点开浮层去确认 */
+        int di = a->data_bits_index, si = a->stop_bits_index, pi = a->parity_index;
+        if (di < 0 || di >= (int)(sizeof k_data_bits / sizeof k_data_bits[0])) di = 3;
+        if (si < 0 || si >= (int)(sizeof k_stop_bits / sizeof k_stop_bits[0])) si = 0;
+        if (pi < 0 || pi >= (int)(sizeof k_parities / sizeof k_parities[0])) pi = 0;
+        snprintf(p->stat[8], sizeof p->stat[8], "当前 %s 数据位、%s 停止位、%s校验",
+                 k_data_bits[di], k_stop_bits[si], k_parities[pi]);
+
+        /* 宽度按内容走：校验位选“标记”时这一格会变宽，宁可整格挪一点，
+         * 也不要把末尾截掉——那正好是要读的那一项 */
+        if (cui_status_bar_settings(ui, "uart.bar.frame", names, groups, counts, vals, 3,
+                                    .tooltip = p->stat[8])) {
+            if (db != a->data_bits_index) uv_apply_param(p, a, UV_PARAM_DATA_BITS);
+            if (sb != a->stop_bits_index) uv_apply_param(p, a, UV_PARAM_STOP_BITS);
+            if (par != a->parity_index) uv_apply_param(p, a, UV_PARAM_PARITY);
+        }
+    }
+
+    /* 分割线：左边是「这一路的配置」，右边是「这一路日志的状态」 */
+    cui_separator(ui);
+
+    /* 时间显示：每行开头补 [时:分:秒.毫秒]，做法同 notelog.c 的 lexAppendTs——
+     * 只补在行首，一块数据被拆成几次读进来也不会多出时间戳 */
+    {
+        bool show_time = a->show_time;
+        if (cui_status_bar_checkbox(ui, "uart.bar.time", "显示时间", &show_time,
+                                    .tooltip = a->show_time ? "关掉行首时间戳"
+                                                            : "在每行开头显示数据到达的时间")) {
+            a->show_time = show_time;
+            uv_msg_at(p, a->slot, "行首时间戳已%s", show_time ? "打开" : "关闭");
+            uv_logf(a, "\r\n[显示] 行首时间戳已%s\r\n", show_time ? "打开" : "关闭");
+        }
+    }
+
+    cui_separator(ui);
+
+    /* 接收数据的显示格式：HEX / ASCII。换格式只影响之后收到的数据，
+     * 已经写进日志的内容保持原样 */
+    if (cui_status_bar_radio_group(ui, "uart.bar.format", k_formats,
+                                   (int)(sizeof k_formats / sizeof k_formats[0]),
+                                   &a->fmt_index, .tooltip = "接收数据的显示格式")) {
+        uv_hex_flush(a);            /* 攒着的半行还是按旧格式收尾 */
+        a->line_start = true;
+        a->hex_fresh = true;
+        a->last_rx_tick = 0;
+        uv_msg_at(p, a->slot, "接收显示已切换为 %s", k_formats[a->fmt_index]);
+        uv_logf(a, "\r\n[显示] 接收数据改为%s显示\r\n",
+                a->fmt_index == UV_FMT_HEX ? "十六进制" : "文本");
+    }
+
+    cui_separator(ui);
+    cui_status_bar_spacer(ui);
+
+    if (!a->view) return;
+    cui_logview_view_state st;
+    memset(&st, 0, sizeof st);
+    cui_logview_view_get_state(a->view, &st);
+
+    /* 与 src/logview 的状态栏同一套说法：同词 → 光标 → 字节 → 行，
+     * 只有真的有事发生时那一项才出现，平时不占地方 */
+
+    cui_logview_search_state occ;
+    memset(&occ, 0, sizeof occ);
+    cui_logview_view_occurrence_state(a->view, &occ);
+    if (occ.count > 0) {
+        char num[32];
+        uv_fmt_count((unsigned long long)occ.count, num, sizeof num);
+        snprintf(p->stat[7], sizeof p->stat[7], "%s 处同词", num);
+        cui_status_bar_item(ui, p->stat[7], .tooltip = "当前搜索词在日志里的出现次数");
+    }
+
+    unsigned long long lost = a->rx_dropped + a->log_dropped;
+    if (lost) {
+        uv_fmt_bytes(lost, p->stat[4], sizeof p->stat[4]);
+        snprintf(p->stat[5], sizeof p->stat[5], "丢弃 %s", p->stat[4]);
+        cui_status_bar_item(ui, p->stat[5], .tone = CUI_TONE_DANGER,
+                            .tooltip = "环形缓冲或日志视图来不及接收而丢弃的字节");
+    }
+
+    if (st.caret_line) {
+        snprintf(p->stat[6], sizeof p->stat[6], "行%llu, 列%llu",
+                 (unsigned long long)st.caret_line, (unsigned long long)st.caret_column);
+        cui_status_bar_item(ui, p->stat[6], .tooltip = "光标位置");
+    }
+
+    uv_fmt_bytes((unsigned long long)st.size, p->stat[1], sizeof p->stat[1]);
+    snprintf(p->stat[0], sizeof p->stat[0], "字节 %s", p->stat[1]);
+    cui_status_bar_item(ui, p->stat[0], .tooltip = "已接收并写入日志的字节");
+
+    uv_fmt_count((unsigned long long)st.known_lines, p->stat[2], sizeof p->stat[2]);
+    snprintf(p->stat[3], sizeof p->stat[3], "%s 行", p->stat[2]);
+    cui_status_bar_item(ui, p->stat[3], .tooltip = "日志行数");
 }
 
 static void uv_status(cui_ctx *ui, uv_page *p) {
-    uv_rx_snapshot rx = uv_rx_counts(p);
-    uv_focus_panel focus = p->focus;
+    uv_port *a = uv_active_port(p);
+    int open_count = uv_open_count(p);
 
-    switch (focus) {
-        case UV_FOCUS_RECEIVE:
-            snprintf(p->stat[0], sizeof p->stat[0],
-                     u8"焦点：接收日志 | 已接收 %llu 字节",
-                     rx.received);
-            break;
-        case UV_FOCUS_SEND:
-            snprintf(p->stat[0], sizeof p->stat[0],
-                     u8"焦点：串口发送 | 待发送 %llu 字节",
-                     (unsigned long long)strlen(p->send));
-            break;
-        case UV_FOCUS_DEVICES:
-        default:
-            snprintf(p->stat[0], sizeof p->stat[0],
-                     u8"焦点：串口设备 | %llu 个端口",
-                     (unsigned long long)(p->ports ? p->ports->length : 0));
-            break;
-    }
-
-    const char *port = "未选择";
-    if (p->ports && p->selected_port >= 0 &&
-        (size_t)p->selected_port < p->ports->length &&
-        p->ports->items[p->selected_port]->port_name)
-        port = p->ports->items[p->selected_port]->port_name;
-
-    if (p->serial)
-        snprintf(p->stat[1], sizeof p->stat[1], u8"%s | 已打开", port);
-    else
-        snprintf(p->stat[1], sizeof p->stat[1], u8"%s | 已关闭", port);
-
-    snprintf(p->stat[2], sizeof p->stat[2], "RX %llu B | 丢弃 %llu B",
-             rx.received, rx.dropped + p->log_dropped);
-    snprintf(p->stat[3], sizeof p->stat[3], "TX %llu B",
-             (unsigned long long)p->tx_total);
-    snprintf(p->stat[4], sizeof p->stat[4], "%s",
-             p->message[0] ? p->message : "就绪");
-
-    cui_column(ui, .width = CUI_FILL, .height = CUI_FIT,
-               .bg = CUI_COLOR_BACKGROUND) {
-        cui_status_bar(ui, "uart.status", .no_border = false) {
-            cui_status_bar_text(ui, p->stat[4], .icon = CUI_CODICON_INFO);
-            cui_status_bar_spacer(ui);
-            cui_status_bar_text(ui, p->stat[0],
-                                .tone = focus == UV_FOCUS_SEND
-                                            ? CUI_TONE_INFO : CUI_TONE_NEUTRAL);
-            cui_status_bar_text(ui, p->stat[1],
-                                .tone = p->serial ? CUI_TONE_SUCCESS
-                                                  : CUI_TONE_NEUTRAL);
-            if (cui_status_bar_item(ui, u8"跳到末尾",
-                                    .icon = CUI_ICON_ARROW_DOWN,
-                                    .tooltip = "跟随最新接收数据",
-                                    .disabled = !p->view)) {
-                if (p->view)
-                    cui_logview_view_reveal(p->view, UINT64_MAX, true);
+    cui_column(ui, .width = CUI_FILL, .height = CUI_FIT, .bg = CUI_COLOR_BACKGROUND) {
+        cui_status_bar(ui, "uartview/status", .no_border = false) {
+            if (a) {
+                /* 有激活的串口面板：左边第一格就是它的设备，后面是参数 */
+                uv_status_config(ui, p, a);
+            } else {
+                /* 空面板：只显示与具体串口无关的那句话；打开失败时槽位已经
+                 * 回收，消息也随之退回成通用提示，所以失败原因还看得见 */
+                const char *hint = (p->message[0] && p->msg_slot < 0) ? p->message : "就绪";
+                cui_status_bar_text(ui, hint, .icon = CUI_CODICON_INFO);
+                cui_status_bar_spacer(ui);
+                if (open_count > 0)
+                    snprintf(p->stat[0], sizeof p->stat[0], "%d 个串口已打开", open_count);
+                else
+                    snprintf(p->stat[0], sizeof p->stat[0], "%d 个串口可用",
+                             (int)(p->ports ? p->ports->length : 0));
+                cui_status_bar_item(ui, p->stat[0],
+                                    .tooltip = open_count > 0 ? "切到串口标签页查看它的状态"
+                                                              : "当前没有打开的串口");
             }
-            cui_status_bar_item(ui, p->stat[2], .tooltip = "接收与丢弃字节");
-            cui_status_bar_item(ui, p->stat[3], .tooltip = "发送字节");
         }
+    }
+}
+
+/* ------------------------------------------------------------------------ */
+/* 每帧                                                                      */
+/* ------------------------------------------------------------------------ */
+
+/* 收起被 x 关掉的面板、修活动面板、必要时把空面板放回来。 */
+static void uv_settle(cui_ctx *ui, uv_page *p) {
+    for (int i = 0; i < UV_MAX_PORTS; i++) {
+        uv_port *a = &p->slots[i];
+        if (a->used && !a->panel_open) uv_port_stop(p, a, true);
+    }
+    if (uv_open_count(p) == 0 && !p->setup_open) p->setup_open = true;
+
+    if (p->built_port >= 0 && p->slots[p->built_port].used) p->active_slot = p->built_port;
+    else if (p->built_setup) p->active_slot = -1;
+    if (p->active_slot >= 0 && !p->slots[p->active_slot].used) p->active_slot = -1;
+
+    /* 用户把面板拖成了分栏、几个同时可见时，以键盘焦点所在的标签为准 */
+    cui_id focused = cui_focused_id(ui);
+    if (focused) {
+        for (int i = 0; i < UV_MAX_PORTS; i++)
+            if (p->slots[i].used && p->slots[i].tab_id && p->slots[i].tab_id == focused)
+                p->active_slot = i;
     }
 }
 
@@ -917,105 +1378,56 @@ uv_page *uartview_page_create(cui_ctx *ui, bool light) {
     if (!ui) return NULL;
     uv_page *p = (uv_page *)calloc(1, sizeof *p);
     if (!p) return NULL;
+
     p->light = light;
-    p->newline = true;
-    p->baud_index = 7;
-    p->data_bits_index = 3;
-    p->stop_bits_index = 0;
-    p->parity_index = 0;
-    p->selected_port = -1;
-    p->focus = UV_FOCUS_DEVICES;
-    p->rx_cap = UV_RX_CAP;
-    p->rx = (unsigned char *)malloc(p->rx_cap);
-    if (!p->rx) {
-        free(p);
-        return NULL;
-    }
+    p->setup_port = -1;
+    p->setup_baud = 7;          /* 115200 */
+    p->setup_data_bits = 3;     /* 8 */
+    p->setup_stop_bits = 0;     /* 1 */
+    p->setup_parity = 0;        /* 无 */
+    p->setup_open = true;
+    p->active_slot = -1;
+    p->built_port = -1;
+    p->msg_slot = -1;
 
-    InitializeCriticalSection(&p->rx_lock);
-    p->rx_lock_ready = true;
-
-    wchar_t temp_dir[1024];
-    DWORD temp_len = GetTempPathW((DWORD)(sizeof temp_dir / sizeof temp_dir[0]),
-                                  temp_dir);
-    if (!temp_len || temp_len >= sizeof temp_dir / sizeof temp_dir[0] ||
-        !GetTempFileNameW(temp_dir, L"uv", 0, p->log_path_w)) {
-        uartview_page_destroy(p);
-        return NULL;
-    }
-    int path_len = WideCharToMultiByte(CP_UTF8, 0, p->log_path_w, -1,
-                                       p->log_path, sizeof p->log_path,
-                                       NULL, NULL);
-    if (!path_len) {
-        uartview_page_destroy(p);
-        return NULL;
-    }
-
-    cui_logview_view_desc desc;
-    memset(&desc, 0, sizeof desc);
-    desc.path = p->log_path;
-    desc.create = false;
-    desc.writable = true;
-    desc.font_size = 14;
-    cui_logview_status status = cui_logview_view_create(ui, &desc, &p->view);
-    if (status != CUI_LOGVIEW_OK || !p->view) {
-        uartview_page_destroy(p);
-        return NULL;
-    }
-    cui_logview_view_set_sgr(p->view, true);
-    char rules_error[256] = {0};
-    status = logview_shared_rules_create(&p->rules, rules_error, sizeof rules_error);
-    if (status == CUI_LOGVIEW_OK) {
-        cui_logview_status attach = cui_logview_rules_attach(p->rules, ui, p->view);
-        if (attach != CUI_LOGVIEW_OK) {
-            snprintf(rules_error, sizeof rules_error, u8"绑定失败(%d)", (int)attach);
-            status = attach;
-            fprintf(stderr, u8"串口高亮规则绑定失败：%d\n", (int)attach);
-        }
-    } else {
-        p->rules = NULL;
-        fprintf(stderr, u8"串口高亮规则编译失败：%s\n", rules_error);
-    }
-    uv_theme(p);
-    cui_logview_view_reveal(p->view, UINT64_MAX, true);
-    uv_log_text(p, "\r\n[串口调试器] 等待打开串口。\r\n");
-
+    uv_layout_refresh(p, -1);
     uv_refresh_ports(p, false);
-    if (status != CUI_LOGVIEW_OK)
-        uv_msg(p, "高亮规则不可用：%s", rules_error);
-    else if (!p->ports || !p->ports->length)
-        uv_msg(p, "未发现串口设备，可点击刷新重试");
+    if (!p->ports || !p->ports->length)
+        uv_msg(p, "未发现串口设备，可点刷新重试");
     else
-        uv_msg(p, "请选择串口并打开");
+        uv_msg(p, "选择串口与参数后打开");
     return p;
 }
 
 void uartview_page_draw(cui_ctx *ui, uv_page *p) {
     if (!ui || !p) return;
 
-    if (!p->serial && GetTickCount64() >= p->next_refresh)
-        uv_refresh_ports(p, false);
-    uv_drain_rx(p);
-    uv_begin_focus_frame(p);
-    if (p->layout_dirty) {
-        const char *layout = p->horizontal
-            ? "dock1 v0.10([uart_ports],v0.78([uart_receive],[uart_send]))"
-            : "dock1 h0.17([uart_ports],v0.78([uart_receive],[uart_send]))";
-        if (cui_dock_load(ui, "uartview/dockspace", layout))
-            p->layout_dirty = false;
+    if (GetTickCount64() >= p->next_refresh) uv_refresh_ports(p, false);
+    for (int i = 0; i < UV_MAX_PORTS; i++) {
+        uv_port *a = &p->slots[i];
+        if (!a->used) continue;
+        a->tab_id = 0;
+        uv_port_drain(a);
     }
 
+    if (p->layout_dirty) {
+        if (cui_dock_load(ui, UV_DOCK_ID, p->layout)) p->layout_dirty = false;
+    }
+
+    p->built_port = -1;
+    p->built_setup = false;
+
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
-        cui_dockspace(ui, "uartview/dockspace",
-                      .layout = "dock1 h0.17([uart_ports],v0.78([uart_receive],[uart_send]))",
+        cui_dockspace(ui, UV_DOCK_ID,
+                      .layout = "dock1 [*" UV_SETUP_NAME "]",
                       .width = CUI_FILL, .height = CUI_FILL,
-                      .min_panel_width = 150, .min_panel_height = 72) {
-            uv_draw_devices(ui, p);
-            uv_draw_receive(ui, p);
-            uv_draw_send(ui, p);
+                      .min_panel_width = 260, .min_panel_height = 320,
+                      .shortcuts = true) {
+            uv_draw_setup(ui, p);
+            for (int i = 0; i < UV_MAX_PORTS; i++)
+                if (p->slots[i].used) uv_draw_port(ui, p, &p->slots[i]);
         }
-        if (!p->horizontal) uv_config_bar(ui, p);
-        uv_sync_focus(p, ui);
+        uv_settle(ui, p);
         uv_status(ui, p);
     }
 }
@@ -1023,21 +1435,19 @@ void uartview_page_draw(cui_ctx *ui, uv_page *p) {
 void uartview_page_set_light(uv_page *p, bool light) {
     if (!p || p->light == light) return;
     p->light = light;
-    uv_theme(p);
+    for (int i = 0; i < UV_MAX_PORTS; i++)
+        if (p->slots[i].used) uv_port_theme(&p->slots[i], light);
 }
 
 void uartview_page_destroy(uv_page *p) {
     if (!p) return;
-    uv_close_port(p, false);
-    if (p->view) {
-        cui_logview_view_destroy(p->view);
-        p->view = NULL;
+    for (int i = 0; i < UV_MAX_PORTS; i++) {
+        uv_port *a = &p->slots[i];
+        if (a->used) uv_port_stop(p, a, false);
+        if (a->rx_lock_ready) DeleteCriticalSection(&a->rx_lock);
+        free(a->pending);
+        free(a->rx);
     }
-    if (p->rules) cui_logview_rules_destroy(p->rules);
-    if (p->log_path_w[0]) DeleteFileW(p->log_path_w);
     win_serial_list_ports_free(p->ports);
-    if (p->rx_lock_ready) DeleteCriticalSection(&p->rx_lock);
-    free(p->pending);
-    free(p->rx);
     free(p);
 }

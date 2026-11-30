@@ -13,9 +13,11 @@
  *   开关        36×20，间距 12          22×12，间距 6
  *   单选按钮    18×18                  12×12
  *   单选组      竖排一列，项间距 10       横排一行，项间距 2（含各自 3 点内边距）
+ *   分段开关组  无（用单选组代替）        整组 18 高、单段 14 高，一体式底框
  *   选择框      高 36，内边距 12/10       高 18，内边距 6/5，列表项 24
+ *   组合设置条  无                       一格条目，点击展开三行分段选项
  *
- * 五个函数都必须在 cui_status_bar(...) { ... } 的作用域内调用：它们会通过
+ * 七个函数都必须在 cui_status_bar(...) { ... } 的作用域内调用：它们会通过
  * cui__status_fits 把自己占的宽度记进状态栏的宽度预算，栏太窄时按状态栏的规矩整体
  * 省掉该项（而不是把文字截成“UTF-…”）。在状态栏之外调用也能正常工作，只是没有预算
  * 可言，永远按完整尺寸绘制。
@@ -25,7 +27,7 @@
  *         if (cui_status_bar_checkbox(ui, "wrap", "自动换行", &wrap)) apply(wrap);
  *         int enc = 0;
  *         static const char *const encs[] = { "UTF-8", "GB18030", "UTF-16 LE" };
- *         if (cui_status_bar_select(ui, "enc", encs, 3, &enc)) reopen(enc);
+ *         if (cui_status_bar_select(ui, "enc", encs, 3, &enc, .label = "编码:")) reopen(enc);
  *     }
  *
  * 身份：每个函数都要一个 id 字符串（标签文本常常重复，不能像 cui_checkbox 那样拿标签
@@ -57,8 +59,15 @@ CUI_API bool cui_status_bar_radio_ex(cui_ctx *ui, const char *id, const char *la
 /* 一组横排的单选按钮，一项一个圆点加文字。*index 变化时返回 true。
  * 整组共用一个宽度预算：放不下就整组不画，不会只留下前半个选项。 */
 CUI_API bool cui_status_bar_radio_group_ex(cui_ctx *ui, const char *id, const char *const *items, int count, int *index, const cui_status_check_opts *opts);
+/* 分段开关组：一组选项拼成一条一体式底框，选中的那一段是浮起来的小胶囊，
+ * 切换时胶囊滑过去。语义与单选组相同（整组只有一个值），*index 变化时返回
+ * true。两三个短选项（"左/中/右"、"8N1/8E1"）用它比一排圆点更紧凑。
+ * 键盘：聚焦后左右键在段之间移动。 */
+CUI_API bool cui_status_bar_toggle_group_ex(cui_ctx *ui, const char *id, const char *const *items, int count, int *index, const cui_status_check_opts *opts);
 
-/* 下拉选择。列表朝上打开（状态栏在窗口底部），项高 24。 */
+/* 下拉选择。列表朝上打开（状态栏在窗口底部），项高 24。
+ * `label` 画在触发器左边，说明这一格是什么（"串口:"、"波特率:"）：
+ * 状态栏空间紧，用标签代替悬停提示，不必先悬停才知道看的是哪个值。 */
 typedef struct cui_status_select_opts {
     int _;
     const char *tooltip;
@@ -66,10 +75,33 @@ typedef struct cui_status_select_opts {
     const char *const *icons;   /* 每项的可选图标，可为 NULL */
     const char *placeholder;    /* 未选中时显示的文字，默认 "—" */
     float width;                /* 触发器的最小宽度（点）；0 表示按内容 */
+    const char *label;          /* 触发器左边的描述文字，可为 NULL */
 } cui_status_select_opts;
 
 /* *index 变化时返回 true。 */
 CUI_API bool cui_status_bar_select_ex(cui_ctx *ui, const char *id, const char *const *items, int count, int *index, const cui_status_select_opts *opts);
+
+/* 组合设置条：一格条目，文字是各组当前值的拼接（默认 "设置:8,1,无"）。
+ * 点击后在上方展开一张小面板，每个分组一行（组名 + 一排分段选项）；点某个
+ * 选项就地改值，面板不关闭，可以连着一项项调完，点面板外面或按 Esc 收起。
+ *
+ * names 每组的名字（"数据位"）；items[g] 是第 g 组的选项；counts[g] 是它的
+ * 项数；values[g] 指向调用方持有的下标。最多 4 组（再多浮层会宽得离谱）。
+ * 任意一组的下标变化时返回 true（调用方比较自己的副本即可知道是哪一组）。 */
+typedef struct cui_status_settings_opts {
+    int _;
+    const char *tooltip;
+    bool disabled;
+    const char *label;          /* 触发器前缀，默认 "设置:" */
+    float width;                /* 触发器的最小宽度（点）；0 表示按内容 */
+} cui_status_settings_opts;
+
+CUI_API bool cui_status_bar_settings_ex(cui_ctx *ui, const char *id,
+                                        const char *const *names,
+                                        const char *const *const *items,
+                                        const int *counts, int *const *values,
+                                        int groups,
+                                        const cui_status_settings_opts *opts);
 
 #define cui_status_bar_checkbox(ui, id, label, v, ...) \
     cui_status_bar_checkbox_ex((ui), (id), (label), (v), CUI__OPTS(cui_status_check_opts, __VA_ARGS__))
@@ -79,8 +111,13 @@ CUI_API bool cui_status_bar_select_ex(cui_ctx *ui, const char *id, const char *c
     cui_status_bar_radio_ex((ui), (id), (label), (v), (opt), CUI__OPTS(cui_status_check_opts, __VA_ARGS__))
 #define cui_status_bar_radio_group(ui, id, items, n, idx, ...) \
     cui_status_bar_radio_group_ex((ui), (id), (items), (n), (idx), CUI__OPTS(cui_status_check_opts, __VA_ARGS__))
+#define cui_status_bar_toggle_group(ui, id, items, n, idx, ...) \
+    cui_status_bar_toggle_group_ex((ui), (id), (items), (n), (idx), CUI__OPTS(cui_status_check_opts, __VA_ARGS__))
 #define cui_status_bar_select(ui, id, items, n, idx, ...) \
     cui_status_bar_select_ex((ui), (id), (items), (n), (idx), CUI__OPTS(cui_status_select_opts, __VA_ARGS__))
+#define cui_status_bar_settings(ui, id, names, items, counts, values, groups, ...) \
+    cui_status_bar_settings_ex((ui), (id), (names), (items), (counts), (values), (groups), \
+                               CUI__OPTS(cui_status_settings_opts, __VA_ARGS__))
 
 #ifdef __cplusplus
 }

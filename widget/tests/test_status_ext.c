@@ -4,14 +4,15 @@
  * 一个可执行文件，两种用法：
  *
  *   1) test_status_ext.exe --selftest
- *      隐藏窗口 + 合成输入，把五个控件的几何与交互整条路径跑一遍，逐项打印
+ *      隐藏窗口 + 合成输入，把七个控件的几何与交互整条路径跑一遍，逐项打印
  *      [PASS]/[FAIL]，有失败时退出码为 1。断言分四组：
  *
  *        · 几何：每行高 18（状态栏条目 22，上下各留 2），行中心与状态栏中心
  *          对齐；下拉触发器高 18；触发器右缘不越过栏的内边距。
- *        · 点击：复选框、开关各翻一次；单选组点到第三项；下拉点开、再点第二
- *          项，*index 变成 1。
- *        · 浮层：列表在触发器**上方**打开（状态栏在窗口底部，绝不能朝下）。
+ *        · 点击：复选框、开关各翻一次；单选组点到第三项；分段开关组点到第三
+ *          段；下拉点开、再点第二项，*index 变成 1。
+ *        · 浮层：列表与组合设置条的浮层都在触发器**上方**打开（状态栏在窗口
+ *          底部，绝不能朝下）。
  *        · 宽度预算：另开一个 360 点的窄窗，断言下拉被整条省掉（节点不存在）、
  *          它前面的复选框仍在——即扩展控件和栏自己的条目走同一笔预算。
  *
@@ -50,6 +51,13 @@
 
 static const char *const k_encs[] = { "UTF-8", "GB18030", "UTF-16 LE" };
 static const char *const k_aligns[] = { "左", "中", "右" };
+static const char *const k_modes[] = { "文本", "十六进制", "曲线" };
+static const char *const k_dbits[] = { "5", "6", "7", "8" };
+static const char *const k_sbits[] = { "1", "1.5", "2" };
+static const char *const k_pars[] = { "无", "奇", "偶" };
+static const char *const k_frame_names[3] = { "数据位", "停止位", "校验位" };
+static const char *const *const k_frame_groups[3] = { k_dbits, k_sbits, k_pars };
+static const int k_frame_counts[3] = { 4, 3, 3 };
 
 /* 控件 id 的派生规则：栏作用域内的 id 再异或各自的盐（与实现一致）。
  * 测试靠它精确定位控件，而不是靠"节点顺序"这种脆弱假设。 */
@@ -64,6 +72,24 @@ static cui_id cb_id(cui_ctx *ui) { return ctl_id(ui, "wrap", 0x5CB00001u); }
 static cui_id sw_id(cui_ctx *ui) { return ctl_id(ui, "live", 0x5CB00002u); }
 static cui_id rg_id(cui_ctx *ui) { return ctl_id(ui, "align", 0x5CB00004u); }
 static cui_id sel_id(cui_ctx *ui) { return ctl_id(ui, "enc", 0); }
+static cui_id tg_id(cui_ctx *ui) { return ctl_id(ui, "mode", 0x5CB00005u); }
+static cui_id set_id(cui_ctx *ui) { return ctl_id(ui, "frame", 0); }
+/* 浮层里的芯片 id：浮层把 (int)pid 压进 id 栈，再按组压一层，芯片用文字做 id。 */
+static cui_id set_chip_id(cui_ctx *ui, int g, const char *text) {
+    cui_push_id(ui, BAR_ID);
+    cui_push_id_int(ui, (int)(cui_make_id(ui, "frame") ^ 0x5E72u));
+    cui_push_id_int(ui, g);
+    cui_id id = cui_make_id(ui, text);
+    cui_pop_id(ui);
+    cui_pop_id(ui);
+    cui_pop_id(ui);
+    return id;
+}
+/* 分段开关组每一段的 id 是 (下标, 整组 id) 的哈希：测试按同一规则复算。 */
+static cui_id tg_seg_id(cui_ctx *ui, int k) {
+    cui_id gid = tg_id(ui);
+    return cui__hash(&k, sizeof k, gid);
+}
 
 /* 列表项的 id：弹层把 (int)pid 压进 id 栈，项再把下标压进去。 */
 static cui_id item_id(cui_ctx *ui, cui_id pid, int k, const char *label) {
@@ -90,8 +116,11 @@ static bool node_exists(cui_ctx *ui, cui_id id) {
 typedef struct {
     int f, fails, checks;
     bool wrap, live;
-    int align, enc;
+    int align, enc, mode;
+    int db, sb, par;
     bool enc_selected;         /* 控件报告过 *index 变化 */
+    bool frame_changed;        /* 组合设置条报告过变化 */
+    bool mode_changed;         /* 分段开关组报告过选择变化 */
 } run;
 
 static void check(run *t, bool ok, const char *fmt, ...) {
@@ -129,11 +158,22 @@ static void selftest_frame(cui_ctx *ui, run *t) {
     if (rrg.w > 0) click_at(ui, t, 14, rrg.x + rrg.w - 16, rrg.y + rrg.h * 0.5f);
     if (rsw.w > 0) click_at(ui, t, 22, rsw.x + rsw.w * 0.5f, rsw.y + rsw.h * 0.5f);
     if (rsel.w > 0) click_at(ui, t, 34, rsel.x + rsel.w * 0.5f, rsel.y + rsel.h * 0.5f);
+    cui_rect rtg = cui_get_rect(ui, tg_id(ui));
+    cui_rect rseg = cui_get_rect(ui, tg_seg_id(ui, 2));
+    if (rseg.w > 0) click_at(ui, t, 26, rseg.x + rseg.w * 0.5f, rseg.y + rseg.h * 0.5f);
 
     /* 列表打开后，点第二项（用项的 id 取上一帧矩形） */
     if (t->f >= 42 && t->f < 60) {
         cui_rect it = cui_get_rect(ui, item_id(ui, sel ^ 0x5E1Bu, 1, k_encs[1]));
         if (it.w > 0) click_at(ui, t, 42, it.x + it.w * 0.5f, it.y + it.h * 0.5f);
+    }
+
+    /* 组合设置条：点开，再点“数据位”里的 7 */
+    cui_rect rset = cui_get_rect(ui, set_id(ui));
+    if (rset.w > 0) click_at(ui, t, 56, rset.x + rset.w * 0.5f, rset.y + rset.h * 0.5f);
+    if (t->f >= 64 && t->f < 80) {
+        cui_rect chip = cui_get_rect(ui, set_chip_id(ui, 0, k_dbits[2]));
+        if (chip.w > 0) click_at(ui, t, 64, chip.x + chip.w * 0.5f, chip.y + chip.h * 0.5f);
     }
 
     /* ---- 画 ---- */
@@ -145,7 +185,16 @@ static void selftest_frame(cui_ctx *ui, run *t) {
             cui_status_bar_checkbox(ui, "wrap", "自动换行", &t->wrap);
             cui_status_bar_switch(ui, "live", "跟随", &t->live);
             cui_status_bar_radio_group(ui, "align", k_aligns, 3, &t->align);
-            if (cui_status_bar_select(ui, "enc", k_encs, 3, &t->enc, .tooltip = "编码")) t->enc_selected = true;
+            if (cui_status_bar_toggle_group(ui, "mode", k_modes, 3, &t->mode)) t->mode_changed = true;
+            if (cui_status_bar_select(ui, "enc", k_encs, 3, &t->enc, .label = "编码:", .tooltip = "编码"))
+                t->enc_selected = true;
+            {
+                int *vals[3] = { &t->db, &t->sb, &t->par };
+                if (cui_status_bar_settings(ui, "frame", k_frame_names, k_frame_groups,
+                                            k_frame_counts, vals, 3,
+                                            .tooltip = "数据位、停止位、校验位"))
+                    t->frame_changed = true;
+            }
         }
     }
 
@@ -154,20 +203,23 @@ static void selftest_frame(cui_ctx *ui, run *t) {
         cui_rect bar = cui_get_rect(ui, cui_make_id(ui, BAR_ID));
         cy_bar = bar.y + bar.h * 0.5f;
         printf("[几何]\n");
-        cui_rect rs[4] = { rcb, rsw, rrg, rsel };
-        const char *names[4] = { "复选框", "开关", "单选组", "下拉" };
-        for (int i = 0; i < 4; i++) {
+        cui_rect rs[5] = { rcb, rsw, rrg, rtg, rsel };
+        const char *names[5] = { "复选框", "开关", "单选组", "分段组", "下拉" };
+        for (int i = 0; i < 5; i++) {
             check(t, rs[i].h > 0 && rs[i].h <= 18.5f, "%s 行高 %.1f ≤ 18", names[i], rs[i].h);
             check(t, rs[i].h > 0 && fabsf(rs[i].y + rs[i].h * 0.5f - cy_bar) < 0.6f,
                   "%s 中心 %.1f 对齐栏中心 %.1f", names[i], rs[i].y + rs[i].h * 0.5f, cy_bar);
         }
         check(t, rsel.x + rsel.w <= bar.x + bar.w - 5.5f, "下拉右缘不越过栏的内边距");
-        check(t, node_exists(ui, sel), "宽栏下五个控件都在节点树里");
+        check(t, rsel.w >= 80.0f, "带标签的下拉宽 %.1f（标签算进同一格）", rsel.w);
+        check(t, node_exists(ui, sel), "宽栏下七个控件都在节点树里");
 
         printf("[点击]\n");
         check(t, !t->wrap, "复选框被点掉 → wrap=false");
         check(t, t->live, "开关被点开 → live=true");
         check(t, t->align == 2, "单选组点到第三项 → align=2");
+        check(t, t->mode_changed, "分段组报告过选择变化");
+        check(t, t->mode == 2, "分段组点到第三段 → mode=2（实际 %d）", t->mode);
     }
 
     if (t->f == 48) {
@@ -180,17 +232,32 @@ static void selftest_frame(cui_ctx *ui, run *t) {
         check(t, t->enc == 1, "点第二项 → enc=1（实际 %d）", t->enc);
     }
 
-    if (t->f == 52) t->f = 1000;   /* 结束 */
+    if (t->f == 72) {
+        printf("[组合设置条]\n");
+        check(t, t->frame_changed, "设置条报告过变化");
+        check(t, t->db == 2, "点“7”后数据位下标 = 2（实际 %d）", t->db);
+        check(t, t->sb == 0 && t->par == 0, "没点的那两组保持不变");
+        cui_rect trig = cui_get_rect(ui, set_id(ui));
+        cui_rect pop = cui_get_rect(ui, set_id(ui) ^ 0x5E72u);
+        check(t, pop.h > 0, "浮层已展开（高 %.1f）", pop.h);
+        check(t, pop.y + pop.h <= trig.y + 0.5f, "浮层在触发器上方（底 %.1f ≤ 顶 %.1f）",
+              pop.y + pop.h, trig.y);
+    }
+
+    if (t->f == 76) t->f = 1000;   /* 结束 */
 }
 
 static int run_selftest(void) {
     run t;
     memset(&t, 0, sizeof t);
     t.wrap = true;
+    t.db = 3;                  /* 8 */
+    t.sb = 0;                  /* 1 */
+    t.par = 0;                 /* 无 */
     printf("cui_status_ext selftest\n");
     cui_app *app = cui_app_create(&(cui_app_desc){
         .title = "cui_status_ext selftest",
-        .width = 700,
+        .width = 880,
         .height = 220,
         .hidden = true,
         .continuous = true,
@@ -233,12 +300,14 @@ static int run_selftest(void) {
                 cui_status_bar_checkbox(ui, "wrap", "自动换行", &n.wrap);
                 cui_status_bar_switch(ui, "live", "跟随", &n.live);
                 cui_status_bar_radio_group(ui, "align", k_aligns, 3, &n.align);
+                cui_status_bar_toggle_group(ui, "mode", k_modes, 3, &n.mode);
                 cui_status_bar_select(ui, "enc", k_encs, 3, &n.enc);
             }
         }
         if (f == 28) {
             check(&n, node_exists(ui, cb_id(ui)), "复选框仍在");
             check(&n, node_exists(ui, rg_id(ui)), "单选组仍在");
+            check(&n, !node_exists(ui, tg_id(ui)), "分段组整组省掉，不拆成半截");
             check(&n, !node_exists(ui, sel_id(ui)), "下拉被整条省掉，而不是被裁掉一半");
         }
     }
@@ -262,7 +331,7 @@ static int env_int(const char *name, int def) {
 static void demo_frame(cui_ctx *ui, void *user) {
     (void)user;
     static bool wrap = true, live = false, lock = true;
-    static int align = 1, enc = 0;
+    static int align = 1, enc = 0, mode = 0, db = 3, sb = 0, par = 0;
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .bg = CUI_COLOR_BACKGROUND) {
         if (getenv("STAT_COMPARE")) {
             /* 对照组：CUI 原有控件，用来比较尺寸 */
@@ -281,9 +350,15 @@ static void demo_frame(cui_ctx *ui, void *user) {
             cui_status_bar_switch(ui, "live", "跟随", &live);
             cui_status_bar_radio_group(ui, "align", k_aligns, 3, &align);
             cui_status_bar_spacer(ui);
+            cui_status_bar_toggle_group(ui, "mode", k_modes, 3, &mode);
             cui_status_bar_checkbox(ui, "lock", "锁定", &lock, .disabled = true, .tooltip = "当前文件不可编辑");
-            if (cui_status_bar_select(ui, "enc", k_encs, 3, &enc, .tooltip = "文件编码")) {
+            if (cui_status_bar_select(ui, "enc", k_encs, 3, &enc, .label = "编码:", .tooltip = "文件编码")) {
                 /* 真实应用里在这里重新解码文件；演示只更新状态栏 */
+            }
+            {
+                int *vals[3] = { &db, &sb, &par };
+                cui_status_bar_settings(ui, "frame", k_frame_names, k_frame_groups,
+                                        k_frame_counts, vals, 3);
             }
         }
     }
