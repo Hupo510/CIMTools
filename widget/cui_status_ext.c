@@ -639,12 +639,14 @@ bool cui_status_bar_select_ex(cui_ctx *ui, const char *id_str, const char *const
         ui->nodes[lt].line_height = 1.25f;
     }
     if (st->editing) {
-        /* 触发器原地变成输入框：高度按 18 点条目压住，不能按 control_sm 把栏撑高 */
+        /* 触发器原地变成输入框：高度按 18 点条目压住，不能按 control_sm 把栏撑高。
+         * 触发器此刻有 1 点边框，内高是 18 - 2，多出来的那 2 点会让选区和光标顶
+         * 到边框外面去。 */
         cui_input_opts io;
         memset(&io, 0, sizeof io);
         io.size = CUI_SIZE_SM;
         io.width = CUI_FILL;
-        io.height = CUI__SBC_SELECT_H;
+        io.height = CUI_MAX(14.0f, CUI__SBC_SELECT_H - 2.0f);
         io.placeholder = o->placeholder ? o->placeholder : "";
         int ef = cui__text_field(ui, eid, st->draft, sizeof st->draft, &io, false, CUI__FIELD_BARE, NULL);
         if (ef & CUI_SUBMITTED) {
