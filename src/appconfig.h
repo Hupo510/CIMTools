@@ -11,6 +11,7 @@
  *      词法规则表        logview 与每个串口面板的高亮规则（全程序共用一套）
  *      查找历史          Ctrl+F 下拉里的历史（全程序共用一套，最多 100 条）
  *      自定义波特率      用户在波特率下拉里输入并成功生效的速率
+ *      默认波特率        上次真正用过的速率：主页"打开串口"预填它
  *      最近串口设备      上次打开的那一路，下次启动默认选它
  *
  *  写盘策略
@@ -85,6 +86,7 @@ typedef struct {
     bool lexer;      /* 词法规则表：要重新编译并换到所有视图上 */
     bool history;    /* 查找历史（对象是共享的，一般不用管） */
     bool bauds;      /* 自定义波特率表：要补进候选表 */
+    bool baud_last;  /* 默认波特率：主页预填值要跟着改 */
     bool ports;      /* 最近串口（只在下次选默认值时才用到） */
 } cim_config_changes;
 
@@ -118,6 +120,13 @@ int cim_config_baud_count(void);
 int cim_config_baud_at(int index);        /* 越界返回 0 */
 /* 记一条速率：已在表里就提前，表满挤掉最久不用的那条。返回是否真的变过。 */
 bool cim_config_baud_add(int rate);
+
+/* ---- 默认波特率 ----
+ * "上次真正用过的速率"。与上面的表不是一回事：表是候选（可能有一二十档），
+ * 这个只有一个值，是主页"打开串口"预填、以及新开一路串口时沿用的那个。
+ * 每次成功打开/调整到某个速率都记一次，所以它永远跟着最新值走。 */
+int cim_config_baud_last(void);           /* 没记录过返回 0 */
+bool cim_config_set_baud_last(int rate);  /* 越界或没变返回 false */
 
 /* ---- 最近打开的串口设备（MRU，最多 CIM_CONFIG_PORT_MAX 个）---- */
 int cim_config_port_count(void);

@@ -130,7 +130,8 @@ static const char *const k_accent_names[] = {
 #define CFG_DIRTY_HISTORY 0x04u
 #define CFG_DIRTY_BAUD    0x08u
 #define CFG_DIRTY_PORTS   0x10u
-#define CFG_DIRTY_ALL     0x1Fu
+#define CFG_DIRTY_DEFBAUD 0x20u
+#define CFG_DIRTY_ALL     0x3Fu
 
 /* FNV-1a 64：比 CRC32 少一层查表，用来判断"盘上这份内容是不是我自己写的"。 */
 static unsigned long long cfg_hash(const void *data, size_t len) {
@@ -162,6 +163,7 @@ typedef struct {
 
     int baud[CIM_CONFIG_BAUD_MAX];   /* 最近添加的在前 */
     int baud_count;
+    int baud_last;                   /* 上次真正用过的速率，0 = 还没记录 */
 
     char ports[CIM_CONFIG_PORT_MAX][CIM_CONFIG_PORT_CAP];  /* 最近打开的在前 */
     int port_count;
@@ -336,8 +338,17 @@ static void cfg_apply_history(const json_t *root) {
 static void cfg_apply_uart(const json_t *root) {
     g.baud_count = 0;
     g.port_count = 0;
+    g.baud_last = 0;
     json_t *uart = json_object_get(root, "uart");
     if (!json_is_object(uart)) return;
+
+    /* 默认波特率是个标量，独立于候选表存在：用户可能手删了 bauds 里的那一档，
+     * 但"上次用的速率"仍然是有效信息。越界值一律当没记录。 */
+    json_t *last = json_object_get(uart, "last_baud");
+    if (json_is_integer(last)) {
+        json_int_t v = json_integer_value(last);
+        if (v >= 50 && v <= 4000000) g.baud_last = (int)v;
+    }
 
     json_t *list = json_object_get(uart, "bauds");
     if (json_is_array(list)) {
@@ -445,6 +456,12 @@ static unsigned long long cfg_sig_history(void) {
 static unsigned long long cfg_sig_bauds(void) {
     unsigned long long h = 1469598103934665603ULL ^ (unsigned long long)g.baud_count;
     return cfg_hash(g.baud, sizeof g.baud[0] * (size_t)g.baud_count) ^ h;
+}
+
+/* 默认波特率只是一个整数，直接比；与 bauds 分开算，因为两者独立变化
+ * （列表可能没变，只有"上次用的那个"变了，界面只需改预填值）。 */
+static unsigned long long cfg_sig_defbaud(void) {
+    return (unsigned long long)(unsigned)g.baud_last;
 }
 
 static unsigned long long cfg_sig_ports(void) {
@@ -735,6 +752,17 @@ static void cfg_patch_bauds(json_t *root) {
     json_object_set_new(uart, "bauds", out);
 }
 
+/* 默认波特率：标量，没有"并集"可言——后写的就是最新的（这正是语义本身）。
+ * 放在 uart 里而不是根部：它和 uart 的其它字段一起看更顺。 */
+static void cfg_patch_defbaud(json_t *root) {
+    json_t *uart = json_object_get(root, "uart");
+    if (!json_is_object(uart)) {
+        uart = json_object();
+        json_object_set_new(root, "uart", uart);
+    }
+    json_object_set_new(uart, "last_baud", json_integer(g.baud_last));
+}
+
 static void cfg_patch_ports(json_t *root) {
     char merged[CIM_CONFIG_PORT_MAX][CIM_CONFIG_PORT_CAP];
     int n = g.port_count;
@@ -788,6 +816,7 @@ static void cfg_patch(json_t *root, unsigned dirty) {
     }
     if (dirty & CFG_DIRTY_HISTORY) cfg_patch_history(root);
     if (dirty & CFG_DIRTY_BAUD) cfg_patch_bauds(root);
+    if (dirty & CFG_DIRTY_DEFBAUD) cfg_patch_defbaud(root);
     if (dirty & CFG_DIRTY_PORTS) cfg_patch_ports(root);
 }
 
@@ -955,12 +984,13 @@ static cim_config_changes cfg_reload(void) {
     g.disk_hash = h;
 
     unsigned long long t0 = cfg_sig_theme(), l0 = cfg_sig_lexer(), h0 = cfg_sig_history();
-    unsigned long long b0 = cfg_sig_bauds(), p0 = cfg_sig_ports();
+    unsigned long long b0 = cfg_sig_bauds(), p0 = cfg_sig_ports(), d0 = cfg_sig_defbaud();
     cfg_apply(root);
     chg.theme   = cfg_sig_theme() != t0;
     chg.lexer   = cfg_sig_lexer() != l0;
     chg.history = cfg_sig_history() != h0;
     chg.bauds   = cfg_sig_bauds() != b0;
+    chg.baud_last = cfg_sig_defbaud() != d0;
     chg.ports   = cfg_sig_ports() != p0;
     /* 吸收进来的历史就是盘上的历史，版本号对齐，免得下帧又被当成"新变化"写回去。 */
     g.history_rev = cui_logview_history_revision(g.history);
@@ -1146,6 +1176,22 @@ bool cim_config_baud_add(int rate) {
     }
     g.baud[0] = rate;
     g.dirty |= CFG_DIRTY_BAUD;
+    cfg_commit();
+    return true;
+}
+
+/* ---- 默认波特率 ---- */
+int cim_config_baud_last(void) {
+    cim_config_load();
+    return g.baud_last;
+}
+
+bool cim_config_set_baud_last(int rate) {
+    cim_config_load();
+    if (rate < 50 || rate > 4000000 || !g.path_w[0]) return false;
+    if (g.baud_last == rate) return false;
+    g.baud_last = rate;
+    g.dirty |= CFG_DIRTY_DEFBAUD;
     cfg_commit();
     return true;
 }

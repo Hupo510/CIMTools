@@ -48,7 +48,9 @@ void uartview_page_destroy(uv_page *page);
 void uartview_page_reload_rules(cui_ctx *ui, uv_page *page);
 
 /* 自定义波特率表变了：把配置里新出现的速率补进候选表（按数值大小插入）。
- * 主循环在 cim_config_tick() 报 bauds 变化时调一次。 */
+ * 主循环在 cim_config_tick() 报 bauds 变化时调一次。
+ * 主页预填的那个波特率不用管：它每帧和配置里的"上次用过的速率"对齐
+ * （见 uv_draw_setup 开头的 uv_setup_baud_sync）。 */
 void uartview_page_sync_bauds(void);
 
 #ifdef __cplusplus

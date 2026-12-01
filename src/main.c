@@ -228,7 +228,7 @@ static void draw(app_state *s, cui_ctx *ui) {
         logview_page_reload_rules(ui, s->logview);
         uartview_page_reload_rules(ui, s->uartview);
     }
-    if (chg.bauds) uartview_page_sync_bauds();
+    if (chg.bauds || chg.baud_last) uartview_page_sync_bauds();
 
     /* ---- ① 主题：每帧最多切一次，且必须在任何绘制之前 ---- */
     bool page_light = logview_page_light(s->logview);

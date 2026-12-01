@@ -825,6 +825,9 @@ static bool uv_port_open_serial(cui_ctx *ui, uv_page *p, uv_port *a) {
     cim_config_port_add(a->name);
     int rate = uv_baud_rate(&a->baud);
     if (!uv_baud_is_builtin(rate)) cim_config_baud_add(rate);
+    /* 打开用的速率就是"上次真正用过的那个"：主页下次预填它，别的实例也跟着它走。
+     * 内置档也要记——用户可能就是偏好 9600，而不是因为它是自定义值。 */
+    cim_config_set_baud_last(rate);
     return true;
 }
 
@@ -994,9 +997,10 @@ static void uv_apply_param(uv_page *p, uv_port *a, uv_param which) {
     if (which == UV_PARAM_BAUD) {
         a->applied_baud = a->baud;
         /* 设备接受了这个速率（自定义值常见）才值得记住：写进配置，下次启动
-         * 波特率下拉里就有它，不用再输一遍。 */
+         * 波特率下拉里就有它，不用再输一遍；同时它也成为主页的预填值。 */
         int rate = uv_baud_rate(&a->baud);
         if (!uv_baud_is_builtin(rate)) cim_config_baud_add(rate);
+        cim_config_set_baud_last(rate);
     }
 
     char line[64];
@@ -1145,6 +1149,28 @@ static int uv_bar_choices(uv_page *p, const uv_port *a) {
 }
 
 /* ------------------------------------------------------------------------ */
+/* 默认波特率                                                                */
+/* ------------------------------------------------------------------------ */
+
+/* 主页那个波特率下拉的 id。焦点判断要用同一个字符串算 id，所以抽成宏：改 id
+ * 时这里和 uv_draw_setup 里的调用点一起改（两处写同一串字面量太容易漏一处）。 */
+#define UV_SETUP_BAUD_ID "uart.setup.baud"
+
+/* 主页预填的波特率跟着"上次真正用过的速率"走：启动时取一次，之后每次串口
+ * 开成功 / 速率调成功都会写进配置，别的实例改了也会同步过来。
+ *
+ * 正在编辑这个下拉时不动它：用户输到一半被改成别的值（可能是另一个实例刚连上
+ * 设备）会很难受。控件在编辑时只读 custom_value（b->text），rate 改了不影响
+ * 已经输入的文字，但列表高亮会跳，所以还是让它先安心编辑完。 */
+static void uv_setup_baud_sync(cui_ctx *ui, uv_page *p) {
+    int last = cim_config_baud_last();
+    if (last < 50 || last > 4000000) return;
+    if (ui && cui_focused_id(ui) == cui_make_id(ui, UV_SETUP_BAUD_ID)) return;
+    p->setup_baud.rate = last;
+    uv_baud_intern(last);   /* 表里有这一档，下拉才不会显示成"自定义…" */
+}
+
+/* ------------------------------------------------------------------------ */
 /* 布局：面板的开关与选中                                                    */
 /* ------------------------------------------------------------------------ */
 
@@ -1268,6 +1294,10 @@ static bool uv_port_start(cui_ctx *ui, uv_page *p) {
 /* ------------------------------------------------------------------------ */
 
 static void uv_draw_setup(cui_ctx *ui, uv_page *p) {
+    /* 先对齐预填的波特率：别的实例可能刚连上设备/改了速率，本帧就要显示新值。
+     * 每帧一次是两次字段读 + 一次哈希，比"记一个标志等谁清"简单也不出错。 */
+    uv_setup_baud_sync(ui, p);
+
     int n = uv_port_choices(p, NULL);
     if (p->setup_port < 0 && n > 0) p->setup_port = 0;
     if (p->setup_port >= n) p->setup_port = n > 0 ? 0 : -1;
@@ -1310,7 +1340,10 @@ static void uv_draw_setup(cui_ctx *ui, uv_page *p) {
                              .width = CUI_FILL, .size = 11, .color = CUI_COLOR_TEXT_MUTED);
                 } else {
                     uv_field(ui, "串口设备", "uart.setup.port", p->choices, n, &p->setup_port, false);
-                    uv_baud_field(ui, "波特率", "uart.setup.baud", &p->setup_baud, false);
+                    /* 首页改波特率也算"用了一次这个速率"：下次打开（哪怕换了设备）就照它来，
+                     * 别的实例的主页也跟着变。只有真提交了才记，展开又收起不会写盘。 */
+                    if (uv_baud_field(ui, "波特率", UV_SETUP_BAUD_ID, &p->setup_baud, false))
+                        cim_config_set_baud_last(uv_baud_rate(&p->setup_baud));
                     uv_field(ui, "数据位", "uart.setup.data_bits", k_data_bits,
                              (int)(sizeof k_data_bits / sizeof k_data_bits[0]), &p->setup_data_bits, false);
                     uv_field(ui, "停止位", "uart.setup.stop_bits", k_stop_bits,
@@ -1687,7 +1720,10 @@ uv_page *uartview_page_create(cui_ctx *ui, bool light) {
 
     p->light = light;
     p->setup_port = -1;
-    p->setup_baud.rate = 115200;
+    /* 主页预填的波特率：上次真正用过的那个（没记录过才退回 115200）。
+     * 候选表里有没有这一档不用管，uv_baud_field 会补进去。 */
+    int last = cim_config_baud_last();
+    p->setup_baud.rate = (last >= 50 && last <= 4000000) ? last : 115200;
     p->setup_data_bits = 3;     /* 8 */
     p->setup_stop_bits = 0;     /* 1 */
     p->setup_parity = 0;        /* 无 */

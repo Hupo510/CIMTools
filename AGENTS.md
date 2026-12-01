@@ -54,6 +54,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `win32/CIMTools.vcxproj` | VS2022 主工程和显式源文件清单 |
 | `tools/build_app.sh` | 命令行全量构建（cl/link 直编），中间物一律进 `build/` |
 | `tools/harness/inject.c` | 调试用的点击/键盘注入器，只在 `--harness` 构建里参与编译 |
+| `tools/cap_window.ps1` | 抓整窗（含标题栏/边框）截图；内置截图只有客户区 |
 | `build/` | 全部编译中间物与临时产物（已在 `.gitignore`，可随时删） |
 | `.agent/skills/` | 项目技能和深入开发资料：`cimtools-project`、`cui-component-dev`、`jansson` |
 
@@ -102,6 +103,21 @@ main()
 - 串口设备面板有竖排完整列表和横排单行工具栏两种停靠布局。
 - 动态切换使用 `cui_dock_load()`，不要直接修改 CUI 内部停靠树。
 
+### 主题（含窗口标题栏）
+
+- 主题有两个写入口（侧栏设置菜单、日志页工具栏按钮），`main.c` 的 `draw()` 每帧把
+  意图合流后只调一次 `cui_set_theme`。不要在别处再调，否则会出现"半深半浅"的帧。
+- **客户区变了标题栏也得变**。标题栏/边框是非客户区，由 DWM 画，`cui_set_theme`
+  管不到。CUI 的做法是平台层每帧比一次：
+  `cui__app_render()` 末尾调 `cui__plat_sync_theme(app)`，对比
+  `app->ui->mode` 与上次发给 DWM 的值，变了才发 `DWMWA_USE_IMMERSIVE_DARK_MODE`
+  （Win10 20H1 是 20，1809 是 19）并补一次 `SWP_FRAMECHANGED` 强制重绘非客户区。
+  缓存在 `cui__win32.title_dark`，**每帧都发会让 DWM 反复合成、标题栏闪**。
+- 新增后端（或别的地方自己建窗口）时，必须实现 `cui__plat_sync_theme` 并在渲染
+  结束时调用，否则主题一改就是"客户区浅色、标题栏还是深色"。
+- 标题栏是浅色时用的是 Windows 的窗口颜色（个性化里的主题色），不是我们的
+  `BACKGROUND`，所以它会带一点点系统色偏，这是系统行为，不要去追。
+
 ### 日志视图
 
 - 串口页和日志页必须通过 `logview_shared_rules_create()` 使用同一套词法规则。
@@ -144,6 +160,12 @@ main()
   每个视图用 `cui_logview_view_set_history()` 接上（borrowed，不转移所有权）。
 - 自定义波特率只在**设备接受之后**才记：`uv_port_open_serial()` 成功、
   或 `uv_apply_param(UV_PARAM_BAUD)` 成功时写 `cim_config_baud_add()`；内置档不入库。
+- 默认波特率是另一个字段 `uart.last_baud`（`cim_config_baud_last()` /
+  `cim_config_set_baud_last()`），与上面的候选表不是一回事：候选表是"能选的档"，
+  这个只有一个值，是主页「打开串口」预填的那个。**每次成功打开/调整速率都写一次**
+  （内置档也写），主页在 `uv_draw_setup()` 开头调 `uv_setup_baud_sync()` 每帧对齐
+  它——所以别的实例连上设备后，这边还没打开串口的主页就已经显示新速率了。
+  编辑中的下拉不动（`cui_focused_id` 比对 `UV_SETUP_BAUD_ID`）。
 - 最近串口是 MRU 列表（`cim_config_port_add()`，`ports[0]` 即上次打开的那个）；
   首页在"当前没有选中项"时用它做默认值，设备不在了才退回列表第一项。
 
@@ -154,10 +176,10 @@ main()
 
 1. **写盘是"读-改-写"，不是"整份倒出去"**。`cfg_commit()` 的流程是：拿锁 →
    重新读盘上的 JSON → 只覆盖本次 dirty 的那几个子树（`theme`/`accent`、
-   `lexer`、`find.history`、`uart.bauds`、`uart.ports`）→ 临时文件 + 原子替换 →
-   放锁。所以另一个实例（或用户手工）写的字段、以及将来版本新增的未知字段都
-   不会被抹掉。**新增配置项时要同时加一个 `CFG_DIRTY_*` 位和对应的 `cfg_patch_*`**，
-   不要图省事把整个 root 重新生成一遍。
+   `lexer`、`find.history`、`uart.bauds`、`uart.last_baud`、`uart.ports`）→
+   临时文件 + 原子替换 → 放锁。所以另一个实例（或用户手工）写的字段、以及将来
+   版本新增的未知字段都不会被抹掉。**新增配置项时要同时加一个 `CFG_DIRTY_*` 位和
+   对应的 `cfg_patch_*`**，不要图省事把整个 root 重新生成一遍。
 2. **互斥用锁文件** `%LOCALAPPDATA%\<APP>\config.lock`（`CreateFileW` 共享模式 0
    独占打开），不是命名互斥量：`Local\` 命名空间按会话隔离（同用户两个会话会拿
    到两把不冲突的锁，等于没锁），`Global\` 又要权限；文件锁还能在进程崩溃时由
@@ -179,8 +201,11 @@ main()
 - `cim_config_changes` 只报"真的变了的部分"，`main.c` 据此增量刷新：
   `theme` → 改 `s->light` + `cui_set_accent`；`lexer` →
   `logview_page_reload_rules()` + `uartview_page_reload_rules()`；
-  `bauds` → `uartview_page_sync_bauds()`。`history` 不用管（共享对象就地替换，
-  视图手里的指针一直有效）；`ports` 只在下次选默认值时用到。
+  `bauds` / `baud_last` → `uartview_page_sync_bauds()`。`history` 不用管（共享
+  对象就地替换，视图手里的指针一直有效）；`ports` 只在下次选默认值时用到；
+  `baud_last` 其实也由主页每帧自对齐，这里调一下只是为了顺手把新速率插进候选表。
+- 标量型配置（`theme`、`uart.last_baud`）没有并集语义：后写的就是最新值。别给它们
+  套 MRU 那套合并逻辑，否则"上次用的速率"会因为另一个实例的旧值被拽回去。
 - 兜底：`ReadDirectoryChangesW` 在网络盘或某些安全软件下会丢通知，所以 tick 里
   每 1 秒还会 `GetFileAttributesExW` 一次（只比 mtime + 尺寸），丢了最迟 1 秒也能同步。
 - 换词法规则必须**先接新表、后放旧表**：视图里存的是 `cui_logview_rules*` 裸指针
@@ -304,6 +329,25 @@ python3 …/measure_png.py build/verify/shot.png zoom \
         --x0 300 --y0 770 --x1 430 --y1 800 --scale 10 \
         --out build/verify/zoom.png                          # 放大看细节
 ```
+
+抓**整窗**（含标题栏/边框）：内置截图只有客户区，`DWMWA_USE_IMMERSIVE_DARK_MODE`
+这类非客户区的改动必须整窗才看得见。用现成的 `tools/cap_window.ps1`
+（`PrintWindow` + `PW_RENDERFULLCONTENT`）：
+
+```powershell
+$env:CUI_SCREENSHOT="$PWD\build\verify\never.png"; $env:CUI_SCREENSHOT_FRAMES="1000000"  # 让它一直跑
+$p = Start-Process "$PWD\win32\x64\Release\CIMTools.exe" -PassThru; Start-Sleep -Milliseconds 2000
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\cap_window.ps1 -ProcessId $p.Id -Out build\verify\shot_full.png
+# 改 config.json 里的 theme 再抓一张，量标题栏中点颜色就能定论
+```
+
+- 本机默认执行策略禁止直接 `.\tools\cap_window.ps1`，要用上面 `-File` 的形式调用；
+  抓取和"改配置"最好在同一段命令里完成，命令结束子进程会被回收。
+
+- PNG 尺寸 = 窗口像素尺寸，**客户区从 y ≈ 32 开始**（100% 缩放），标题栏在 0..31。
+- 判据：标题栏中点像素深色约 `(29,34,32)`、浅色约 `(236,247,242)`，与客户区角落
+  的颜色同步变化。标题栏浅色时带系统窗口色（个性化里的主题色），不是我们的
+  `BACKGROUND`，不要按 RGB 精确值去断言。
 
 串口设备诊断：
 
@@ -436,16 +480,22 @@ timeout 30 env CIM_SCRIPT="69:nodes:700" CUI_SCREENSHOT=build/verify/x.png \
 
 - 侧栏顺序为「串口」在上、「日志」在下，启动默认停在串口页；长名称“串口调试器/
   日志查看器”，短名称“串口/日志”。
+- 切浅色/深色时窗口标题栏（非客户区）跟着变，任何一个入口切都一样；
+  做法见「主题（含窗口标题栏）」。
 - 串口配置包含波特率、5/6/7/8 数据位、1/1.5/2 停止位、无/奇/偶/标记/空格校验。
 - 串口设备面板支持竖排和横排切换。
 - 串口接收日志与日志查看器共用词法规则。
 - 串口页底部状态栏会根据当前焦点面板显示设备、接收或发送状态。
 - 波特率支持自定义输入（主页配置卡片与状态栏两处），选择器末项为「自定义…」，
   双击触发器也可直接编辑；确认后按数值大小插回候选表，展开时它就在列表里。
+- 主页「打开串口」预填的波特率是"上次真正用过的速率"（`uart.last_baud`）：打开
+  成功、实时调整成功、或在主页改了速率都会立刻记下来，重启后仍是它；别的实例
+  改了也会同步过来（运行中就能看到主页的数值变）。
 - 状态栏的串口选择与主页卡片同格式 `COMx:设备描述`，切换串口时按冒号取端口名。
 - 配置持久化到 `%LOCALAPPDATA%\CIMTools\config.json`（宏 `CIMTOOLS_APP_NAME`）：
   主题/强调色、11 条高亮规则、查找历史（全局共用，100 条 MRU）、自定义波特率、
-  最近打开过的串口（MRU）。改一处写一次，见「配置与 JSON 持久化」。
+  默认波特率（`uart.last_baud`）、最近打开过的串口（MRU）。改一处写一次，
+  见「配置与 JSON 持久化」。
 - 程序支持多开，多个实例共享同一份配置且实时同步：谁改了主题/规则/波特率，
   其它实例下一次出帧（静止时由监听线程唤醒）就跟着变；写盘串行化在
   `config.lock` 上，不会互相覆盖丢字段，见「多开：同一台机器跑多个实例」。
