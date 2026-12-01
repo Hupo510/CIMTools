@@ -65,7 +65,9 @@ timeout 30 env \
 | `nodes:700` | 打印命中表 | `rect.y >= 700` 的项，含 `id / rect / flags` |
 | `log` | 打印输入快照 | `hot / active / clicks / focus / edit` |
 
-配套环境变量：`CUI_SCREENSHOT` / `CUI_SCREENSHOT_FRAMES`（框架自带）、`CIM_LOG=1`。
+配套环境变量：`CUI_SCREENSHOT` / `CUI_SCREENSHOT_FRAMES`（框架自带）、`CIM_LOG=1`、
+`CIM_CONFIG_DIR=<目录>`（隔离配置，多实例/脏数据测试用）、`CIM_WINDOW=900x640`
+（客户区尺寸，须 ≥ 最小尺寸；验收"窗口变窄后布局怎么省条目"不必手动拖窗口）。
 
 ## 4. 找控件坐标：先 nodes，再 click
 

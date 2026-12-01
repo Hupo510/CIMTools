@@ -1527,7 +1527,7 @@ static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
      * 描述长的时候仍会被省略号截断，但"COM4:USB-Enhanc…"已经能分清是哪个设备。
      * 栏真的放不下时由宽度预算整条省掉，不会挤掉后面的格。 */
     if (cui_status_bar_select(ui, "uart.bar.port", p->bar_choices, n, &sel,
-                              .label = "串口:", .width = 168,
+                              .label = "串口:", .width = 128,
                               .tooltip = a->description[0] ? a->description : a->name)) {
         if (sel >= 0 && sel < n) {
             /* 候选写的是 "COM3:设备描述"，切换只认冒号前面那截 */

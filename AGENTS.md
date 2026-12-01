@@ -218,6 +218,23 @@ main()
 调试开关：`CIM_CONFIG_DIR=<目录>` 可把配置目录换到任意位置。多实例验收就拿它
 把两个进程圈在 `build/verify/cfgX` 里，不污染开发机的真实配置。
 
+### 状态栏的宽度预算（条目为什么会被省掉）
+
+- 栏放不下时不会把条目挤成「Sa…」，而是**从后往前整条省掉**（手机/窄窗口里先
+  只留图标、连文字也去掉）。判定只用上一帧的数据：`avail`（栏宽 − 左右内边距）
+  与 `need`（所有条目宽度之和），这是立即模式布局决定的，本帧量不到本帧的宽度。
+- **每个条目报的必须是它节点的最终宽度**，含自己的内边距、但不含与前一项的间距；
+  间距（`CUI__STATUS_GAP`）由栏统一记。两种报法：
+  - 只有文字和一个图标 → `cui__status_fits(ui, 文字宽, has_icon, extra, &icon_only)`；
+  - 自己算得出整块 → `cui__status_fits_node(ui, node_w)`。**扩展控件一律用这个**：
+    它们的宽度里已经包含了自己的内边距，再走 `cui__status_fits` 会被当成"文字宽"
+    多补 12 点，一个控件白占 12 点，几个下来栏就会在还剩一大截空位时提前省条目
+    （这就是「窗口缩小时中间明显有空、右边却少显示几个」的成因）。
+- 分隔线也占宽度（1 点线 + 两侧间距），`cui_separator` 在栏里会自己记账；只认栏
+  那一行的直接子节点，浮层里的分隔线不归栏管。
+- 省条目不是"一刀切"：某条太宽被跳过，它后面窄的条目仍可能放下。自测里有回归项
+  把这条规矩钉住（`widget/tests/test_status_ext.c` 的「宽度预算」组）。
+
 ### 选择器的自定义输入
 
 - `cui_select_opts` / `cui_status_select_opts` 的 `editable` 会让列表末尾多出「自定义…」，双击触发器同样进编辑；`custom_value` 必须给够 `custom_value_cap`。
@@ -417,6 +434,15 @@ timeout 30 env CIM_SCRIPT="69:nodes:700" CUI_SCREENSHOT=build/verify/x.png \
 
 需要"中途看一眼"就多截几张：一次运行只能截一张，所以想看三个状态就跑三次。
 
+窗口尺寸也能钉住：`CIM_WINDOW=900x640`（客户区逻辑点，须 ≥ 最小尺寸）直接以该
+尺寸起窗。验收"窗口缩窄后布局怎么省条目"这类问题不必手动拖窗口，截图可复现：
+
+```bash
+timeout 60 env CIM_WINDOW=900x640 CIM_SCRIPT="40:click:484,482" \
+  CUI_SCREENSHOT=build/verify/bar900.png CUI_SCREENSHOT_FRAMES=95 \
+  ./build/harness/CIMTools.exe
+```
+
 ### 为什么以前会卡死（已修，但要知道原因）
 
 `cui_app_frame` 在界面静止时会阻塞等事件（`cui_needs_redraw` 为假就不出帧）。
@@ -467,6 +493,11 @@ timeout 30 env CIM_SCRIPT="69:nodes:700" CUI_SCREENSHOT=build/verify/x.png \
   之后会阻塞。要按帧推进的自动化必须开 `desc.continuous`（`--harness` 已开）。
 - **注入点击不能同帧 move+down**：命中表用的是上一帧鼠标位置，详见「调试」。
 - **`ui->nodes` 没有最终矩形**：量控件位置看 `ui->prev_hits` 或 `cui__prev_rect`。
+- **状态栏/工具栏里自绘的控件要报真实宽度**：`cui__status_fits` 会再加一遍条目
+  内边距，自己已经含内边距的宽度必须走 `cui__status_fits_node`，否则每个控件白算
+  12 点，窗口一窄就"明明有空位却省条目"。
+- **`cui_get_rect()` 查的是"上次排到哪儿"**：被省掉/删掉的节点还留着陈旧矩形，
+  判断在不在要用节点树（或 `node_exists`），别拿 `rect.w > 0` 当存在性。
 - `CUI_FILL` 在空间不足时会冻结到最小尺寸；紧凑布局必须检查最小窗口。
 - 设备横排模式需要固定紧凑高度，避免控件被配置条或状态栏裁切。
 - C4819/C4474 与中文格式串相关时，优先使用 `u8"..."` 并确认 `/utf-8` 生效。

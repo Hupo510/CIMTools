@@ -14,7 +14,8 @@
  *        · 浮层：列表与组合设置条的浮层都在触发器**上方**打开（状态栏在窗口
  *          底部，绝不能朝下）。
  *        · 宽度预算：另开一个 360 点的窄窗，断言下拉被整条省掉（节点不存在）、
- *          它前面的复选框仍在——即扩展控件和栏自己的条目走同一笔预算。
+ *          它前面的复选框仍在——即扩展控件和栏自己的条目走同一笔预算；再用几何
+ *          核对"省掉的那条是真的放不下"，防止预算多算导致明明有空位却省条目。
  *
  *      键盘选择（方向键 + Enter）没有放进自检：它依赖窗口焦点状态，无头模式
  *      下不可靠；手动运行时可以按 Tab 进栏、方向键开列表、Enter 选中。
@@ -134,6 +135,9 @@ typedef struct {
     bool mode_changed;         /* 分段开关组报告过选择变化 */
     char custom[16];           /* 下拉的自定义值缓冲 */
     bool edit_seen;            /* 双击后真的出现了内联输入框 */
+    /* 宽栏下量到的五个控件宽度（复选框、开关、单选组、分段组、下拉）。
+     * 窄栏里拿它判断"被省掉的那条到底放不放得下"。 */
+    float w[5];
 } run;
 
 static void check(run *t, bool ok, const char *fmt, ...) {
@@ -249,6 +253,7 @@ static void selftest_frame(cui_ctx *ui, run *t) {
         printf("[几何]\n");
         cui_rect rs[5] = { rcb, rsw, rrg, rtg, rsel };
         const char *names[5] = { "复选框", "开关", "单选组", "分段组", "下拉" };
+        for (int i = 0; i < 5; i++) t->w[i] = rs[i].w;
         for (int i = 0; i < 5; i++) {
             check(t, rs[i].h > 0 && rs[i].h <= 18.5f, "%s 行高 %.1f ≤ 18", names[i], rs[i].h);
             check(t, rs[i].h > 0 && fabsf(rs[i].y + rs[i].h * 0.5f - cy_bar) < 0.6f,
@@ -337,6 +342,7 @@ static int run_selftest(void) {
     run n;
     memset(&n, 0, sizeof n);
     n.wrap = true;
+    memcpy(n.w, t.w, sizeof n.w);   /* 控件宽度与窗口宽度无关，窄栏里直接拿来用 */
     cui_app *narrow = cui_app_create(&(cui_app_desc){
         .title = "cui_status_ext narrow",
         .width = 360,
@@ -357,7 +363,9 @@ static int run_selftest(void) {
         cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .bg = CUI_COLOR_BACKGROUND) {
             cui_spacer(ui);
             cui_status_bar(ui, BAR_ID) {
-                cui_status_bar_text(ui, "就绪", .icon = CUI_CODICON_INFO);
+                /* 前导项用 cui_status_bar_item 而不是 text：它按标签取 id，
+                 * 测试量得到它的宽度，才算得清栏里还剩多少空位。 */
+                cui_status_bar_item(ui, "就绪", .icon = CUI_CODICON_INFO);
                 cui_status_bar_spacer(ui);
                 cui_status_bar_checkbox(ui, "wrap", "自动换行", &n.wrap);
                 cui_status_bar_switch(ui, "live", "跟随", &n.live);
@@ -370,7 +378,38 @@ static int run_selftest(void) {
             check(&n, node_exists(ui, cb_id(ui)), "复选框仍在");
             check(&n, node_exists(ui, rg_id(ui)), "单选组仍在");
             check(&n, !node_exists(ui, tg_id(ui)), "分段组整组省掉，不拆成半截");
-            check(&n, !node_exists(ui, sel_id(ui)), "下拉被整条省掉，而不是被裁掉一半");
+            /* 分段组最宽，放不下；它后面那个窄一点的下拉反而还能整个放下。
+             * 这正是"放不下才省"应有的样子：不按顺序一刀切，也不把谁裁成半截。 */
+            check(&n, node_exists(ui, sel_id(ui)), "分段组放不下被整条省掉，窄的下拉仍然完整留着");
+
+            /* 省条目的规矩是"放不下才省"。反过来，省掉一条却还空着一大截，就是账
+             * 算错了——这正是回归项：扩展控件曾把自己整块宽度当"文字宽"报给预算，
+             * 栏又多补了一遍 12 点内边距，于是窗口一窄就从末尾白省好几条。
+             * 这里用几何把话讲明白：可见条目一共占了多少、栏里还剩多少空位，
+             * 每一条被省掉的都必须比那段空位宽。 */
+            cui_rect bar = cui_get_rect(ui, cui_make_id(ui, BAR_ID));
+            float avail = bar.w - 12;
+            cui_id ids[6] = { ctl_id(ui, "就绪", 0), cb_id(ui), sw_id(ui),
+                              rg_id(ui), tg_id(ui), sel_id(ui) };
+            const char *nm[6] = { "前导项", "复选框", "开关", "单选组", "分段组", "下拉" };
+            float used = 0;
+            int shown = 0;
+            for (int i = 0; i < 6; i++) {
+                /* 用 node_exists 而不是 rect.w > 0 判断在不在：cui_get_rect 是按 id
+                 * 查"上一次排到哪儿"，被省掉的条目还留着首帧那份陈旧矩形。 */
+                if (!node_exists(ui, ids[i])) continue;
+                used += cui_get_rect(ui, ids[i]).w;
+                shown++;
+            }
+            /* 条目之间 4 点；把右边那组推到右缘的 spacer 也占一格间距 */
+            float slack = avail - used - 4.0f * shown;
+            check(&n, slack >= -0.5f, "可见条目没有撑破栏（还剩 %.1f 点）", slack);
+            for (int i = 1; i < 6; i++) {
+                if (node_exists(ui, ids[i])) continue;
+                check(&n, n.w[i - 1] + 4.0f > slack,
+                      "%s 被省掉时只剩 %.1f 点空位，装不下它的 %.1f 点",
+                      nm[i], slack, n.w[i - 1]);
+            }
         }
     }
     cui_app_destroy(narrow);

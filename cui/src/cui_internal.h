@@ -824,6 +824,12 @@ bool cui__toolbar_reserve(cui_ctx *ui, float w);
 /* 状态栏：为一个条目预留宽度（cui_chrome.c）。*icon_only 表示栏太窄、应省掉文字；
  * 返回 false 表示该条目放不下、应整条略过。状态栏扩展组件也走这笔预算。 */
 bool cui__status_fits(cui_ctx *ui, float label_w, bool has_icon, float extra, bool *icon_only);
+/* 同上，但宽度由调用方给准（节点的最终宽度，含它自己的内边距）。自己算得出整块
+ * 尺寸的组件用它，免得与这里的"文字 + 内边距"推算各记一笔、白白多算十几点。 */
+bool cui__status_fits_node(cui_ctx *ui, float node_w);
+/* 状态栏这一行里的分隔线要不要画：node 是当前容器节点，只有它正是栏那一行时才
+ * 参与宽度预算（浮层里的分隔线不归栏管）。返回 false 表示该线放不下、别画。 */
+bool cui__status_fits_sep(cui_ctx *ui, int node);
 /* 文本输入框的两种外观：带框（表单里的普通输入框）与裸编辑器（内联进别的
  * 控件，例如下拉触发器的自定义编辑态）。 */
 enum { CUI__FIELD_BOXED = 0, CUI__FIELD_BARE = 1 };

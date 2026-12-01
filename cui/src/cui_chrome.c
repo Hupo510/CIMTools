@@ -791,12 +791,17 @@ void cui_toolbar_end(cui_ctx *ui) {
 /* ------------------------------------------------------------------------ */
 
 #define CUI__STATUS_ITEM_H 22.0f
+/* 条目之间（与分隔线之间）的间距，栏的 row 也用这个值，两边必须是同一个数，
+   否则预算与真实排布会差出几点，状态栏就会在"明明还放得下"的时候省条目。 */
+#define CUI__STATUS_GAP 4.0f
+/* 标准条目的左右内边距之和（cui__status_row 的 pad[1] / pad[3] = 6）。 */
+#define CUI__STATUS_PAD 12.0f
 
 /* 比条目还窄的状态栏（手机、窄窗口）先只显示图标、不显示
    文字，再从末尾开始省掉条目，像编辑器那样；任何东西都不会被挤成“Sa…”。
    预算取上一帧的宽度；`need` 是每个条目要求的宽度，也来自上一帧。 */
 typedef struct { float need; } cui__status_bar_state;
-struct cui_status_build { float avail, used, need; bool compact; cui__status_bar_state *st; struct cui_status_build *prev; };
+struct cui_status_build { float avail, used, need; bool compact; int row; cui__status_bar_state *st; struct cui_status_build *prev; };
 
 void cui_status_bar_begin(cui_ctx *ui, const char *id_str, const cui_status_bar_opts *o) {
     cui_status_bar_opts d;
@@ -812,7 +817,8 @@ void cui_status_bar_begin(cui_ctx *ui, const char *id_str, const cui_status_bar_
     b->prev = (struct cui_status_build *)ui->building.status_bar;
     ui->building.status_bar = b;
     int row = cui__bar_row(ui, id, 3, 6, !o->no_border, true);
-    ui->nodes[row].gap = 4;
+    b->row = row;
+    ui->nodes[row].gap = CUI__STATUS_GAP;
     cui__open(ui, row);
     cui_push_id(ui, id_str);
 }
@@ -824,19 +830,60 @@ void cui_status_bar_end(cui_ctx *ui) {
     cui__close(ui);
 }
 
-/* 预留一个条目的宽度。*icon_only 表示去掉它的文字；返回 false 表示略过该条目。
- * 状态栏扩展组件（widget/cui_status_ext.c）也用它，好与栏自己的预算保持一致。 */
+/* 记一笔：node_w 是这个条目**最终的节点宽度**（含它自己的内边距，但不含它与前一项
+ * 之间的间距）。返回 false 表示栏里已经放不下，调用方应整条略过。
+ *
+ * 两个计数各管各的，别混：
+ *   need  所有条目（不管放没放下）的宽度之和 → 判断"整栏是不是已经装不下了"，
+ *          也就是要不要从末尾开始省条目；
+ *   used  真正放下的那些 → 判断下一个还装不装得下。
+ * 间距在这里一起算：真实排布是 row 的 gap，预算漏掉它的话，条目数一多就会少算
+ * 好几个 4 点，而这笔账恰恰是在"差几点"的时候起作用的。 */
+static bool cui__status_take(cui_ctx *ui, float node_w) {
+    struct cui_status_build *b = (struct cui_status_build *)ui->building.status_bar;
+    if (!b) return true;
+    b->need += node_w + (b->need > 0 ? CUI__STATUS_GAP : 0);
+    float lead = b->used > 0 ? CUI__STATUS_GAP : 0;
+    if (b->compact && b->used + lead + node_w > b->avail + 0.5f) return false;
+    b->used += lead + node_w;
+    return true;
+}
+
+/* 已经知道条目最终宽度时用这个（状态栏扩展组件都是这种：它们自己算得出整块）。
+ * 比 cui__status_fits 少一层"我来猜你的内边距"，也就不会有 12 点的重复记账。 */
+bool cui__status_fits_node(cui_ctx *ui, float node_w) { return cui__status_take(ui, node_w); }
+
+/* 只有文字（和一个可选图标）的条目：宽度由这个函数拼出来。
+ * *icon_only 表示去掉它的文字；返回 false 表示略过该条目。 */
 bool cui__status_fits(cui_ctx *ui, float label_w, bool has_icon, float extra, bool *icon_only) {
     struct cui_status_build *b = (struct cui_status_build *)ui->building.status_bar;
     *icon_only = false;
     if (!b) return true;
-    float full = 12 + (has_icon ? 18 : 0) + label_w + extra + (b->need > 0 ? 4 : 0);
-    b->need += full;
-    float w = full;
-    if (b->compact && has_icon && label_w > 0) { *icon_only = true; w = 12 + 12 + extra + (b->used > 0 ? 4 : 0); }
-    if (b->compact && b->used + w > b->avail) return false;
-    b->used += w;
+    float node_w = CUI__STATUS_PAD + (has_icon ? 18 : 0) + label_w + extra;
+    /* 先在完整宽度上记 need：compact 的判断依据必须是"满排版放得下吗" */
+    b->need += node_w + (b->need > 0 ? CUI__STATUS_GAP : 0);
+    if (b->compact && has_icon && label_w > 0) {
+        /* 窄栏退成图标：只剩图标本身的宽度 */
+        float lead = b->used > 0 ? CUI__STATUS_GAP : 0;
+        float iw = CUI__STATUS_PAD + 12 + extra;
+        if (b->used + lead + iw <= b->avail + 0.5f) {
+            *icon_only = true;
+            b->used += lead + iw;
+            return true;
+        }
+    }
+    float lead = b->used > 0 ? CUI__STATUS_GAP : 0;
+    if (b->compact && b->used + lead + node_w > b->avail + 0.5f) return false;
+    b->used += lead + node_w;
     return true;
+}
+
+/* 状态栏里的分隔线也占宽度（1 点线 + 两边各一个间距）。只认栏那一行的直接子节点：
+ * 设置条浮层里也有分隔线，那是弹层自己的排版，不该记到栏的账上。 */
+bool cui__status_fits_sep(cui_ctx *ui, int node) {
+    struct cui_status_build *b = (struct cui_status_build *)ui->building.status_bar;
+    if (!b || node != b->row) return true;
+    return cui__status_take(ui, 1);
 }
 
 void cui_status_bar_spacer(cui_ctx *ui) { cui_spacer(ui); }

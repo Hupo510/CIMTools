@@ -333,6 +333,16 @@ int main(void) {
     /* 注入脚本按帧号推进，而界面静止时 cui_app_frame 会阻塞等事件——不强制连续
      * 出帧的话，脚本可能永远等不到第 N 帧，表现就是"命令卡死不动"。 */
     desc.continuous = true;
+    /* CIM_WINDOW=900x640 直接以指定客户区尺寸起窗：验收"窗口缩窄时状态栏怎么
+     * 省条目"这类布局问题不必手动拖窗口，跑出来的截图还是可复现的。 */
+    {
+        const char *win = getenv("CIM_WINDOW");
+        int w = 0, h = 0;
+        if (win && sscanf(win, "%dx%d", &w, &h) == 2 && w >= desc.min_width && h >= desc.min_height) {
+            desc.width = w;
+            desc.height = h;
+        }
+    }
 #endif
 
     s.app = cui_app_create(&desc);

@@ -469,6 +469,9 @@ void cui_gap(cui_ctx *ui, float size) {
 void cui_separator(cui_ctx *ui) {
     int cur = cui__current(ui);
     bool row = cur >= 0 && ui->nodes[cur].dir == CUI_ROW;
+    /* 状态栏里的分隔线也占宽度（1 点线 + 两边的间距）。不记这笔账，栏就会在
+     * "还剩一点点"的时候多放一条线，把最后一个条目挤到看不见的地方去。 */
+    if (row && !cui__status_fits_sep(ui, cur)) return;
     int i = cui__leaf(ui, 0, row ? CUI_PX(1) : CUI_FILL, row ? CUI_FILL : CUI_PX(1));
     cui_node *n = &ui->nodes[i];
     n->bg = CUI_C(ui, BORDER);

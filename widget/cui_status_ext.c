@@ -25,6 +25,9 @@
  * cui__status_fits）。扩展控件同样要参与这笔账，否则栏以为还装得下、实际却被裁掉半
  * 个。因此每个函数在动手建节点之前先把自己整块宽度记进预算，放不下就整块不画——单
  * 选组尤其要整组一起走，只留前半个选项会让人以为后面的选项被删了。
+ * 记账一律走 cui__status_fits_node：这里算得出节点的最终宽度，不能交给
+ * cui__status_fits——那条路会把宽度当成"文字宽"，再补一遍条目内边距（12 点），
+ * 于是一个控件白占 12 点的空账，几个控件下来栏就提前开始省条目了。
  *
  * 与 CUI 原组件一致的细节
  * -----------------------
@@ -147,8 +150,10 @@ static bool cui__sbc_toggle_row(cui_ctx *ui, cui_id id, int kind, const char *la
     bool disabled = o->disabled || cui_is_disabled(ui);
     float lw = cui__sbc_text_w(ui, label);
     if (reserve) {
-        bool icon_only = false;
-        if (!cui__status_fits(ui, cui__sbc_toggle_w(ui, kind, label), false, 0, &icon_only)) return false;
+        /* cui__sbc_toggle_w 算出来的就是这一行的最终宽度（含它自己的 3 点内边距），
+         * 交给 cui__status_fits_node 直接记账——不能再走 cui__status_fits，那条路
+         * 会把这个宽度当"文字宽"、再加一遍条目内边距，每个控件白算 12 点。 */
+        if (!cui__status_fits_node(ui, cui__sbc_toggle_w(ui, kind, label))) return false;
     }
 
     cui_push_disabled(ui, disabled);
@@ -253,8 +258,8 @@ bool cui_status_bar_radio_group_ex(cui_ctx *ui, const char *id_str, const char *
         total += cui__sbc_toggle_w(ui, 2, items[k]);
         if (k > 0) total += CUI__SBC_GROUP_GAP;
     }
-    bool icon_only = false;
-    if (!cui__status_fits(ui, total, false, 0, &icon_only)) return false;
+    /* 组本身没有内边距，total 就是它的最终宽度 */
+    if (!cui__status_fits_node(ui, total)) return false;
 
     cui_id gid = cui_make_id(ui, id_str) ^ 0x5CB00004u;
     /* 组的提示气泡只属于整组：逐项传下去会在每一项上都弹同一个气泡 */
@@ -323,8 +328,7 @@ bool cui_status_bar_toggle_group_ex(cui_ctx *ui, const char *id_str, const char 
     float total = CUI__SBC_SEG_INSET * 2;
     for (int k = 0; k < count; k++)
         total += CUI__SBC_SEG_PAD * 2 + cui__sbc_text_w(ui, items[k]);
-    bool icon_only = false;
-    if (!cui__status_fits(ui, total, false, 0, &icon_only)) return false;
+    if (!cui__status_fits_node(ui, total)) return false;
 
     cui_id gid = cui_make_id(ui, id_str) ^ 0x5CB00005u;
     cui__sbc_seg_state *st = cui_state(ui, gid, sizeof *st);
@@ -549,11 +553,11 @@ bool cui_status_bar_select_ex(cui_ctx *ui, const char *id_str, const char *const
     const char *icon = has && o->icons ? o->icons[*index] : NULL;
 
     /* 触发器宽度：内边距 6+5、图标、文字、间距 4、箭头 10；标签算在整格里面，
-     * 这样悬停底把「串口:」和它的值圈成同一个控件，宽度预算也只记一笔 */
-    float content = lead + 6 + 5 + (icon ? 12 + 4 : 0) + tw + 4 + 10;
-    if (o->width > 0) content = CUI_MAX(content, lead + o->width);
-    bool icon_only = false;
-    if (!cui__status_fits(ui, content, false, 0, &icon_only)) {
+     * 这样悬停底把「串口:」和它的值圈成同一个控件，宽度预算也只记一笔。
+     * 给了 .width 时节点宽度就是 lead + width（文字超出会被裁），预算按同一个数。 */
+    float node_w = lead + 6 + 5 + (icon ? 12 + 4 : 0) + tw + 4 + 10;
+    if (o->width > 0) node_w = lead + o->width;
+    if (!cui__status_fits_node(ui, node_w)) {
         /* 栏太窄、该项被整条省掉时，顺手收起它的列表：否则窗口一缩，浮层还挂在
          * 一个已经不存在的位置上。编辑中被打断按取消处理，值回退。 */
         if (st->editing) {
@@ -620,7 +624,7 @@ bool cui_status_bar_select_ex(cui_ctx *ui, const char *id_str, const char *const
     n->radius = CUI_CORNERS(4.5f);
     n->self_align = CUI__ALIGN_NOSTRETCH;
     if (st->editing) {
-        n->w = CUI_PX(prev_w > 0 ? prev_w : content);
+        n->w = CUI_PX(prev_w > 0 ? prev_w : node_w);
         n->bg = CUI_C(ui, SURFACE);
         n->border = 1;
         n->border_color = cui__edge_on(ui);
@@ -704,7 +708,7 @@ bool cui_status_bar_select_ex(cui_ctx *ui, const char *id_str, const char *const
         const char *custom_label = o->custom_label && *o->custom_label ? o->custom_label : "自定义…";
         int list_count = count + (editable ? 1 : 0);
         if (editable) w = CUI_MAX(w, cui__sbc_text_w(ui, custom_label) + CUI__SBC_MENU_PAD * 2 + 6 + 12);
-        w = cui__clampf(CUI_MAX(w, content - 11), 120.0f, 320.0f);
+        w = cui__clampf(CUI_MAX(w, node_w - 11), 120.0f, 320.0f);
         bool building = cui__popup_begin(ui, pid, id, CUI_PLACE_TOP_START, w, 4, 2, true);
         if (building) {
             cui__menu_nav *nav = cui_state(ui, pid ^ 0x4E4156u, sizeof *nav);
@@ -818,12 +822,13 @@ bool cui_status_bar_settings_ex(cui_ctx *ui, const char *id_str,
     }
 
     float tw = cui__sbc_text_w(ui, shown);
-    float content = 6 + 5 + tw + 4 + 10;
-    if (o->width > 0) content = CUI_MAX(content, o->width);
+    /* 节点宽度：内边距 6+5、文字、间距 4、箭头 10；给了 .width 时节点宽度就是它
+     * （见下面 n->w 的赋值），预算与之一致才不会多算一圈内边距。 */
+    float node_w = 6 + 5 + tw + 4 + 10;
+    if (o->width > 0) node_w = o->width;
     cui_id id = cui_make_id(ui, id_str);
     cui_id pid = id ^ 0x5E72u;
-    bool icon_only = false;
-    if (!cui__status_fits(ui, content, false, 0, &icon_only)) {
+    if (!cui__status_fits_node(ui, node_w)) {
         cui_popup *pc = cui__popup_get(ui, pid, false);
         if (pc && pc->open) cui__popup_set(ui, pid, false);
         return false;
