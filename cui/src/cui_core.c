@@ -932,6 +932,20 @@ void cui__state_set_dtor(cui_ctx *ui, cui_id id, void (*dtor)(cui_ctx *ui, void 
 }
 
 /**
+ * @brief 把 id 的状态标记为常驻，GC 不再按帧龄回收它。
+ *
+ * 状态表的回收是按"多久没被画到"算的，这对悬停、滚动这类交互缓存很合适；
+ * 但有些状态是**用户自己摆出来的东西**（典型是停靠空间的布局），页面被切走
+ * 几秒后再回来必须原样还在。这类状态调用本函数钉住。条目不存在时先建一个。
+ *
+ * @param ui 上下文，不可为 NULL
+ * @param id 组件 id，非 0
+ */
+void cui__state_pin(cui_ctx *ui, cui_id id) {
+    cui__state_entry(ui, id)->pinned = true;
+}
+
+/**
  * @brief 公开的状态析构注册入口。
  *
  * 与 `cui__state_set_dtor` 等价，只多一层 `ui` 判空，
@@ -993,9 +1007,9 @@ static void cui__state_gc(cui_ctx *ui) {
     for (int i = 0; i < ui->state_count; i++) {
         cui_state_entry *e = &ui->states[i];
         /* 只带上一帧矩形的条目需要保留一两帧；有人保留的状态（data）在未使用情
-         * 况下保留约五秒 */
+         * 况下保留约五秒；钉住的（布局这类用户状态）永不按帧龄回收 */
         uint64_t keep = (e->data || e->dtor) ? 300 : 30;
-        if (!e->id || ui->frame - e->last_frame < keep) continue;
+        if (!e->id || e->pinned || ui->frame - e->last_frame < keep) continue;
         int b = (int)(e->id & (uint32_t)(ui->bucket_count - 1));
         int *link = &ui->state_buckets[b];
         while (*link >= 0 && *link != i) link = &ui->states[*link].next;

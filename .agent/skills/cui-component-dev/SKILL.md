@@ -137,7 +137,8 @@ bool cui_xxx_ex(cui_ctx *ui, const xxx_entry *items, int count, const xxx_opts *
 7. **输入要在建树之前注入**：`mpressed`/`mreleased` 在 `cui_end_frame` 末尾清空；
    而 `ui->hot` 来自上一帧命中表，所以合成点击前先让指针停 2~3 帧。
 8. **跨帧状态必须可重建**：`cui_state` 约 300 帧未访问会被 GC，不能当唯一真相。
-   需要资源时用 `cui__state_set_dtor` 注册析构。
+   需要资源时用 `cui__state_set_dtor` 注册析构；用户摆出来的布局（停靠空间、分栏）
+   用 `cui__state_pin` 钉住，这类条目不参与帧龄回收（`references/internals.md` §6）。
 9. **动画用语义 token，不要手写秒数**：`CUI__T_HOVER`(0.14)、`CUI__T_STATE`(0.18)、
    `CUI_SPRING_MORPH`(0.42,0.16)、`CUI__PRESS`(0.97)。主题 `motion=0` 时框架会自动跳过。
 10. **颜色只用主题令牌**：`CUI_C(ui, ACCENT)`、`CUI_C(ui, TEXT_SECONDARY)`。
@@ -153,6 +154,7 @@ bool cui_xxx_ex(cui_ctx *ui, const xxx_entry *items, int count, const xxx_opts *
 | 需要脱离布局叠在上面 | `cui__absolute` + `CUI_NF_PAINT_AFTER`（同级覆盖）或 `cui__float_begin`（跨层） | 浮动不参与父布局 |
 | 弹簧/指数动画 | `cui__spring` / `cui__tween` / `cui__hover_fade` | 与全框架节奏一致 |
 | 持久状态 | `cui_state` / `cui__state_lazy` | 按 id 存，自动 GC |
+| 跨页/长时间必须原样保留的布局 | 取状态前 `cui__state_pin(ui, id)` | 不参与帧龄 GC；id 必须有限，没有 unpin |
 | 上一帧矩形（做锚点/拖拽） | `cui__prev_rect` / `cui__has_prev_rect` | 构建期只有上一帧结果 |
 
 ## 常见需求 → 做法

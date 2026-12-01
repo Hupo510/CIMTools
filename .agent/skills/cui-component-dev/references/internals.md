@@ -173,17 +173,44 @@ if (hr.active && ui->mdown[CUI_MOUSE_LEFT])        /* 注意是 mdown 不是 pre
 void *cui_state(cui_ctx *ui, cui_id id, size_t size);       /* 首次清零；只增不减 */
 void *cui__state_lazy(cui_ctx *ui, cui_id id, size_t size, bool want);
 void  cui__state_set_dtor(cui_ctx *ui, cui_id id, void (*dtor)(cui_ctx *, void *));
+void  cui__state_pin(cui_ctx *ui, cui_id id);               /* 常驻：GC 不按帧龄回收 */
 float cui__hover_fade(cui_ctx *ui, cui_id id, bool on, float duration);
 cui_rect cui__prev_rect(cui_ctx *ui, cui_id id);
 bool  cui__has_prev_rect(cui_ctx *ui, cui_id id);
 ```
 
 - 状态按 id 存，**约 300 帧未访问被 GC**；必须能从其他数据重建（选中项、模式这类
-  由宿主传进来的值不要只存在状态里）。
+  由宿主传进来的值不要只存在状态里）。唯一例外是下面钉住的条目。
 - 结构体只能"加字段"：`size` 变大时新增尾部清零、旧内容保留。改了字段顺序要换 id。
 - `cui__prev_rect` 是构建期唯一可靠的几何来源（上一帧布局结果）。
   首帧返回全零，用 `cui__has_prev_rect` 判。
 - 大量静态行用 `cui__state_lazy`，避免滚过的行也分配内存。
+
+### 什么时候钉住：`cui__state_pin`
+
+判据一句话：**这份状态是"用户摆出来的"就钉，是"程序每帧能重新算的"就别钉。**
+
+| 该钉 | 别钉 |
+|---|---|
+| 停靠空间布局：标签顺序、分栏比例、哪些面板关着、当前选中哪个标签 | 悬停渐隐（`cui__hover_fade`）、按下回弹 |
+| 用户拖过分栏/列宽、拖过的排序 | 滚动惯性、拖动过程中的临时值 |
+| "用户关掉了这条提示"这类一次性选择 | 每行/每项派生的状态（`cui_push_id_int(i)` 那种） |
+
+```c
+/* 取状态之前钉一次即可，幂等；条目不存在时会先建一个空条目 */
+cui__state_pin(ui, dock_id);
+cui__dk_state *st = cui_state(ui, dock_id, sizeof *st);
+```
+
+- 只免"帧龄回收"：`cui_destroy` 关上下文时照常释放，`dtor` 照常调用。
+- **没有 unpin**，钉住就是常驻到上下文销毁。所以 id 必须是有限集合（组件的固定 id），
+  绝不能拿循环下标、临时字符串生成出来的 id 去钉——那等于内存泄漏。
+- 代价只有一个 id 的 `size` 字节常驻；状态表压缩（超 2048 槽时触发）仍会发生，
+  `data` 指针不移动。
+- 钉住 ≠ 状态一定在：首次运行、进程重启后仍然要有一份能用的初值。停靠空间的做法是
+  宿主每帧把当前布局回写进自己的字段（`src/uartview.c` 的 `uv_layout_save`），重建时
+  `cui_dockspace(.layout = 宿主那份)`；钉住只是让"切到别的页面几秒再回来"这条最常见的
+  路径不必走重建。两者一起用，才是"标签不会退回主页"。
 
 ## 7. 动画
 

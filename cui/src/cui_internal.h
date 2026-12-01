@@ -461,6 +461,7 @@ typedef struct cui_state_entry {
     uint64_t last_frame;
     cui_rect rect;             /* 上一帧的矩形 */
     bool has_rect;
+    bool pinned;               /* 常驻：不参与"一段时间没画到就回收"（用户可见的布局等） */
     size_t size;
     void *data;
     void (*dtor)(cui_ctx *ui, void *data);   /* 释放 data 持有的内存 */
@@ -468,6 +469,7 @@ typedef struct cui_state_entry {
 } cui_state_entry;
 
 cui_state_entry *cui__state_entry(cui_ctx *ui, cui_id id);
+void cui__state_pin(cui_ctx *ui, cui_id id);   /* 标记常驻，GC 不再按帧龄回收 */
 float cui__hover_fade(cui_ctx *ui, cui_id id, bool on, float duration);   /* 一个 0..1 的淡出量，仅在大于零时保留状态 */
 void *cui__state_lazy(cui_ctx *ui, cui_id id, size_t size, bool want);   /* 仅在需要时才建立状态：未触及时为 NULL */
 void cui__state_set_dtor(cui_ctx *ui, cui_id id, void (*dtor)(cui_ctx *ui, void *data));

@@ -122,7 +122,11 @@ static void cui__dk_init(cui__dk_state *st) {
     for (int i = 0; i < CUI__DK_PANELS; i++) { st->panels[i].leaf = -1; st->panels[i].pending = -1; }
 }
 static cui__dk_state *cui__dk_state_of(cui_ctx *ui, const char *id) {
-    return cui_state(ui, cui__hash_str(id ? id : "dock", 0xD0C5A11u), sizeof(cui__dk_state));
+    cui_id key = cui__hash_str(id ? id : "dock", 0xD0C5A11u);
+    /* 布局是用户摆出来的状态，不是交互缓存：页面被切走几秒再回来必须还在，
+     * 所以钉住它，不参与按帧龄回收。否则标签会被当成"从没开过"而退回默认布局。 */
+    cui__state_pin(ui, key);
+    return cui_state(ui, key, sizeof(cui__dk_state));
 }
 
 /* ------------------------------------------------------------------------ */
