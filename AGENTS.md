@@ -19,6 +19,8 @@
    `.agent/skills/cui-component-dev/SKILL.md`。
 5. 需要日志视图、串口线程、停靠布局的深入数据流时，读
    `.agent/skills/cimtools-project/references/architecture-details.md`。
+6. 要构建、要截图、要用脚本点界面 → 直接看本文件「构建」和「调试」两节，
+   脚本是 `tools/build_app.sh` 与 `tools/harness/inject.c`。
 
 优先使用 `rg` 按符号定位。不要为了“熟悉项目”而遍历 `cui/src/`、`widget/` 和
 `pcre2/` 的全部源码。
@@ -46,6 +48,9 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `pcre2/` | 静态 PCRE2 源码 |
 | `assets/fonts/` | 应用字体和图标字体 |
 | `win32/CIMTools.vcxproj` | VS2022 主工程和显式源文件清单 |
+| `tools/build_app.sh` | 命令行全量构建（cl/link 直编），中间物一律进 `build/` |
+| `tools/harness/inject.c` | 调试用的点击/键盘注入器，只在 `--harness` 构建里参与编译 |
+| `build/` | 全部编译中间物与临时产物（已在 `.gitignore`，可随时删） |
 | `.agent/skills/` | 项目技能和深入开发资料 |
 
 ## 启动与页面结构
@@ -119,7 +124,52 @@ main()
 
 ## 构建
 
-`msbuild` 可能不在 `PATH`。使用 `vswhere` 查找 VS2022：
+### 产物落点：中间物一律进 `build/`（硬规则）
+
+**不许把编译中间产物放到仓库根目录，也不许散落在 `src/`、`widget/`、`cui/` 里。**
+根目录出现 `*.obj`、`*.pdb`、`*.ilk`、`*.log`、测试用 `.exe` 都算违规——它们会
+被误提交、会让 `git status` 变吵、也会让下一次构建拿到过期的对象文件。
+
+固定布局（`build/` 已在 `.gitignore`，整个目录可以随时删掉重建）：
+
+```text
+build/
+  obj/app/         Release 全量构建的 .obj
+  obj/harness/     --harness 构建的 .obj（与 app 分开，避免 main.obj 撞车）
+  obj/check/       --check 语法检查的 .obj
+  log/*.log        cl / link 的完整日志（GBK，看之前先 iconv）
+  harness/         注入版调试 exe
+  verify/          验收截图（要找证据就翻这里）
+```
+
+三条约束一起保证这件事：
+
+1. `win32/CIMTools.vcxproj` 的 `IntDir` 是 `build\$(Platform)\$(Configuration)\`，
+   MSBuild 的中间物不会掉进工程目录。
+2. `Makefile` 的 `all` 只打印 exe 路径，**不再往根目录拷 exe**。
+3. `tools/build_app.sh` 的 `OBJDIR` / `LOG` / 调试 exe 全在 `build/` 下。
+
+唯一允许出现在源码目录树里的产物是最终可执行文件 `win32\x64\Release\CIMTools.exe`。
+
+### 快速构建（本机首选，不需要 msbuild）
+
+```bash
+bash tools/build_app.sh                # 正式构建 → win32/x64/Release/CIMTools.exe
+bash tools/build_app.sh --harness      # 注入版调试构建 → build/harness/CIMTools.exe
+bash tools/build_app.sh --full         # 先清 build/obj/app 再全量编
+bash tools/build_app.sh --check src/uartview.c   # 只语法检查，不链接
+```
+
+脚本做的事：定位最高版本 MSVC 与 Windows SDK → 从 `win32/CIMTools.vcxproj`
+读源文件清单（工程文件是唯一权威，新增文件不会漏）→ `cl /c` → `link`。
+参数与工程保持一致（`/W4`、`/utf-8`、`/MD`、`/O2`、`CUI_WIN_TEXT`、pcre2 三个宏）。
+
+判读输出：最后一行 `[ok] … 警告 N 错误 0` 才算过。11 条警告是 vendored
+`pcre2` 的既有噪声（脚本已过滤掉它们，剩下的都是自己的告警，要当真）。
+
+### 正式工程构建（MSBuild）
+
+用户机器上可以走 MSBuild；沙箱里 `msbuild` / `.bat` 被拦，只有 `cl`/`link` 能直接调。
 
 ```powershell
 $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
@@ -130,34 +180,47 @@ $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere
   /p:Configuration=Release /p:Platform=x64 /m
 ```
 
-输出：
-
-```text
-win32\x64\Release\CIMTools.exe
-```
+输出：`win32\x64\Release\CIMTools.exe`（中间物在 `build\x64\Release\`）。
 
 新增 `.c/.h` 时必须同步修改：
 
 - `win32/CIMTools.vcxproj`
 - `win32/CIMTools.vcxproj.filters`
 
-不要用简单 `gcc` 命令代替正式工程构建。
+不要用简单 `gcc` 命令代替正式工程构建。`tools/build_app.sh` 之所以可信，是因为
+它逐字复用了工程里的编译选项与源文件清单。
 
 ## 验证
 
 最低验证要求：
 
-1. Release x64 全量构建，0 警告、0 错误。
-2. UI 改动使用 CUI 内置截图检查实际渲染。
-3. 串口改动使用本机活动端口或成对虚拟串口验证。
-4. 测试结束后删除临时截图、测试程序和中间文件。
+1. `bash tools/build_app.sh` 全量构建 0 错误；自己的文件 0 警告。
+2. UI 改动必须有截图，并且**看一眼**（`ViewImage` / `measure_png.py zoom`），
+   不要只看"构建通过"。
+3. 组件级改动跑 `widget/tests/test_status_ext.exe --selftest`（38 项断言，
+   退出码 = 失败数）。
+4. 串口改动用本机活动端口或成对虚拟串口验证；成对串口可用时也可以编
+   `serial/tests/test_loopback.c` 做双向完整性测试。
+5. 验收截图放 `build/verify/`，临时脚本与中间文件随手删（`build/` 整个可删）。
 
-截图：
+内置截图（不需要改一行代码）：`cui_app` 会按帧号存 PNG 后自行退出。
 
-```powershell
-$env:CUI_SCREENSHOT = (Join-Path (Get-Location) "shot.png")
-$env:CUI_SCREENSHOT_FRAMES = "150"
-& .\win32\x64\Release\CIMTools.exe
+```bash
+timeout 30 env CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=90 \
+  ./win32/x64/Release/CIMTools.exe
+```
+
+- 截图是**逻辑点 1:1**（1200×800），不是放大后的像素，所以 `ui->hits` 里的
+  `rect` 可以直接当鼠标坐标用，省掉 DPI 折算。
+- 帧数别小于 40：弹簧动画约 0.4 秒收敛，前 30 帧布局还在稳。
+
+像素量测：`python3 .agent/skills/cui-component-dev/scripts/measure_png.py`
+
+```bash
+python3 …/measure_png.py build/verify/shot.png info          # 尺寸与角落颜色
+python3 …/measure_png.py build/verify/shot.png zoom \
+        --x0 300 --y0 770 --x1 430 --y1 800 --scale 10 \
+        --out build/verify/zoom.png                          # 放大看细节
 ```
 
 串口设备诊断：
@@ -166,22 +229,104 @@ $env:CUI_SCREENSHOT_FRAMES = "150"
 pnputil /enum-devices /class Ports /connected
 ```
 
-成对串口可用时，可编译并运行 `serial/tests/test_loopback.c` 做双向完整性测试。
+## 调试
+
+### 用脚本点界面：注入 harness
+
+改不动鼠标的时候（无人值守、AI 自动验收、复现"我点了但没反应"），用
+`tools/harness/inject.c`：它在 `CIM_HARNESS` 宏下被编进主程序，每帧按脚本往
+CUI 里灌鼠标与键盘事件，等价于真人操作。
+
+```bash
+bash tools/build_app.sh --harness          # → build/harness/CIMTools.exe
+timeout 30 env \
+  CIM_SCRIPT="40:click:634,563;60:dclick:365,786;72:text:256000;76:key:enter" \
+  CUI_SCREENSHOT=build/verify/edit.png CUI_SCREENSHOT_FRAMES=84 \
+  ./build/harness/CIMTools.exe
+```
+
+脚本是 `帧号:动作:参数`，用 `;` 分隔：
+
+| 动作 | 含义 |
+|---|---|
+| `move:X,Y` | 移动鼠标（逻辑点） |
+| `down:X,Y` / `up:X,Y` | 按下 / 抬起左键 |
+| `click:X,Y` | 单击，自动展开成 f 移入 → f+2 按下 → f+3 抬起 |
+| `dclick:X,Y` | 双击，再补一次按下/抬起（f+6 / f+7） |
+| `text:HELLO` | 投递字符（中文也可以） |
+| `key:enter` | 按键：enter / esc / backspace / delete / tab / left…down，修饰键写 `key:65,ctrl` |
+| `nodes:700` | 打印命中表里 `rect.y >= 700` 的项（**找控件坐标的第一步**） |
+| `log` | 打印一帧 `hot / active / focus / edit` 快照 |
+
+找坐标的固定套路：先空跑一次把底部控件的矩形打出来，再照着填 `click`。
+
+```bash
+timeout 30 env CIM_SCRIPT="69:nodes:700" CUI_SCREENSHOT=build/verify/x.png \
+  CUI_SCREENSHOT_FRAMES=70 ./build/harness/CIMTools.exe
+```
+
+需要"中途看一眼"就多截几张：一次运行只能截一张，所以想看三个状态就跑三次。
+
+### 为什么以前会卡死（已修，但要知道原因）
+
+`cui_app_frame` 在界面静止时会阻塞等事件（`cui_needs_redraw` 为假就不出帧）。
+脚本要推进到第 70 帧，而第 45 帧之后界面已经完全静止 → 进程躺在消息循环里、
+永远到不了 70 帧，看着就像"命令卡死几分钟"。
+
+两个层面都做了处理：
+
+1. `--harness` 构建里 `desc.continuous = true`（`src/main.c`，`#ifdef CIM_HARNESS`），
+   强制每帧都真跑，脚本帧号一定到得了。
+2. 所有 GUI 运行**一律用 `timeout 30` 包一层**——万一脚本帧号写大了，进程会一直
+   开着窗口不退出，`timeout` 兜住它。
+
+### 注入器实现上的三个必踩点
+
+1. **不能用 PostMessage**：投过去的 `WM_LBUTTONDOWN` 会被随后的 `WM_MOUSELEAVE`
+   抹掉（真实光标不在窗口里），`hot`/`active` 被清空，点击进不到控件。
+   必须直接调 `cui_input_mouse_move` / `cui_input_mouse_button` / `cui_input_text`
+   / `cui_input_key`。
+2. **落位当帧按不下去**：命中表是 `begin_frame` 用"上一帧鼠标位置"算的，所以
+   `move` 之后要等 **2 帧** `hot` 才指向目标。`click` 已内置这个延迟，手写
+   `down`/`up` 时要自己留。
+3. **两次单击挨太近会变成双击**（CUI 按时间窗口判），想连点两次就中间隔 5 帧
+   以上，或先点一下空白处复位 `click_count`。
+
+### 打印命中表 ≠ 打印节点树
+
+- `ui->nodes` 只存**布局输入**（`w/h/pad/flags`），没有最终矩形，而且每帧开头
+  就清空，`draw` 之前必然是 0 个。
+- 真正要找的"点这里能命中什么"在 `ui->prev_hits`（`draw` 结束时本帧的还没算，
+  上一帧的在这张表里），字段是 `id / rect / flags`。
+- 组件源码里点击早于建树时，用 `cui__prev_rect(ui, id)` 读上一帧矩形。
 
 ## 常用陷阱
 
+- **编译产物露到根目录**：任何 `*.obj`、`*.log`、测试 exe 只能出现在 `build/`
+  下（详见「构建」）。不要再建 `obj/`、`obju/` 这类平行目录；临时脚本用完就删。
+- **GUI 进程一定要 `timeout` 包一层**：脚本化的帧号没走到就截图、或脚本写错，
+  进程会一直开着窗口，看起来像卡死。
+- **界面静止时不出帧**：`cui_app_frame` 靠 `cui_needs_redraw` / 事件驱动，静止
+  之后会阻塞。要按帧推进的自动化必须开 `desc.continuous`（`--harness` 已开）。
+- **注入点击不能同帧 move+down**：命中表用的是上一帧鼠标位置，详见「调试」。
+- **`ui->nodes` 没有最终矩形**：量控件位置看 `ui->prev_hits` 或 `cui__prev_rect`。
 - `CUI_FILL` 在空间不足时会冻结到最小尺寸；紧凑布局必须检查最小窗口。
 - 设备横排模式需要固定紧凑高度，避免控件被配置条或状态栏裁切。
 - C4819/C4474 与中文格式串相关时，优先使用 `u8"..."` 并确认 `/utf-8` 生效。
 - 修改 `cui/src/` 中 vendored（随仓库提供）的源码前，先确认确有必要。
+- 用 `Edit`/`Write` 改 CRLF 文件（`*.vcxproj`、`Makefile`、部分 `.c`）后，记得
+  把行尾改回 CRLF，否则 `git diff` 会显示整文件重写。
 - 工作区可能已有用户改动。不要执行 `git reset --hard`、`git checkout --` 或覆盖无关文件。
 - 不要因为构建需要而删除用户已有的 `.vscode/`、脚本或未提交修改。
 
 ## 当前功能基线
 
-- 侧栏长名称“串口调试器”，短名称“串口”。
+- 侧栏顺序为「串口」在上、「日志」在下，启动默认停在串口页；长名称“串口调试器/
+  日志查看器”，短名称“串口/日志”。
 - 串口配置包含波特率、5/6/7/8 数据位、1/1.5/2 停止位、无/奇/偶/标记/空格校验。
 - 串口设备面板支持竖排和横排切换。
 - 串口接收日志与日志查看器共用词法规则。
 - 串口页底部状态栏会根据当前焦点面板显示设备、接收或发送状态。
-- 波特率支持自定义输入（主页配置卡片与状态栏两处），选择器末项为「自定义…」，双击触发器也可直接编辑。
+- 波特率支持自定义输入（主页配置卡片与状态栏两处），选择器末项为「自定义…」，
+  双击触发器也可直接编辑；确认后按数值大小插回候选表，展开时它就在列表里。
+- 状态栏的串口选择与主页卡片同格式 `COMx:设备描述`，切换串口时按冒号取端口名。

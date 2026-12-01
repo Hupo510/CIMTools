@@ -93,6 +93,7 @@
  * 正式构建没有这个宏，这两行不产生任何代码。实现说明见 AGENTS.md「调试」。 */
 #ifdef CIM_HARNESS
 void cim_inject(cui_app *app, cui_ctx *ui, int frame);
+void cim_after_draw(cui_ctx *ui, int frame);
 #endif
 
 /* ============================================================================
@@ -288,6 +289,12 @@ int main(void) {
     desc.accent = CUI_ACCENT_BLUE;
     desc.theme = s.light ? CUI_THEME_LIGHT : CUI_THEME_DARK;
 
+#ifdef CIM_HARNESS
+    /* 注入脚本按帧号推进，而界面静止时 cui_app_frame 会阻塞等事件——不强制连续
+     * 出帧的话，脚本可能永远等不到第 N 帧，表现就是"命令卡死不动"。 */
+    desc.continuous = true;
+#endif
+
     s.app = cui_app_create(&desc);
     if (!s.app) return 1;
 
@@ -317,8 +324,10 @@ int main(void) {
      * 脚本里的帧号就是它的值。 */
     int hf = 0;
     while (cui_app_frame(s.app)) {
-        cim_inject(s.app, ui, hf++);
+        cim_inject(s.app, ui, hf);
         draw(&s, ui);
+        cim_after_draw(ui, hf);
+        hf++;
     }
 #else
     while (cui_app_frame(s.app)) draw(&s, ui);

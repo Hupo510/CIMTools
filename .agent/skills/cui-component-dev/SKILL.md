@@ -196,19 +196,30 @@ bool cui_xxx_ex(cui_ctx *ui, const xxx_entry *items, int count, const xxx_opts *
 | `references/layout-rules.md` | 五趟布局、`FILL` 冻结、`minc`、滚动区、绝对定位、撑高问题的完整推导 |
 | `references/text-rendering.md` | `CUI_WIN_TEXT` 链路、`AUTO_CENTER`、居中公式、度量差异、UTF-8 安全截断 |
 | `references/draw-theme.md` | 令牌表、颜色混合、圆角/运动档位、绘制原语、焦点环、深色主题对比 |
-| `references/build-and-verify.md` | cl/link 全参数、vcxproj 集成、Git Bash 构建、截图自动化、像素量测与测试骨架 |
+| `references/build-and-verify.md` | cl/link 全参数、vcxproj 集成、Git Bash 构建、截图自动化、像素量测与测试骨架；应用级构建脚本 `tools/build_app.sh` 与 `build/` 产物规则 |
+| `references/debug-harness.md` | 注入 harness：用脚本点击/输入/按键、找控件坐标、卡死根因、命中表与节点树的区别、常用配方 |
 | `references/patterns.md` | 10 个可复用组件模式（行、徽标、弹簧、双形态、拖拽、自绘滚动条……）与反模式 |
 | `references/case-sidenav.md` | 完整案例复盘：`cui_sidenav` 的设计、5 个真实 bug 的根因与修法、验收数据 |
 
 ## 脚本
 
 ```bash
+# 应用级全量构建（首选）：中间物全部进 build/，不污染仓库根
+bash tools/build_app.sh                 # 正式 → win32/x64/Release/CIMTools.exe
+bash tools/build_app.sh --harness       # 注入版 → build/harness/CIMTools.exe
+bash tools/build_app.sh --check src/uartview.c   # 只语法检查
+
 # 从 Git Bash 编译「CUI + 组件 + 测试」为一个 exe
 bash .agent/skills/cui-component-dev/scripts/build_msvc.sh \
      -o widget/tests/test_xxx.exe -s "widget/cui_xxx.c widget/tests/test_xxx.c"
 
 # 无人值守截图（环境变量由 CUI 的 app 层直接识别）
 cd widget/tests && CUI_SCREENSHOT=shot.png CUI_SCREENSHOT_FRAMES=40 ./test_xxx.exe
+
+# 用脚本点界面（点击/双击/输入/按键），详见 references/debug-harness.md
+timeout 30 env CIM_SCRIPT="60:dclick:365,786;72:text:256000;76:key:enter" \
+  CUI_SCREENSHOT=build/verify/edit.png CUI_SCREENSHOT_FRAMES=84 \
+  ./build/harness/CIMTools.exe
 
 # 像素量测：尺寸、某行横向色段、墨迹包围盒、放大裁剪
 python .agent/skills/cui-component-dev/scripts/measure_png.py shot.png info

@@ -93,8 +93,11 @@ bash .agent/skills/cui-component-dev/scripts/build_msvc.sh \
 `cui_app` 内置支持（`cui_app.c:148`）：
 
 ```bash
-CUI_SCREENSHOT=shot.png CUI_SCREENSHOT_FRAMES=40 ./test_sidenav.exe
+timeout 30 env CUI_SCREENSHOT=shot.png CUI_SCREENSHOT_FRAMES=40 ./test_sidenav.exe
 ```
+
+> 一定要 `timeout` 包一层：帧号设大了、或程序卡在某个断言里，进程会一直开着
+> 窗口，看起来像"命令卡死"。
 
 - `CUI_SCREENSHOT_FRAMES` 是**渲染帧数**，到数后存 PNG 并退出；不设默认 **90**
   （`cui_app.c:150`），并会强制 `continuous = true`。
@@ -191,3 +194,43 @@ py measure_png.py shot.png zoom --x0 0 --y0 0 --x1 70 --y1 140 --scale 8 --out _
 - [ ] 测试程序头注释列出所有环境变量与三种用法
 - [ ] `build.bat` 保持 GBK + CRLF；`vcxproj` 保持 CRLF 无 BOM
 - [ ] 临时脚本、`_*.png`、`obj/` 已清理（`.gitignore` 覆盖 `*.exe/*.png/obj/`）
+
+## 10. 应用级构建：`tools/build_app.sh` 与 `build/`
+
+组件层用 `scripts/build_msvc.sh`；**整个应用**（`src/` + `widget/` + `serial/` +
+`cui/` + `pcre2/`）用仓库根目录的 `tools/build_app.sh`。它和 vcxproj 用同一份
+源文件清单与同一套编译开关，所以不会出现"脚本编过、工程编不过"。
+
+```bash
+bash tools/build_app.sh                    # 正式 → win32/x64/Release/CIMTools.exe
+bash tools/build_app.sh --harness          # 注入版 → build/harness/CIMTools.exe
+bash tools/build_app.sh --full             # 先清 build/obj/app
+bash tools/build_app.sh --check src/uartview.c   # 只编译，不链接
+bash tools/build_app.sh -m some_main.c     # 顶替 src/main.c（极少用）
+```
+
+中间产物落点（**硬规则：不许落到仓库根目录**）：
+
+```text
+build/obj/app/        正式构建的 .obj
+build/obj/harness/    --harness 的 .obj（与 app 分开，避免 main.obj 撞车）
+build/obj/check/      --check 的 .obj
+build/log/*.log       cl/link 全量日志（GBK，看之前先转码）
+build/harness/        注入版 exe
+build/verify/         验收截图
+```
+
+三处配置共同保证这条规则：
+
+1. `win32/CIMTools.vcxproj` 的 `IntDir` = `build\$(Platform)\$(Configuration)\`
+   （Debug / Release 都设了），MSBuild 的中间物不掉进工程目录；
+2. `Makefile` 的 `all` 只打印 exe 路径，不再往根目录拷 exe；
+3. `tools/build_app.sh` 的 `OBJDIR` / `LOG` / 调试 exe 全在 `build/` 下。
+
+`build/` 在 `.gitignore` 里，整个目录可以随时删掉重建。
+
+失败时脚本只打印 `: error` 摘录（自动 GBK→UTF-8），完整日志在
+`build/log/<tag>.log`。成功时最后一行是 `[ok] <exe> (<字节>) 警告 N 错误 0`；
+11 条警告来自 vendored `pcre2`，脚本会过滤掉它们，剩下的都要当真。
+
+注入 harness（用脚本点界面）见 `debug-harness.md`。

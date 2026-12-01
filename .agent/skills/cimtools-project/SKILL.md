@@ -97,7 +97,16 @@ metadata:
 
 ## 构建
 
-如果 `msbuild` 不在 `PATH`，用 VS Installer 查找：
+本机（沙箱）首选 `bash tools/build_app.sh`：它直接调 `cl`/`link`，用工程文件的源
+文件清单，中间物全部进 `build/`。**根目录不许出现 `*.obj`/`*.log`/测试 exe。**
+
+```bash
+bash tools/build_app.sh                # 正式 → win32/x64/Release/CIMTools.exe
+bash tools/build_app.sh --harness      # 注入版调试构建 → build/harness/CIMTools.exe
+bash tools/build_app.sh --check src/uartview.c   # 只语法检查
+```
+
+需要走 MSBuild 时，如果 `msbuild` 不在 `PATH`，用 VS Installer 查找：
 
 ```powershell
 $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" `
@@ -108,22 +117,34 @@ $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere
   /p:Configuration=Release /p:Platform=x64 /m
 ```
 
-产物：`win32\x64\Release\CIMTools.exe`。
+产物：`win32\x64\Release\CIMTools.exe`；中间物按工程 `IntDir` 落在
+`build\x64\Release\`。
 
 不要用简单 `gcc` 命令代替正式工程构建；主工程依赖 DirectWrite、SetupAPI、CUI 源码和 PCRE2。
 
 ## 验证
 
-CUI 支持无人工值守截图：
+CUI 支持无人工值守截图（截图是逻辑点 1:1，1200×800）：
 
-```powershell
-$env:CUI_SCREENSHOT = (Join-Path (Get-Location) "shot.png")
-$env:CUI_SCREENSHOT_FRAMES = "150"
-& .\win32\x64\Release\CIMTools.exe
+```bash
+timeout 30 env CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=150 \
+  ./win32/x64/Release/CIMTools.exe
 ```
 
-应用到指定帧后保存 PNG 并退出。需要打开特定页面时，使用导航交互，或临时切换页面后
-**立即恢复默认启动页并重新构建**。
+应用到指定帧后保存 PNG 并自行退出。需要打开特定页面或点某个控件时，**不要改代码
+切页面**，改用注入 harness：
+
+```bash
+timeout 30 env CIM_SCRIPT="40:click:634,563;60:dclick:365,786" \
+  CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=80 \
+  ./build/harness/CIMTools.exe
+```
+
+先 `CIM_SCRIPT="69:nodes:700"` 打出命中表拿控件坐标，再填 `click`。细节见
+`.agent/skills/cui-component-dev/references/debug-harness.md`。
+
+**所有 GUI 运行都要 `timeout` 包一层**：界面静止时 `cui_app_frame` 会阻塞等事件，
+脚本帧号到不了就会一直挂着。
 
 串口诊断：
 
