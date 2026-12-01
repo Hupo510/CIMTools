@@ -144,6 +144,9 @@
     <ClCompile Include="..\src\main.c">
       <Filter>源文件\src</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\appconfig.c">
+      <Filter>源文件\src</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\uartview.c">
       <Filter>源文件\src</Filter>
     </ClCompile>
@@ -346,6 +349,9 @@
     </ClInclude>
     <ClInclude Include="..\serial\win_serial.h">
       <Filter>头文件\serial</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\appconfig.h">
+      <Filter>头文件\src</Filter>
     </ClInclude>
     <ClInclude Include="..\src\uartview.h">
       <Filter>头文件\src</Filter>

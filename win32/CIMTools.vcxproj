@@ -113,6 +113,7 @@
     <ClCompile Include="..\cui\src\render\cui_render_gl.c" />
     <ClCompile Include="..\cui\src\render\cui_render_sw.c" />
     <ClCompile Include="..\src\logview.c" />
+    <ClCompile Include="..\src\appconfig.c" />
     <ClCompile Include="..\src\main.c" />
     <ClCompile Include="..\src\uartview.c" />
     <ClCompile Include="..\widget\cui_sidenav.c" />
@@ -192,6 +193,7 @@
     <ClInclude Include="..\widget\cui_logview.h" />
     <ClInclude Include="..\widget\cui_logview_internal.h" />
     <ClInclude Include="..\src\logview.h" />
+    <ClInclude Include="..\src\appconfig.h" />
     <ClInclude Include="..\src\uartview.h" />
     <ClInclude Include="..\pcre2\include\pcre2.h" />
     <ClInclude Include="..\pcre2\src\config.h" />

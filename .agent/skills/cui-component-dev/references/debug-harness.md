@@ -61,7 +61,7 @@ timeout 30 env \
 | `click:X,Y` | 单击 | 自动展开 f 移入 → f+2 按下 → f+3 抬起 |
 | `dclick:X,Y` | 双击 | 再补 f+6 / f+7 |
 | `text:HELLO` | 投递字符 | 中文可以，走 `cui_input_text` |
-| `key:enter` | 按键 | enter/esc/backspace/delete/tab/left/right/up/down，`key:65,ctrl` 带修饰 |
+| `key:enter` | 按键 | enter/esc/backspace/delete/tab/left/right/up/down，单个字母/数字（`key:f,ctrl`），或枚举值（`key:20,ctrl` = Ctrl+F） |
 | `nodes:700` | 打印命中表 | `rect.y >= 700` 的项，含 `id / rect / flags` |
 | `log` | 打印输入快照 | `hot / active / clicks / focus / edit` |
 
@@ -109,7 +109,22 @@ cim: 命中项 24 个（rect.y >= 700）
 普通（非 harness）运行如果只是截图，`CUI_SCREENSHOT` 本身会强制
 `continuous = true`（`cui_app.c:150`），所以不受这个坑影响。
 
-## 7. 命中表 vs 节点树
+## 7. 按键与组合键
+
+`cui_key_pressed()` 读的是 `ui->kpressed`，同一帧里先 `down` 再 `up` 会被抬起事件当帧
+清掉，所以"按一下键"在注入器里被排成 `f+1 按下 / f+2 抬起`；写脚本时按"这一帧按下"
+理解即可，后面的步骤留 3~4 帧余量。
+
+组合键还多一个坑：`cui_input_key(down, mods=CTRL)` 会把 `ui->mods` 置成 CTRL，而抬起
+事件按设计**沿用**之前的 mods（防止松开 Ctrl 时把组合键读成普通键）。真实键盘靠平台补
+一个 `CUI_KEY_NONE` 事件清零，注入器现在也在 `f+3` 补这一下。不补的话 `ui->mods`
+一直挂着 CTRL，`cui_textedit.c` 里"有命令键按住就不输入文本"的判断会让后面的 `text:`
+步骤全部失效——表现是"查找栏打开了，但字打不进去"。
+
+另外 `key:` 的键名不是 ASCII 码：`CUI_KEY_A..Z` 是连续枚举，`CUI_KEY_F` 是 20 而不是
+70。写 `key:f,ctrl` 即可。
+
+## 8. 命中表 vs 节点树
 
 | 想拿 | 用哪个 | 为什么 |
 |---|---|---|
@@ -119,7 +134,7 @@ cim: 命中项 24 个（rect.y >= 700）
 
 `draw` 之前读 `ui->nodes` 永远是 0 个——这也是"节点转储打不出东西"的原因。
 
-## 8. 常用配方
+## 9. 常用配方
 
 ```bash
 # ① 双击波特率下拉，全选后直接输入新值并回车（自定义输入链路）
@@ -143,7 +158,7 @@ python3 .agent/skills/cui-component-dev/scripts/measure_png.py \
   --scale 10 --out build/verify/edit-zoom.png
 ```
 
-## 9. 收尾
+## 10. 收尾
 
 - 验收截图留在 `build/verify/`，不要散落到根目录。
 - `build/` 整个目录可以随时删（`.gitignore` 已覆盖），删完 `--full` 重建即可。

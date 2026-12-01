@@ -76,6 +76,7 @@
 #include "cui_sidenav.h"
 #include "logview.h"
 #include "uartview.h"
+#include "appconfig.h"   /* 主题/强调色、高亮规则、查找历史、波特率、最近串口都在这 */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -177,6 +178,9 @@ static void want_light(app_state *s, bool light) {
     if (s->light == light) return;      /* 点当前主题：什么都不做，菜单照样关 */
     s->light = light;
     s->light_push = true;               /* 帧首统一生效，避免半深半浅的一帧 */
+    /* 主题是"会话之间的记忆"：点完就写盘，下次启动直接是这一套。写盘失败
+     * 只在 stderr 留一行，不影响本次会话。 */
+    cim_config_set_light(light);
 }
 
 /* 画主题菜单。**无条件调用**：浮层关闭时要靠它跑完退场动画（begin 返回
@@ -197,6 +201,7 @@ static void draw_settings_menu(app_state *s, cui_ctx *ui) {
  *  帧内顺序：
  *      ① 施加主题（两个写入口的意图在这里合流）
  *      ② 一行：侧边栏 + 设置菜单 + 页面区
+ *      ③ 收尾：把组件侧攒下的变化（查找历史）落到配置文件
  *
  *  sidenav 通过 opts.selected 告诉我们"用户点了哪一项"，写回 s->page 后本帧
  *  生效（页面切走时走它自己的延迟销毁队列，所以这里直接切是安全的）。
@@ -212,6 +217,9 @@ static void draw(app_state *s, cui_ctx *ui) {
     uartview_page_set_light(s->uartview, s->light);
     if ((cui_get_theme_mode(ui) == CUI_THEME_LIGHT) != s->light)
         cui_set_theme(ui, s->light ? CUI_THEME_LIGHT : CUI_THEME_DARK);
+    /* 这里也写一次：主题有两个写入口（设置菜单、日志页工具栏按钮），后者是页面
+     * 说了算，只有走到这里才知道最终意图。setter 在值没变时什么都不做。 */
+    cim_config_set_light(s->light);
 
     /* ---- ② 外壳：左导航（+ 设置菜单）+ 右页面 ---- */
     cui_row(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
@@ -232,6 +240,10 @@ static void draw(app_state *s, cui_ctx *ui) {
             draw_page(s, ui, s->page);
         }
     }
+
+    /* ---- ③ 收尾：查找历史是组件在"用户导航到结果"那一刻写的，宿主没有回调，
+     * 所以每帧比一次版本号（两个整数），变了才写盘。 */
+    cim_config_tick();
 }
 
 /* ============================================================================
@@ -272,6 +284,11 @@ int main(void) {
     s.page = PAGE_UARTVIEW;
     s.nav_mode = CUI_SIDENAV_COMPACT;
 
+    /* 配置最先读：主题、强调色要在建窗口之前定下来（窗口的第一帧就是最终配色，
+     * 不会先闪一下深色再变浅）。读不到文件时全部走默认值，不算错误。 */
+    cim_config_load();
+    s.light = cim_config_light();
+
     char initial_path[1024];
     parse_arguments(&s, initial_path, sizeof initial_path);
 
@@ -286,7 +303,7 @@ int main(void) {
     desc.height = 800;
     desc.min_width = 900;
     desc.min_height = 560;
-    desc.accent = CUI_ACCENT_BLUE;
+    desc.accent = (cui_accent)cim_config_accent();
     desc.theme = s.light ? CUI_THEME_LIGHT : CUI_THEME_DARK;
 
 #ifdef CIM_HARNESS
@@ -338,5 +355,6 @@ int main(void) {
     uartview_page_destroy(s.uartview);
     logview_page_destroy(s.logview);
     cui_app_destroy(s.app);
+    cim_config_shutdown();
     return 0;
 }

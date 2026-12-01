@@ -42,6 +42,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | 路径 | 职责 |
 |---|---|
 | `src/main.c` | 应用外壳、侧栏导航、页面路由、主题同步、页面生命周期 |
+| `src/appconfig.c/.h` | **全部程序配置**的读写：主题/强调色、词法规则、查找历史、自定义波特率、最近串口 |
 | `src/logview.c/.h` | 日志查看器页面、多标签、文件操作、共享规则入口 |
 | `src/uartview.c/.h` | 串口调试器页面、串口状态、接收线程、发送、共享日志规则 |
 | `widget/` | 可复用 CUI 组件；`cui_logview*` 是日志引擎 |
@@ -116,12 +117,32 @@ main()
 - 串口描述使用宽字符 API 后转 UTF-8；不要用 ANSI 字符串直接交给 CUI。
 - 只枚举 `DIGCF_PRESENT` 的活动设备；历史注册表项不代表设备存在。
 
-### JSON 持久化
+### 配置与 JSON 持久化
 
-- JSON 读写使用仓库内 vendored Jansson 2.15.1（`jansson/`），按
-  `.agent/skills/jansson/SKILL.md` 处理引用计数与错误；不要引入外部 jansson 库或另起 CMake 构建。
-- MSVC 下 `JANSSON_THREAD_SAFE_REFCOUNT` 未定义，跨线程共享 `json_t` 必须自己加锁；
-  配置写回采用「临时文件 + 原子替换」，不要把中间文件留在源码目录。
+- **只有一个配置入口：`src/appconfig.c/.h`**。界面代码不碰文件、不拼 JSON，只调
+  getter / setter；新增配置项就在这里加字段（读、写、默认值三处一起改）。
+- 存放位置：`%LOCALAPPDATA%\<CIMTOOLS_APP_NAME>\config.json`，目录名由
+  `appconfig.h` 的 `CIMTOOLS_APP_NAME` 宏决定（当前 `CIMTools`）。第一次运行会把
+  默认值整份写出来，方便手改。
+- 写盘时机是"改了就写"：setter 立刻序列化到 `config.json.tmp`，`fflush` 之后用
+  `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING)` 原子替换。不要改成"退出时统一写"，
+  用户会以为设置没保存。
+- 不落盘就得靠每帧 tick 的唯一一项是**查找历史**：它由组件在"导航到结果"那一刻
+  维护，宿主拿不到回调。主循环每帧调 `cim_config_tick()`，比一次 revision 整数，
+  变了才写。加其它"组件侧被动变化"的配置时照这个模式做。
+- 字段缺失、类型不对、整份 JSON 解析失败，一律**保留默认值**并继续启动；默认值必须
+  与改动前的硬编码值完全一致（老用户升级不该看到界面突变）。当前默认：深色主题、
+  蓝色强调色、11 条高亮规则。
+- 词法规则由配置提供、全程序共用一套：`logview_shared_rules_create()` 只是把
+  `cim_config_rules()` 拿到的表编译成 `cui_logview_rules`，日志页与每个串口面板都走它。
+  改规则就等于改配置，不要在别处再写一份正则表。
+- 查找历史同样是全局一份（`cui_logview_history`，最多 `CUI_LOGVIEW_HISTORY_MAX`
+  即 100 条，MRU + 文本/选项去重）：`cim_config_history()` 返回对象，
+  每个视图用 `cui_logview_view_set_history()` 接上（borrowed，不转移所有权）。
+- 自定义波特率只在**设备接受之后**才记：`uv_port_open_serial()` 成功、
+  或 `uv_apply_param(UV_PARAM_BAUD)` 成功时写 `cim_config_baud_add()`；内置档不入库。
+- 最近串口是 MRU 列表（`cim_config_port_add()`，`ports[0]` 即上次打开的那个）；
+  首页在"当前没有选中项"时用它做默认值，设备不在了才退回列表第一项。
 
 ### 选择器的自定义输入
 
@@ -303,6 +324,13 @@ timeout 30 env CIM_SCRIPT="69:nodes:700" CUI_SCREENSHOT=build/verify/x.png \
    `down`/`up` 时要自己留。
 3. **两次单击挨太近会变成双击**（CUI 按时间窗口判），想连点两次就中间隔 5 帧
    以上，或先点一下空白处复位 `click_count`。
+4. **按键必须跨帧，且组合键要补一次"松开修饰键"**：同一帧里 `key(down)` +
+   `key(up)` 会把 `kpressed` 当帧清掉，`cui_key_pressed()` 永远读不到（Ctrl+F 全靠它）。
+   注入器已把按键排成 `f+1 按下 / f+2 抬起`；带修饰键时再补一个
+   `cui_input_key(ui, CUI_KEY_NONE, true, 0)` 把 `ui->mods` 清零，否则文本输入会被
+   "有命令键按住"的判断拦掉，后面的 `text:` 步骤什么都打不进去。
+5. **`key:` 后面的键名不是 ASCII 码**：`CUI_KEY_A..Z` 是连续枚举（`CUI_KEY_F` 是
+   20，不是 70）。写 `key:f,ctrl` 就行，注入器认单字母/单数字，也接受枚举数字。
 
 ### 打印命中表 ≠ 打印节点树
 
@@ -342,3 +370,8 @@ timeout 30 env CIM_SCRIPT="69:nodes:700" CUI_SCREENSHOT=build/verify/x.png \
 - 波特率支持自定义输入（主页配置卡片与状态栏两处），选择器末项为「自定义…」，
   双击触发器也可直接编辑；确认后按数值大小插回候选表，展开时它就在列表里。
 - 状态栏的串口选择与主页卡片同格式 `COMx:设备描述`，切换串口时按冒号取端口名。
+- 配置持久化到 `%LOCALAPPDATA%\CIMTools\config.json`（宏 `CIMTOOLS_APP_NAME`）：
+  主题/强调色、11 条高亮规则、查找历史（全局共用，100 条 MRU）、自定义波特率、
+  最近打开过的串口（MRU）。改一处写一次，见「配置与 JSON 持久化」。
+- 首页在启动时默认选中上次打开过的串口；那个设备不在了（或没有记录）就用列表第一项。
+- 查找历史在标签页与串口面板之间共用：任意一处搜过的词，另一处按 Ctrl+F 就能捡回来。

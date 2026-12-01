@@ -37,6 +37,7 @@ metadata:
 | 任务 | 首选文件 |
 |---|---|
 | 启动、导航、页面切换、主题 | `src/main.c` |
+| 配置读写（主题、规则、历史、波特率、最近串口） | `src/appconfig.c`、`src/appconfig.h` |
 | 日志查看器外壳、标签页、规则入口 | `src/logview.c`、`src/logview.h` |
 | 串口调试器页面 | `src/uartview.c`、`src/uartview.h` |
 | 日志视图公共 API/限制 | `widget/cui_logview.h` |
@@ -51,7 +52,9 @@ metadata:
 
 ## 运行链路
 
-1. `main()` 解析 `--light` 和可选的日志文件路径。
+0. `cim_config_load()` 读 `%LOCALAPPDATA%\CIMTools\config.json`：主题与强调色在建窗口
+   之前就要定下来（否则第一帧会闪一下默认配色）。
+1. `main()` 解析 `--light` 和可选的日志文件路径（命令行优先于配置）。
 2. `cui_app_create()` 建窗口，默认 1200×800，最小 900×420。
 3. 创建 `logview_page` 和 `uartview_page`。
 4. 每帧先统一主题，再绘制 `cui_sidenav`，最后按 `selected` 下标路由页面。
@@ -65,6 +68,19 @@ metadata:
 - `logview.c` 管日志文件标签、视图建销、拖放、状态栏和文件操作。
 - `uartview.c` 管串口枚举、连接、后台接收、发送、共享高亮规则和串口状态栏。
 - 页面内部不要依赖 `main.c` 的私有状态；通过页面 API 暴露必要能力。
+
+## 配置（appconfig）
+
+- **所有**持久化状态只在 `src/appconfig.c` 里：主题 `theme`、强调色 `accent`、
+  词法规则 `lexer.rules`、查找历史 `find.history`、自定义波特率 `uart.bauds`、
+  最近串口 `uart.ports`。页面只调 getter/setter，不要自己 fopen + json_pack。
+- 路径：`%LOCALAPPDATA%\<CIMTOOLS_APP_NAME>\config.json`，宏在 `appconfig.h`。
+  写盘是"临时文件 + `MoveFileExW` 原子替换"，每次修改立即写。
+- 查找历史由组件在用户导航到结果时维护，宿主拿不到回调：`main.c` 每帧调
+  `cim_config_tick()`，比 `cui_logview_history_revision()`，变了才写。
+- 查找历史是全局共享对象：`cim_config_history()` → 每个视图
+  `cui_logview_view_set_history()`（借用，不转移所有权，视图销毁时不会释放它）。
+- 规则表同理全局一份：`cim_config_rules()`，`logview_shared_rules_create()` 只负责编译。
 
 ## 两个关键约定
 

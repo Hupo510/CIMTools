@@ -751,9 +751,38 @@ bool cui_logview_view_search_next(cui_logview_view *view, uint32_t rule_id, bool
 void cui_logview_view_search_open(cui_logview_view *view, bool peek);
 /* Ctrl+F 同款：有选区时后台读入选区填进查询框并开始搜索；无选区只展开搜索栏。 */
 void cui_logview_view_search_open_selection(cui_logview_view *view);
-/* 预留：历史持久化。当前仅会话历史，返回 UNSUPPORTED（不读不写文件）。 */
+/* 预留：按文件存取历史。组件不替宿主决定"历史存在哪、什么格式"，
+ * 所以这两个函数始终返回 UNSUPPORTED；持久化请用下面的共享历史对象。 */
 cui_logview_status cui_logview_view_search_history_load(cui_logview_view *view, const char *path);
 cui_logview_status cui_logview_view_search_history_save(cui_logview_view *view, const char *path);
+
+/* ---- 共享查找历史（多个视图共用一套 MRU）----
+ * 组件默认给每个视图一份私有历史；把同一个对象接到多个视图上，它们就共用
+ * 一份：在标签页 A 里搜过的词，切到串口面板按 Ctrl+F 也看得到。
+ * 排列约定与 View 内部一致：下标 0 是最近使用，最多 CUI_LOGVIEW_HISTORY_MAX
+ * 条，重复项（文本 + 三个匹配选项相同）去重后置顶，超出上限丢最旧的一条。
+ *
+ * 所有权：create 出来的对象由宿主 destroy；set 只是借用，视图不会释放它。
+ * 线程约定：只允许 UI 线程访问（与视图 API 相同）。 */
+#define CUI_LOGVIEW_HISTORY_MAX 100
+typedef struct cui_logview_history cui_logview_history;
+
+cui_logview_history *cui_logview_history_create(void);
+void cui_logview_history_destroy(cui_logview_history *history);
+int cui_logview_history_count(const cui_logview_history *history);
+/* 导出第 index 条（0 = 最近使用）。text 指向对象内部存储，有效期到下次修改。 */
+bool cui_logview_history_get(const cui_logview_history *history, int index,
+                             cui_logview_search_rule *out);
+/* 记录一次成功的查找；rule->id 被忽略（历史按文本与选项识别）。 */
+cui_logview_status cui_logview_history_push(cui_logview_history *history,
+                                            const cui_logview_search_rule *rule);
+/* 整体替换（加载配置时用），items 按"最近使用在前"给出，超出上限截断。 */
+cui_logview_status cui_logview_history_replace(cui_logview_history *history,
+                                               const cui_logview_search_rule *items, int count);
+/* 每次内容变化加一，宿主据此判断"要不要写盘"。 */
+unsigned long long cui_logview_history_revision(const cui_logview_history *history);
+/* 把共享历史接到视图上（borrowed）；传 NULL 则退回视图自己的私有历史。 */
+void cui_logview_view_set_history(cui_logview_view *view, cui_logview_history *history);
 
 /* ============================================================================
  * §8  备注层（note）：区间备注 + 悬停提示

@@ -198,9 +198,12 @@ typedef struct {
     char error_text[192];
     uint64_t snapshot_generation, snapshot_revision, peek_generation, query_id, near_byte;
     lv_find_rule rules[CUI_LOGVIEW_SEARCH_RULES];
-    /* 会话内 MRU：文本 + 三个匹配选项共同构成历史身份。 */
-    lv_find_rule history[100];
-    unsigned history_count, history_cursor;
+    /* MRU 历史：文本 + 三个匹配选项共同构成历史身份。
+     * 表本身放在共享对象里（历史可以跨视图共用），这里只借用指针；
+     * hist_owned 表示这份是视图自己建的，销毁时要一起收掉。 */
+    cui_logview_history *hist;
+    bool hist_owned;
+    unsigned history_cursor;
     bool history_suppress, pending_history, history_reveal;
     bool history_sort_pending;
     uint64_t history_choice_clock;

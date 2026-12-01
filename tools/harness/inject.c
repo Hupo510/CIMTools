@@ -35,7 +35,9 @@
  *      text:HELLO      投递一串字符（走 cui_input_text，中文也可以）
  *      scroll:-3       滚轮，以行为单位，+dy 向上滚（配合 move 指到可滚区域上）
  *      key:enter       按一下键。可选 enter / esc / backspace / delete / tab /
- *                      left / right / up / down，修饰键写成 key:65,ctrl
+ *                      left / right / up / down，也可以写单个字母/数字或枚举值：
+ *                      key:f,ctrl（Ctrl+F）、key:20,ctrl（同一个键）。
+ *                      按键会自动展开成"下一帧按下、再下一帧抬起"。
  *      nodes:600       打印命中表里 rect.y >= 600 的项（找控件坐标用）
  *      log             打印一帧输入快照（hot / active / focus / edit）
  *
@@ -90,19 +92,36 @@ static bool cim_xy(const char *s, float *x, float *y) {
 }
 
 static int cim_key_code(const char *name) {
-    if (!strcmp(name, "enter")) return CUI_KEY_ENTER;
-    if (!strcmp(name, "esc")) return CUI_KEY_ESCAPE;
-    if (!strcmp(name, "backspace")) return CUI_KEY_BACKSPACE;
-    if (!strcmp(name, "delete")) return CUI_KEY_DELETE;
-    if (!strcmp(name, "tab")) return CUI_KEY_TAB;
-    if (!strcmp(name, "left")) return CUI_KEY_LEFT;
-    if (!strcmp(name, "right")) return CUI_KEY_RIGHT;
-    if (!strcmp(name, "up")) return CUI_KEY_UP;
-    if (!strcmp(name, "down")) return CUI_KEY_DOWN;
-    fprintf(stderr, "cim: 不认识的按键 %s\n", name);
+    /* 参数形如 "f,ctrl"：先切出逗号前的那一段再认名字，否则带修饰键就总是不认识。 */
+    char token[32];
+    size_t n = strcspn(name, ",");
+    if (n >= sizeof token) n = sizeof token - 1;
+    memcpy(token, name, n);
+    token[n] = 0;
+
+    if (!strcmp(token, "enter")) return CUI_KEY_ENTER;
+    if (!strcmp(token, "esc")) return CUI_KEY_ESCAPE;
+    if (!strcmp(token, "backspace")) return CUI_KEY_BACKSPACE;
+    if (!strcmp(token, "delete")) return CUI_KEY_DELETE;
+    if (!strcmp(token, "tab")) return CUI_KEY_TAB;
+    if (!strcmp(token, "left")) return CUI_KEY_LEFT;
+    if (!strcmp(token, "right")) return CUI_KEY_RIGHT;
+    if (!strcmp(token, "up")) return CUI_KEY_UP;
+    if (!strcmp(token, "down")) return CUI_KEY_DOWN;
+    /* 单个字母/数字：CUI_KEY_A..Z 与 CUI_KEY_0..9 是连续枚举，按偏移算，
+     * 不要写 ASCII 码（68 是 'D'，但 CUI_KEY_D 只有 18）。 */
+    if (n == 1) {
+        if (token[0] >= 'a' && token[0] <= 'z') return CUI_KEY_A + (token[0] - 'a');
+        if (token[0] >= 'A' && token[0] <= 'Z') return CUI_KEY_A + (token[0] - 'A');
+        if (token[0] >= '0' && token[0] <= '9') return CUI_KEY_0 + (token[0] - '0');
+    }
+    /* 也允许直接写枚举值（key:20,ctrl 就是 Ctrl+F） */
+    char *end = NULL;
+    long code = strtol(token, &end, 10);
+    if (end && end != token && code > 0 && code < CUI_KEY_COUNT) return (int)code;
+    fprintf(stderr, "cim: 不认识的按键 %s\n", token);
     return CUI_KEY_NONE;
 }
-
 static int cim_key_mods(const char *s) {
     int m = 0;
     if (strstr(s, "ctrl")) m |= CUI_MOD_CTRL;
@@ -115,12 +134,13 @@ static int cim_key_mods(const char *s) {
 
 /* click / dclick 会展开成跨帧的 move / down / up，统一排进这张小表里按帧号执行。
  * 队列很短（一次脚本顶多几十个事件），线性扫就行。 */
-enum { CIM_EV_MOVE, CIM_EV_DOWN, CIM_EV_UP };
+enum { CIM_EV_MOVE, CIM_EV_DOWN, CIM_EV_UP, CIM_EV_KEYDOWN, CIM_EV_KEYUP };
 
 typedef struct cim_ev {
     int at;          /* 帧号 */
     int what;
     float x, y;
+    int key, mods;   /* 只给按键事件用 */
 } cim_ev;
 
 static cim_ev cim_q[128];
@@ -128,16 +148,37 @@ static int cim_qn;
 
 static void cim_push(int at, int what, float x, float y) {
     if (cim_qn >= (int)(sizeof cim_q / sizeof cim_q[0])) return;
-    cim_q[cim_qn++] = (cim_ev){ at, what, x, y };
+    cim_q[cim_qn++] = (cim_ev){ at, what, x, y, 0, 0 };
+}
+
+/* 按键必须跨帧：同一帧里"按下 + 抬起"会在同一帧把 kpressed 清掉，
+ * cui_key_pressed() 就永远读不到这次按键（Ctrl+F 之类全靠它）。 */
+static void cim_push_key(int at, int what, int key, int mods) {
+    if (cim_qn >= (int)(sizeof cim_q / sizeof cim_q[0])) return;
+    cim_q[cim_qn++] = (cim_ev){ at, what, 0, 0, key, mods };
 }
 
 /* 本帧要执行的事件，按入队顺序执行 */
 static void cim_run_queue(cui_ctx *ui, int f) {
     for (int i = 0; i < cim_qn; i++) {
         if (cim_q[i].at != f) continue;
-        cui_input_mouse_move(ui, cim_q[i].x, cim_q[i].y);
-        if (cim_q[i].what == CIM_EV_DOWN) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
-        else if (cim_q[i].what == CIM_EV_UP) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+        switch (cim_q[i].what) {
+            case CIM_EV_MOVE:
+                cui_input_mouse_move(ui, cim_q[i].x, cim_q[i].y);
+                break;
+            case CIM_EV_DOWN:
+                cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+                break;
+            case CIM_EV_UP:
+                cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+                break;
+            case CIM_EV_KEYDOWN:
+                cui_input_key(ui, (cui_key)cim_q[i].key, true, cim_q[i].mods);
+                break;
+            case CIM_EV_KEYUP:
+                cui_input_key(ui, (cui_key)cim_q[i].key, false, cim_q[i].mods);
+                break;
+        }
     }
 }
 
@@ -230,8 +271,15 @@ static void cim_run(cui_ctx *ui, int f, int post) {
             } else if (!strcmp(body, "key")) {
                 int code = cim_key_code(arg);
                 int mods = cim_key_mods(arg);
-                cui_input_key(ui, code, true, mods);
-                cui_input_key(ui, code, false, mods);
+                if (code != CUI_KEY_NONE) {
+                    /* 队列在每帧开头扫，所以本帧排的事件要落到后面两帧 */
+                    cim_push_key(frame + 1, CIM_EV_KEYDOWN, code, mods);
+                    cim_push_key(frame + 2, CIM_EV_KEYUP, code, mods);
+                    /* 真实键盘松开 Ctrl 时平台会补一个 CUI_KEY_NONE 事件把 mods 清零。
+                     * 不补的话 ui->mods 会一直挂着 CTRL：文本输入被"有命令键按住"的
+                     * 判断拦掉（cui_textedit.c），后面的 text 步骤就什么也打不进去。 */
+                    if (mods) cim_push_key(frame + 3, CIM_EV_KEYDOWN, CUI_KEY_NONE, 0);
+                }
             } else if (!strcmp(body, "nodes")) {
                 cim_print_hits(ui, arg[0] ? (float)atof(arg) : 0.0f);
             } else if (!strcmp(body, "log")) {

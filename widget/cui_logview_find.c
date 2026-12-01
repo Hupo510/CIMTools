@@ -133,6 +133,129 @@ static bool lf_equal(const lv_find_rule *a, const lv_find_rule *b) {
     return a->sensitive == b->sensitive && a->whole == b->whole && a->regex == b->regex && !strcmp(a->text, b->text);
 }
 
+/* ----------------------------------------------------------------------------
+ *  共享历史对象
+ * --------------------------------------------------------------------------
+ *  表可以跨视图共用（宿主接同一份给所有 view），也可以由视图私有（默认）。
+ *  身份仍是"文本 + 三个匹配选项"，排列是 MRU：最近用的在下标 0，越久不用越靠后，
+ *  超过 CUI_LOGVIEW_HISTORY_MAX 条把最旧的一条挤掉。
+ *
+ *  chosen_order 也放在表里，所以"勾选为附加条件时的排序"是整份历史共享的
+ *  （它是 UI 偏好，不是查询内容）。视图切走/关掉不会把这字段清掉，下次打开
+ *  查找栏仍是上次的顺序。
+ * -------------------------------------------------------------------------*/
+struct cui_logview_history {
+    unsigned count;
+    unsigned long long revision;
+    lv_find_rule items[CUI_LOGVIEW_HISTORY_MAX];
+};
+
+/* 视图保证有历史表：宿主接进来的共享对象优先，没接就自建一份私有表。 */
+static cui_logview_history *lf_hist(lv_find *f) {
+    if (!f->hist) {
+        f->hist = cui_logview_history_create();
+        f->hist_owned = f->hist != NULL;
+    }
+    return f->hist;
+}
+
+cui_logview_history *cui_logview_history_create(void) {
+    return (cui_logview_history *)calloc(1, sizeof(cui_logview_history));
+}
+
+void cui_logview_history_destroy(cui_logview_history *history) {
+    free(history);
+}
+
+int cui_logview_history_count(const cui_logview_history *history) {
+    return history ? (int)history->count : 0;
+}
+
+bool cui_logview_history_get(const cui_logview_history *history, int index,
+                             cui_logview_search_rule *out) {
+    if (!history || !out || index < 0 || (unsigned)index >= history->count) return false;
+    const lv_find_rule *r = &history->items[index];
+    out->id = 0;
+    out->text = r->text;
+    out->case_sensitive = r->sensitive;
+    out->whole_word = r->whole;
+    out->regex = r->regex;
+    out->enabled = true;
+    return true;
+}
+
+/* 去重后置顶。返回 true 表示表变了（宿主据此决定要不要写盘）。 */
+static bool lf_history_insert(cui_logview_history *h, const lv_find_rule *src) {
+    if (!h || !src || !src->text[0]) return false;
+    lv_find_rule copy = *src;
+    copy.id = 0;
+    unsigned at = 0;
+    while (at < h->count && !lf_equal(&copy, &h->items[at])) at++;
+    /* 已存在则保留原来的"选择序号"，否则追加到末尾（满了先挤掉最旧的一条）。 */
+    if (at < h->count) copy.chosen_order = h->items[at].chosen_order;
+    else if (h->count < CUI_LOGVIEW_HISTORY_MAX) h->count++;
+    else at = h->count - 1;
+    memmove(h->items + 1, h->items, at * sizeof h->items[0]);
+    h->items[0] = copy;
+    h->revision++;
+    return true;
+}
+
+cui_logview_status cui_logview_history_push(cui_logview_history *history,
+                                            const cui_logview_search_rule *rule) {
+    if (!history || !rule || !rule->text) return CUI_LOGVIEW_INVALID;
+    if (strlen(rule->text) >= CUI_LOGVIEW_SEARCH_QUERY) return CUI_LOGVIEW_LIMIT;
+    lv_find_rule copy;
+    memset(&copy, 0, sizeof copy);
+    snprintf(copy.text, sizeof copy.text, "%s", rule->text);
+    copy.sensitive = rule->case_sensitive;
+    copy.whole = rule->whole_word;
+    copy.regex = rule->regex;
+    copy.enabled = true;
+    if (!copy.text[0]) return CUI_LOGVIEW_INVALID;
+    lf_history_insert(history, &copy);
+    return CUI_LOGVIEW_OK;
+}
+
+cui_logview_status cui_logview_history_replace(cui_logview_history *history,
+                                               const cui_logview_search_rule *items, int count) {
+    if (!history) return CUI_LOGVIEW_INVALID;
+    if (count < 0) return CUI_LOGVIEW_INVALID;
+    history->count = 0;
+    history->revision++;
+    if (!items) return CUI_LOGVIEW_OK;
+    /* 倒着压：配置里第一条是"最近使用"，压完它才排在最前。 */
+    for (int i = count - 1; i >= 0; i--) {
+        if (!items[i].text || !items[i].text[0]) continue;
+        if (strlen(items[i].text) >= CUI_LOGVIEW_SEARCH_QUERY) continue;
+        lv_find_rule copy;
+        memset(&copy, 0, sizeof copy);
+        snprintf(copy.text, sizeof copy.text, "%s", items[i].text);
+        copy.sensitive = items[i].case_sensitive;
+        copy.whole = items[i].whole_word;
+        copy.regex = items[i].regex;
+        copy.enabled = true;
+        lf_history_insert(history, &copy);
+    }
+    return CUI_LOGVIEW_OK;
+}
+
+unsigned long long cui_logview_history_revision(const cui_logview_history *history) {
+    return history ? history->revision : 0;
+}
+
+void cui_logview_view_set_history(cui_logview_view *v, cui_logview_history *history) {
+    if (!v) return;
+    if (v->find.hist == history) return;
+    /* 私有表在换出时立即回收；借来的表不归我们管。 */
+    if (v->find.hist_owned) cui_logview_history_destroy(v->find.hist);
+    v->find.hist = history;
+    v->find.hist_owned = false;
+    v->find.history_cursor = 0;
+    v->find.history_last = -1;
+    v->find.history_reveal = true;
+}
+
 /* 仅成功导航时调用；重用记录移动到最前，容量固定 100 条。
  * history_suppress 用于"程序自己跳转"（如 pending_nav 触发的自动导航），
  * 那种情况不应该污染用户的历史顺序；edited 表示输入还在编辑中，也不是"使用"。 */
@@ -141,18 +264,13 @@ static void lf_history(lv_find *f, uint32_t id) {
     const lv_find_rule *rule = NULL;
     for (unsigned i = 0; i < CUI_LOGVIEW_SEARCH_RULES; i++) if (f->rules[i].id == id) rule = &f->rules[i];
     if (!rule || !rule->text[0] || !rule->enabled) return;
-    lv_find_rule copy = *rule; copy.id = 0;
-    unsigned at = 0;
-    while (at < f->history_count && !lf_equal(&copy, &f->history[at])) at++;
-    /* 已存在则保留原来的"选择序号"，否则追加到末尾。 */
-    if (at < f->history_count) copy.chosen_order = f->history[at].chosen_order;
-    if (at == f->history_count) { if (f->history_count < 100) f->history_count++; at = f->history_count - 1; }
-    memmove(f->history + 1, f->history, at * sizeof *f->history);
-    f->history[0] = copy; f->history_cursor = 0; f->history_last = -1; f->history_reveal = true;
+    cui_logview_history *h = lf_hist(f);
+    if (!h || !lf_history_insert(h, rule)) return;
+    f->history_cursor = 0; f->history_last = -1; f->history_reveal = true;
 }
 
-/* TODO(history-file)：明确返回 UNSUPPORTED，避免调用方误认为已经持久化。
- * 组件不替宿主决定"历史存在哪、什么格式、什么时候写"——那属于应用策略。 */
+/* 组件不替宿主决定"历史存在哪、什么格式、什么时候写"——那属于应用策略。
+ * 持久化走共享历史对象（cui_logview_history_*），这两个接口保持 UNSUPPORTED。 */
 cui_logview_status cui_logview_view_search_history_load(cui_logview_view *v, const char *path) {
     return v && path && path[0] ? CUI_LOGVIEW_UNSUPPORTED : CUI_LOGVIEW_INVALID;
 }
@@ -826,12 +944,13 @@ static int lf_tag_slot(lv_find *f, const lv_find_rule *rule) {
 /* 双击/回车历史条目：把它填回主输入框（而不是新增一条 tag）。 */
 static void lf_history_apply(cui_logview_view *v, unsigned index) {
     lv_find *f = &v->find;
-    if (index >= f->history_count) return;
+    cui_logview_history *h = lf_hist(f);
+    if (!h || index >= h->count) return;
     f->query_rule = 0;   /* 不让尚未完成的 Ctrl+F 选区读取覆盖已选历史 */
-    int duplicate = lf_tag_slot(f, &f->history[index]);
+    int duplicate = lf_tag_slot(f, &h->items[index]);
     if (duplicate >= 0) cui_logview_view_search_remove(v, f->rules[duplicate].id);
     uint32_t id = f->rules[f->active].id;
-    f->rules[f->active] = f->history[index];
+    f->rules[f->active] = h->items[index];
     f->rules[f->active].id = id ? id : lf_new_id(f);   /* 保留原槽位 id，索引不重建 */
     f->rules[f->active].enabled = true;
     f->filter = 0; lf_submit(v); f->focus = true;
@@ -840,7 +959,9 @@ static void lf_history_apply(cui_logview_view *v, unsigned index) {
 /* 勾选/取消历史条目 = 增加/删除一条附加条件。 */
 static void lf_history_toggle(cui_ctx *ui, cui_logview_view *v, unsigned index) {
     lv_find *f = &v->find;
-    lv_find_rule rule = f->history[index];
+    cui_logview_history *h = lf_hist(f);
+    if (!h || index >= h->count) return;
+    lv_find_rule rule = h->items[index];
     int slot = lf_tag_slot(f, &rule);
     if (slot >= 0) { cui_logview_view_search_remove(v, f->rules[slot].id); f->history_sort_pending = true; return; }
     for (unsigned i = 0; i < CUI_LOGVIEW_SEARCH_RULES; i++) if (!f->rules[i].id) { slot = (int)i; break; }
@@ -864,7 +985,7 @@ static void lf_history_toggle(cui_ctx *ui, cui_logview_view *v, unsigned index) 
         cui_logview_view_search_set(v, &search);
     }
     f->filter = 0;
-    f->history[index].chosen_order = ++f->history_choice_clock;
+    h->items[index].chosen_order = ++f->history_choice_clock;
     f->history_sort_pending = true;
 }
 
@@ -873,16 +994,18 @@ static void lf_history_toggle(cui_ctx *ui, cui_logview_view *v, unsigned index) 
  * 正是稳定性的要求；历史最多 100 条，O(n²) 无感。 */
 static void lf_history_sort(lv_find *f) {
     if (!f->history_sort_pending) return;
-    for (unsigned i = 1; i < f->history_count; i++) {
-        lv_find_rule item = f->history[i];
+    cui_logview_history *h = lf_hist(f);
+    if (!h) return;
+    for (unsigned i = 1; i < h->count; i++) {
+        lv_find_rule item = h->items[i];
         bool selected = lf_tag_slot(f, &item) >= 0;
         unsigned j = i;
         while (j) {
-            bool previous = lf_tag_slot(f, &f->history[j - 1]) >= 0;
-            if (!selected || (previous && item.chosen_order <= f->history[j - 1].chosen_order)) break;
-            f->history[j] = f->history[j - 1]; j--;
+            bool previous = lf_tag_slot(f, &h->items[j - 1]) >= 0;
+            if (!selected || (previous && item.chosen_order <= h->items[j - 1].chosen_order)) break;
+            h->items[j] = h->items[j - 1]; j--;
         }
-        f->history[j] = item;
+        h->items[j] = item;
     }
     f->history_sort_pending = false; f->history_cursor = 0;
     f->history_last = -1; f->history_reveal = true;
@@ -940,16 +1063,18 @@ static void lf_history_popup(cui_ctx *ui, cui_logview_view *v, cui_id pid, cui_i
      * 4 点的外层容器放在一起也不搭。begin 之后根节点就是 ui->last_node
      * （begin 内部没有再建节点），直接改它的圆角即可。 */
     ui->nodes[ui->last_node].radius = CUI_CORNERS(LV_FIND_RADIUS);
-    if (!f->history_count) cui_text(ui, "跳转到搜索结果后记录历史", .size = 12);
+    cui_logview_history *h = lf_hist(f);
+    unsigned history_count = h ? h->count : 0;
+    if (!history_count) cui_text(ui, "跳转到搜索结果后记录历史", .size = 12);
     cui_scroll(ui, .id = "history-list",
-        .height = CUI_PX(fminf(280, f->history_count * 28.0f)), .width = CUI_FILL) {
-        for (unsigned i = 0; i < f->history_count; i++) {
-            lv_find_rule *h = &f->history[i];
+        .height = CUI_PX(fminf(280, history_count * 28.0f)), .width = CUI_FILL) {
+        for (unsigned i = 0; i < history_count; i++) {
+            lv_find_rule *entry = &h->items[i];
             cui_push_id_int(ui, (int)i);
             cui_row(ui, .width = CUI_FILL, .height = CUI_PX(28), .align = CUI_ALIGN_CENTER, .gap = 8,
                 .pad_left = 6, .pad_right = 6, .radius = 6,
                 .bg = i == f->history_cursor ? CUI_C(ui, ACTIVE) : (cui_color){0}) {
-                bool selected = lf_tag_slot(f, h) >= 0;
+                bool selected = lf_tag_slot(f, entry) >= 0;
                 if (cui_checkbox(ui, "##select", &selected)) toggle = (int)i;
                 /* 行本体是一个可聚焦的手工节点：点了就把这条填进输入框。
                  * 不能用 cui_button，因为整行需要"文字靠左 + 图标靠右"。 */
@@ -959,15 +1084,15 @@ static void lf_history_popup(cui_ctx *ui, cui_logview_view *v, cui_id pid, cui_i
                 ui->nodes[n].w = CUI_FILL; ui->nodes[n].h = CUI_PX(26);
                 ui->nodes[n].justify = CUI_JUSTIFY_CENTER;
                 cui__mark_interactive(ui, n, CUI_IF_FOCUSABLE); cui__open(ui, n);
-                cui_text(ui, h->text, .width = CUI_FILL, .nowrap = true, .size = 12);
+                cui_text(ui, entry->text, .width = CUI_FILL, .nowrap = true, .size = 12);
                 cui__close(ui);
                 if (hit.clicked) {
                     if (f->history_last == (int)i && cui_time(ui) - f->history_click_at < .35) replace = (int)i;
                     f->history_last = (int)i; f->history_click_at = cui_time(ui); f->history_cursor = i;
                 }
-                if (h->sensitive) cui_text(ui, LV_ICON_CASE, .font = CUI_FONT_ICONS, .size = 16, .nowrap = true);
-                if (h->whole) cui_text(ui, LV_ICON_WORD, .font = CUI_FONT_ICONS, .size = 16, .nowrap = true);
-                if (h->regex) cui_text(ui, LV_ICON_REGEX, .font = CUI_FONT_ICONS, .size = 16, .nowrap = true);
+                if (entry->sensitive) cui_text(ui, LV_ICON_CASE, .font = CUI_FONT_ICONS, .size = 16, .nowrap = true);
+                if (entry->whole) cui_text(ui, LV_ICON_WORD, .font = CUI_FONT_ICONS, .size = 16, .nowrap = true);
+                if (entry->regex) cui_text(ui, LV_ICON_REGEX, .font = CUI_FONT_ICONS, .size = 16, .nowrap = true);
             }
             cui_pop_id(ui);
         }
@@ -1091,9 +1216,10 @@ void lv_find_draw(cui_ctx *ui, cui_logview_view *v, cui_id canvas_id) {
                 if (hp->open) for (int k = 0; k < ui->prev_focus_count; k++)
                     if (ui->prev_focus_order[k].id == ui->focus && ui->prev_focus_order[k].layer == pid) history_keys = true;
                 if (history_keys && (cui_key_pressed(ui, CUI_KEY_UP) || cui_key_pressed(ui, CUI_KEY_DOWN))) {
+                    unsigned total = (unsigned)cui_logview_history_count(f->hist);
                     if (!hp->open) { cui__popup_set(ui, pid, true); f->history_cursor = 0; }
-                    else if (f->history_count) f->history_cursor = (f->history_cursor + f->history_count +
-                        (cui_key_pressed(ui, CUI_KEY_DOWN) ? 1 : -1)) % f->history_count;
+                    else if (total) f->history_cursor = (f->history_cursor + total +
+                        (cui_key_pressed(ui, CUI_KEY_DOWN) ? 1 : -1)) % total;
                     f->history_reveal = true;
                     /* 吃掉方向键，否则同一个按键会继续传给正文画布把日志也滚一行。 */
                     ui->kpressed[CUI_KEY_UP] = ui->kpressed[CUI_KEY_DOWN] = 0;
@@ -1256,6 +1382,9 @@ void lv_find_draw(cui_ctx *ui, cui_logview_view *v, cui_id canvas_id) {
 
 /* 释放所有搜索快照后停止搜索线程；尚未消费的预览 READ 由文件 worker 销毁回收。 */
 void lv_find_destroy(cui_logview_view *v) {
+    /* 私有历史随视图回收；宿主接进来的共享表不归视图管。 */
+    if (v->find.hist_owned) cui_logview_history_destroy(v->find.hist);
+    v->find.hist = NULL;
     lv_snapshot_free(v->find.result_staged);
     cui_logview_search_release(v->find.result_staged_source);
     free(v->find.result_extents);

@@ -79,6 +79,7 @@
 
 #include "cui_logview.h"
 #include "logview.h"
+#include "appconfig.h"   /* 规则表与查找历史都由配置模块持有，全程序共用一套 */
 
 #include <math.h>
 #include <stdarg.h>
@@ -100,49 +101,17 @@
 /* ============================================================================
  *  一、业务规则表（高亮语法）
  * ----------------------------------------------------------------------------
- *  这 11 条覆盖串口/嵌入式日志里最常见的记号。宿主只提供 pattern，编译、缓存、
- *  与视图绑定都由 cui_logview_rules_* 负责。
- *
- *      时间戳 [12:34:56.789]     灰   最不抢眼，但保留结构
- *      浮点数 / 科学计数法        绿   ADC、温度、电压
- *      MAC 地址 AA:BB:CC:DD:EE:FF 青   蓝牙/WiFi 调试
- *      "引号字符串"              青绿 AT 命令与响应
- *      0x 十六进制               紫   寄存器值
- *      十六进制字节串            橙   收发的原始帧
- *      长十六进制串              蓝   CRC / 句柄 / 地址
- *      普通整数                  蓝   计数、状态码
- *      info / debug / error      黄/蓝/红 日志级别
- *
- *  注意 regex=false 表示"区分大小写的字面量"（不是正则）。info/debug/error
- *  故意用字面量 —— 日志级别通常就是小写，字面量比正则快一个数量级。
+ *  规则表本身存在配置模块里（appconfig.c 的默认值 + config.json 的 lexer.rules），
+ *  这里只负责把它编译成组件要的 cui_logview_rules。这样日志查看器和串口面板
+ *  用的是**同一张表**：改一处，两边一起变，也不会出现某个视图漏了某条规则。
+ *  11 条默认规则的含义见 appconfig.c 的 k_default_rules。
  * ==========================================================================*/
-static const cui_logview_rule k_rules[] = {
-    /* 时间戳：[12:34:56.789] —— 灰色，让眼睛能快速跳过 */
-    {.pattern = "\\[\\d{2}:\\d{2}:\\d{2}\\.\\d{3}\\]", .regex = true, .foreground = 0x666678},
-    /* 浮点数与科学计数法：1.23e-5 */
-    {.pattern = "\\d*\\.\\d+([eE][-+]?\\d+)?", .regex = true, .foreground = 0x2e7d32},
-    /* MAC 地址：AA:BB:CC:DD:EE:FF */
-    {.pattern = "[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}", .regex = true, .foreground = 0x008c64},
-    /* 双引号串：AT 命令与模组响应 */
-    {.pattern = "\"\\S+?\"", .regex = true, .foreground = 0x009688},
-    /* 0x 前缀的十六进制常量 */
-    {.pattern = "0[xX][0-9a-fA-F]+", .regex = true, .foreground = 0xcc31c9},
-    /* 空格分隔的十六进制字节串：收发的原始帧 */
-    {.pattern = "\\b([0-9a-fA-F]{2}\\s)+([0-9a-fA-F]{2})", .regex = true, .foreground = 0xff9800},
-    /* 4 位以上的十六进制串：CRC、句柄、地址 */
-    {.pattern = "\\b[0-9a-fA-F]{4,}\\b", .regex = true, .foreground = 0x3680af},
-    /* 普通十进制整数 */
-    {.pattern = "\\d+", .regex = true, .foreground = 0x3680af},
-    /* 日志级别：字面量匹配，info 加粗突出 */
-    {.pattern = "info",  .regex = false, .foreground = 0xfbbd01, .bold = true},
-    {.pattern = "debug", .regex = false, .foreground = 0x01aeed, .underline = true},
-    {.pattern = "error", .regex = false, .foreground = 0xff0000, .bold = true},
-};
-
 cui_logview_status logview_shared_rules_create(cui_logview_rules **rules,
                                                char *error, size_t error_cap) {
-    return cui_logview_rules_create(k_rules, sizeof k_rules / sizeof k_rules[0],
-                                    rules, error, error_cap);
+    size_t count = 0;
+    const cui_logview_rule *table = cim_config_rules(&count);
+    if (!table || !count) return CUI_LOGVIEW_INVALID;
+    return cui_logview_rules_create(table, count, rules, error, error_cap);
 }
 
 /* ============================================================================
@@ -342,6 +311,10 @@ static void lv_ensure_view(cui_ctx *ui, lv_page *p, int idx) {
     }
 
     lv_theme_view(p, t->view);
+
+    /* 查找历史全程序共用一份：在日志查看器里搜过的词，切到串口面板按 Ctrl+F
+     * 也能从下拉里捡回来。对象归配置模块所有，视图只是借用。 */
+    cui_logview_view_set_history(t->view, cim_config_history());
 
     /* 把 11 条正则编成样式 ID 并绑定到视图。失败不销毁视图：正文仍可读，
      * 只是没有高亮，状态栏说明原因。 */

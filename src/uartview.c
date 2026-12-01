@@ -51,6 +51,7 @@
 #include "cui_status_ext.h"
 #include "logview.h"
 #include "uartview.h"
+#include "appconfig.h"   /* 自定义波特率、最近串口、查找历史都存在配置里 */
 #include "win_listports.h"
 #include "win_serial.h"
 
@@ -250,11 +251,29 @@ static int uv_baud_rates[UV_BAUD_POOL_MAX];
 static char uv_baud_label[UV_BAUD_POOL_MAX][12];
 static const char *uv_baud_items[UV_BAUD_POOL_MAX];
 static int uv_baud_n;
+static bool uv_baud_pool_ready;
+
+static bool uv_baud_is_builtin(int rate) {
+    for (int i = 0; i < UV_BAUD_COUNT; i++)
+        if (atoi(k_bauds[i]) == rate) return true;
+    return false;
+}
+
+/* 前向声明：建表时要插入配置里的自定义速率，而插入函数定义在后面。 */
+static int uv_baud_intern(int rate);
 
 static void uv_baud_pool_init(void) {
-    if (uv_baud_n > 0) return;
+    if (uv_baud_pool_ready) return;
+    /* 先立旗标再填表：uv_baud_intern 也会调本函数，靠它避免递归。 */
+    uv_baud_pool_ready = true;
     for (int i = 0; i < UV_BAUD_COUNT && uv_baud_n < UV_BAUD_POOL_MAX; i++)
         uv_baud_rates[uv_baud_n++] = atoi(k_bauds[i]);
+    /* 上次用过并成功生效的自定义速率：照样按大小插进表里，下次展开就能直接选 */
+    int saved = cim_config_baud_count();
+    for (int i = 0; i < saved; i++) {
+        int rate = cim_config_baud_at(i);
+        if (rate >= 50 && rate <= 4000000) uv_baud_intern(rate);
+    }
 }
 
 /* 速率在表里的位置；不在表里返回 -1 */
@@ -493,6 +512,8 @@ static bool uv_view_create(cui_ctx *ui, uv_port *a) {
     desc.font_size = 14;
     if (cui_logview_view_create(ui, &desc, &a->view) != CUI_LOGVIEW_OK || !a->view) return false;
     cui_logview_view_set_sgr(a->view, true);
+    /* 查找历史与日志查看器共用一份：在这一路里搜过的词，标签页那边也能捡回来 */
+    cui_logview_view_set_history(a->view, cim_config_history());
 
     char err[256] = {0};
     if (logview_shared_rules_create(&a->rules, err, sizeof err) == CUI_LOGVIEW_OK) {
@@ -798,6 +819,12 @@ static bool uv_port_open_serial(cui_ctx *ui, uv_page *p, uv_port *a) {
     a->applied_data_bits = a->data_bits_index;
     a->applied_stop_bits = a->stop_bits_index;
     a->applied_parity = a->parity_index;
+
+    /* 这一路现在真的能用了：设备与（自定义）速率都记进配置。下次启动时
+     * 首页会默认选中这个设备，波特率候选表里也直接有这一档。 */
+    cim_config_port_add(a->name);
+    int rate = uv_baud_rate(&a->baud);
+    if (!uv_baud_is_builtin(rate)) cim_config_baud_add(rate);
     return true;
 }
 
@@ -964,7 +991,13 @@ static void uv_apply_param(uv_page *p, uv_port *a, uv_param which) {
         return;
     }
     if (applied && shown) *applied = *shown;
-    if (which == UV_PARAM_BAUD) a->applied_baud = a->baud;
+    if (which == UV_PARAM_BAUD) {
+        a->applied_baud = a->baud;
+        /* 设备接受了这个速率（自定义值常见）才值得记住：写进配置，下次启动
+         * 波特率下拉里就有它，不用再输一遍。 */
+        int rate = uv_baud_rate(&a->baud);
+        if (!uv_baud_is_builtin(rate)) cim_config_baud_add(rate);
+    }
 
     char line[64];
     uv_format_line(&a->baud, a->data_bits_index, a->stop_bits_index, a->parity_index,
@@ -1016,6 +1049,9 @@ static void uv_refresh_ports(uv_page *p, bool announce) {
         const char *name = p->ports->items[p->setup_port]->port_name;
         if (name) snprintf(keep, sizeof keep, "%s", name);
     }
+    /* 还没有选中项（刚启动）时优先选上次打开过的设备：用户上次用的那个口
+     * 往往这次还要用，省得每次都在列表里找。它不在了就退回最前面的一台。 */
+    if (!keep[0]) snprintf(keep, sizeof keep, "%s", cim_config_last_port());
 
     win_serial_list_ports_free(p->ports);
     p->ports = win_serial_list_ports_get();
