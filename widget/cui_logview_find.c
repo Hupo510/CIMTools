@@ -184,13 +184,16 @@ bool cui_logview_history_get(const cui_logview_history *history, int index,
     return true;
 }
 
-/* 去重后置顶。返回 true 表示表变了（宿主据此决定要不要写盘）。 */
+/* 去重后置顶。返回 true 表示表变了（宿主据此决定要不要写盘）。
+ * 已经在表头又原样再记一次（连按两下回车、回车后自动导航再记一遍）不算变化：
+ * revision 不动，宿主就不会为此白写一次配置文件。 */
 static bool lf_history_insert(cui_logview_history *h, const lv_find_rule *src) {
     if (!h || !src || !src->text[0]) return false;
     lv_find_rule copy = *src;
     copy.id = 0;
     unsigned at = 0;
     while (at < h->count && !lf_equal(&copy, &h->items[at])) at++;
+    if (at == 0 && h->count > 0) return false;   /* 已经是最新一条，顺序没变 */
     /* 已存在则保留原来的"选择序号"，否则追加到末尾（满了先挤掉最旧的一条）。 */
     if (at < h->count) copy.chosen_order = h->items[at].chosen_order;
     else if (h->count < CUI_LOGVIEW_HISTORY_MAX) h->count++;
@@ -256,9 +259,12 @@ void cui_logview_view_set_history(cui_logview_view *v, cui_logview_history *hist
     v->find.history_reveal = true;
 }
 
-/* 仅成功导航时调用；重用记录移动到最前，容量固定 100 条。
- * history_suppress 用于"程序自己跳转"（如 pending_nav 触发的自动导航），
- * 那种情况不应该污染用户的历史顺序；edited 表示输入还在编辑中，也不是"使用"。 */
+/* 记一条历史：只有"用户确认过这次查找"才会走到这里，两种来源——
+ *   ① 明确动作（回车、切 Aa/ab/.*、点历史、选区查找）在提交那一刻直接记；
+ *   ② 导航成功后再补一次（F3、上一个/下一个按钮），把它提到表头。
+ * 手动逐字输入不算确认：去抖自动提交只做"边打字边定位"，不记历史，
+ * 要记必须再按一次回车。history_suppress 用于程序自己的跳转（pending_nav
+ * 触发的自动导航），edited 表示输入还在编辑中，都不是"使用"。 */
 static void lf_history(lv_find *f, uint32_t id) {
     if (f->history_suppress || f->edited) return;
     const lv_find_rule *rule = NULL;
@@ -291,14 +297,22 @@ static uint32_t lf_new_id(lv_find *f) {
 
 /* 把 UI 编辑缓冲提交成稳定规则；编译与取消都由后台搜索线程负责。
  * 提交后置 pending_nav：等这一轮扫描发布了同世代结果，自动跳到第一条命中
- * （编辑时"边打字边定位"的体验就来自这里）。 */
-static void lf_submit(cui_logview_view *v) {
+ * （编辑时"边打字边定位"的体验就来自这里）。
+ *
+ * remember 是"这次提交算不算确认过的查找"，决定要不要写进查找历史：
+ *     手动逐字输入（去抖自动提交）  false —— 用户还在打字，按回车才算数
+ *     回车 / 切匹配选项 / 点历史    true  —— 明确动作，当场记
+ *     选区当查询词（Ctrl+F）        true  —— 用户选中了要查的东西
+ * 记在提交这一刻而不是等导航成功，所以"查了但没有命中"也会留下记录。 */
+static void lf_submit(cui_logview_view *v, bool remember) {
     lv_find *f = &v->find; lv_find_rule *r = &f->rules[f->active];
     if (!r->id) r->id = lf_new_id(f);
     cui_logview_search_rule rule = {r->id, r->text, r->sensitive, r->whole, r->regex, r->enabled};
     cui_logview_search_set(f->engine, &rule);
     f->edited = false;
-    f->pending_history = false;
+    f->pending_history = remember;
+    /* 当场记：edited 已清掉，lf_history 不会因为"还在编辑"跳过。 */
+    if (remember) lf_history(f, r->id);
     f->pending_nav = true; f->pending_backwards = false;
 }
 
@@ -657,7 +671,7 @@ void lv_find_poll(cui_ctx *ui, cui_logview_view *v) {
             memcpy(r->text, result.data, result.data_size); r->text[result.data_size] = 0;
             /* 选区当查询词时默认按字面量、区分大小写：用户选的是原文，
              * 期望"找同样的这段字"，不是"按正则解释它"。 */
-            r->regex = false; r->enabled = true; lf_submit(v); f->focus = true;
+            r->regex = false; r->enabled = true; lf_submit(v, true); f->focus = true;
         }
         cui_logview_result_dispose(&result);
     }
@@ -772,7 +786,7 @@ void lv_find_poll(cui_ctx *ui, cui_logview_view *v) {
     }
     /* 编辑去抖 180 ms：打字时不每键都全文重扫（大文件会卡），
      * 又不能让用户觉得"要等很久"，180 ms 大约是两个按键间隔的两倍。 */
-    if (f->edited && cui_time(ui) - f->changed_at >= .18) lf_submit(v);
+    if (f->edited && cui_time(ui) - f->changed_at >= .18) lf_submit(v, false);
     cui_logview_search_get_state(f->engine, &f->state);
     /* 同一查询的异常只通知一次，避免每帧重复入队 toast。 */
     if (f->state.error[0] && (f->error_generation != f->state.generation ||
@@ -784,12 +798,15 @@ void lv_find_poll(cui_ctx *ui, cui_logview_view *v) {
         strcpy(f->error_text, f->state.error);
     }
     /* 自动跳转：等本轮扫描发布完成（同世代）再跳，否则会跳到上一轮的命中上。
-     * history_suppress 的取反表示"这是用户主动提交（回车），值得记历史"。 */
+     * 历史已经在上面的 lf_submit(remember=true) 里记过了，这里的导航只是补一次
+     * "提到表头"（幂等，已在表头就不动 revision）。手动输入那次提交没确认，
+     * 靠 history_suppress 挡住自动导航顺手记历史。 */
     if (f->pending_nav && !f->edited && !f->state.running &&
         f->state.published_generation == f->state.generation) {
         f->pending_nav = false; f->history_suppress = !f->pending_history;
         cui_logview_view_search_next(v, f->filter, f->pending_backwards);
         f->history_suppress = false;
+        f->pending_history = false;
     }
     if (f->edited || f->state.running || f->query_id) cui_request_wakeup(ui, .05f);
 }
@@ -953,7 +970,7 @@ static void lf_history_apply(cui_logview_view *v, unsigned index) {
     f->rules[f->active] = h->items[index];
     f->rules[f->active].id = id ? id : lf_new_id(f);   /* 保留原槽位 id，索引不重建 */
     f->rules[f->active].enabled = true;
-    f->filter = 0; lf_submit(v); f->focus = true;
+    f->filter = 0; lf_submit(v, true); f->focus = true;
 }
 
 /* 勾选/取消历史条目 = 增加/删除一条附加条件。 */
@@ -971,7 +988,7 @@ static void lf_history_toggle(cui_ctx *ui, cui_logview_view *v, unsigned index) 
         cui_toast(ui, text, .tone = CUI_TONE_WARNING);
         return;
     }
-    if (f->edited) lf_submit(v);
+    if (f->edited) lf_submit(v, false);
     /* 勾选的正是当前输入框里的条件：把它"转换"成 tag（换槽位、换新 id），
      * 避免同一条件在输入框和 tags 里各出现一次而重复计数。 */
     if (lf_equal(&f->rules[f->active], &rule)) {
@@ -1318,12 +1335,12 @@ void lv_find_draw(cui_ctx *ui, cui_logview_view *v, cui_id canvas_id) {
                     ui->nodes[n].h = CUI_PX(22); ui->nodes[n].min_w = 1; break;
                 }
                 if (flags & (CUI_FOCUSED | CUI_CHANGED | CUI_SUBMITTED)) {
-                    if (f->active != i && f->edited) lf_submit(v);
+                    if (f->active != i && f->edited) lf_submit(v, false);
                     f->active = i; f->filter = 0; input_id = query;
                 }
                 if (flags & CUI_CHANGED) { f->edited = true; f->changed_at = cui_time(ui); r->enabled = true; }
                 /* 回车提交时记住 Shift 状态：Shift+Enter = 反向查找。 */
-                if (flags & CUI_SUBMITTED) { lf_submit(v); f->pending_backwards = shift; f->pending_history = true; }
+                if (flags & CUI_SUBMITTED) { lf_submit(v, true); f->pending_backwards = shift; }
                 if (lf_icon(ui, f, "case", LV_ICON_CASE, "区分大小写 (Alt+C)", r->sensitive)) { r->sensitive = !r->sensitive; changed = true; }
                 if (lf_icon(ui, f, "word", LV_ICON_WORD, "全词匹配 (Alt+W)", r->whole)) { r->whole = !r->whole; changed = true; }
                 if (lf_icon(ui, f, "regex", LV_ICON_REGEX, "使用正则表达式 (Alt+R)", r->regex)) { r->regex = !r->regex; changed = true; }
@@ -1351,8 +1368,8 @@ void lv_find_draw(cui_ctx *ui, cui_logview_view *v, cui_id canvas_id) {
             if (cui_key_pressed(ui, CUI_KEY_R)) { r->regex = !r->regex; changed = true; }
         }
         if (changed) {
-            if (f->active != i && f->edited) lf_submit(v);
-            f->active = i; f->filter = 0; lf_submit(v);
+            if (f->active != i && f->edited) lf_submit(v, false);
+            f->active = i; f->filter = 0; lf_submit(v, true);
         }
         cui_pop_id(ui);
     }
