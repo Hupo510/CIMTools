@@ -1763,3 +1763,45 @@ void uartview_page_destroy(uv_page *p) {
     win_serial_list_ports_free(p->ports);
     free(p);
 }
+
+/* ============================================================================
+ *  跨实例同步：配置被别人改了
+ * ----------------------------------------------------------------------------
+ *  两个入口，都由 main 在 cim_config_tick() 报出"哪一块变了"之后调用：
+ *      reload_rules  词法规则表换了 → 每个打开的面板重编一份
+ *      sync_bauds    自定义波特率表换了 → 补进全局候选表
+ *
+ *  候选表（uv_baud_rates）是排好序的静态表，下拉每帧按速率现算下标，所以
+ *  中途往里插值不会让已有选择错位——插进去就多一个能选的档位。
+ * ==========================================================================*/
+void uartview_page_sync_bauds(void) {
+    int saved = cim_config_baud_count();
+    for (int i = 0; i < saved; i++) {
+        int rate = cim_config_baud_at(i);
+        if (rate < 50 || rate > 4000000) continue;
+        if (uv_baud_find(rate) < 0) uv_baud_intern(rate);
+    }
+}
+
+void uartview_page_reload_rules(cui_ctx *ui, uv_page *p) {
+    if (!p || !ui) return;
+    char error[256] = {0};
+    for (int i = 0; i < UV_MAX_PORTS; i++) {
+        uv_port *a = &p->slots[i];
+        if (!a->used || !a->view) continue;
+        /* 每个面板各持一份规则对象，所以逐个换；先接新表再放旧表
+         * （视图里存的是规则对象的裸指针，顺序反了就是 use-after-free）。 */
+        cui_logview_rules *fresh = NULL;
+        if (logview_shared_rules_create(&fresh, error, sizeof error) != CUI_LOGVIEW_OK || !fresh) {
+            fprintf(stderr, u8"高亮规则编译失败，%s 继续用旧规则：%s\n", a->name, error);
+            continue;
+        }
+        if (cui_logview_rules_attach(fresh, ui, a->view) != CUI_LOGVIEW_OK) {
+            /* 接不上就留着旧表、也不释放新表：宁可泄漏几 KB，不要留悬垂指针 */
+            fprintf(stderr, u8"%s 换规则失败，沿用旧规则\n", a->name);
+            continue;
+        }
+        if (a->rules) cui_logview_rules_destroy(a->rules);
+        a->rules = fresh;
+    }
+}

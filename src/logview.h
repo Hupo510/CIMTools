@@ -75,6 +75,14 @@ void logview_page_set_light(lv_page *page, bool light);
 /* 标签数。宿主用它决定窗口标题、或者做空态判断。 */
 int logview_page_tab_count(const lv_page *page);
 
+/* 词法规则变了（别的实例或用户手工改了 config.json）：按配置重新编译一份，
+ * 换到所有活着的视图上，旧表再释放。
+ *
+ * 宿主在 cim_config_tick() 报 lexer 变化时调用一次即可。必须**先接新表、后放旧表**：
+ * 视图里存的是规则对象的裸指针（painter/lexer 回调的 user），顺序反了就是
+ * use-after-free。编译失败则继续用旧表并返回 false（正文照常显示，只是高亮是旧的）。 */
+bool logview_page_reload_rules(cui_ctx *ui, lv_page *page);
+
 #ifdef __cplusplus
 }
 #endif

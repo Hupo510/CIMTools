@@ -904,3 +904,34 @@ void logview_page_set_light(lv_page *p, bool light) {
 }
 
 int logview_page_tab_count(const lv_page *p) { return p ? p->count : 0; }
+
+bool logview_page_reload_rules(cui_ctx *ui, lv_page *p) {
+    if (!p || !ui) return false;
+    char error[256] = {0};
+    cui_logview_rules *fresh = NULL;
+    if (logview_shared_rules_create(&fresh, error, sizeof error) != CUI_LOGVIEW_OK || !fresh) {
+        fprintf(stderr, u8"高亮规则编译失败，继续用旧的：%s\n", error);
+        return false;
+    }
+    /* 先把所有还活着的视图接到新表上，再释放旧表：视图里存的是规则对象的裸
+     * 指针（painter 与 lexer 回调的 user），顺序反了就是 use-after-free。
+     * 延迟销毁队列里的视图也得接——它们下一帧帧首才会被 destroy，中间照样被
+     * 引用着。 */
+    bool all = true;
+    for (int i = 0; i < p->count; i++)
+        if (p->tabs[i].view && cui_logview_rules_attach(fresh, ui, p->tabs[i].view) != CUI_LOGVIEW_OK)
+            all = false;
+    for (int i = 0; i < p->dying_count; i++)
+        if (p->dying[i] && cui_logview_rules_attach(fresh, ui, p->dying[i]) != CUI_LOGVIEW_OK)
+            all = false;
+    if (!all) {
+        /* 有视图没接上：旧表不能放（它可能还被那个视图指着），只能留着不释放。
+         * 泄漏一个几 KB 的规则对象，比踩悬垂指针好；这种失败本身就不该发生。 */
+        lv_msg(p, u8"高亮规则切换不完整，暂时沿用旧规则");
+        return false;
+    }
+    if (p->rules) cui_logview_rules_destroy(p->rules);
+    p->rules = fresh;
+    lv_msg(p, u8"高亮规则已按配置更新");
+    return true;
+}

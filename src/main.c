@@ -199,14 +199,37 @@ static void draw_settings_menu(app_state *s, cui_ctx *ui) {
  *  五、每帧绘制
  * ----------------------------------------------------------------------------
  *  帧内顺序：
+ *      ⓪ 吸收别的实例（或手工编辑）刚写下的配置，并把攒下的历史落盘
  *      ① 施加主题（两个写入口的意图在这里合流）
  *      ② 一行：侧边栏 + 设置菜单 + 页面区
- *      ③ 收尾：把组件侧攒下的变化（查找历史）落到配置文件
+ *
+ *  ⓪ 必须在最前面：本帧后面画的每一处都要用最新值。它也是唯一改配置的帧内入口——
+ *  页面里的 setter 只改内存 + 立刻落盘，不会在这里再写一遍。
  *
  *  sidenav 通过 opts.selected 告诉我们"用户点了哪一项"，写回 s->page 后本帧
  *  生效（页面切走时走它自己的延迟销毁队列，所以这里直接切是安全的）。
  * ==========================================================================*/
 static void draw(app_state *s, cui_ctx *ui) {
+    /* ---- ⓪ 跨实例同步：别的实例（或用户手工）刚改了配置，先把新值吸收进来 ----
+     * tick 放帧首是有意的：本帧下面所有绘制都用最新值，不会出现"这一帧还是旧的、
+     * 下一帧才变。它同时负责把上一帧组件侧攒下的查找历史写回盘（见 appconfig.c）。
+     * 返回的是"真的变了的部分"，没变的不用白推一遍。 */
+    cim_config_changes chg = cim_config_tick();
+    if (chg.theme) {
+        /* 主题以配置为准：另一个实例切了浅色，这边跟着切。light_push 让帧首那段
+         * 逻辑把意图推给页面，而不是反过来被页面覆盖。 */
+        s->light = cim_config_light();
+        s->light_push = true;
+        cui_accent accent = (cui_accent)cim_config_accent();
+        if (cui_get_accent(ui) != accent) cui_set_accent(ui, accent);
+    }
+    if (chg.lexer) {
+        /* 规则表整张换了：两边各自重新编译并换到已打开的视图上 */
+        logview_page_reload_rules(ui, s->logview);
+        uartview_page_reload_rules(ui, s->uartview);
+    }
+    if (chg.bauds) uartview_page_sync_bauds();
+
     /* ---- ① 主题：每帧最多切一次，且必须在任何绘制之前 ---- */
     bool page_light = logview_page_light(s->logview);
     if (page_light != s->light) {
@@ -241,9 +264,9 @@ static void draw(app_state *s, cui_ctx *ui) {
         }
     }
 
-    /* ---- ③ 收尾：查找历史是组件在"用户导航到结果"那一刻写的，宿主没有回调，
-     * 所以每帧比一次版本号（两个整数），变了才写盘。 */
-    cim_config_tick();
+    /* ---- ③ 收尾 ----
+     * 查找历史与跨实例同步都在帧首的 cim_config_tick() 里做（见 ⓪），这里不再重复。
+     * 历史晚一帧落盘，人眼看不出差别，但换来的是"帧内只有一个入口改配置"。 */
 }
 
 /* ============================================================================
@@ -316,6 +339,10 @@ int main(void) {
     if (!s.app) return 1;
 
     cui_ctx *ui = cui_app_ui(s.app);
+
+    /* 把窗口句柄交给配置监听线程：它发现别的实例改了配置会往这里 PostMessage，
+     * 把睡在消息循环里的主循环叫醒（静止时不出帧，也就没人去同步）。 */
+    cim_config_attach_window(cui_app_native_window(s.app));
 
     /* 页面：内部编译高亮规则，并自带一个空标签页，等用户点开或拖入文件 */
     s.logview = logview_page_create(s.light);

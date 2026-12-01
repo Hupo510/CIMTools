@@ -42,7 +42,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | 路径 | 职责 |
 |---|---|
 | `src/main.c` | 应用外壳、侧栏导航、页面路由、主题同步、页面生命周期 |
-| `src/appconfig.c/.h` | **全部程序配置**的读写：主题/强调色、词法规则、查找历史、自定义波特率、最近串口 |
+| `src/appconfig.c/.h` | **全部程序配置**的读写与多实例同步：主题/强调色、词法规则、查找历史、自定义波特率、最近串口 |
 | `src/logview.c/.h` | 日志查看器页面、多标签、文件操作、共享规则入口 |
 | `src/uartview.c/.h` | 串口调试器页面、串口状态、接收线程、发送、共享日志规则 |
 | `widget/` | 可复用 CUI 组件；`cui_logview*` 是日志引擎 |
@@ -63,13 +63,16 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 
 ```text
 main()
+  -> cim_config_load()           读配置（顺带启动目录监听线程）
   -> cui_app_create()
+  -> cim_config_attach_window()  把 HWND 交给监听线程（用来唤醒主循环）
   -> logview_page_create()
   -> uartview_page_create()
-  -> cui_app_frame() 循环
+  -> cui_app_frame() 循环        draw() 开头调 cim_config_tick() 吸收外部改动
   -> uartview_page_destroy()
   -> logview_page_destroy()
   -> cui_app_destroy()
+  -> cim_config_shutdown()       停监听线程、释放共享历史对象
 ```
 
 `main.c` 只负责壳层。新增页面时需要同步：
@@ -143,6 +146,52 @@ main()
   或 `uv_apply_param(UV_PARAM_BAUD)` 成功时写 `cim_config_baud_add()`；内置档不入库。
 - 最近串口是 MRU 列表（`cim_config_port_add()`，`ports[0]` 即上次打开的那个）；
   首页在"当前没有选中项"时用它做默认值，设备不在了才退回列表第一项。
+
+### 多开：同一台机器跑多个实例
+
+程序支持多开（没有单实例互斥），多个实例**共享同一份** `config.json`。为此
+`appconfig.c` 做三件事，改这块代码前必须先理解它们：
+
+1. **写盘是"读-改-写"，不是"整份倒出去"**。`cfg_commit()` 的流程是：拿锁 →
+   重新读盘上的 JSON → 只覆盖本次 dirty 的那几个子树（`theme`/`accent`、
+   `lexer`、`find.history`、`uart.bauds`、`uart.ports`）→ 临时文件 + 原子替换 →
+   放锁。所以另一个实例（或用户手工）写的字段、以及将来版本新增的未知字段都
+   不会被抹掉。**新增配置项时要同时加一个 `CFG_DIRTY_*` 位和对应的 `cfg_patch_*`**，
+   不要图省事把整个 root 重新生成一遍。
+2. **互斥用锁文件** `%LOCALAPPDATA%\<APP>\config.lock`（`CreateFileW` 共享模式 0
+   独占打开），不是命名互斥量：`Local\` 命名空间按会话隔离（同用户两个会话会拿
+   到两把不冲突的锁，等于没锁），`Global\` 又要权限；文件锁还能在进程崩溃时由
+   系统自动释放。等锁上限 200 ms，等不到就跳过、dirty 留着下一帧再试——配置晚
+   一帧落地没关系，卡住界面才是大事。
+3. **列表型配置写入时做并集**（`cfg_patch_history/bauds/ports`）：本地 MRU 顺序
+   在前，盘上有而本地没有的接在后面。并发下顺序只能近似，但一条都不能丢。
+   因此目前**没有删除操作**——真要支持"删掉某一档波特率"，得再加墓碑标记。
+
+同步进来的一半：
+
+- 后台线程（`cfg_watch_proc`）用 `ReadDirectoryChangesW` 盯住配置目录，只认
+  `config.json`（`.tmp`/`.lock` 一律不理）；命中就置标志并
+  `PostMessage(hwnd, WM_NULL)` 把睡在消息循环里的主循环叫醒。窗口句柄由
+  `cim_config_attach_window()` 在 `cui_app_create()` 之后交给它。
+- 主循环在 `draw()` 的**最前面**调 `cim_config_tick()`（早于任何绘制，本帧就用
+  最新值）。它按顺序做三件事：补写上一帧没写成的 → 把组件侧的新查找历史落盘 →
+  盘上内容哈希与"自己上次写下的字节"不同就整份吸收，并返回 `cim_config_changes`。
+- `cim_config_changes` 只报"真的变了的部分"，`main.c` 据此增量刷新：
+  `theme` → 改 `s->light` + `cui_set_accent`；`lexer` →
+  `logview_page_reload_rules()` + `uartview_page_reload_rules()`；
+  `bauds` → `uartview_page_sync_bauds()`。`history` 不用管（共享对象就地替换，
+  视图手里的指针一直有效）；`ports` 只在下次选默认值时用到。
+- 兜底：`ReadDirectoryChangesW` 在网络盘或某些安全软件下会丢通知，所以 tick 里
+  每 1 秒还会 `GetFileAttributesExW` 一次（只比 mtime + 尺寸），丢了最迟 1 秒也能同步。
+- 换词法规则必须**先接新表、后放旧表**：视图里存的是 `cui_logview_rules*` 裸指针
+  （painter 与 lexer 回调的 user），顺序反了就是 use-after-free。延迟销毁队列里的
+  视图也要一起接（`logview_page_reload_rules` 已处理）。
+- 整份文件解析失败（用户在编辑器里改到一半）时**保留当前设置、不覆盖他的文件**，
+  记下这份坏内容的哈希避免每帧报错；等下一份干净的内容再吸收。刚启动时读不到
+  可用文件才是"写一份默认值出来"。
+
+调试开关：`CIM_CONFIG_DIR=<目录>` 可把配置目录换到任意位置。多实例验收就拿它
+把两个进程圈在 `build/verify/cfgX` 里，不污染开发机的真实配置。
 
 ### 选择器的自定义输入
 
@@ -262,6 +311,30 @@ python3 …/measure_png.py build/verify/shot.png zoom \
 pnputil /enum-devices /class Ports /connected
 ```
 
+多实例同步验收（配置目录用 `CIM_CONFIG_DIR` 隔离，别动真实配置）：
+
+```bash
+D=$PWD/build/verify/cfgX; rm -rf $D
+# B 先跑（不做任何操作，只截图），1 秒后 A 点开侧栏"设置 → 浅色"
+timeout 40 env CIM_CONFIG_DIR=$D CUI_SCRIPT="" \
+  CUI_SCREENSHOT=build/verify/b.png CUI_SCREENSHOT_FRAMES=300 ./build/harness/CIMTools.exe &
+sleep 1
+timeout 25 env CIM_CONFIG_DIR=$D CIM_SCRIPT="40:click:34,763;48:click:152,717" \
+  CUI_SCREENSHOT=build/verify/a.png CUI_SCREENSHOT_FRAMES=90 ./build/harness/CIMTools.exe
+wait
+python3 .agent/skills/cui-component-dev/scripts/measure_png.py build/verify/b.png info
+```
+
+判据：`b.png` 的角落颜色从深（`(25,28,33)`）变成浅（`(236,243,255)`），
+`config.json` 里 `"theme": "light"`。侧栏"设置"条目在紧凑模式下的命中矩形是
+`6,734 56x58`，菜单项"浅色"是 `84,701 136x32`、"深色"是 `84,743 136x32`
+（用 `CIM_SCRIPT="40:nodes:600"` 现查最稳，窗口尺寸变了坐标就会变）。
+
+验收"外部改动被同步"更省事的办法：让实例一直跑，用 python 直接改
+`$D/config.json`（改 `theme`、改某条规则颜色、或往 `uart.bauds` 里加一档），
+再截图看界面跟着变、状态栏出现"高亮规则已按配置更新"。**只改一个字段**还能
+顺带验证补丁写：写回之后文件里其它字段（尤其是手加的未知字段）必须原样还在。
+
 ## 调试
 
 ### 用脚本点界面：注入 harness
@@ -373,5 +446,8 @@ timeout 30 env CIM_SCRIPT="69:nodes:700" CUI_SCREENSHOT=build/verify/x.png \
 - 配置持久化到 `%LOCALAPPDATA%\CIMTools\config.json`（宏 `CIMTOOLS_APP_NAME`）：
   主题/强调色、11 条高亮规则、查找历史（全局共用，100 条 MRU）、自定义波特率、
   最近打开过的串口（MRU）。改一处写一次，见「配置与 JSON 持久化」。
+- 程序支持多开，多个实例共享同一份配置且实时同步：谁改了主题/规则/波特率，
+  其它实例下一次出帧（静止时由监听线程唤醒）就跟着变；写盘串行化在
+  `config.lock` 上，不会互相覆盖丢字段，见「多开：同一台机器跑多个实例」。
 - 首页在启动时默认选中上次打开过的串口；那个设备不在了（或没有记录）就用列表第一项。
 - 查找历史在标签页与串口面板之间共用：任意一处搜过的词，另一处按 Ctrl+F 就能捡回来。

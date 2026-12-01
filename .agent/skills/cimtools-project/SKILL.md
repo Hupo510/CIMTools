@@ -82,6 +82,22 @@ metadata:
   `cui_logview_view_set_history()`（借用，不转移所有权，视图销毁时不会释放它）。
 - 规则表同理全局一份：`cim_config_rules()`，`logview_shared_rules_create()` 只负责编译。
 
+### 多开与同步（改 appconfig 前必读）
+
+- 程序允许同时跑多个实例，它们共享同一份 `config.json`，所以**写盘是读-改-写**：
+  `cfg_commit()` 拿锁 → 重读盘 → 只覆盖本次 `CFG_DIRTY_*` 的那几个子树 → 原子替换。
+  新增配置项 = 加字段 + 加一个 dirty 位 + 写一段 `cfg_patch_*`；**不要**重新生成整棵 root。
+- 互斥是锁文件 `config.lock`（独占打开），不是命名互斥量（`Local\` 按会话隔离、
+  `Global\` 要权限）。等锁上限 200 ms，超时就跳过、dirty 留到下一帧。
+- 列表（历史/波特率/串口 MRU）写入时做并集：本地顺序在前，盘上多出来的接在后面；
+  因此目前加不了"删除"语义（要删得加墓碑）。
+- 同步进来：`cfg_watch_proc` 用 `ReadDirectoryChangesW` 盯 `config.json`，命中就
+  `PostMessage(WM_NULL)` 唤醒主循环；`cim_config_tick()` 在 `draw()` 最前面吸收改动，
+  返回 `cim_config_changes`，`main.c` 据此增量刷新（主题/强调色、规则重编、波特率表）。
+- 换规则表必须"先接新表、再放旧表"（视图里是裸指针），延迟销毁队列里的视图也要接。
+- 手工改坏的 JSON 只报一次、保留当前设置，不要去覆盖用户的文件。
+- 调试：`CIM_CONFIG_DIR=<目录>` 换配置目录，多实例验收用它隔离。
+
 ## 两个关键约定
 
 ### 日志视图

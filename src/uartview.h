@@ -43,6 +43,14 @@ void uartview_page_set_light(uv_page *page, bool light);
  * 必须在主循环结束、cui_app_destroy 之前调用。 */
 void uartview_page_destroy(uv_page *page);
 
+/* 词法规则变了（别的实例或用户手工改了 config.json）：给每个已打开的面板重新
+ * 编译一份并换上。做法与 logview_page_reload_rules 一致：先接新表、后放旧表。 */
+void uartview_page_reload_rules(cui_ctx *ui, uv_page *page);
+
+/* 自定义波特率表变了：把配置里新出现的速率补进候选表（按数值大小插入）。
+ * 主循环在 cim_config_tick() 报 bauds 变化时调一次。 */
+void uartview_page_sync_bauds(void);
+
 #ifdef __cplusplus
 }
 #endif

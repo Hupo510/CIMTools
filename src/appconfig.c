@@ -1,5 +1,5 @@
 /* ============================================================================
- *  appconfig.c —— 配置的读、写、默认值
+ *  appconfig.c —— 配置的读、写、默认值、多实例同步
  * ----------------------------------------------------------------------------
  *  一、文件在哪
  * ----------------------------------------------------------------------------
@@ -7,25 +7,55 @@
  *
  *  用 LOCALAPPDATA 而不是程序目录：安装到 Program Files 时那里通常不可写，
  *  而"每个用户一套配置"本来就更合理。目录不存在就建（只建一层）。
+ *  调试/自动化验收可以用环境变量 `CIM_CONFIG_DIR` 换成任意目录（比如
+ *  同时起两个实例、又不污染用户真实配置时）。
  *
  *  二、为什么用 Jansson
  * ----------------------------------------------------------------------------
  *  配置里全是嵌套结构（规则是数组、每条又是对象），自己拼文本既要转义又要
  *  兼容旧版本缺字段，容易写成半吊子解析器。Jansson 已随工程静态编译，直接
- *  json_loadf / json_dumpf 就行；它负责转义、类型和错误位置。
+ *  用 json_loadb / json_dumpb 就行；它负责转义、类型和错误位置。
  *
  *  三、写盘为什么"临时文件 + 改名"
  * ----------------------------------------------------------------------------
  *  直接覆写正式文件时，如果进程在写到一半崩溃（或断电），留下的是半个 JSON：
  *  下次启动解析失败，用户的主题、历史、波特率全都回到默认值。先写
- *  `config.json.tmp`，fflush 之后再 MoveFileExW 原子替换，任何时刻正式文件
- *  要么是旧的完整版、要么是新的完整版。
+ *  `config.json.tmp`，写完再 MoveFileExW 原子替换，任何时刻正式文件要么是旧的
+ *  完整版、要么是新的完整版。
  *
- *  四、字段缺失 / 类型不对怎么办
+ *  四、多开（同一台机器同时跑多个实例）—— 这是本文件最需小心的地方
  * ----------------------------------------------------------------------------
- *  一律"保留默认值"。这样加字段不需要写迁移代码，用户手改坏了某个字段也只
- *  影响那一个字段。唯一需要版本号的地方是将来真做了不兼容改动，那时读
- *  root["version"] 判断即可（现在只写不读）。
+ *  ① 写盘不是"把内存里的整份模型倒出去"，而是**读-改-写**：拿锁 → 重新读盘上
+ *     那份 JSON → 只覆盖本次真正改过的那几个子树（theme/accent、lexer、find、
+ *     uart.bauds、uart.ports）→ 原子替换 → 放锁。别的实例写的字段原样留在盘上，
+ *     不会因为我这份内存旧就被抹掉。代价是每次写多一次读盘 + 解析，配置只有
+ *     几十 KB，而且写盘是用户操作触发的（点主题、加波特率），完全值得。
+ *  ② 互斥用**锁文件**（独占打开 `config.lock`）而不是命名互斥量：跨会话可用、
+ *     进程崩了由系统自动释放、不需要任何权限。等锁最多 200 ms（正常写一次是
+ *     毫秒级，等不到就说明撞上了一个很慢的对手），跳过这次写盘、dirty 位留着，
+ *     下一帧 tick 再试——配置晚一帧落地没关系，卡住界面才是大事。
+ *  ③ 列表型配置（波特率 / 最近串口 / 查找历史）写入时做**并集**：本地顺序在前，
+ *     盘上有而本地没有的接在后面。并发下 MRU 的精确顺序无法保证，但一条都不能丢。
+ *  ④ 监听别人的改动：后台线程 ReadDirectoryChangesW 盯住配置目录，只认
+ *     `config.json`（`.tmp`、`.lock` 一律不理）；命中就置标志 + PostMessage 敲一下
+ *     主循环（界面静止时它睡在消息循环里，不敲不会出帧，也就不会有人去同步）。
+ *  ⑤ 主循环每帧 tick 一次：盘上内容的哈希与"我自己上次写下的字节"不同，才整份
+ *     吸收；相同就说明是自己刚写的，什么都不做（否则自己的写会触发自己重载）。
+ *  ⑥ 兜底：ReadDirectoryChangesW 在网络盘、某些安全软件下面会丢通知，所以 tick
+ *     里每秒还会 stat 一次（只比 mtime + 尺寸）。丢了通知最迟 1 秒也能同步。
+ *
+ *  五、字段缺失 / 类型不对怎么办
+ * ----------------------------------------------------------------------------
+ *  一律"回默认值"（不是"保留上一份"）。这样加字段不需要写迁移代码，用户手改坏了
+ *  某个字段也只影响那一个字段。唯一的例外是整份文件解析失败：这时保留当前内存里
+ *  的设置不动（多半是用户正在编辑器里改到一半），等他存好下一份干净的再吸收。
+ *
+ *  六、监听线程里能用什么
+ * ----------------------------------------------------------------------------
+ *  只用 Win32 API（CreateFile / ReadDirectoryChangesW / PostMessage /
+ *  InterlockedExchange），不碰 CRT，也不碰 g 里除 `watch_hit` / `wake` 之外的字段。
+ *  原因：这是 CreateThread 起出来的线程，走 CRT 要 _beginthreadex；而所有模型
+ *  读写都必须留在 UI 线程，否则要再加一层锁。监听线程只做"敲一下"，活儿全在主线程。
  * ==========================================================================*/
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -34,6 +64,7 @@
 #include <jansson.h>
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <limits.h>
 #include <string.h>
 #include <wchar.h>
@@ -92,6 +123,23 @@ static const char *const k_accent_names[] = {
 };
 #define CFG_ACCENT_COUNT ((int)(sizeof k_accent_names / sizeof k_accent_names[0]))
 
+/* 待写盘的子树。setter 只置位，真正落盘由 cfg_commit() 统一做：一次用户操作
+ * 可能同时改好几处，攒在一个事务里只写一次文件。 */
+#define CFG_DIRTY_THEME   0x01u
+#define CFG_DIRTY_LEXER   0x02u
+#define CFG_DIRTY_HISTORY 0x04u
+#define CFG_DIRTY_BAUD    0x08u
+#define CFG_DIRTY_PORTS   0x10u
+#define CFG_DIRTY_ALL     0x1Fu
+
+/* FNV-1a 64：比 CRC32 少一层查表，用来判断"盘上这份内容是不是我自己写的"。 */
+static unsigned long long cfg_hash(const void *data, size_t len) {
+    const unsigned char *p = (const unsigned char *)data;
+    unsigned long long h = 1469598103934665603ULL;
+    for (size_t i = 0; i < len; i++) { h ^= p[i]; h *= 1099511628211ULL; }
+    return h;
+}
+
 /* ============================================================================
  *  二、内存模型
  * ==========================================================================*/
@@ -104,6 +152,7 @@ typedef struct {
 
     wchar_t dir_w[512];
     wchar_t path_w[640];
+    wchar_t lock_w[700];
     char path_u8[1024];
 
     /* 词法规则：pattern 深拷贝到下面的二维数组，rules[i].pattern 指过来 */
@@ -119,6 +168,19 @@ typedef struct {
 
     cui_logview_history *history;
     unsigned long long history_rev;   /* 已经写进文件的历史版本 */
+
+    /* ---- 多实例同步 ---- */
+    unsigned dirty;                      /* 待写盘的 CFG_DIRTY_* 位 */
+    unsigned long long disk_hash;        /* 盘上那份内容的哈希（自己写的/刚读的） */
+    unsigned long long bad_hash;         /* 解析失败的那份内容，避免每帧重试同一个坏文件 */
+    unsigned long long file_sig;         /* stat 兜底用：mtime + 尺寸 */
+    unsigned long long poll_at;          /* 上次 stat 的时刻（GetTickCount64） */
+
+    HANDLE watch_thread;
+    HANDLE watch_stop;
+    HWND wake;                           /* 监听线程往这里 PostMessage */
+    volatile LONG watch_hit;             /* 监听线程看到 config.json 变了 */
+    bool watch_ok;
 } cfg_state;
 
 static cfg_state g;
@@ -131,7 +193,8 @@ static void cfg_warn(const char *what, const wchar_t *path) {
     fprintf(stderr, "[config] %s: %ls\n", what, path ? path : L"(null)");
 }
 
-/* 把内置默认规则拷进模型（深拷贝 pattern）。set_rules 与首次加载共用。 */
+/* 把规则表深拷贝进模型。count 为 0 或 pattern 非法时返回 false，模型不动。
+ * set_rules、默认值、从盘上加载三处共用，避免各写一份拷贝逻辑。 */
 static bool cfg_copy_rules(const cui_logview_rule *rules, size_t count) {
     if (!rules || !count || count > CIM_CONFIG_RULE_MAX) return false;
     /* 自己拷自己会把 pattern 缓冲的 src/dst 叠在一起：调用方传回 g.rules 时直接认。 */
@@ -150,37 +213,39 @@ static bool cfg_copy_rules(const cui_logview_rule *rules, size_t count) {
     return true;
 }
 
-static void cfg_defaults(void) {
-    g.light = false;                         /* 深色优先，见 main.c 的注释 */
-    g.accent = CUI_ACCENT_BLUE;
-    cfg_copy_rules(k_default_rules, CFG_DEFAULT_RULE_COUNT);
-    g.baud_count = 0;
-    g.port_count = 0;
-}
-
 /* ============================================================================
  *  四、路径
  * ==========================================================================*/
 static void cfg_make_path(void) {
-    wchar_t base[384] = {0};
-    PWSTR known = NULL;
-    if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_CREATE, NULL, &known)) && known) {
-        wcsncpy(base, known, (sizeof base / sizeof base[0]) - 1);
-        CoTaskMemFree(known);
-    } else {
-        DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, (DWORD)(sizeof base / sizeof base[0]));
-        if (!n || n >= sizeof base / sizeof base[0]) { base[0] = 0; }
+    static const size_t cap = sizeof g.dir_w / sizeof g.dir_w[0];
+
+    /* 调试开关优先：`CIM_CONFIG_DIR` 直接指定配置目录。自动化验收同时起两个
+     * 实例时用它隔离，不会把开发机的真实配置改掉。 */
+    DWORD env = GetEnvironmentVariableW(L"CIM_CONFIG_DIR", g.dir_w, (DWORD)cap);
+    if (!env || env >= cap) {
+        wchar_t base[384] = {0};
+        PWSTR known = NULL;
+        if (SUCCEEDED(SHGetKnownFolderPath(&FOLDERID_LocalAppData, KF_FLAG_CREATE, NULL, &known)) && known) {
+            wcsncpy(base, known, (sizeof base / sizeof base[0]) - 1);
+            CoTaskMemFree(known);
+        } else {
+            DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, (DWORD)(sizeof base / sizeof base[0]));
+            if (!n || n >= sizeof base / sizeof base[0]) { base[0] = 0; }
+        }
+        if (!base[0]) { g.dir_w[0] = 0; return; }   /* 连这个都没有：内存模式，不落盘 */
+
+        wchar_t app[64] = {0};
+        if (!MultiByteToWideChar(CP_UTF8, 0, CIMTOOLS_APP_NAME, -1, app, (int)(sizeof app / sizeof app[0]))) {
+            g.dir_w[0] = 0;
+            return;
+        }
+        _snwprintf(g.dir_w, cap, L"%ls\\%ls", base, app);
     }
-    if (!base[0]) return;   /* 连这个都没有：内存模式，不落盘 */
 
-    wchar_t app[64] = {0};
-    if (!MultiByteToWideChar(CP_UTF8, 0, CIMTOOLS_APP_NAME, -1, app, (int)(sizeof app / sizeof app[0])))
-        return;
-
-    _snwprintf(g.dir_w, sizeof g.dir_w / sizeof g.dir_w[0], L"%ls\\%ls", base, app);
     _snwprintf(g.path_w, sizeof g.path_w / sizeof g.path_w[0], L"%ls\\config.json", g.dir_w);
+    _snwprintf(g.lock_w, sizeof g.lock_w / sizeof g.lock_w[0], L"%ls\\config.lock", g.dir_w);
     /* 目录不存在就建；已存在时 CreateDirectory 返回 FALSE + ERROR_ALREADY_EXISTS，
-     * 这种情况不需要处理。 */
+     * 这种情况不需要处理。这里只管一层，与 LOCALAPPDATA 一定存在的前提一致。 */
     CreateDirectoryW(g.dir_w, NULL);
 
     if (!WideCharToMultiByte(CP_UTF8, 0, g.path_w, -1, g.path_u8, (int)sizeof g.path_u8, NULL, NULL))
@@ -192,6 +257,7 @@ static void cfg_make_path(void) {
  * ==========================================================================*/
 /* 从 JSON 里取整数，类型不对就保留默认。 */
 static bool cfg_get_int(json_t *obj, const char *key, int *out) {
+    if (!json_is_object(obj)) return false;
     json_t *v = json_object_get(obj, key);
     if (!json_is_integer(v)) return false;
     json_int_t n = json_integer_value(v);
@@ -200,44 +266,53 @@ static bool cfg_get_int(json_t *obj, const char *key, int *out) {
     return true;
 }
 
-static void cfg_apply_rules(json_t *root) {
-    json_t *lexer = json_object_get(root, "lexer");
-    json_t *list = lexer ? json_object_get(lexer, "rules") : NULL;
-    if (!json_is_array(list)) return;
+/* 把 JSON 数组解析成规则表（pattern 指向 Jansson 内部存储，拷贝由调用方做）。
+ * 任何一条不合法就整张表作废：宁可回到默认规则，也不要一半新一半旧。 */
+static bool cfg_parse_rules(json_t *list, cui_logview_rule *out, size_t cap, size_t *count) {
+    *count = 0;
+    if (!json_is_array(list)) return false;
     size_t n = json_array_size(list);
-    if (!n || n > CIM_CONFIG_RULE_MAX) return;
-
-    /* 先落到临时表再统一拷贝：任何一条不合法都整张表作废，回退默认。
-     * pattern 指向 API 给的临时缓冲，cfg_copy_rules 会深拷贝。 */
-    cui_logview_rule tmp[CIM_CONFIG_RULE_MAX];
-    memset(tmp, 0, sizeof tmp);
-    size_t used = 0;
+    if (!n || n > cap) return false;
     for (size_t i = 0; i < n; i++) {
         json_t *item = json_array_get(list, i);
-        if (!json_is_object(item)) return;
+        if (!json_is_object(item)) return false;
         json_t *pattern = json_object_get(item, "pattern");
-        if (!json_is_string(pattern) || !json_string_length(pattern)) return;
-        memset(&tmp[used], 0, sizeof tmp[used]);
-        tmp[used].pattern = json_string_value(pattern);
-        json_t *regex = json_object_get(item, "regex");
-        tmp[used].regex = json_is_true(regex);
+        if (!json_is_string(pattern) || !json_string_length(pattern)) return false;
+        if (strlen(json_string_value(pattern)) >= CIM_CONFIG_PATTERN_CAP) return false;
+        cui_logview_rule *r = &out[i];
+        memset(r, 0, sizeof *r);
+        r->pattern = json_string_value(pattern);
+        r->regex = json_is_true(json_object_get(item, "regex"));
         int value = 0;
-        if (cfg_get_int(item, "foreground", &value)) tmp[used].foreground = (unsigned)value;
-        if (cfg_get_int(item, "background", &value)) tmp[used].background = (unsigned)value;
-        tmp[used].bold = json_is_true(json_object_get(item, "bold"));
-        tmp[used].italic = json_is_true(json_object_get(item, "italic"));
-        tmp[used].underline = json_is_true(json_object_get(item, "underline"));
-        tmp[used].background_set = json_is_true(json_object_get(item, "background_set"));
-        tmp[used].fixed_background = json_is_true(json_object_get(item, "fixed_background"));
-        used++;
+        if (cfg_get_int(item, "foreground", &value)) r->foreground = (unsigned)value;
+        if (cfg_get_int(item, "background", &value)) r->background = (unsigned)value;
+        r->bold = json_is_true(json_object_get(item, "bold"));
+        r->italic = json_is_true(json_object_get(item, "italic"));
+        r->underline = json_is_true(json_object_get(item, "underline"));
+        r->background_set = json_is_true(json_object_get(item, "background_set"));
+        r->fixed_background = json_is_true(json_object_get(item, "fixed_background"));
     }
-    cfg_copy_rules(tmp, used);
+    *count = n;
+    return true;
 }
 
-static void cfg_apply_history(json_t *root) {
-    json_t *find = json_object_get(root, "find");
-    json_t *list = find ? json_object_get(find, "history") : NULL;
-    if (!json_is_array(list) || !g.history) return;
+/* 规则表：文件是权威的，缺字段/任何一条不合法都整张表回默认（不能留半张）。 */
+static void cfg_apply_rules(const json_t *root) {
+    json_t *lexer = json_object_get(root, "lexer");
+    json_t *list = lexer ? json_object_get(lexer, "rules") : NULL;
+    cui_logview_rule tmp[CIM_CONFIG_RULE_MAX];
+    size_t count = 0;
+    if (cfg_parse_rules(list, tmp, CIM_CONFIG_RULE_MAX, &count) && cfg_copy_rules(tmp, count)) return;
+    cfg_copy_rules(k_default_rules, CFG_DEFAULT_RULE_COUNT);
+}
+
+/* 查找历史：先清空再按文件重建。对象是共享的（视图借用了指针），所以只能用
+ * replace 就地改内容，不能新建对象。 */
+static void cfg_apply_history(const json_t *root) {
+    if (!g.history) return;
+    json_t *list = json_object_get(json_object_get(root, "find"), "history");
+    cui_logview_history_replace(g.history, NULL, 0);
+    if (!json_is_array(list)) return;
     size_t n = json_array_size(list);
     if (n > CUI_LOGVIEW_HISTORY_MAX) n = CUI_LOGVIEW_HISTORY_MAX;
     /* 文件里 0 号是"最近使用"。倒着 push，先压最旧的，最后压最新的，
@@ -256,12 +331,14 @@ static void cfg_apply_history(json_t *root) {
         rule.enabled = true;
         cui_logview_history_push(g.history, &rule);
     }
-    g.history_rev = cui_logview_history_revision(g.history);
 }
 
-static void cfg_apply_uart(json_t *root) {
+static void cfg_apply_uart(const json_t *root) {
+    g.baud_count = 0;
+    g.port_count = 0;
     json_t *uart = json_object_get(root, "uart");
     if (!json_is_object(uart)) return;
+
     json_t *list = json_object_get(uart, "bauds");
     if (json_is_array(list)) {
         size_t n = json_array_size(list);
@@ -282,13 +359,23 @@ static void cfg_apply_uart(json_t *root) {
         for (size_t i = 0; i < n && g.port_count < CIM_CONFIG_PORT_MAX; i++) {
             json_t *item = json_array_get(ports, i);
             if (!json_is_string(item) || !json_string_length(item)) continue;
-            snprintf(g.ports[g.port_count], sizeof g.ports[0], "%s", json_string_value(item));
+            const char *name = json_string_value(item);
+            if (strlen(name) >= CIM_CONFIG_PORT_CAP) continue;
+            bool dup = false;
+            for (int k = 0; k < g.port_count; k++) if (!strcmp(g.ports[k], name)) dup = true;
+            if (dup) continue;
+            snprintf(g.ports[g.port_count], sizeof g.ports[0], "%s", name);
             g.port_count++;
         }
     }
 }
 
-static void cfg_apply(json_t *root) {
+/* 整份应用（root 为 NULL 就是"全用默认值"）。文件是权威的：缺什么就回什么默认，
+ * 不保留上一份的残值——否则用户把某个字段删掉之后界面不会有任何变化。 */
+static void cfg_apply(const json_t *root) {
+    g.light = false;                         /* 深色优先，见 main.c 的注释 */
+    g.accent = CUI_ACCENT_BLUE;
+
     json_t *theme = json_object_get(root, "theme");
     if (json_is_string(theme)) {
         const char *v = json_string_value(theme);
@@ -307,14 +394,218 @@ static void cfg_apply(json_t *root) {
 }
 
 /* ============================================================================
- *  六、写
+ *  六、内容指纹（判断"外部改动到底改了哪部分"）
+ * ----------------------------------------------------------------------------
+ *  吸收外部改动时，界面只该被推"真的变了"的那几块：主题变了才切主题，规则变了
+ *  才重编规则。逐字段比对太啰嗦，这里给每块算一个 64 位指纹，应用前后各算一次，
+ *  不相等就是变了。碰撞概率 2^-64，对"要不要刷新界面"这种判断完全够用。
+ * ==========================================================================*/
+static unsigned long long cfg_sig_theme(void) {
+    unsigned v[2] = { g.light ? 1u : 0u, (unsigned)g.accent };
+    return cfg_hash(v, sizeof v);
+}
+
+static unsigned long long cfg_sig_lexer(void) {
+    unsigned long long h = 1469598103934665603ULL ^ (unsigned long long)g.rule_count;
+    for (size_t i = 0; i < g.rule_count; i++) {
+        const cui_logview_rule *r = &g.rules[i];
+        for (const char *c = r->pattern ? r->pattern : ""; *c; c++) {
+            h ^= (unsigned char)*c;
+            h *= 1099511628211ULL;
+        }
+        unsigned long long flags = (unsigned)r->foreground
+                                 | ((unsigned long long)(unsigned)r->background << 32);
+        flags ^= (unsigned long long)(r->regex ? 1u : 0u) | (r->bold ? 2u : 0u)
+               | (r->italic ? 4u : 0u) | (r->underline ? 8u : 0u)
+               | (r->background_set ? 16u : 0u) | (r->fixed_background ? 32u : 0u);
+        h ^= flags;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static unsigned long long cfg_sig_history(void) {
+    unsigned long long h = 1469598103934665603ULL;
+    int n = g.history ? cui_logview_history_count(g.history) : 0;
+    h ^= (unsigned long long)n;
+    for (int i = 0; i < n; i++) {
+        cui_logview_search_rule r;
+        if (!cui_logview_history_get(g.history, i, &r)) continue;
+        for (const char *c = r.text ? r.text : ""; *c; c++) {
+            h ^= (unsigned char)*c;
+            h *= 1099511628211ULL;
+        }
+        h ^= (unsigned long long)((r.case_sensitive ? 1u : 0u)
+                                | (r.whole_word ? 2u : 0u) | (r.regex ? 4u : 0u));
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static unsigned long long cfg_sig_bauds(void) {
+    unsigned long long h = 1469598103934665603ULL ^ (unsigned long long)g.baud_count;
+    return cfg_hash(g.baud, sizeof g.baud[0] * (size_t)g.baud_count) ^ h;
+}
+
+static unsigned long long cfg_sig_ports(void) {
+    unsigned long long h = 1469598103934665603ULL ^ (unsigned long long)g.port_count;
+    for (int i = 0; i < g.port_count; i++)
+        for (const char *c = g.ports[i]; *c; c++) { h ^= (unsigned char)*c; h *= 1099511628211ULL; }
+    return h;
+}
+
+/* ============================================================================
+ *  七、文件读写
+ * ==========================================================================*/
+/* 读整个文件。返回 malloc 的缓冲（调用方 free），失败返回 NULL。
+ * 上限 4 MiB：配置不可能这么大，超过就是拿错了文件。
+ *
+ * 共享模式特意带上 FILE_SHARE_DELETE：CRT 的 fopen 默认不带它，只要我们正在读，
+ * 另一个实例的 MoveFileEx 替换就会失败。这里读的是几 KB，删掉这个限制省掉一整类
+ * "写盘偶发失败"。 */
+static char *cfg_read_file(size_t *out_len) {
+    *out_len = 0;
+    if (!g.path_w[0]) return NULL;
+    HANDLE h = CreateFileW(g.path_w, GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+
+    LARGE_INTEGER size;
+    char *buf = NULL;
+    if (GetFileSizeEx(h, &size) && size.QuadPart > 0 && size.QuadPart < 4 * 1024 * 1024) {
+        buf = (char *)malloc((size_t)size.QuadPart);
+        if (buf) {
+            DWORD got = 0;
+            if (ReadFile(h, buf, (DWORD)size.QuadPart, &got, NULL) && got == (DWORD)size.QuadPart)
+                *out_len = (size_t)got;
+            else {
+                free(buf);
+                buf = NULL;
+            }
+        }
+    }
+    CloseHandle(h);
+    return buf;
+}
+
+/* 读盘上的 JSON。文件不存在或解析失败都返回 NULL——调用方当作"从空白开始"，
+ * 也就是下一次写盘会重建一份完整文件。 */
+static json_t *cfg_read_root(void) {
+    size_t len = 0;
+    char *bytes = cfg_read_file(&len);
+    if (!bytes) return NULL;
+    json_t *root = json_loadb(bytes, len, 0, NULL);
+    free(bytes);
+    if (!json_is_object(root)) { json_decref(root); return NULL; }
+    return root;
+}
+
+/* 原子替换。别的实例（或编辑器、杀毒软件）可能正好开着这个文件，
+ * ERROR_ACCESS_DENIED / ERROR_SHARING_VIOLATION 值得重试几次。 */
+static bool cfg_replace_file(const wchar_t *tmp, const wchar_t *dst) {
+    for (int i = 0; i < 10; i++) {
+        if (MoveFileExW(tmp, dst, MOVEFILE_REPLACE_EXISTING)) return true;
+        DWORD err = GetLastError();
+        if (err != ERROR_ACCESS_DENIED && err != ERROR_SHARING_VIOLATION) return false;
+        Sleep(10);
+    }
+    return false;
+}
+
+/* 当前文件的 stat 指纹（mtime + 尺寸）。读不到（文件不存在）返回 0。 */
+static unsigned long long cfg_stat_now(void) {
+    WIN32_FILE_ATTRIBUTE_DATA attr;
+    if (!g.path_w[0]) return 0;
+    if (!GetFileAttributesExW(g.path_w, GetFileExInfoStandard, &attr)) return 0;
+    unsigned long long t = ((unsigned long long)attr.ftLastWriteTime.dwHighDateTime << 32)
+                         | attr.ftLastWriteTime.dwLowDateTime;
+    return t ^ ((unsigned long long)attr.nFileSizeLow << 1);
+}
+
+/* 序列化整棵 root 并原子落盘。成功后记住这串字节的哈希——监听线程看到自己这次
+ * 写入时，靠它认出"是我写的"，不至于自己触发自己重载。 */
+static bool cfg_write_root(const json_t *root) {
+    if (!g.path_w[0]) return false;
+    const size_t flags = JSON_INDENT(2) | JSON_ENSURE_ASCII;
+    /* JSON_ENSURE_ASCII：非 ASCII 一律 \u 转义，文件本身永远是纯 ASCII，
+     * 用什么编码打开都不会乱码；JSON_INDENT 只为手改时能看懂。 */
+    size_t need = json_dumpb(root, NULL, 0, flags);
+    if (!need) { cfg_warn("dump failed", g.path_w); return false; }
+    char *buf = (char *)malloc(need + 1);
+    if (!buf) return false;
+    size_t n = json_dumpb(root, buf, need, flags);
+    if (!n || n > need) { free(buf); cfg_warn("dump truncated", g.path_w); return false; }
+    buf[n++] = '\n';      /* 收尾换行：编辑器打开时不会把最后一行并上来 */
+
+    wchar_t tmp[720];
+    _snwprintf(tmp, sizeof tmp / sizeof tmp[0], L"%ls.tmp", g.path_w);
+    bool ok = false;
+    FILE *f = _wfopen(tmp, L"wb");
+    if (!f) {
+        cfg_warn("open temp failed", tmp);
+        free(buf);
+        return false;
+    }
+    ok = fwrite(buf, 1, n, f) == n;
+    if (fflush(f) != 0) ok = false;
+    if (fclose(f) != 0) ok = false;
+    if (ok) {
+        /* 原子替换：要么旧文件完整，要么新文件完整，不存在半截 JSON。 */
+        ok = cfg_replace_file(tmp, g.path_w);
+        if (!ok) cfg_warn("replace failed", g.path_w);
+    }
+    if (!ok) _wremove(tmp);
+    else {
+        g.disk_hash = cfg_hash(buf, n);
+        g.file_sig = cfg_stat_now();
+        g.poll_at = GetTickCount64();
+    }
+    free(buf);
+    return ok;
+}
+
+/* ============================================================================
+ *  八、跨实例互斥
+ * ----------------------------------------------------------------------------
+ *  用"独占打开锁文件"而不是命名互斥量：
+ *    · 命名对象在 `Local\` 命名空间下是**按会话**隔离的，同一用户的两个会话
+ *      会拿到两把不冲突的锁，等于没锁；`Global\` 又可能因权限创建失败。
+ *    · 文件锁由系统在进程退出时自动释放，崩死也不会留下死锁。
+ *    · 不需要任何权限，也不依赖 CreateMutex 的名字空间细节。
+ *  等锁上限 200 ms（每 10 ms 重试一次）。写一次配置是毫秒级的事，正常一次就拿到；
+ *  等不到说明别的实例卡在 IO 上，这次跳过、下一帧再试，不值得为它冻住界面。
+ * ==========================================================================*/
+#define CFG_LOCK_TRIES 20
+#define CFG_LOCK_WAIT_MS 10
+
+static HANDLE cfg_lock_acquire(void) {
+    if (!g.lock_w[0]) return NULL;
+    for (int i = 0; i < CFG_LOCK_TRIES; i++) {
+        HANDLE h = CreateFileW(g.lock_w, GENERIC_READ | GENERIC_WRITE,
+                               0 /* 独占：共享模式为 0 就是别的进程打不开 */, NULL,
+                               OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h != INVALID_HANDLE_VALUE) return h;
+        DWORD err = GetLastError();
+        if (err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED) return NULL;
+        Sleep(CFG_LOCK_WAIT_MS);
+    }
+    return NULL;
+}
+
+static void cfg_lock_release(HANDLE h) {
+    if (h) CloseHandle(h);
+}
+
+/* ============================================================================
+ *  九、写：补丁式（读-改-写）
  * ==========================================================================*/
 static json_t *cfg_rules_json(void) {
     json_t *list = json_array();
     for (size_t i = 0; i < g.rule_count; i++) {
         const cui_logview_rule *r = &g.rules[i];
         json_t *item = json_object();
-        json_object_set_new(item, "pattern", json_string(r->pattern));
+        json_object_set_new(item, "pattern", json_string(r->pattern ? r->pattern : ""));
         json_object_set_new(item, "regex", json_boolean(r->regex));
         json_object_set_new(item, "foreground", json_integer((json_int_t)r->foreground));
         json_object_set_new(item, "background", json_integer((json_int_t)r->background));
@@ -328,88 +619,359 @@ static json_t *cfg_rules_json(void) {
     return list;
 }
 
-static json_t *cfg_history_json(void) {
-    json_t *list = json_array();
-    int n = cui_logview_history_count(g.history);
-    for (int i = 0; i < n; i++) {
-        cui_logview_search_rule rule;
-        if (!cui_logview_history_get(g.history, i, &rule)) continue;
+/* 并集提示：把盘上数组里我们还没有的项接到本地表尾部。
+ * 并发下 MRU 顺序只能近似，但条目一条都不能丢——所以是并集，不是覆盖。 */
+
+typedef struct {
+    char text[CUI_LOGVIEW_SEARCH_QUERY];
+    bool case_sensitive, whole_word, regex;
+} cfg_hist_entry;
+
+static void cfg_patch_history(json_t *root) {
+    if (!g.history) return;
+    cfg_hist_entry *items = (cfg_hist_entry *)calloc(CUI_LOGVIEW_HISTORY_MAX, sizeof *items);
+    if (!items) return;
+    int count = 0;
+
+    /* ① 本地在前：本地顺序就是 MRU 顺序，最近用的那条必须在最前 */
+    int local = cui_logview_history_count(g.history);
+    for (int i = 0; i < local && count < CUI_LOGVIEW_HISTORY_MAX; i++) {
+        cui_logview_search_rule r;
+        if (!cui_logview_history_get(g.history, i, &r)) continue;
+        if (!r.text || !r.text[0] || strlen(r.text) >= sizeof items[0].text) continue;
+        snprintf(items[count].text, sizeof items[0].text, "%s", r.text);
+        items[count].case_sensitive = r.case_sensitive;
+        items[count].whole_word = r.whole_word;
+        items[count].regex = r.regex;
+        count++;
+    }
+    /* ② 盘上有、本地没有的接在后面（另一个实例刚搜过的词） */
+    json_t *list = json_object_get(json_object_get(root, "find"), "history");
+    if (json_is_array(list)) {
+        size_t n = json_array_size(list);
+        for (size_t i = 0; i < n && count < CUI_LOGVIEW_HISTORY_MAX; i++) {
+            json_t *item = json_array_get(list, i);
+            if (!json_is_object(item)) continue;
+            json_t *text = json_object_get(item, "text");
+            if (!json_is_string(text) || !json_string_length(text)) continue;
+            const char *s = json_string_value(text);
+            if (strlen(s) >= sizeof items[0].text) continue;
+            bool cs = json_is_true(json_object_get(item, "case"));
+            bool ww = json_is_true(json_object_get(item, "whole"));
+            bool re = json_is_true(json_object_get(item, "regex"));
+            bool dup = false;
+            for (int k = 0; k < count; k++)
+                if (!strcmp(items[k].text, s) && items[k].case_sensitive == cs
+                    && items[k].whole_word == ww && items[k].regex == re) { dup = true; break; }
+            if (dup) continue;
+            snprintf(items[count].text, sizeof items[0].text, "%s", s);
+            items[count].case_sensitive = cs;
+            items[count].whole_word = ww;
+            items[count].regex = re;
+            count++;
+        }
+    }
+
+    /* ③ 写回 JSON 的 find.history */
+    json_t *out = json_array();
+    cui_logview_search_rule merged[CUI_LOGVIEW_HISTORY_MAX];
+    for (int i = 0; i < count; i++) {
         json_t *item = json_object();
-        json_object_set_new(item, "text", json_string(rule.text));
-        json_object_set_new(item, "case", json_boolean(rule.case_sensitive));
-        json_object_set_new(item, "whole", json_boolean(rule.whole_word));
-        json_object_set_new(item, "regex", json_boolean(rule.regex));
-        json_array_append_new(list, item);
+        json_object_set_new(item, "text", json_string(items[i].text));
+        json_object_set_new(item, "case", json_boolean(items[i].case_sensitive));
+        json_object_set_new(item, "whole", json_boolean(items[i].whole_word));
+        json_object_set_new(item, "regex", json_boolean(items[i].regex));
+        json_array_append_new(out, item);
+        memset(&merged[i], 0, sizeof merged[i]);
+        merged[i].text = items[i].text;
+        merged[i].case_sensitive = items[i].case_sensitive;
+        merged[i].whole_word = items[i].whole_word;
+        merged[i].regex = items[i].regex;
+        merged[i].enabled = true;
     }
-    return list;
+    json_t *find = json_object_get(root, "find");
+    if (!json_is_object(find)) {
+        find = json_object();
+        json_object_set_new(root, "find", find);
+    }
+    json_object_set_new(find, "history", out);
+
+    /* ④ 本地也换成并集：下拉里立刻能看到别的实例刚搜的词。
+     *    replace 会推进 revision，所以这里同步记一次，免得下帧又当成"新变化"再写一遍。 */
+    cui_logview_history_replace(g.history, merged, count);
+    g.history_rev = cui_logview_history_revision(g.history);
+    free(items);
 }
 
-static json_t *cfg_bauds_json(void) {
-    json_t *list = json_array();
-    for (int i = 0; i < g.baud_count; i++)
-        json_array_append_new(list, json_integer(g.baud[i]));
-    return list;
+static void cfg_patch_bauds(json_t *root) {
+    int merged[CIM_CONFIG_BAUD_MAX];
+    int n = g.baud_count;
+    if (n > CIM_CONFIG_BAUD_MAX) n = CIM_CONFIG_BAUD_MAX;
+    memcpy(merged, g.baud, sizeof merged[0] * (size_t)n);
+
+    json_t *uart = json_object_get(root, "uart");
+    json_t *list = json_is_object(uart) ? json_object_get(uart, "bauds") : NULL;
+    if (json_is_array(list)) {
+        size_t cnt = json_array_size(list);
+        for (size_t i = 0; i < cnt && n < CIM_CONFIG_BAUD_MAX; i++) {
+            json_t *item = json_array_get(list, i);
+            if (!json_is_integer(item)) continue;
+            json_int_t v = json_integer_value(item);
+            if (v < 50 || v > 4000000) continue;
+            bool dup = false;
+            for (int k = 0; k < n; k++) if (merged[k] == (int)v) dup = true;
+            if (!dup) merged[n++] = (int)v;
+        }
+    }
+    memcpy(g.baud, merged, sizeof merged[0] * (size_t)n);
+    g.baud_count = n;
+
+    json_t *out = json_array();
+    for (int i = 0; i < n; i++) json_array_append_new(out, json_integer(merged[i]));
+    if (!json_is_object(uart)) {
+        uart = json_object();
+        json_object_set_new(root, "uart", uart);
+    }
+    json_object_set_new(uart, "bauds", out);
 }
 
-static json_t *cfg_ports_json(void) {
-    json_t *list = json_array();
-    for (int i = 0; i < g.port_count; i++)
-        json_array_append_new(list, json_string(g.ports[i]));
-    return list;
+static void cfg_patch_ports(json_t *root) {
+    char merged[CIM_CONFIG_PORT_MAX][CIM_CONFIG_PORT_CAP];
+    int n = g.port_count;
+    if (n > CIM_CONFIG_PORT_MAX) n = CIM_CONFIG_PORT_MAX;
+    memcpy(merged, g.ports, sizeof merged[0] * (size_t)n);
+
+    json_t *uart = json_object_get(root, "uart");
+    json_t *list = json_is_object(uart) ? json_object_get(uart, "ports") : NULL;
+    if (json_is_array(list)) {
+        size_t cnt = json_array_size(list);
+        for (size_t i = 0; i < cnt && n < CIM_CONFIG_PORT_MAX; i++) {
+            json_t *item = json_array_get(list, i);
+            if (!json_is_string(item) || !json_string_length(item)) continue;
+            const char *name = json_string_value(item);
+            if (strlen(name) >= CIM_CONFIG_PORT_CAP) continue;
+            bool dup = false;
+            for (int k = 0; k < n; k++) if (!strcmp(merged[k], name)) dup = true;
+            if (dup) continue;
+            snprintf(merged[n], sizeof merged[0], "%s", name);
+            n++;
+        }
+    }
+    memcpy(g.ports, merged, sizeof merged[0] * (size_t)n);
+    g.port_count = n;
+
+    json_t *out = json_array();
+    for (int i = 0; i < n; i++) json_array_append_new(out, json_string(merged[i]));
+    if (!json_is_object(uart)) {
+        uart = json_object();
+        json_object_set_new(root, "uart", uart);
+    }
+    json_object_set_new(uart, "ports", out);
 }
 
-/* 写盘。任何一步失败都只打一行日志：配置是"锦上添花"，不能因为它不让程序跑。 */
-static void cfg_write(void) {
-    if (!g.path_w[0]) return;
+/* 把本次 dirty 的那几块覆盖到盘上那份 JSON 上。没改的部分（包括别的实例刚写的、
+ * 以及将来版本新增的字段）一个字节都不动。 */
+static void cfg_patch(json_t *root, unsigned dirty) {
+    if (!json_is_integer(json_object_get(root, "version")))
+        json_object_set_new(root, "version", json_integer(1));
 
-    json_t *root = json_object();
-    json_object_set_new(root, "version", json_integer(1));
-    json_object_set_new(root, "theme", json_string(g.light ? "light" : "dark"));
-    int accent = (g.accent >= 0 && g.accent < CFG_ACCENT_COUNT) ? g.accent : CUI_ACCENT_BLUE;
-    json_object_set_new(root, "accent", json_string(k_accent_names[accent]));
+    if (dirty & CFG_DIRTY_THEME) {
+        json_object_set_new(root, "theme", json_string(g.light ? "light" : "dark"));
+        int accent = (g.accent >= 0 && g.accent < CFG_ACCENT_COUNT) ? g.accent : CUI_ACCENT_BLUE;
+        json_object_set_new(root, "accent", json_string(k_accent_names[accent]));
+    }
+    if (dirty & CFG_DIRTY_LEXER) {
+        /* lexer 目前只有 rules 一个字段，整棵替换即可；将来加字段时改成逐键覆盖。 */
+        json_t *lexer = json_object();
+        json_object_set_new(lexer, "rules", cfg_rules_json());
+        json_object_set_new(root, "lexer", lexer);
+    }
+    if (dirty & CFG_DIRTY_HISTORY) cfg_patch_history(root);
+    if (dirty & CFG_DIRTY_BAUD) cfg_patch_bauds(root);
+    if (dirty & CFG_DIRTY_PORTS) cfg_patch_ports(root);
+}
 
-    json_t *lexer = json_object();
-    json_object_set_new(lexer, "rules", cfg_rules_json());
-    json_object_set_new(root, "lexer", lexer);
-
-    json_t *find = json_object();
-    json_object_set_new(find, "history", cfg_history_json());
-    json_object_set_new(root, "find", find);
-
-    json_t *uart = json_object();
-    json_object_set_new(uart, "bauds", cfg_bauds_json());
-    json_object_set_new(uart, "ports", cfg_ports_json());
-    json_object_set_new(root, "uart", uart);
-
-    wchar_t tmp[700];
-    _snwprintf(tmp, sizeof tmp / sizeof tmp[0], L"%ls.tmp", g.path_w);
-    FILE *f = _wfopen(tmp, L"wb");
-    if (!f) {
-        cfg_warn("open temp failed", tmp);
+/* 拿锁 → 读盘 → 打补丁 → 原子落盘 → 放锁。
+ * 拿不到锁就什么都不动，dirty 留着下一次 tick 再试（最多等 200 ms，不会把界面冻住）。 */
+static void cfg_commit(void) {
+    if (!g.dirty || !g.path_w[0]) return;
+    HANDLE lock = cfg_lock_acquire();
+    if (!lock) {
+        cfg_warn("lock timeout, retry next frame", g.lock_w);
+        return;
+    }
+    unsigned dirty = g.dirty;
+    json_t *root = cfg_read_root();
+    if (!root) root = json_object();
+    if (root) {
+        cfg_patch(root, dirty);
+        if (cfg_write_root(root)) g.dirty &= ~dirty;
         json_decref(root);
-        return;
     }
-    /* JSON_ENSURE_ASCII：非 ASCII 一律 \u 转义，文件本身永远是纯 ASCII，
-     * 用什么编码打开都不会乱码；JSON_INDENT 只为手改时能看懂。 */
-    bool ok = json_dumpf(root, f, JSON_INDENT(2) | JSON_ENSURE_ASCII) == 0;
-    if (fflush(f) != 0) ok = false;
-    if (fclose(f) != 0) ok = false;
-    json_decref(root);
-
-    if (!ok) {
-        _wremove(tmp);
-        cfg_warn("write failed", tmp);
-        return;
-    }
-    /* 原子替换：要么旧文件完整，要么新文件完整，不存在半截 JSON。 */
-    if (!MoveFileExW(tmp, g.path_w, MOVEFILE_REPLACE_EXISTING)) {
-        cfg_warn("replace failed", g.path_w);
-        _wremove(tmp);
-    }
+    cfg_lock_release(lock);
 }
 
 /* ============================================================================
- *  七、公开接口
+ *  十、监听外部改动
+ * ==========================================================================*/
+/* 只要 config.json 本身。`config.json.tmp`（写到一半）、`config.lock` 一律不理，
+ * 否则自己每写一次都会多触发一轮重载。长度先卡死再逐字符比，不做 locale 转换。 */
+static bool cfg_is_config_name(const wchar_t *name, DWORD bytes) {
+    static const wchar_t kName[] = L"config.json";
+    size_t n = (size_t)bytes / sizeof(wchar_t);
+    if (!name || n != 11) return false;
+    for (size_t i = 0; i < 11; i++) {
+        wchar_t c = name[i];
+        if (c >= L'A' && c <= L'Z') c = (wchar_t)(c - L'A' + L'a');
+        if (c != kName[i]) return false;
+    }
+    return true;
+}
+
+/* 目录监听线程。参考 `D:\Hupo\NoteSerial\storage\watchdog.c` 的做法，改了三处：
+ *   ① 用重叠 I/O + 停止事件，进程退出时线程能立刻走（原版是死循环，只能靠进程结束）；
+ *   ② 监听 LAST_WRITE / FILE_NAME / SIZE（原版监听的是 ATTRIBUTES，写文件内容不触发）；
+ *   ③ 缓冲区溢出（dwBytesReturned == 0）当成"有变化"，不能当没看见。 */
+static DWORD WINAPI cfg_watch_proc(LPVOID param) {
+    (void)param;
+    const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    HANDLE dir = CreateFileW(g.dir_w, FILE_LIST_DIRECTORY, share, NULL, OPEN_EXISTING,
+                             FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, NULL);
+    if (dir == INVALID_HANDLE_VALUE) return 1;
+
+    static BYTE buffer[4096];
+    OVERLAPPED ov;
+    memset(&ov, 0, sizeof ov);
+    ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!ov.hEvent) { CloseHandle(dir); return 2; }
+
+    for (;;) {
+        DWORD got = 0;
+        ResetEvent(ov.hEvent);
+        if (!ReadDirectoryChangesW(dir, buffer, sizeof buffer, FALSE,
+                                   FILE_NOTIFY_CHANGE_LAST_WRITE
+                                       | FILE_NOTIFY_CHANGE_FILE_NAME
+                                       | FILE_NOTIFY_CHANGE_SIZE,
+                                   NULL, &ov, NULL))
+            break;
+        HANDLE waits[2] = { g.watch_stop, ov.hEvent };
+        if (WaitForMultipleObjects(2, waits, FALSE, INFINITE) != WAIT_OBJECT_0 + 1) break;
+        if (!GetOverlappedResult(dir, &ov, &got, FALSE)) break;
+
+        bool hit = (got == 0);   /* 0 = 内核缓冲被塞爆，内容不可信：当成"有变化" */
+        BYTE *p = buffer;
+        BYTE *end = buffer + got;
+        while (!hit && p < end) {
+            const FILE_NOTIFY_INFORMATION *info = (const FILE_NOTIFY_INFORMATION *)p;
+            if (cfg_is_config_name(info->FileName, info->FileNameLength)) hit = true;
+            if (!info->NextEntryOffset) break;
+            p += info->NextEntryOffset;
+        }
+        if (!hit) continue;
+
+        InterlockedExchange(&g.watch_hit, 1);
+        /* 主循环静止时睡在消息循环里，不敲一下不会出帧，也就没人去同步。
+         * PostMessage 是少数几个允许跨线程调用的 API 之一（消息文本无所谓，
+         * 我们只要"醒一次"）。窗口已经销毁时它会失败，失败也无害。 */
+        HWND w = g.wake;
+        if (w) PostMessageW(w, WM_NULL, 0, 0);
+    }
+
+    CloseHandle(ov.hEvent);
+    CloseHandle(dir);
+    return 0;
+}
+
+static void cfg_watch_start(void) {
+    if (!g.dir_w[0] || g.watch_thread) return;
+    g.watch_stop = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!g.watch_stop) return;
+    /* 这个线程只用 Win32 API、不碰 CRT，CreateThread 是安全的（不需要 _beginthreadex）。 */
+    g.watch_thread = CreateThread(NULL, 0, cfg_watch_proc, NULL, 0, NULL);
+    if (!g.watch_thread) {
+        CloseHandle(g.watch_stop);
+        g.watch_stop = NULL;
+        return;
+    }
+    g.watch_ok = true;
+}
+
+static void cfg_watch_stop(void) {
+    if (g.watch_stop) SetEvent(g.watch_stop);
+    if (g.watch_thread) {
+        WaitForSingleObject(g.watch_thread, 1000);
+        CloseHandle(g.watch_thread);
+        g.watch_thread = NULL;
+    }
+    if (g.watch_stop) {
+        CloseHandle(g.watch_stop);
+        g.watch_stop = NULL;
+    }
+    g.watch_ok = false;
+}
+
+/* 盘上有没有新东西？先看监听线程的标志，每秒再 stat 一次兜底
+ * （网络盘、被安全软件拦住时通知会丢，最多慢 1 秒也比永远不同步强）。 */
+static bool cfg_disk_touched(void) {
+    if (!g.path_w[0]) return false;
+    if (InterlockedExchange(&g.watch_hit, 0)) return true;
+    unsigned interval = g.watch_ok ? 1000u : 400u;
+    unsigned long long now = GetTickCount64();
+    if (now - g.poll_at < interval) return false;
+    g.poll_at = now;
+    return cfg_stat_now() != g.file_sig;
+}
+
+/* 吸收盘上的内容。返回"哪些部分真的变了"，界面据此增量刷新。 */
+static cim_config_changes cfg_reload(void) {
+    cim_config_changes chg;
+    memset(&chg, 0, sizeof chg);
+
+    size_t len = 0;
+    char *bytes = cfg_read_file(&len);
+    g.file_sig = cfg_stat_now();
+    /* 文件暂时读不到：多半正卡在"我们或别人做替换"的那一瞬间，下一帧再说。
+     * 注意不能把 file_sig 清成 0，否则会每帧都来试一次。 */
+    if (!bytes) return chg;
+
+    unsigned long long h = cfg_hash(bytes, len);
+    if (h == g.disk_hash || h == g.bad_hash) {   /* 自己写的 / 已经报过的坏文件 */
+        free(bytes);
+        return chg;
+    }
+
+    json_t *root = json_loadb(bytes, len, 0, NULL);
+    if (!json_is_object(root)) {
+        /* 用户在编辑器里改到一半（或手写坏了）。保留当前设置，不覆盖他的文件，
+         * 记下这份内容，别每帧都重复报错。 */
+        json_decref(root);
+        g.bad_hash = h;
+        cfg_warn("external change is not valid JSON, ignored", g.path_w);
+        free(bytes);
+        return chg;
+    }
+
+    g.bad_hash = 0;
+    g.disk_hash = h;
+
+    unsigned long long t0 = cfg_sig_theme(), l0 = cfg_sig_lexer(), h0 = cfg_sig_history();
+    unsigned long long b0 = cfg_sig_bauds(), p0 = cfg_sig_ports();
+    cfg_apply(root);
+    chg.theme   = cfg_sig_theme() != t0;
+    chg.lexer   = cfg_sig_lexer() != l0;
+    chg.history = cfg_sig_history() != h0;
+    chg.bauds   = cfg_sig_bauds() != b0;
+    chg.ports   = cfg_sig_ports() != p0;
+    /* 吸收进来的历史就是盘上的历史，版本号对齐，免得下帧又被当成"新变化"写回去。 */
+    g.history_rev = cui_logview_history_revision(g.history);
+
+    json_decref(root);
+    free(bytes);
+    return chg;
+}
+
+/* ============================================================================
+ *  十一、公开接口
  * ==========================================================================*/
 bool cim_config_load(void) {
     if (g.ready) return g.loaded_ok;
@@ -417,39 +979,65 @@ bool cim_config_load(void) {
     memset(&g, 0, sizeof g);
     g.ready = true;
     g.history = cui_logview_history_create();
-    cfg_defaults();
     cfg_make_path();
 
-    json_error_t error;
+    /* 先按默认值铺一遍：读不到文件时这就是最终状态，不用到处判空。 */
+    cfg_apply(NULL);
+
     if (g.path_w[0]) {
-        FILE *f = _wfopen(g.path_w, L"rb");
-        if (f) {
-            json_t *root = json_loadf(f, 0, &error);
-            fclose(f);
-            if (root) {
+        size_t len = 0;
+        char *bytes = cfg_read_file(&len);
+        if (bytes) {
+            json_error_t error;
+            json_t *root = json_loadb(bytes, len, 0, &error);
+            if (json_is_object(root)) {
                 cfg_apply(root);
-                json_decref(root);
                 g.loaded_ok = true;
+                g.disk_hash = cfg_hash(bytes, len);
+                g.file_sig = cfg_stat_now();
             } else {
-                /* 解析失败：保留默认值，并把这个坏文件挪开一点的代价不值得，
-                 * 下一次写盘就会覆盖它。这里只报位置，方便排查手改错误。 */
+                /* 解析失败：保留默认值。下一次写盘会把这份坏文件覆盖掉，
+                 * 这里只报位置，方便排查手改错误。 */
                 fprintf(stderr, "[config] parse error at line %d column %d: %s\n",
                         error.line, error.column, error.text);
             }
+            json_decref(root);
+            free(bytes);
         }
     }
     /* 历史是组件侧维护的，初始版本号以加载完为准，避免启动第一帧就写一次盘。 */
     g.history_rev = cui_logview_history_revision(g.history);
+    g.poll_at = GetTickCount64();
 
-    /* 第一次运行（没有文件，或文件坏了）：把默认值原样落一份盘。这样用户
-     * 打开 config.json 就能看到有哪些字段、默认值长什么样，也能直接改。 */
-    if (!g.loaded_ok && g.path_w[0]) cfg_write();
+    /* 第一次运行（没有文件，或文件坏了）：把默认值整份落盘。这样用户打开
+     * config.json 就能看到有哪些字段、默认值长什么样，也能直接改。 */
+    if (!g.loaded_ok) {
+        g.dirty = CFG_DIRTY_ALL;
+        cfg_commit();
+    }
+
+    /* 监听线程放在最后：它只认"盘上变了"，启动期间的写盘不用它管。 */
+    cfg_watch_start();
     return g.loaded_ok;
 }
 
 void cim_config_shutdown(void) {
+    /* 退出前补一次：用户可能"搜完立刻关窗"，那一帧的 tick 还没跑到，历史会丢。
+     * 正常情况这里什么都不写。 */
+    if (g.ready && g.history
+        && cui_logview_history_revision(g.history) != g.history_rev) {
+        g.history_rev = cui_logview_history_revision(g.history);
+        g.dirty |= CFG_DIRTY_HISTORY;
+        cfg_commit();
+    }
+    cfg_watch_stop();
     if (g.history) cui_logview_history_destroy(g.history);
     g.history = NULL;
+}
+
+void cim_config_attach_window(void *hwnd) {
+    cim_config_load();
+    g.wake = (HWND)hwnd;
 }
 
 const char *cim_config_path(void) {
@@ -459,16 +1047,29 @@ const char *cim_config_path(void) {
 
 void cim_config_save(void) {
     cim_config_load();
-    cfg_write();
+    g.dirty |= CFG_DIRTY_ALL;
+    cfg_commit();
 }
 
-void cim_config_tick(void) {
+cim_config_changes cim_config_tick(void) {
+    cim_config_changes chg;
+    memset(&chg, 0, sizeof chg);
     cim_config_load();
-    if (!g.history) return;
-    unsigned long long rev = cui_logview_history_revision(g.history);
-    if (rev == g.history_rev) return;    /* 绝大多数帧走到这里就返回 */
-    g.history_rev = rev;
-    cfg_write();
+
+    /* ① 上一帧没写成的（拿不到锁）：先补写，免得下面吸收外部改动把它顶掉 */
+    if (g.dirty) cfg_commit();
+
+    /* ② 组件侧的变化：查找历史由组件在"导航到结果"那一刻写，宿主拿不到回调，
+     *    只能每帧比一次版本号（两个整数）。 */
+    if (g.history && cui_logview_history_revision(g.history) != g.history_rev) {
+        g.history_rev = cui_logview_history_revision(g.history);
+        g.dirty |= CFG_DIRTY_HISTORY;
+        cfg_commit();
+    }
+
+    /* ③ 别的实例（或手工编辑）改了盘上的配置：整份吸收并回报差异 */
+    if (cfg_disk_touched()) chg = cfg_reload();
+    return chg;
 }
 
 /* ---- 主题与强调色 ---- */
@@ -481,7 +1082,8 @@ void cim_config_set_light(bool light) {
     cim_config_load();
     if (g.light == light) return;
     g.light = light;
-    cfg_write();
+    g.dirty |= CFG_DIRTY_THEME;
+    cfg_commit();
 }
 
 int cim_config_accent(void) {
@@ -493,7 +1095,8 @@ void cim_config_set_accent(int accent) {
     cim_config_load();
     if (accent < 0 || accent >= CFG_ACCENT_COUNT || g.accent == accent) return;
     g.accent = accent;
-    cfg_write();
+    g.dirty |= CFG_DIRTY_THEME;
+    cfg_commit();
 }
 
 /* ---- 词法规则 ---- */
@@ -506,7 +1109,8 @@ const cui_logview_rule *cim_config_rules(size_t *count) {
 bool cim_config_set_rules(const cui_logview_rule *rules, size_t count) {
     cim_config_load();
     if (!cfg_copy_rules(rules, count)) return false;
-    cfg_write();
+    g.dirty |= CFG_DIRTY_LEXER;
+    cfg_commit();
     return true;
 }
 
@@ -541,7 +1145,8 @@ bool cim_config_baud_add(int rate) {
         if (g.baud_count < CIM_CONFIG_BAUD_MAX) g.baud_count++;
     }
     g.baud[0] = rate;
-    cfg_write();
+    g.dirty |= CFG_DIRTY_BAUD;
+    cfg_commit();
     return true;
 }
 
@@ -576,6 +1181,7 @@ bool cim_config_port_add(const char *name) {
         if (g.port_count < CIM_CONFIG_PORT_MAX) g.port_count++;
     }
     snprintf(g.ports[0], sizeof g.ports[0], "%s", name);
-    cfg_write();
+    g.dirty |= CFG_DIRTY_PORTS;
+    cfg_commit();
     return true;
 }
