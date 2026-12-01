@@ -46,6 +46,7 @@ metadata:
 | 串口枚举 | `serial/win_listports.h/.c` |
 | 侧栏组件 | `widget/cui_sidenav.h`；实现细节转 `cui-component-dev` |
 | 工程源文件清单 | `win32/CIMTools.vcxproj`、`.filters` |
+| 抓整窗截图（含标题栏） | `tools/cap_window.ps1` |
 
 需要完整数据流、模块边界、停靠布局和验收命令时读
 [references/architecture-details.md](references/architecture-details.md)。
@@ -73,9 +74,16 @@ metadata:
 
 - **所有**持久化状态只在 `src/appconfig.c` 里：主题 `theme`、强调色 `accent`、
   词法规则 `lexer.rules`、查找历史 `find.history`、自定义波特率 `uart.bauds`、
-  最近串口 `uart.ports`。页面只调 getter/setter，不要自己 fopen + json_pack。
+  默认波特率 `uart.last_baud`、最近串口 `uart.ports`。页面只调 getter/setter，
+  不要自己 fopen + json_pack。
 - 路径：`%LOCALAPPDATA%\<CIMTOOLS_APP_NAME>\config.json`，宏在 `appconfig.h`。
   写盘是"临时文件 + `MoveFileExW` 原子替换"，每次修改立即写。
+- `uart.bauds` 与 `uart.last_baud` 不是一回事：前者是候选表（能选的档，只收设备
+  接受过的自定义值），后者是"上次真正用过的速率"这一个数，任何档都记（内置档也记），
+  主页「打开串口」预填的就是它。串口成功打开、实时改速率成功、或在主页改速率都会
+  调 `cim_config_set_baud_last()`；主页在 `uv_draw_setup()` 开头用
+  `uv_setup_baud_sync()` 每帧对齐配置——所以别的实例连上设备后，这边没做任何操作
+  的首页就已经显示新速率（编辑中的下拉除外）。
 - 查找历史由组件在用户导航到结果时维护，宿主拿不到回调：`main.c` 每帧调
   `cim_config_tick()`，比 `cui_logview_history_revision()`，变了才写。
 - 查找历史是全局共享对象：`cim_config_history()` → 每个视图
@@ -97,6 +105,17 @@ metadata:
 - 换规则表必须"先接新表、再放旧表"（视图里是裸指针），延迟销毁队列里的视图也要接。
 - 手工改坏的 JSON 只报一次、保留当前设置，不要去覆盖用户的文件。
 - 调试：`CIM_CONFIG_DIR=<目录>` 换配置目录，多实例验收用它隔离。
+
+### 主题与窗口标题栏
+
+- 主题只有一个施加点：`main.c` 的 `draw()` 开头把两个写入口（侧栏设置菜单、日志页
+  工具栏按钮）的意图合流，每帧最多 `cui_set_theme` 一次。别在别处再调。
+- 窗口标题栏是非客户区，由 DWM 画，`cui_set_theme` 管不到。CUI 平台层在
+  `cui__app_render()` 末尾调 `cui__plat_sync_theme(app)`：比较 `app->ui->mode` 与
+  上次发给 DWM 的值（缓存在 `cui__win32.title_dark`），变了才发
+  `DWMWA_USE_IMMERSIVE_DARK_MODE` + `SWP_FRAMECHANGED`。每帧都发会让标题栏闪。
+- 新增后端/自建窗口时必须实现等价逻辑，否则切主题后"客户区浅了、标题栏还深着"。
+- 验收要看整窗：内置截图只有客户区，用 `tools/cap_window.ps1`（PrintWindow）。
 
 ## 两个关键约定
 

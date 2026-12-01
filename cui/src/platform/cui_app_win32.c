@@ -49,6 +49,8 @@ typedef struct {
     HCURSOR cursors[CUI_CURSOR_COUNT];
     cui_cursor cursor;
     bool in_size_move;
+    bool title_dark;          /* 已经发给 DWM 的标题栏明暗 */
+    bool title_dark_set;      /* title_dark 是否已经发过（第一次总得发） */
     double transition_until;   /* DWM 最大化、最小化或还原动画运行到此时为止 */
     bool swap_fast, vsync;     /* 该动画期间交换间隔为 0；之后按应用要求恢复垂直同步 */
     PFN_wglSwapIntervalEXT set_swap_interval;
@@ -123,6 +125,27 @@ static void cui__win32_dark_titlebar(HWND hwnd, bool dark) {
     if (!set) return;
     BOOL v = dark ? TRUE : FALSE;
     if (FAILED(set(hwnd, 20, &v, sizeof v))) set(hwnd, 19, &v, sizeof v);
+}
+
+/* 标题栏跟着主题走。
+ *
+ * 非客户区是 DWM 画的，`cui_set_theme` 管不到它，所以这里在每帧画完之后比一次
+ * "当前主题的明暗是否已经发给 DWM"。只在真的变了那一帧发属性——DwmSetWindowAttribute
+ * 会让 DWM 重新合成一次窗口，每帧都发等于每帧闪一下。
+ *
+ * Win10 部分版本收到属性后不会自己重绘非客户区（标题栏颜色要等下次激活/缩放才变），
+ * 所以再补一次 SWP_FRAMECHANGED 把非客户区重算一遍。只对窗口尺寸位置做 NOMOVE/
+ * NOSIZE，不动客户区内容。 */
+void cui__plat_sync_theme(cui_app *app) {
+    cui__win32 *w = cui__w(app);
+    if (!w || !w->hwnd) return;
+    bool dark = app->ui && app->ui->mode == CUI_THEME_DARK;
+    if (w->title_dark_set && w->title_dark == dark) return;
+    w->title_dark = dark;
+    w->title_dark_set = true;
+    cui__win32_dark_titlebar(w->hwnd, dark);
+    SetWindowPos(w->hwnd, NULL, 0, 0, 0, 0,
+                 SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 static int cui__win32_mods(void) {
@@ -442,7 +465,7 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             int dark = cui__plat_system_dark();
             if (dark >= 0) {
                 cui_set_theme(ui, dark ? CUI_THEME_DARK : CUI_THEME_LIGHT);
-                cui__win32_dark_titlebar(hwnd, dark == 1);
+                cui__plat_sync_theme(app);   /* 标题栏跟客户区同一时刻换 */
             }
         }
         break;
@@ -515,7 +538,9 @@ bool cui__plat_init(cui_app *app) {
     LPCWSTR ids[CUI_CURSOR_COUNT] = { (LPCWSTR)IDC_ARROW, (LPCWSTR)IDC_HAND, (LPCWSTR)IDC_IBEAM, (LPCWSTR)IDC_SIZEWE,
                                       (LPCWSTR)IDC_SIZENS, (LPCWSTR)IDC_SIZEALL, (LPCWSTR)IDC_NO };
     for (int i = 0; i < CUI_CURSOR_COUNT; i++) w->cursors[i] = LoadCursorW(NULL, ids[i]);
-    cui__win32_dark_titlebar(w->hwnd, app->desc.theme == CUI_THEME_DARK);
+    /* 标题栏的明暗与客户区一致：这一步之后 app->ui->mode 变化时都会由
+     * cui__plat_sync_theme 跟上（见 cui__app_render）。 */
+    cui__plat_sync_theme(app);
     cui_platform_iface pi;
     memset(&pi, 0, sizeof pi);
     pi.user = app;

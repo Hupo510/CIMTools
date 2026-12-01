@@ -53,6 +53,9 @@ bool cui__plat_present_part(cui_app *app, const void *bgra, int w, int h, int st
 void cui__plat_wait(cui_app *app, double timeout);   /* < 0 时等待下一个事件 */
 void cui__plat_metrics(cui_app *app, float *w, float *h, float *scale, int *fb_w, int *fb_h);
 void cui__plat_set_title(cui_app *app, const char *title);
+/* 让窗口的非客户区（标题栏、边框）与当前主题一致。每帧渲染完调用一次，
+ * 内部自己缓存上次的值，没变就是一次比较。 */
+void cui__plat_sync_theme(cui_app *app);
 void cui__plat_set_size(cui_app *app, int w, int h);
 void cui__plat_show(cui_app *app);
 void *cui__plat_native(cui_app *app);

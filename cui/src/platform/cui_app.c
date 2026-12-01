@@ -262,6 +262,10 @@ void cui__app_render(cui_app *app) {
     }
     app->presented_once = true;
     app->last_present = cui__plat_now();
+    /* 非客户区（Windows 的标题栏与边框）由系统画，框内的主题管不到它：这里每帧
+     * 比一次明暗，变了才通知后端。放在渲染之后，用户这一帧在 draw 里切了主题，
+     * 标题栏与客户区就同时变，不会错开一帧。 */
+    cui__plat_sync_theme(app);
 }
 
 static void cui__app_begin(cui_app *app) {

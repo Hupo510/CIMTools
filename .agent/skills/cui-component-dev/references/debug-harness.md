@@ -158,6 +158,23 @@ python3 .agent/skills/cui-component-dev/scripts/measure_png.py \
   --scale 10 --out build/verify/edit-zoom.png
 ```
 
+要看**标题栏/边框**（非客户区）时，`CUI_SCREENSHOT` 不够——它只截客户区。改用
+整窗抓取（DWM 合成结果连非客户区一起画）：
+
+```powershell
+$env:CUI_SCREENSHOT="$PWD\build\verify\never.png"; $env:CUI_SCREENSHOT_FRAMES="1000000"
+$p = Start-Process "$PWD\build\harness\CIMTools.exe" -PassThru   # 帧数给大，它就不会自己退出
+Start-Sleep -Milliseconds 2000
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\cap_window.ps1 -ProcessId $p.Id -Out build\verify\whole.png
+$p.Kill()
+```
+
+直接 `.\tools\cap_window.ps1` 会被执行策略拦住，用 `-File` 形式；抓取要跟启动放在
+同一段命令里，否则子进程先被回收了。
+
+PNG 尺寸 = 窗口尺寸，客户区从 y ≈ 32 起；标题栏中点像素深色约 `(29,34,32)`、
+浅色约 `(236,247,242)`。主题联动、窗口边框这类改动必须这样验。
+
 ## 10. 收尾
 
 - 验收截图留在 `build/verify/`，不要散落到根目录。
