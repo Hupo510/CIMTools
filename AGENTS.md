@@ -17,9 +17,11 @@
 3. 只读取任务直接涉及的入口文件。
 4. 涉及 CUI 自定义组件、节点、绘制或像素验收时，读
    `.agent/skills/cui-component-dev/SKILL.md`。
-5. 需要日志视图、串口线程、停靠布局的深入数据流时，读
+5. 涉及 JSON 配置、设置持久化或 `jansson.h` 时，读
+   `.agent/skills/jansson/SKILL.md`。
+6. 需要日志视图、串口线程、停靠布局的深入数据流时，读
    `.agent/skills/cimtools-project/references/architecture-details.md`。
-6. 要构建、要截图、要用脚本点界面 → 直接看本文件「构建」和「调试」两节，
+7. 要构建、要截图、要用脚本点界面 → 直接看本文件「构建」和「调试」两节，
    脚本是 `tools/build_app.sh` 与 `tools/harness/inject.c`。
 
 优先使用 `rg` 按符号定位。不要为了“熟悉项目”而遍历 `cui/src/`、`widget/` 和
@@ -46,12 +48,13 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `serial/` | Windows SetupAPI 串口枚举、重叠 I/O 读写、设备通知 |
 | `cui/` | CUI 框架、Win32 平台、DirectWrite、示例和组件参考 |
 | `pcre2/` | 静态 PCRE2 源码 |
+| `jansson/` | 静态 Jansson 2.15.1 源码；`include/` 放公开头与 MSVC 配置头，`src/` 放内部实现 |
 | `assets/fonts/` | 应用字体和图标字体 |
 | `win32/CIMTools.vcxproj` | VS2022 主工程和显式源文件清单 |
 | `tools/build_app.sh` | 命令行全量构建（cl/link 直编），中间物一律进 `build/` |
 | `tools/harness/inject.c` | 调试用的点击/键盘注入器，只在 `--harness` 构建里参与编译 |
 | `build/` | 全部编译中间物与临时产物（已在 `.gitignore`，可随时删） |
-| `.agent/skills/` | 项目技能和深入开发资料 |
+| `.agent/skills/` | 项目技能和深入开发资料：`cimtools-project`、`cui-component-dev`、`jansson` |
 
 ## 启动与页面结构
 
@@ -113,6 +116,13 @@ main()
 - 串口描述使用宽字符 API 后转 UTF-8；不要用 ANSI 字符串直接交给 CUI。
 - 只枚举 `DIGCF_PRESENT` 的活动设备；历史注册表项不代表设备存在。
 
+### JSON 持久化
+
+- JSON 读写使用仓库内 vendored Jansson 2.15.1（`jansson/`），按
+  `.agent/skills/jansson/SKILL.md` 处理引用计数与错误；不要引入外部 jansson 库或另起 CMake 构建。
+- MSVC 下 `JANSSON_THREAD_SAFE_REFCOUNT` 未定义，跨线程共享 `json_t` 必须自己加锁；
+  配置写回采用「临时文件 + 原子替换」，不要把中间文件留在源码目录。
+
 ### 选择器的自定义输入
 
 - `cui_select_opts` / `cui_status_select_opts` 的 `editable` 会让列表末尾多出「自定义…」，双击触发器同样进编辑；`custom_value` 必须给够 `custom_value_cap`。
@@ -163,6 +173,8 @@ bash tools/build_app.sh --check src/uartview.c   # 只语法检查，不链接
 脚本做的事：定位最高版本 MSVC 与 Windows SDK → 从 `win32/CIMTools.vcxproj`
 读源文件清单（工程文件是唯一权威，新增文件不会漏）→ `cl /c` → `link`。
 参数与工程保持一致（`/W4`、`/utf-8`、`/MD`、`/O2`、`CUI_WIN_TEXT`、pcre2 三个宏）。
+Jansson 的 `jansson/include`、`jansson/src` 也在头文件搜索路径中，源文件清单同样来自
+`win32/CIMTools.vcxproj`。
 
 判读输出：最后一行 `[ok] … 警告 N 错误 0` 才算过。11 条警告是 vendored
 `pcre2` 的既有噪声（脚本已过滤掉它们，剩下的都是自己的告警，要当真）。

@@ -1,6 +1,6 @@
 ---
 name: cimtools-project
-description: "快速熟悉并修改 CIMTools 这个 Windows/CUI 桌面工具，覆盖页面路由、日志查看器、串口调试器、串口 I/O、停靠布局和 MSVC 构建验证；涉及 CUI 自定义组件底层实现时同时使用 cui-component-dev 技能。"
+description: "快速熟悉并修改 CIMTools 这个 Windows/CUI 桌面工具，覆盖页面路由、日志查看器、串口调试器、串口 I/O、停靠布局和 MSVC 构建验证；涉及 CUI 自定义组件底层实现时同时使用 cui-component-dev 技能，涉及 JSON 配置与 Jansson 时同时使用 jansson 技能。"
 metadata:
   short-description: "CIMTools 工程架构与开发导航"
 ---
@@ -13,6 +13,7 @@ metadata:
 
 - 修改 `widget/` 下的 CUI 自定义组件、内部节点、主题绘制或像素级验收时，再读取
   `.agent/skills/cui-component-dev/SKILL.md`。
+- 涉及 JSON 配置、设置持久化或 `jansson.h` 时，再读取 `.agent/skills/jansson/SKILL.md`。
 - 只改业务页面或串口调用时，不必先扫描 `cui/src/` 和 `widget/` 的全部实现。
 - 先读根目录 `AGENTS.md` 和本文件；只有在需要深入机制时再读
   `references/architecture-details.md`。
@@ -23,7 +24,8 @@ metadata:
 - C 使用 C17，C++桥接使用 C++17；编译选项包含 `/utf-8`。
 - UI 基于仓库内裁剪的 CUI 1.5 Win32 渲染树；每帧显式重建节点，状态通常按控件 ID 持久化。
 - 应用外壳是 `src/main.c`，业务页面在 `src/`，可复用组件在 `widget/`，Windows 串口层在 `serial/`。
-- `cui/` 是 UI 框架和示例，`pcre2/` 是静态 PCRE2，`assets/fonts/` 是运行时字体范围。
+- `cui/` 是 UI 框架和示例，`pcre2/` 是静态 PCRE2，`jansson/` 是静态 Jansson 2.15.1
+  （公开头在 `jansson/include/`，内部实现在 `jansson/src/`），`assets/fonts/` 是运行时字体范围。
 - 工作树可能存在用户未提交修改。开始前看 `git status --short`，不要重置或覆盖无关改动。
 
 ## 最少阅读顺序
@@ -168,3 +170,4 @@ pnputil /enum-devices /class Ports /connected
 
 - [references/architecture-details.md](references/architecture-details.md)：模块数据流、关键结构、构建和验收细节。
 - `.agent/skills/cui-component-dev/SKILL.md`：CUI 节点、布局、绘制、主题、滚动和像素验收。
+- `.agent/skills/jansson/SKILL.md`：仓库内 Jansson 2.15.1 的静态链接配置、引用计数、pack/unpack 与 MSVC 注意事项。

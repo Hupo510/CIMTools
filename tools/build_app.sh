@@ -99,7 +99,8 @@ DEFS="/DWIN32 /D_WINDOWS /D_CRT_SECURE_NO_WARNINGS /DCUI_WIN_TEXT /DCUI_WIN_TEXT
 LIBS="dwrite.lib user32.lib gdi32.lib opengl32.lib shell32.lib imm32.lib dwmapi.lib comdlg32.lib ole32.lib advapi32.lib setupapi.lib"
 
 INCS="-I$(win cui/include) -I$(win cui/src) -I$(win cui/src/platform) \
--I$(win pcre2/include) -I$(win pcre2/src) -I$(win widget) -I$(win src) \
+-I$(win pcre2/include) -I$(win pcre2/src) -I$(win jansson/include) -I$(win jansson/src) \
+-I$(win widget) -I$(win src) \
 -I$(win serial) -I$(win tools/harness) -I$(win .)"
 
 [ "$HARNESS" = "1" ] && DEFS="$DEFS /DCIM_HARNESS"

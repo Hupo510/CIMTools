@@ -52,6 +52,12 @@
     <Filter Include="头文件\pcre2">
       <UniqueIdentifier>{a1b2c3d4-2222-4e5f-9a01-pcre200000002}</UniqueIdentifier>
     </Filter>
+    <Filter Include="源文件\jansson">
+      <UniqueIdentifier>{2f8a6c10-9d43-4f1e-b7a2-1c9e5d3a0001}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\jansson">
+      <UniqueIdentifier>{2f8a6c10-9d43-4f1e-b7a2-1c9e5d3a0002}</UniqueIdentifier>
+    </Filter>
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="..\cui\src\cui_charts.c">
@@ -255,6 +261,42 @@
     <ClCompile Include="..\pcre2\src\pcre2_xclass.c">
       <Filter>源文件\pcre2</Filter>
     </ClCompile>
+    <ClCompile Include="..\jansson\src\dump.c">
+      <Filter>源文件\jansson</Filter>
+    </ClCompile>
+    <ClCompile Include="..\jansson\src\error.c">
+      <Filter>源文件\jansson</Filter>
+    </ClCompile>
+    <ClCompile Include="..\jansson\src\hashtable.c">
+      <Filter>源文件\jansson</Filter>
+    </ClCompile>
+    <ClCompile Include="..\jansson\src\hashtable_seed.c">
+      <Filter>源文件\jansson</Filter>
+    </ClCompile>
+    <ClCompile Include="..\jansson\src\load.c">
+      <Filter>源文件\jansson</Filter>
+    </ClCompile>
+    <ClCompile Include="..\jansson\src\memory.c">
+      <Filter>源文件\jansson</Filter>
+    </ClCompile>
+    <ClCompile Include="..\jansson\src\pack_unpack.c">
+      <Filter>源文件\jansson</Filter>
+    </ClCompile>
+    <ClCompile Include="..\jansson\src\strbuffer.c">
+      <Filter>源文件\jansson</Filter>
+    </ClCompile>
+    <ClCompile Include="..\jansson\src\strconv.c">
+      <Filter>源文件\jansson</Filter>
+    </ClCompile>
+    <ClCompile Include="..\jansson\src\utf.c">
+      <Filter>源文件\jansson</Filter>
+    </ClCompile>
+    <ClCompile Include="..\jansson\src\value.c">
+      <Filter>源文件\jansson</Filter>
+    </ClCompile>
+    <ClCompile Include="..\jansson\src\version.c">
+      <Filter>源文件\jansson</Filter>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\cui\src\platform\cui_platform.h">
@@ -355,6 +397,30 @@
     </ClInclude>
     <ClInclude Include="..\pcre2\src\pcre2_util.h">
       <Filter>头文件\pcre2</Filter>
+    </ClInclude>
+    <ClInclude Include="..\jansson\include\jansson.h">
+      <Filter>头文件\jansson</Filter>
+    </ClInclude>
+    <ClInclude Include="..\jansson\include\jansson_config.h">
+      <Filter>头文件\jansson</Filter>
+    </ClInclude>
+    <ClInclude Include="..\jansson\src\hashtable.h">
+      <Filter>头文件\jansson</Filter>
+    </ClInclude>
+    <ClInclude Include="..\jansson\src\jansson_private.h">
+      <Filter>头文件\jansson</Filter>
+    </ClInclude>
+    <ClInclude Include="..\jansson\src\jansson_private_config.h">
+      <Filter>头文件\jansson</Filter>
+    </ClInclude>
+    <ClInclude Include="..\jansson\src\lookup3.h">
+      <Filter>头文件\jansson</Filter>
+    </ClInclude>
+    <ClInclude Include="..\jansson\src\strbuffer.h">
+      <Filter>头文件\jansson</Filter>
+    </ClInclude>
+    <ClInclude Include="..\jansson\src\utf.h">
+      <Filter>头文件\jansson</Filter>
     </ClInclude>
   </ItemGroup>
 </Project>
