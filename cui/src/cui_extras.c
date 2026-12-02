@@ -596,7 +596,7 @@ void cui_timeline_item_ex(cui_ctx *ui, const char *title, const cui_timeline_opt
     cui_node *ra = &ui->nodes[rail];
     ra->w = CUI_PX(28); ra->align = CUI_ALIGN_CENTER;
     /* the connector stops short of both dots so each event reads as its own mark */
-    ra->gap = 4; ra->pad[2] = o->last ? 0 : 4;
+    ra->gap = 4; ra->pad[2] = o->last ? 0.f : 4.f;
     cui__open(ui, rail);
     int dot = cui__node_new(ui, 0);
     cui_node *dn = &ui->nodes[dot];
@@ -616,7 +616,7 @@ void cui_timeline_item_ex(cui_ctx *ui, const char *title, const cui_timeline_opt
     cui__close(ui);
     int col = cui__node_new(ui, 0);
     ui->nodes[col].gap = 3; ui->nodes[col].w = CUI_FILL;
-    ui->nodes[col].pad[0] = 4; ui->nodes[col].pad[2] = o->last ? 0 : 18;
+    ui->nodes[col].pad[0] = 4; ui->nodes[col].pad[2] = o->last ? 0.f : 18.f;
     cui__open(ui, col);
     int head = cui__node_new(ui, 0);
     ui->nodes[head].dir = CUI_ROW; ui->nodes[head].gap = 8;

@@ -121,12 +121,15 @@ static void cui__dk_init(cui__dk_state *st) {
     st->next_uid = 1;
     for (int i = 0; i < CUI__DK_PANELS; i++) { st->panels[i].leaf = -1; st->panels[i].pending = -1; }
 }
+/* 布局挂在这张按 id 存的状态表里，和悬停、滚动一样是**缓存**：约 300 帧没被
+ * 画到就会被回收。回收后由 opts.layout（宿主每帧用 cui_dock_save 回写的那份）
+ * 原样重建，标签顺序、分栏、关掉的面板、选中的标签都在里面——见 cui.h 里
+ * cui_dockspace 的说明和 src/uartview.c 的 uv_layout_save。
+ *
+ * 这里曾经用 cui__state_pin 把它钉成常驻，已经去掉：那个接口没有 unpin，拿到
+ * 动态 id 用就是永久泄漏，而重建路径本来就是必需的（进程重启也得靠它）。 */
 static cui__dk_state *cui__dk_state_of(cui_ctx *ui, const char *id) {
-    cui_id key = cui__hash_str(id ? id : "dock", 0xD0C5A11u);
-    /* 布局是用户摆出来的状态，不是交互缓存：页面被切走几秒再回来必须还在，
-     * 所以钉住它，不参与按帧龄回收。否则标签会被当成"从没开过"而退回默认布局。 */
-    cui__state_pin(ui, key);
-    return cui_state(ui, key, sizeof(cui__dk_state));
+    return cui_state(ui, cui__hash_str(id ? id : "dock", 0xD0C5A11u), sizeof(cui__dk_state));
 }
 
 /* ------------------------------------------------------------------------ */

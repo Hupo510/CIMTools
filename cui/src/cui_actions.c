@@ -13,8 +13,8 @@ static int cui__find_node(cui_ctx *ui, cui_id id) {
 static float cui__btn_font(cui_ctx *ui, cui_control_size s) {
     return cui__fs(ui, s == CUI_SIZE_SM ? ui->theme.text_sm : s == CUI_SIZE_LG ? ui->theme.text_lg - 1 : ui->theme.text_body);
 }
-static float cui__btn_pad(cui_control_size s) { return s == CUI_SIZE_SM ? 12 : s == CUI_SIZE_LG ? 20 : 15; }
-static float cui__btn_icon(cui_control_size s) { return s == CUI_SIZE_SM ? 14 : s == CUI_SIZE_LG ? 18 : 16; }
+static float cui__btn_pad(cui_control_size s) { return s == CUI_SIZE_SM ? 12.f : s == CUI_SIZE_LG ? 20.f : 15.f; }
+static float cui__btn_icon(cui_control_size s) { return s == CUI_SIZE_SM ? 14.f : s == CUI_SIZE_LG ? 18.f : 16.f; }
 
 /* ------------------------------------------------------------------------ */
 /* Split button                                                             */
@@ -161,7 +161,7 @@ bool cui_toggle_group_ex(cui_ctx *ui, const char *id_str, const char *const *lab
         if (r.hovered) cui__set_cursor(ui, CUI_CURSOR_HAND);
         cui__open(ui, it);
         cui_color fg = cui_mix(cui_mix(CUI_C(ui, TEXT_SECONDARY), CUI_C(ui, FOREGROUND), st->hover[k] * 0.6f), CUI_C(ui, FOREGROUND), st->t[k]);
-        if (o->icons && o->icons[k]) cui__icon_node(ui, o->icons[k], o->size == CUI_SIZE_SM ? 14 : 16, fg);
+        if (o->icons && o->icons[k]) cui__icon_node(ui, o->icons[k], o->size == CUI_SIZE_SM ? 14.f : 16.f, fg);
         if (!icon_only && labels && labels[k]) cui__label_text(ui, labels[k], CUI_FONT_MEDIUM, cui__btn_font(ui, o->size), fg);
         cui__close(ui);
         cui__focus_ring(ui, it, r.focus_visible ? 1.0f : 0.0f);
@@ -615,7 +615,7 @@ bool cui_user_menu_begin(cui_ctx *ui, const char *name, const cui_user_menu_opts
     cui__open(ui, row);
     cui_avatar_opts ao;
     memset(&ao, 0, sizeof ao);
-    ao.size = o->compact ? 28 : 32; ao.status = o->status; ao.image = o->avatar;
+    ao.size = o->compact ? 28.f : 32.f; ao.status = o->status; ao.image = o->avatar;
     cui_avatar_ex(ui, name, &ao);
     if (!o->compact) {
         int col = cui__node_new(ui, 0);

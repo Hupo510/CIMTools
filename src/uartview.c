@@ -1204,14 +1204,13 @@ static void uv_layout_refresh(uv_page *p, int select_slot) {
 
 /* 把停靠空间当下的布局回写进 p->layout（每帧画完存一份）。
  *
- * 为什么需要：停靠空间的内部状态挂在框架的状态表里，而那张表会回收"一段时间
- * 没被触碰"的条目（别的页面停留几秒，本页一帧都没画，条目就过期了）。状态没了
- * 之后框架只能用"首次运行布局"重建——以前那个常量只写了主页，于是用户切回来
- * 发现选中的标签回退到主页、别的串口标签像被收掉了一样。
+ * 这份文本是布局的**唯一真相**：停靠空间内部那张表挂在框架的状态表里，和悬停、
+ * 滚动一样只是缓存，约 300 帧没画到就会被回收（切到别的页面几秒就够）。回收后
+ * 框架拿 opts.layout 重建，而这里存的就是最新那份——标签顺序、分栏、关掉的面板、
+ * 当前选中的标签都在里面，重建是无损的。以前那份是写死的常量，只写了主页，
+ * 于是用户切回来发现选中的标签回退、别的串口标签像被收掉了。
  *
- * 现在首次运行布局就用这份最新的 p->layout：重建时标签顺序、分栏、关掉的面板、
- * 当前选中的那个标签全都在。截断了就不存——宁可留上一份完整的，也不要拿半截
- * 布局去喂解析器。 */
+ * 截断了就不存——宁可留上一份完整的，也不要拿半截布局去喂解析器。 */
 static void uv_layout_save(cui_ctx *ui, uv_page *p) {
     char text[sizeof p->layout];
     size_t n = cui_dock_save(ui, UV_DOCK_ID, text, sizeof text);
@@ -1777,8 +1776,8 @@ void uartview_page_draw(cui_ctx *ui, uv_page *p) {
     p->ctx_hit_slot = -1;
 
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
-        /* 首次运行布局用 p->layout 而不是写死的常量：停靠空间的状态被框架回收后
-         * 会用这一串重建，写死就只剩主页了（见 uv_layout_save）。 */
+        /* .layout 是重建用的那份（也是首次运行的初值）。停靠空间内部状态被回收后
+         * 就用这串重建；写死常量的话，切走几秒再回来只剩主页（见 uv_layout_save）。 */
         cui_dockspace(ui, UV_DOCK_ID,
                       .layout = p->layout,
                       .width = CUI_FILL, .height = CUI_FILL,
@@ -1788,9 +1787,10 @@ void uartview_page_draw(cui_ctx *ui, uv_page *p) {
             for (int i = 0; i < UV_MAX_PORTS; i++)
                 if (p->slots[i].used) uv_draw_port(ui, p, &p->slots[i]);
         }
-        /* 画完立刻把布局存一份：下一帧万一状态被回收，上面那行能原样重建。
-         * layout_dirty 期间不存：那一帧手里还是"刚改完、还没加载"的意图
-         * （打开串口时把 * 标在新面板上），存下去会把意图覆盖成旧状态。 */
+        /* 画完立刻把布局存一份：这一帧用户改过的东西（拖分栏、关标签、换选中）
+         * 只有存下来才算数，下一次重建才拿得回来。layout_dirty 期间不存：那一帧
+         * 手里还是"刚改完、还没加载"的意图（打开串口时把 * 标在新面板上），
+         * 存下去会把意图覆盖成旧状态。 */
         if (!p->layout_dirty) uv_layout_save(ui, p);
         /* 先收拾被 × 关掉的面板（视图在这一步销毁），再画右键菜单：
          * 菜单的绑定对象如果已经没了，会在这里同帧收起 */

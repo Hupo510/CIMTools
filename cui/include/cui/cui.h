@@ -3404,7 +3404,15 @@ CUI_API cui_doc_tabs_result cui_doc_tabs_ex(cui_ctx *ui, const char *id, const c
  * 忽略 cui_push_id），因此 cui_dock_save 和 cui_dock_load 可在
  * 任意位置调用。停靠空间按上一帧的尺寸布局，因此出现或
  * 重新打开的面板要到下一帧才显示（会请求一帧）。
- * 在 cui_dock_panel_begin 之后，cui_last_rect 给出面板的标签页。 */
+ * 在 cui_dock_panel_begin 之后，cui_last_rect 给出面板的标签页。
+ *
+ * 布局本身只是一份缓存：约 5 秒没被画到就会被回收，之后由
+ * opts.layout 重建。所以"用户摆出来的布局"要由宿主自己留着——每帧
+ * cui_dock_save 到自己的缓冲，再把这份文本作为下一帧的 .layout
+ * 传回来（src/uartview.c 的 uv_layout_save 就是这么做）。这样切到
+ * 别的页面几秒再回来能拿回同一份布局（把这份文本再存进配置，
+ * 进程重启也一样）；只写一个常量给 .layout 的话，回收后就只剩
+ * 那个常量。 */
 typedef struct cui_dockspace_opts {
     int _;
     const char *layout;        /* 首次运行的布局，采用 cui_dock_save 格式 */
