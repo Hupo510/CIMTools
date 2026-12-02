@@ -77,6 +77,7 @@
 #include "logview.h"
 #include "uartview.h"
 #include "appconfig.h"   /* 主题/强调色、高亮规则、查找历史、波特率、最近串口都在这 */
+#include "lexer_settings.h"   /* 设置菜单里的词法分析规则抽屉 */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -142,6 +143,8 @@ typedef struct {
     cui_app *app;                       /* 建窗口；页面内部弹文件对话框时用 NULL 取当前 app */
     lv_page *logview;                   /* 日志查看器页面（高亮规则也归它管） */
     uv_page *uartview;                  /* 串口调试器页面 */
+    lexer_panel *lexer;                 /* 词法规则抽屉：一份规则，两个页面共用 */
+    bool lexer_open;                    /* 抽屉的开合意图（关闭动画期间仍为 true） */
 
     int page;                           /* 当前页面下标，双向绑定到 sidenav */
     int nav_mode;                       /* 侧边栏形态 CUI_SIDENAV_*，双向绑定 */
@@ -186,12 +189,16 @@ static void want_light(app_state *s, bool light) {
 /* 画主题菜单。**无条件调用**：浮层关闭时要靠它跑完退场动画（begin 返回
  * false 就不进函数体，所以这里不需要 if (open)）。 */
 static void draw_settings_menu(app_state *s, cui_ctx *ui) {
-    cui_popover(ui, SETTINGS_MENU, .placement = CUI_PLACE_RIGHT, .width = 168) {
+    cui_popover(ui, SETTINGS_MENU, .placement = CUI_PLACE_RIGHT, .width = 190) {
         cui_menu_label(ui, "主题");
         if (cui_menu_item(ui, "浅色", .icon = CUI_ICON_SUN, .checked = s->light))
             want_light(s, true);
         if (cui_menu_item(ui, "深色", .icon = CUI_ICON_MOON, .checked = !s->light))
             want_light(s, false);
+        cui_menu_separator(ui);
+        /* 规则是全局的：抽屉里改完，日志页与串口页同时换新规则（见 draw 末尾）。 */
+        if (cui_menu_item(ui, "词法分析规则…", .icon = CUI_CODICON_REGEX))
+            s->lexer_open = true;
     }
 }
 
@@ -264,7 +271,15 @@ static void draw(app_state *s, cui_ctx *ui) {
         }
     }
 
-    /* ---- ③ 收尾 ----
+    /* ---- ③ 词法规则抽屉 ----
+     * 放在外壳之后：它是浮层，不该参与行布局。规则是全局的，写回配置后两个
+     * 页面都要重新编译（各自有一个 rules 对象，视图持有它的裸指针）。 */
+    if (lexer_panel_draw(ui, s->lexer, &s->lexer_open)) {
+        logview_page_reload_rules(ui, s->logview);
+        uartview_page_reload_rules(ui, s->uartview);
+    }
+
+    /* ---- ④ 收尾 ----
      * 查找历史与跨实例同步都在帧首的 cim_config_tick() 里做（见 ⓪），这里不再重复。
      * 历史晚一帧落盘，人眼看不出差别，但换来的是"帧内只有一个入口改配置"。 */
 }
@@ -366,6 +381,13 @@ int main(void) {
         cui_app_destroy(s.app);
         return 5;
     }
+    s.lexer = lexer_panel_create();
+    if (!s.lexer) {
+        uartview_page_destroy(s.uartview);
+        logview_page_destroy(s.logview);
+        cui_app_destroy(s.app);
+        return 6;
+    }
     /* 命令行给了路径就直接打开（走页面的排队机制，第一帧生效），并切到日志页：
      * 默认页是串口，用户显式给了一个日志文件，就该落在能看见它的那一页 */
     if (initial_path[0]) {
@@ -389,6 +411,7 @@ int main(void) {
 
     /* 退出顺序不能反：页面借用 CUI 的字体与绘制上下文，必须先于 app 销毁。
      * 页面内部会把日志视图、标签、高亮规则一起收掉。 */
+    lexer_panel_destroy(s.lexer);
     uartview_page_destroy(s.uartview);
     logview_page_destroy(s.logview);
     cui_app_destroy(s.app);

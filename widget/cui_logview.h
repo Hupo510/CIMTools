@@ -477,12 +477,13 @@ void cui_logview_search_destroy(cui_logview_search *s);
  * ----------------------------------------------------------------------------
  *  样式 ID 是一个 16 位整数：
  *    0            默认样式（不占缓存）
- *    1..63        宿主注册的样式（见 cui_logview_view_set_style）
- *    64..         保留位（SGR 的 FAINT/INVERSE/HIDDEN/DOUBLE 等标志位）
+ *    1..64        宿主注册的样式（见 cui_logview_view_set_style）
+ *    65..         保留位（SGR 的 FAINT/INVERSE/HIDDEN/DOUBLE 等是 attributes 位，
+ *                 与样式 ID 不共用编号，只是习惯上把这段号段留空）
  *  词法引擎只回答"某个字节偏移是什么样式 ID"，具体颜色由视图层按当前主题
  *  解析（所以换主题只重绘，不重新分析）。
  * ==========================================================================*/
-#define CUI_LOGVIEW_STYLE_COUNT 64
+#define CUI_LOGVIEW_STYLE_COUNT 65
 #define CUI_LOGVIEW_LEX_STATE 64
 
 typedef struct cui_logview_lexer cui_logview_lexer;
@@ -583,18 +584,31 @@ typedef void (*cui_logview_text_painter)(cui_ctx *ui, cui_rect rect, cui_font fo
     const char *text, size_t length, const cui_logview_text_style *style, void *user);
 void cui_logview_view_set_painter(cui_logview_view *view, cui_logview_text_painter paint, void *user);
 
+/* 正文使用的那套等宽字体（Windows 上是 Consolas + NSimSun 回退，且按编辑器
+ * 行框度量）。宿主想做"和日志正文一模一样"的文本（规则编辑器、导出预览）时
+ * 用它，不要自己再加载一份：字体的行框策略与视图的排版必须一致，否则同字号下
+ * 基线与行高会差 1~2 像素。返回 -1 表示当前平台没有可用字体。 */
+cui_font cui_logview_mono_font(cui_ctx *ui);
+
 /* ---- 通用规则词法（宿主给正则，组件给样式）----
  * 适合串口日志的"ERROR 标红、WARN 标黄"这类需求；规则数据完全由应用提供。 */
 #define CUI_LOGVIEW_RULE_LIMIT (CUI_LOGVIEW_STYLE_COUNT - 1)
 typedef struct cui_logview_rules cui_logview_rules;
 
 typedef struct {
-    const char *pattern;        /* UTF-8 正则，或区分大小写的字面量 */
+    const char *pattern;        /* UTF-8 正则，或字面量 */
     bool regex;
     unsigned foreground, background; /* 0xRRGGBB；背景 0 表示透明 */
     bool bold, italic, underline;
     bool background_set;        /* 显式黑色背景时置 true */
     bool fixed_background;      /* true 保持原色，false 随主题适配 */
+    /* 匹配选项。三者互斥关系由调用方维护：regex 为真时另外两个一律按 false
+     * 处理（编译期也真的不看它们），正则的大小写和边界全由模式原文决定——
+     * 想不区分就写 (?i)，想整词就写 \b。这样开关正则不会偷偷改写用户的模式。
+     * 大小写与整词互不冲突，可以同时开启，合起来就是"这些字符作为整词出现"。 */
+    bool case_sensitive;        /* true = 区分大小写；false = 不区分（默认）；
+                                 * 只在 regex=false 时生效 */
+    bool whole_word;            /* true = 只匹配完整单词；只在 regex=false 时生效 */
 } cui_logview_rule;
 
 cui_logview_status cui_logview_rules_create(const cui_logview_rule *rules, size_t count,
@@ -605,7 +619,9 @@ cui_logview_status cui_logview_rules_attach(cui_logview_rules *rules, cui_ctx *u
 /* 可选：指定与正文匹配的粗体/斜体变体；-1 回退正文，字体由 ui 持有。 */
 cui_logview_status cui_logview_rules_set_fonts(cui_logview_rules *rules, cui_ctx *ui,
     cui_font bold, cui_font italic, cui_font bold_italic);
-/* 可直接作为 cui_logview_lex_fn 使用：完整 LF 行内匹配，最左优先、同起点按配置顺序。 */
+/* 可直接作为 cui_logview_lex_fn 使用：完整 LF 行内匹配。
+ * 优先级 = 数组下标：规则从后往前应用，靠前的规则覆盖靠后的规则，所以排在
+ * 第一位的规则永远能压住别的规则（同一起点更不必说）。 */
 cui_logview_status cui_logview_rules_scan(void *user, const cui_logview_lex_input *input,
     cui_logview_style_run *runs, size_t capacity, size_t *count, unsigned char state[CUI_LOGVIEW_LEX_STATE]);
 

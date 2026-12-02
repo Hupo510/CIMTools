@@ -1,0 +1,376 @@
+/* ============================================================================
+ *  src/lexer_settings.c —— 词法分析规则设置面板
+ * ----------------------------------------------------------------------------
+ *  一、界面
+ * ----------------------------------------------------------------------------
+ *  设置菜单 →「词法分析规则…」打开右侧抽屉（cui_sheet）。抽屉里一行一条规则，
+ *  从左到右：
+ *
+ *      ⠿  规则文本（等宽、字色=规则色）  [Aa|ab|.*]  ■前景  ■背景  🗑
+ *
+ *  三个图标按钮依次是：区分大小写、全词匹配、使用正则表达式（图标与查找栏同一套，
+ *  不写字，标签只出现在提示气泡里）。
+ *
+ *  行用 cui_reorder_item 构建，所以整行可以拖动排序：**越靠前优先级越高**。
+ *  这是组件扫描器的实现约定（widget/cui_logview_scan.c）：规则按**倒序**应用，
+ *  后画的覆盖先画的，所以下标最小的规则最后落笔、能压住所有重叠区域。
+ *  拖动排序改的就是"谁最后落笔"。
+ *
+ *  二、为什么每行都是 30 点高
+ * ----------------------------------------------------------------------------
+ *  插件式控件很容易"一个大一个小"：输入框默认按行高撑（28.5），取色器以前写死
+ *  36，切换组按 control_sm=30。这里统一用 LP_ROW_H = 30：输入框显式 `height`，
+ *  取色器走 SM 紧凑形态，切换组与图标按钮用 CUI_SIZE_SM，行高就自然对齐了。
+ *
+ *  三、颜色预览
+ * ----------------------------------------------------------------------------
+ *  规则色直接画进输入框的文字颜色里（cui_input 的 font/color/background 选项），
+ *  并且用组件那套主题换算（cui_logview_foreground_for_theme）先算一遍——面板里
+ *  看到的颜色就是日志正文里会出现的颜色，包括深色下压亮度、对比度兜底。
+ *  字体用 cui_logview_mono_font：和正文同一套 Consolas + NSimSun 与编辑器行框。
+ *
+ *  四、草稿与落盘
+ * ----------------------------------------------------------------------------
+ *  面板改的是本地草稿，去抖 250 ms 后：
+ *      ① 先用 cui_logview_rules_create 试编译（拿到 PCRE2 的报错位置）
+ *      ② 通过才 cim_config_set_rules 写配置 —— 正则写错时盘上仍是上一版好规则，
+ *         正文不会突然变成一片单色；错误只显示在抽屉顶部。
+ *  关闭抽屉时补一次应用，改完直接点关闭也不会丢。
+ *
+ *  五、id 命名空间
+ * ----------------------------------------------------------------------------
+ *  cui_reorder_item 内部按"行下标"派生 id，删掉一行后同一个 id 会落到另一条规则
+ *  上，输入框的撤销栈、光标位置就串了。所以每条规则带一个只增不复用的 uid，
+ *  行内控件全部在 `cui_push_id_int(uid)` 下构建。
+ * ==========================================================================*/
+
+#include "lexer_settings.h"
+
+#include "appconfig.h"       /* 规则表（全局唯一一份） */
+#include "cui_logview.h"     /* 规则结构、等宽字体、主题色换算 */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* 行内控件的统一高度。与 CUI 的 control_sm 一致；取色器/输入框都按这个值走，
+ * 否则会出现"输入框 28.5、取色器 30、删除按钮 26"的高低差。 */
+#define LP_ROW_H 30.0f
+
+/* 打字的去抖窗口：太短会在每个按键都编译一次 64 条正则，太长会觉得"卡"。 */
+#define LP_DEBOUNCE 0.25
+
+#define LP_TITLE "词法分析规则"
+#define LP_WIDTH 700.0f
+
+/* 一条规则的草稿。`rule.pattern` 永远指向自己的 text，不指向配置缓冲区：
+ * 草稿要能独立于配置存活（配置可能被别的实例改掉）。 */
+typedef struct lp_slot {
+    cui_logview_rule rule;
+    char text[CIM_CONFIG_PATTERN_CAP];
+    int uid;                    /* 只增不复用的 id 命名空间，见文件头第五节 */
+} lp_slot;
+
+struct lexer_panel {
+    lp_slot slot[CIM_CONFIG_RULE_MAX];
+    int order[CIM_CONFIG_RULE_MAX];   /* 显示顺序 → slot 下标 */
+    int count;
+    int next_uid;
+    bool was_open;
+    bool dirty;                       /* 有未落盘的修改 */
+    double touched_at;                /* 最后一次修改的时间戳 */
+    bool error_valid;
+    char error[192];
+};
+
+/* ----------------------------------------------------------------------------
+ *  草稿维护
+ * --------------------------------------------------------------------------*/
+
+/* 结构体一移动（删行时的 memmove），内部 pattern 指针就失效了，统一重指一遍。 */
+static void lp_repoint(lexer_panel *p) {
+    for (int i = 0; i < p->count; i++) p->slot[i].rule.pattern = p->slot[i].text;
+}
+
+/* 正则模式下另外两个开关必须关（互斥）。数据层也归一化，否则 UI 显示"关"
+ * 但扫描器仍按"区分大小写"走，面板和正文会各说一套。 */
+static void lp_normalize(cui_logview_rule *r) {
+    if (r->regex) { r->case_sensitive = false; r->whole_word = false; }
+}
+
+/* 从全局配置读一份草稿。打开抽屉时调一次：期间别的实例改了配置也不会把
+ * 正在编辑的内容冲掉（只在打开那一刻同步）。 */
+static void lp_load(lexer_panel *p) {
+    size_t n = 0;
+    const cui_logview_rule *rules = cim_config_rules(&n);
+    p->count = (int)(n > CIM_CONFIG_RULE_MAX ? CIM_CONFIG_RULE_MAX : n);
+    p->next_uid = 1;
+    for (int i = 0; i < p->count; i++) {
+        lp_slot *s = &p->slot[i];
+        s->rule = rules[i];
+        lp_normalize(&s->rule);
+        snprintf(s->text, sizeof s->text, "%s", rules[i].pattern ? rules[i].pattern : "");
+        s->rule.pattern = s->text;
+        s->uid = p->next_uid++;
+        p->order[i] = i;
+    }
+    p->dirty = false;
+    p->error_valid = false;
+}
+
+static void lp_add(lexer_panel *p) {
+    if (p->count >= CIM_CONFIG_RULE_MAX) return;
+    lp_slot *s = &p->slot[p->count];
+    memset(s, 0, sizeof *s);
+    s->rule.pattern = s->text;
+    /* 新规则默认：字面量、不区分大小写、不整词、中性紫。日志里大小写混杂是常态，
+     * 默认不区分更省事；灰/黑在深色和浅色下都容易被当成"没设颜色"，紫色一眼能
+     * 看出这是新加的一条。 */
+    s->rule.foreground = 0x8b5cf6;
+    s->uid = p->next_uid++;
+    p->order[p->count] = p->count;
+    p->count++;
+}
+
+static void lp_delete(lexer_panel *p, int slot) {
+    int pos = -1;
+    for (int k = 0; k < p->count; k++) if (p->order[k] == slot) { pos = k; break; }
+    if (pos < 0) return;
+    memmove(&p->order[pos], &p->order[pos + 1], sizeof(int) * (size_t)(p->count - pos - 1));
+    memmove(&p->slot[slot], &p->slot[slot + 1], sizeof(lp_slot) * (size_t)(p->count - slot - 1));
+    p->count--;
+    for (int k = 0; k < p->count; k++) if (p->order[k] > slot) p->order[k]--;
+    lp_repoint(p);
+}
+
+static unsigned lp_pack(cui_color c) {
+    return ((unsigned)c.r << 16) | ((unsigned)c.g << 8) | (unsigned)c.b;
+}
+
+/* ----------------------------------------------------------------------------
+ *  写回配置
+ * --------------------------------------------------------------------------*/
+
+static void lp_fail(lexer_panel *p, const char *detail) {
+    snprintf(p->error, sizeof p->error, "%s", detail && detail[0] ? detail : "规则无法编译");
+    p->error_valid = true;
+}
+
+/* 试编译 → 通过才写盘。返回是否真的改了全局规则。 */
+static bool lp_apply(lexer_panel *p) {
+    cui_logview_rule list[CIM_CONFIG_RULE_MAX];
+    size_t n = 0;
+    for (int k = 0; k < p->count; k++) {
+        lp_slot *s = &p->slot[p->order[k]];
+        if (!s->text[0]) continue;          /* 空规则不参与：零长匹配会让扫描器判 INVALID */
+        list[n] = s->rule;
+        lp_normalize(&list[n]);
+        list[n].pattern = s->text;
+        n++;
+    }
+    if (!n) {
+        lp_fail(p, "至少要有一条非空规则");
+        return false;
+    }
+    cui_logview_rules *probe = NULL;
+    char detail[160] = {0};
+    cui_logview_status status = cui_logview_rules_create(list, n, &probe, detail, sizeof detail);
+    if (status != CUI_LOGVIEW_OK) { lp_fail(p, detail); return false; }
+    cui_logview_rules_destroy(probe);
+    if (!cim_config_set_rules(list, n)) { lp_fail(p, "写配置失败"); return false; }
+    p->error_valid = false;
+    return true;
+}
+
+/* ----------------------------------------------------------------------------
+ *  一行的构建
+ * --------------------------------------------------------------------------*/
+
+/* 规则色 → 面板里真正画出来的颜色。走组件同一套换算，所见即正文所得。 */
+static void lp_ink(cui_ctx *ui, const cui_logview_rule *r, cui_color *ink, cui_color *back) {
+    cui_color canvas = cui_color_of(ui, CUI_COLOR_BACKGROUND);
+    cui_color bg = r->background_set ? CUI_RGB(r->background) : CUI_TRANSPARENT;
+    cui_color bg_theme = bg.a ? cui_logview_background_for_theme(bg, canvas) : canvas;
+    *back = bg;                                        /* 输入框底色用"逻辑值"：透明就不填 */
+    *ink = cui_logview_foreground_for_theme(CUI_RGB(r->foreground), bg_theme, canvas);
+}
+
+/* 三个互斥选项。返回是否变化。
+ * 图标与查找栏完全一致（Aa / 带框 ab / .*），不写字，省下来的宽度留给规则文本；
+ * 标签只在提示气泡里出现。
+ * 规则：正则开启 ⇒ 大小写/整词强制关闭；大小写或整词开启 ⇒ 正则关闭；
+ * 大小写与整词可以同时开。 */
+static bool lp_flags(cui_ctx *ui, cui_logview_rule *rule) {
+    static const char *const icons[3] = { CUI_CODICON_CASE_SENSITIVE, CUI_CODICON_WHOLE_WORD, CUI_CODICON_REGEX };
+    /* 提示文案随模式变：正则接管后前两项不生效，"关着"不等于"不区分大小写"，
+     * 得在模式里自己写 (?i) / \b。否则用户会以为开了正则就自动忽略大小写。 */
+    const char *labels[3] = { "区分大小写", "全词匹配", "使用正则表达式" };
+    if (rule->regex) {
+        labels[0] = "区分大小写（正则模式下不生效，用 (?i) 表示不区分）";
+        labels[1] = "全词匹配（正则模式下不生效，用 \\b 自己写边界）";
+    }
+    /* 正则模式下另两个强制显示为关：它们决定的是"非正则"的匹配方式。 */
+    bool prev[3] = { rule->case_sensitive && !rule->regex,
+                     rule->whole_word && !rule->regex,
+                     rule->regex };
+    bool vals[3] = { prev[0], prev[1], prev[2] };
+    if (!cui_toggle_group(ui, "flags", labels, 3, vals,
+                          .icons = icons, .icon_only = true, .size = CUI_SIZE_SM)) return false;
+    if (vals[2] && !prev[2]) { vals[0] = false; vals[1] = false; }            /* 刚打开正则 */
+    else if ((vals[0] && !prev[0]) || (vals[1] && !prev[1])) vals[2] = false; /* 刚打开另两个之一 */
+    rule->regex = vals[2];
+    /* 正则在位时以"大小写关"为准（= 不区分大小写），退出正则后沿用这个状态。 */
+    rule->case_sensitive = !vals[2] && vals[0];
+    rule->whole_word = !vals[2] && vals[1];
+    return true;
+}
+
+/* 前景/背景两个紧凑取色器。返回是否变化。 */
+static bool lp_colors(cui_ctx *ui, cui_logview_rule *rule) {
+    bool changed = false;
+    cui_color fg = CUI_RGB(rule->foreground);
+    cui_color_picker_opts po = { .size = CUI_SIZE_SM, .compact = true };
+    if (cui_color_picker_ex(ui, "fg", &fg, &po)) {
+        rule->foreground = lp_pack(fg);
+        changed = true;
+    }
+    cui_tooltip(ui, "前景颜色（文字颜色）");
+
+    cui_color bg = rule->background_set ? CUI_RGB(rule->background) : CUI_TRANSPARENT;
+    if (cui_color_picker_ex(ui, "bg", &bg, &(cui_color_picker_opts){
+            .size = CUI_SIZE_SM, .compact = true, .allow_clear = true })) {
+        if (!bg.a) {                        /* 透明 = 没有背景 */
+            rule->background = 0;
+            rule->background_set = false;
+        } else {
+            rule->background = lp_pack(bg);
+            rule->background_set = true;
+            rule->fixed_background = false; /* 跟随主题做明度适配，别锁死原色 */
+        }
+        changed = true;
+    }
+    cui_tooltip(ui, "背景颜色（弹层里可设为透明）");
+    return changed;
+}
+
+/* ----------------------------------------------------------------------------
+ *  面板
+ * --------------------------------------------------------------------------*/
+
+lexer_panel *lexer_panel_create(void) {
+    lexer_panel *p = (lexer_panel *)calloc(1, sizeof *p);
+    return p;
+}
+
+void lexer_panel_destroy(lexer_panel *p) { free(p); }
+
+bool lexer_panel_draw(cui_ctx *ui, lexer_panel *p, bool *open) {
+    if (!p || !ui || !open) return false;
+
+    if (*open && !p->was_open) lp_load(p);
+    bool changed = false;
+
+    /* 关闭时补一次应用：用户可能刚输完就点 ×，不能等去抖。 */
+    if (!*open && p->dirty) { changed |= lp_apply(p); p->dirty = false; }
+
+    cui_font mono = cui_logview_mono_font(ui);
+    bool touched = false;
+    int drop = -1;
+    bool add = false, reset = false;
+
+    cui_sheet(ui, LP_TITLE, open, .side = CUI_SIDE_RIGHT, .size = LP_WIDTH,
+              .description = "越靠前优先级越高：靠前的规则会覆盖靠后的规则的重叠部分。") {
+        /* ---- 工具行 ---- */
+        cui_row(ui, .gap = 8) {
+            if (cui_button(ui, "新增规则", .icon = CUI_ICON_PLUS, .size = CUI_SIZE_SM,
+                           .disabled = p->count >= CIM_CONFIG_RULE_MAX,
+                           .tooltip = p->count >= CIM_CONFIG_RULE_MAX ? "已达上限" : "在末尾加一条规则")) {
+                add = true;
+            }
+            if (cui_button(ui, "恢复默认", .icon = CUI_ICON_ROTATE_CCW, .size = CUI_SIZE_SM,
+                           .variant = CUI_BUTTON_GHOST, .tooltip = "换回内置的 11 条规则")) {
+                reset = true;
+            }
+            char count[64];
+            snprintf(count, sizeof count, "共 %d 条 / 上限 %d", p->count, CIM_CONFIG_RULE_MAX);
+            cui_text(ui, count, .size = 12, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
+        }
+
+        if (p->error_valid) {
+            cui_alert(ui, "规则还没有生效", .description = p->error, .tone = CUI_TONE_DANGER);
+        }
+
+        /* ---- 规则列表 ---- */
+        cui_reorder_begin(ui, "lexer/rules", p->order, p->count);
+        for (int k = 0; k < p->count; k++) {
+            const int slot = p->order[k];
+            lp_slot *s = &p->slot[slot];
+            bool row_dirty = false;
+
+            cui_reorder_item(ui, k) {
+                cui_push_id_int(ui, s->uid);
+
+                /* ① 规则文本：等宽、字色/底色就是规则色，高度与右侧控件一致 */
+                cui_color ink, back;
+                lp_ink(ui, &s->rule, &ink, &back);
+                int flags = cui_input(ui, "pattern", s->text, sizeof s->text,
+                                      .placeholder = "要着色的文本或正则",
+                                      .size = CUI_SIZE_SM,
+                                      .width = CUI_FILL,
+                                      .height = LP_ROW_H,
+                                      .font = mono,
+                                      .color = ink,
+                                      .background = back);
+                if (flags & CUI_CHANGED) row_dirty = true;
+
+                /* ② 三个匹配选项（互斥逻辑见 lp_flags） */
+                if (lp_flags(ui, &s->rule)) row_dirty = true;
+
+                /* ③ 前景 / 背景 */
+                if (lp_colors(ui, &s->rule)) row_dirty = true;
+
+                /* ④ 删除 */
+                if (cui_icon_button(ui, CUI_ICON_TRASH_2, .size = CUI_SIZE_SM,
+                                    .color = CUI_COLOR_TEXT_MUTED,
+                                    .tooltip = "删除这条规则")) {
+                    drop = slot;
+                }
+
+                cui_pop_id(ui);
+            }
+            if (row_dirty) touched = true;
+        }
+        if (cui_reorder_end(ui)) touched = true;
+
+        if (!p->count) {
+            cui_text(ui, "还没有规则。点上面的「新增规则」加一条。",
+                     .size = 12, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
+        }
+    }
+
+    /* ---- 结构变化（增/删/恢复默认）必须放在列表之后处理 ---- */
+    if (add) { lp_add(p); touched = true; }
+    if (drop >= 0) { lp_delete(p, drop); touched = true; }
+    if (reset) {
+        cim_config_reset_rules();
+        lp_load(p);
+        changed = true;          /* 配置已换，页面要重载 */
+        touched = false;
+    }
+
+    /* ---- 去抖落盘 ---- */
+    if (touched) {
+        p->dirty = true;
+        p->touched_at = cui_time(ui);
+        /* 用户停手后还要出一帧才能跑完去抖；不排唤醒的话窗口静止就不再出帧了。 */
+        cui_request_wakeup(ui, (float)LP_DEBOUNCE + 0.02f);
+    }
+    if (p->dirty && cui_time(ui) - p->touched_at >= LP_DEBOUNCE) {
+        changed |= lp_apply(p);
+        p->dirty = false;
+    }
+    /* 抽屉是在这一帧里被用户在内部关掉的：下一次 draw 开头会补应用，
+     * 这里只记状态，避免同一帧重复写盘。 */
+    p->was_open = *open;
+    return changed;
+}

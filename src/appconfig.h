@@ -54,8 +54,9 @@ extern "C" {
 #define CIM_CONFIG_BAUD_MAX 24
 #define CIM_CONFIG_PORT_MAX 8
 #define CIM_CONFIG_PORT_CAP 64
-/* 词法规则条数上限（与组件允许的样式数同量级，多出来的会忽略） */
-#define CIM_CONFIG_RULE_MAX 32
+/* 词法规则条数上限。与 CUI_LOGVIEW_RULE_LIMIT 保持一致（64），多出来的会忽略：
+ * 每条规则占一个样式槽，组件那边 1..64 都可用。 */
+#define CIM_CONFIG_RULE_MAX 64
 #define CIM_CONFIG_PATTERN_CAP 256
 
 /* 读取配置。文件不存在、解析失败、字段类型不对都只是"用默认值"，绝不失败退出。
@@ -109,6 +110,8 @@ void cim_config_set_accent(int accent);
 const cui_logview_rule *cim_config_rules(size_t *count);
 /* 整体替换（深拷贝 pattern）。count 为 0 或规则非法时忽略并返回 false。 */
 bool cim_config_set_rules(const cui_logview_rule *rules, size_t count);
+/* 换回内置的那 11 条并写盘（规则面板的"恢复默认"）。 */
+bool cim_config_reset_rules(void);
 
 /* ---- 查找历史（全局共用一套）----
  * 对象由本模块持有，交给各视图用 cui_logview_view_set_history 接上即可。

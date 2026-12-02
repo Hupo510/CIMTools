@@ -1341,9 +1341,29 @@ void lv_find_draw(cui_ctx *ui, cui_logview_view *v, cui_id canvas_id) {
                 if (flags & CUI_CHANGED) { f->edited = true; f->changed_at = cui_time(ui); r->enabled = true; }
                 /* 回车提交时记住 Shift 状态：Shift+Enter = 反向查找。 */
                 if (flags & CUI_SUBMITTED) { lf_submit(v, true); f->pending_backwards = shift; }
-                if (lf_icon(ui, f, "case", LV_ICON_CASE, "区分大小写 (Alt+C)", r->sensitive)) { r->sensitive = !r->sensitive; changed = true; }
-                if (lf_icon(ui, f, "word", LV_ICON_WORD, "全词匹配 (Alt+W)", r->whole)) { r->whole = !r->whole; changed = true; }
-                if (lf_icon(ui, f, "regex", LV_ICON_REGEX, "使用正则表达式 (Alt+R)", r->regex)) { r->regex = !r->regex; changed = true; }
+                /* 三个选项互斥：正则接管整个匹配模式（正则自带 (?i)、边界写法），
+                 * 打开它就必须关掉另外两个；反过来打开大小写/整词也就退出正则。
+                 * 大小写与整词可以同时开。正则模式下前两项不生效，提示里说明白，
+                 * 免得"关着"被误读成"不区分大小写"。 */
+                const char *case_tip = r->regex ? "区分大小写（正则模式下不生效，用 (?i) 表示不区分）"
+                                                : "区分大小写 (Alt+C)";
+                const char *word_tip = r->regex ? "全词匹配（正则模式下不生效，用 \\b 自己写边界）"
+                                                : "全词匹配 (Alt+W)";
+                if (lf_icon(ui, f, "case", LV_ICON_CASE, case_tip, r->sensitive)) {
+                    r->sensitive = !r->sensitive;
+                    if (r->sensitive) r->regex = false;
+                    changed = true;
+                }
+                if (lf_icon(ui, f, "word", LV_ICON_WORD, word_tip, r->whole)) {
+                    r->whole = !r->whole;
+                    if (r->whole) r->regex = false;
+                    changed = true;
+                }
+                if (lf_icon(ui, f, "regex", LV_ICON_REGEX, "使用正则表达式 (Alt+R)", r->regex)) {
+                    r->regex = !r->regex;
+                    if (r->regex) { r->sensitive = false; r->whole = false; }
+                    changed = true;
+                }
             }
             cui_text(ui, count, .width = CUI_PX(count_width), .nowrap = true, .size = 12, .color = lf_color(ui, 0xcccccc, 0x333333));
             ui->nodes[ui->last_node].id = cui_make_id(ui, "count");
@@ -1361,11 +1381,23 @@ void lv_find_draw(cui_ctx *ui, cui_logview_view *v, cui_id canvas_id) {
                 cui_request_component_focus(ui, canvas_id);
             }
         }
-        /* Alt+C / Alt+W / Alt+R：给不离开键盘的用户准备的快捷开关。 */
+        /* Alt+C / Alt+W / Alt+R：给不离开键盘的用户准备的快捷开关，互斥规则同上。 */
         if ((cui_key_mods(ui) & CUI_MOD_ALT) && cui_focused_id(ui) == query) {
-            if (cui_key_pressed(ui, CUI_KEY_C)) { r->sensitive = !r->sensitive; changed = true; }
-            if (cui_key_pressed(ui, CUI_KEY_W)) { r->whole = !r->whole; changed = true; }
-            if (cui_key_pressed(ui, CUI_KEY_R)) { r->regex = !r->regex; changed = true; }
+            if (cui_key_pressed(ui, CUI_KEY_C)) {
+                r->sensitive = !r->sensitive;
+                if (r->sensitive) r->regex = false;
+                changed = true;
+            }
+            if (cui_key_pressed(ui, CUI_KEY_W)) {
+                r->whole = !r->whole;
+                if (r->whole) r->regex = false;
+                changed = true;
+            }
+            if (cui_key_pressed(ui, CUI_KEY_R)) {
+                r->regex = !r->regex;
+                if (r->regex) { r->sensitive = false; r->whole = false; }
+                changed = true;
+            }
         }
         if (changed) {
             if (f->active != i && f->edited) lf_submit(v, false);

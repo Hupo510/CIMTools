@@ -88,6 +88,8 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\cui\src\cui_charts.c" />
+    <ClCompile Include="..\cui\src\cui_actions.c" />
+    <ClCompile Include="..\cui\src\cui_extras.c" />
     <ClCompile Include="..\cui\src\cui_controls.c" />
     <ClCompile Include="..\cui\src\cui_chrome.c" />
     <ClCompile Include="..\cui\src\cui_core.c" />
@@ -114,6 +116,7 @@
     <ClCompile Include="..\cui\src\render\cui_render_sw.c" />
     <ClCompile Include="..\src\logview.c" />
     <ClCompile Include="..\src\appconfig.c" />
+    <ClCompile Include="..\src\lexer_settings.c" />
     <ClCompile Include="..\src\main.c" />
     <ClCompile Include="..\src\uartview.c" />
     <ClCompile Include="..\widget\cui_sidenav.c" />
@@ -194,6 +197,7 @@
     <ClInclude Include="..\widget\cui_logview_internal.h" />
     <ClInclude Include="..\src\logview.h" />
     <ClInclude Include="..\src\appconfig.h" />
+    <ClInclude Include="..\src\lexer_settings.h" />
     <ClInclude Include="..\src\uartview.h" />
     <ClInclude Include="..\pcre2\include\pcre2.h" />
     <ClInclude Include="..\pcre2\src\config.h" />

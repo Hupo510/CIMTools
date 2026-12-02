@@ -161,6 +161,11 @@ cui_font lv_font_load(cui_ctx *ui, cui_logview_view *v) {
 #endif
 }
 
+/* 宿主可用的公开入口：正文那套等宽字体，见 cui_logview.h 的说明。 */
+cui_font cui_logview_mono_font(cui_ctx *ui) {
+    return lv_font_load(ui, NULL);
+}
+
 cui_font lv_control_load(cui_ctx *ui, cui_logview_view *v) {
     if (!ui) return -1;
 #ifdef CUI_WIN_TEXT

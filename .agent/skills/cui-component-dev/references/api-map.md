@@ -268,6 +268,19 @@ void cui__label_text(cui_ctx *ui, const char *label, cui_font font, float size, 
 void cui__icon_node(cui_ctx *ui, const char *icon, float size, cui_color color);
 ```
 
+两个"少用但救命"的选项组（做只读预览、紧凑行时用）：
+
+- `cui_input_ex` 的 `.font / .color / .background / .height`：字体可传 `lv_font_load` 拿到的
+  等宽字体（`cui_logview_mono_font(ui)`），字色/底色为 `alpha=0` 时回退主题；`.height`
+  对单行也生效，用来和右侧 30 点高的按钮/取色器对齐。改颜色下一帧就生效，可以直接
+  拿输入框当"所见即所得"的预览。
+- `cui_color_picker_ex(ui, id, &c, &(cui_color_picker_opts){ .size = CUI_SIZE_SM,
+  .compact = true, .allow_clear = true })`：`compact` 只画色块不写字（一行里塞两个也不挤），
+  `allow_clear` 在预设色板末尾加一个**透明网格**格（悬停有提示，点它把 `alpha` 清成 0、
+  rgb 保留），`size` 决定触发器与弹层锚点高度。返回 true 表示颜色变了。
+  `alpha == 0` 时触发器和预设项都自动画成棋盘格——纯透明不能画成任何一种纯色，
+  否则会被读成某个色号；透明态的业务含义仍由调用方决定（例如"没有背景"）。
+
 ## 9. 自定义绘制（cui.h:5002）
 
 ```c

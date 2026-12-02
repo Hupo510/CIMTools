@@ -437,36 +437,29 @@ static pcre2_code *ls_compile(const ls_rule *rule, char *error, size_t cap, cui_
     *status = CUI_LOGVIEW_INVALID;
     char pattern[CUI_LOGVIEW_SEARCH_QUERY * 2 + 128];
     size_t n = 0;
-    if (rule->whole) {
+    /* 区分大小写 / 全词只对字面量有意义：正则模式下这两项在查找栏里显示为关
+     * （互斥），模式原文自己决定大小写和边界。 */
+    bool literal = !rule->regex;
+    if (rule->whole && literal) {
         const char *prefix = "(?<![\\p{L}\\p{N}\\p{M}\\p{Pc}])(?:";
         n = strlen(prefix); memcpy(pattern, prefix, n);
     }
     for (const char *p = rule->text; *p; p++) {
-        if (!rule->regex && strchr("\\.^$|?*+()[]{}", *p)) pattern[n++] = '\\';
+        if (literal && strchr("\\.^$|?*+()[]{}", *p)) pattern[n++] = '\\';
         pattern[n++] = *p;
     }
-    if (rule->whole) {
+    if (rule->whole && literal) {
         const char *suffix = ")(?![\\p{L}\\p{N}\\p{M}\\p{Pc}])";
         memcpy(pattern + n, suffix, strlen(suffix)); n += strlen(suffix);
     }
     uint32_t flags = PCRE2_UTF | PCRE2_UCP | PCRE2_NEVER_BACKSLASH_C | PCRE2_MATCH_INVALID_UTF;
     /* 只有任意正则需要逐步回调；字面量保留 PCRE2 的快速跳过优化。 */
-    if (rule->regex) flags |= PCRE2_AUTO_CALLOUT;
-    if (!rule->sensitive) flags |= PCRE2_CASELESS;
+    if (!literal) flags |= PCRE2_AUTO_CALLOUT;
+    if (!rule->sensitive && literal) flags |= PCRE2_CASELESS;
     int err; PCRE2_SIZE at;
     pcre2_compile_context *context = pcre2_compile_context_create(NULL);
     if (!context) { *status = CUI_LOGVIEW_NOMEM; return NULL; }
     pcre2_set_parens_nest_limit(context, 64);
-    if (rule->regex && rule->whole) {
-        pcre2_code *raw = pcre2_compile((PCRE2_SPTR)rule->text, strlen(rule->text), flags, &err, &at, context);
-        if (!raw) {
-            if (err == PCRE2_ERROR_HEAP_FAILED) *status = CUI_LOGVIEW_NOMEM;
-            pcre2_get_error_message(err, (PCRE2_UCHAR *)error, cap);
-            pcre2_compile_context_free(context);
-            return NULL;
-        }
-        pcre2_code_free(raw);
-    }
     pcre2_code *code = pcre2_compile((PCRE2_SPTR)pattern, n, flags, &err, &at, context);
     pcre2_compile_context_free(context);
     if (!code) {
@@ -1805,7 +1798,49 @@ void cui_logview_rules_destroy(cui_logview_rules *lexer) {
     free(lexer);
 }
 
-/* 编译 1..63 条规则。PCRE2 代码不可变，编译一次后由后台回调反复使用。 */
+/* 把字面量转义成"只匹配它自己"的正则片段。
+ * 只转义 ASCII 的非字母数字：UTF-8 多字节首字节 >= 0x80，在它前面加反斜杠
+ * 会被 PCRE2 当成非法转义（UTF 模式下"\\后跟非 ASCII"没有定义）。 */
+static bool lv_escape_literal(char *dst, size_t cap, const char *src) {
+    size_t n = 0;
+    for (const unsigned char *p = (const unsigned char *)src; *p; p++) {
+        bool word = (*p >= '0' && *p <= '9') || (*p >= 'A' && *p <= 'Z') ||
+                    (*p >= 'a' && *p <= 'z') || *p == '_' || *p >= 0x80;
+        if (!word) { if (n + 2 > cap) return false; dst[n++] = '\\'; }
+        if (n + 2 > cap) return false;
+        dst[n++] = (char)*p;
+    }
+    dst[n] = 0;
+    return true;
+}
+
+/* 组出真正交给 PCRE2 的模式：字面量先转义，需要整词时再包一层边界。
+ * 只有字面量需要重组；正则直接用原文（大小写、边界都由模式自己表达）。
+ * 返回 NULL 表示"不需要重组"（调用方走 PCRE2_LITERAL 快路径）或内存不足；
+ * 用 *plain 区分这两种情况。 */
+static char *lv_rule_pattern(const cui_logview_rule *rule, bool *plain) {
+    *plain = false;
+    if (rule->regex || !rule->whole_word) { *plain = true; return NULL; }
+    size_t len = strlen(rule->pattern);
+    char *body = malloc(len * 2 + 1);
+    if (!body) return NULL;
+    if (!lv_escape_literal(body, len * 2 + 1, rule->pattern)) { free(body); return NULL; }
+    /* (?<!\w) / (?!\w) 而不是 \b：规则可能以标点开头或结尾（"[ERR]"，"-"），
+     * 那时 \b 要么不匹配、要么把边界定在标点上。 */
+    size_t need = strlen(body) + 24;
+    char *out = malloc(need);
+    if (!out) { free(body); return NULL; }
+    snprintf(out, need, "(?<!\\w)(?:%s)(?!\\w)", body);
+    free(body);
+    return out;
+}
+
+/* 编译 1..CUI_LOGVIEW_RULE_LIMIT 条规则。PCRE2 代码不可变，编译一次后由后台
+ * 回调反复使用。
+ *
+ * 语义：**区分大小写 / 全词匹配只作用于字面量**。正则模式下这两个选项不生效
+ * （编辑器和查找栏里也显示为关），模式原文决定一切：PCRE 默认就是区分大小写，
+ * 想不敏感就在模式里写 (?i)。这样打开"使用正则"不会悄悄改掉用户写的模式。 */
 cui_logview_status cui_logview_rules_create(const cui_logview_rule *rules, size_t count, cui_logview_rules **out, char *error, size_t capacity) {
     if (!out) return CUI_LOGVIEW_INVALID;
     *out = NULL;
@@ -1818,11 +1853,28 @@ cui_logview_status cui_logview_rules_create(const cui_logview_rule *rules, size_
     for (unsigned i = 0; i < lexer->count; i++) {
         int code; PCRE2_SIZE offset;
         if (!rules[i].pattern) { cui_logview_rules_destroy(lexer); return CUI_LOGVIEW_INVALID; }
-        uint32_t options = rules[i].regex ? PCRE2_UTF | PCRE2_UCP | PCRE2_MATCH_INVALID_UTF : 0;
-        /* 字面量用 PCRE2_LITERAL（不需要 callout 开销）；
-         * 正则加 AUTO_CALLOUT 以便定期检查取消。 */
-        options |= rules[i].regex ? PCRE2_AUTO_CALLOUT : PCRE2_LITERAL;
-        lexer->codes[i] = pcre2_compile((PCRE2_SPTR)rules[i].pattern, PCRE2_ZERO_TERMINATED, options, &code, &offset, NULL);
+        uint32_t options;
+        const char *source = rules[i].pattern;
+        bool plain = false;
+        char *composed = lv_rule_pattern(&rules[i], &plain);
+        if (!plain && !composed) { cui_logview_rules_destroy(lexer); return CUI_LOGVIEW_NOMEM; }
+        if (rules[i].regex) {
+            /* 正则：原文编译，加 AUTO_CALLOUT 便于长行匹配时检查取消。 */
+            options = PCRE2_UTF | PCRE2_UCP | PCRE2_MATCH_INVALID_UTF | PCRE2_AUTO_CALLOUT;
+        } else if (plain) {
+            /* 纯字面量：PCRE2_LITERAL 不做元字符解析，比编译成正则快得多。
+             * 注意 LITERAL 与 UTF/UCP/MATCH_INVALID_UTF 互斥（PCRE2 会报
+             * "invalid option bits"），所以这条路径要换成一组干净的标志。 */
+            options = PCRE2_LITERAL;
+            if (!rules[i].case_sensitive) options |= PCRE2_CASELESS;
+        } else {
+            /* 字面量 + 全词：已经被转义并包上边界，是一条普通正则。 */
+            options = PCRE2_UTF | PCRE2_UCP | PCRE2_MATCH_INVALID_UTF | PCRE2_AUTO_CALLOUT;
+            if (!rules[i].case_sensitive) options |= PCRE2_CASELESS;
+        }
+        if (composed) source = composed;
+        lexer->codes[i] = pcre2_compile((PCRE2_SPTR)source, PCRE2_ZERO_TERMINATED, options, &code, &offset, NULL);
+        free(composed);
         if (!lexer->codes[i]) {
             unsigned char detail[160];
             pcre2_get_error_message(code, detail, sizeof detail);
@@ -1847,20 +1899,67 @@ static int lv_rules_callout(pcre2_callout_block *block, void *user) {
     return in->cancelled && in->cancelled(in->cancel_context) ? PCRE2_ERROR_CALLOUT : 0;
 }
 
-/* 输出一段样式；相邻同样式合并。输出耗尽时明确返回 false（上层报 LIMIT）。 */
-static bool lv_rules_emit(cui_logview_style_run *runs, size_t capacity, size_t *count, size_t start, size_t end, unsigned rule) {
-    if (*count && runs[*count - 1].style == rule + 1 && runs[*count - 1].start + runs[*count - 1].length == start) {
-        runs[*count - 1].length += (uint32_t)(end - start);
-        return true;
+/* 把 [s,e) 以 style 覆盖到"按 start 排序、互不重叠"的 run 表上。
+ *
+ *  只有一条规则：**后画的覆盖先画的**。调用方按规则**倒序**喂匹配，所以新
+ *  span 的优先级一定高于表里已有的——直接挖掉重叠部分、在缺口里插自己即可。
+ *  被压住的那条如果只盖住一部分，左边/右边的残段原样保留（最多各一段），
+ *  所以一次覆盖最多让 run 数 +2。
+ *
+ *  from 之前的 run 都在更早的行或更早的位置，与本次覆盖无关，跳过不看。
+ *  返回 false 表示容量不足（上层报 LIMIT）。 */
+static bool lv_rules_stamp(cui_logview_style_run *runs, size_t capacity, size_t *count,
+                           size_t from, uint32_t s, uint32_t e, uint16_t style) {
+    size_t n = *count;
+    size_t i0 = from;
+    while (i0 < n && (uint32_t)(runs[i0].start + runs[i0].length) <= s) i0++;
+    size_t i1 = i0;
+    while (i1 < n && runs[i1].start < e) i1++;
+    bool left = i0 < i1 && runs[i0].start < s;
+    bool right = i0 < i1 && (uint32_t)(runs[i1 - 1].start + runs[i1 - 1].length) > e;
+    size_t added = 1 + (left ? 1u : 0u) + (right ? 1u : 0u);
+    size_t removed = i1 - i0;
+    if (n - removed + added > capacity) return false;
+    cui_logview_style_run l = {0, 0, 0}, r = {0, 0, 0};
+    if (left) { l = runs[i0]; l.length = s - l.start; }
+    if (right) {
+        const cui_logview_style_run *t = &runs[i1 - 1];
+        r.start = e;
+        r.length = (uint32_t)(t->start + t->length) - e;
+        r.style = t->style;
     }
-    if (*count == capacity) return false;
-    runs[(*count)++] = (cui_logview_style_run){(uint32_t)start, (uint32_t)(end - start), (uint16_t)(rule + 1)};
+    if (added != removed) memmove(&runs[i0 + added], &runs[i1], (n - i1) * sizeof *runs);
+    size_t w = i0;
+    if (left) runs[w++] = l;
+    runs[w].start = s;
+    runs[w].length = e - s;
+    runs[w].style = style;
+    w++;
+    if (right) runs[w++] = r;
+    *count = n - removed + added;
     return true;
 }
 
-/* 规则扫描：逐行、最左优先、同起点按配置顺序。
- * 每行只为每条规则保留"下一个候选"，所以成本约等于规则数 × 行数，
- * 不建立逐字节样式数组（那是 1 字节 = 1 次分配的灾难）。 */
+/* 相邻且同样式的 run 合并。覆盖之后同色段落可能被切成几截，合并能把数量
+ * 压回去（容量是按 run 数算的）。from 之前是上一行的结果，不动。 */
+static void lv_rules_stamp_merge(cui_logview_style_run *runs, size_t *count, size_t from) {
+    size_t w = from;
+    for (size_t i = from; i < *count; i++) {
+        if (w > from && runs[w - 1].style == runs[i].style &&
+            runs[w - 1].start + runs[w - 1].length == runs[i].start) {
+            runs[w - 1].length += runs[i].length;
+        } else {
+            runs[w++] = runs[i];
+        }
+    }
+    *count = w;
+}
+
+/* 规则扫描：逐行、**倒序应用**（数组里靠前的规则优先级更高）。
+ * 每条规则独立找完本行的全部匹配并"盖章"，重叠处后盖的胜出；因为从最后一条
+ * 往前遍历，最终效果就是"越靠前越优先，不会被靠后的规则覆盖"。
+ * 成本约等于规则数 × 行数（每条规则在本行上各扫一遍），不建立逐字节样式数组
+ * （那是 1 字节 = 1 次分配的灾难）。 */
 cui_logview_status cui_logview_rules_scan(void *user, const cui_logview_lex_input *in,
     cui_logview_style_run *runs, size_t capacity, size_t *count, unsigned char state[CUI_LOGVIEW_LEX_STATE]) {
     cui_logview_rules *lexer = user;
@@ -1882,39 +1981,43 @@ cui_logview_status cui_logview_rules_scan(void *user, const cui_logview_lex_inpu
     for (size_t base = 0; base < in->length;) {
         const unsigned char *lf = (const unsigned char *)memchr(in->text + base, '\n', in->length - base);
         size_t length = lf ? (size_t)(lf - in->text) - base : in->length - base;
-        size_t starts[CUI_LOGVIEW_RULE_LIMIT] = {0}, ends[CUI_LOGVIEW_RULE_LIMIT] = {0};
-        bool valid[CUI_LOGVIEW_RULE_LIMIT] = {0};
-        size_t at = 0;
-        while (at < length) {
-            if (in->cancelled && in->cancelled(in->cancel_context)) { status = CUI_LOGVIEW_CANCELLED; goto done; }
-            unsigned chosen = CUI_LOGVIEW_RULE_LIMIT;
-            size_t first = SIZE_MAX;
-            for (unsigned i = 0; i < lexer->count; i++) {
-                if (!valid[i] || starts[i] < at) {
-                    int rc = pcre2_match(lexer->codes[i], in->text + base, length, at, 0, md, context);
-                    if (rc < 0 && rc != PCRE2_ERROR_NOMATCH) {
-                        status = rc == PCRE2_ERROR_CALLOUT ? CUI_LOGVIEW_CANCELLED :
-                            rc == PCRE2_ERROR_MATCHLIMIT || rc == PCRE2_ERROR_DEPTHLIMIT || rc == PCRE2_ERROR_HEAPLIMIT ?
-                            CUI_LOGVIEW_LIMIT : CUI_LOGVIEW_INVALID;
-                        goto done;
-                    }
-                    valid[i] = true;
-                    starts[i] = ends[i] = SIZE_MAX;
-                    if (rc >= 0) {
-                        PCRE2_SIZE *o = pcre2_get_ovector_pointer(md);
-                        starts[i] = o[0]; ends[i] = o[1];
-                    }
+        const size_t line_from = *count;   /* 本行的 run 从这里开始；上一行的结果不动 */
+        /* ---- 倒序应用规则：靠前的规则后画，所以永远不会被靠后的规则覆盖 ----
+         * 每条规则在本行里找完全部匹配，逐个"盖章"。重叠时后盖章的胜出，
+         * 而倒序遍历保证了"越靠前优先级越高"这条语义。 */
+        for (int i = (int)lexer->count - 1; i >= 0 && status == CUI_LOGVIEW_OK; i--) {
+            size_t at = 0;
+            while (at <= length) {
+                if (in->cancelled && in->cancelled(in->cancel_context)) { status = CUI_LOGVIEW_CANCELLED; goto done; }
+                int rc = pcre2_match(lexer->codes[i], in->text + base, length, at, 0, md, context);
+                if (rc == PCRE2_ERROR_NOMATCH) break;
+                if (rc < 0) {
+                    status = rc == PCRE2_ERROR_CALLOUT ? CUI_LOGVIEW_CANCELLED :
+                        rc == PCRE2_ERROR_MATCHLIMIT || rc == PCRE2_ERROR_DEPTHLIMIT || rc == PCRE2_ERROR_HEAPLIMIT ?
+                        CUI_LOGVIEW_LIMIT : CUI_LOGVIEW_INVALID;
+                    goto done;
                 }
-                if (starts[i] < first) { first = starts[i]; chosen = i; }
+                PCRE2_SIZE *o = pcre2_get_ovector_pointer(md);
+                size_t s = o[0], e = o[1];
+                if (e > length) { status = CUI_LOGVIEW_INVALID; goto done; }
+                if (e <= s) {
+                    /* 空匹配（"a*" 这种）：跳到下一个字符再试，否则原地打转。
+                     * 按 UTF-8 续字节跳，避免落在码点中间让 PCRE2 报 BADUTFOFFSET。 */
+                    size_t next = s + 1;
+                    while (next < length && ((unsigned char)in->text[base + next] & 0xC0) == 0x80) next++;
+                    if (next > length) break;
+                    at = next;
+                    continue;
+                }
+                if (!lv_rules_stamp(runs, capacity, count, line_from,
+                                    (uint32_t)(base + s), (uint32_t)(base + e), (uint16_t)(i + 1))) {
+                    status = CUI_LOGVIEW_LIMIT;
+                    goto done;
+                }
+                at = e;
             }
-            if (chosen == CUI_LOGVIEW_RULE_LIMIT) break;
-            if (ends[chosen] <= first || ends[chosen] > length) { status = CUI_LOGVIEW_INVALID; goto done; }
-            if (!lv_rules_emit(runs, capacity, count, base + first, base + ends[chosen], chosen)) {
-                status = CUI_LOGVIEW_LIMIT;
-                goto done;
-            }
-            at = ends[chosen];
         }
+        lv_rules_stamp_merge(runs, count, line_from);
         base += length + (lf ? 1 : 0);
     }
 done:

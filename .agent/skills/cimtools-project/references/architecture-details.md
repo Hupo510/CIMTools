@@ -93,6 +93,24 @@ cui_logview_rules_attach(rules, ui, view);
 
 串口页的批处理目标是避免每个 UI 帧都生成新的排版世代。
 
+### 词法规则（`cui_logview_rule`）
+
+规则表只有一份真源：`cim_config_rules()`。日志页和串口页各自编译一份
+`cui_logview_rules`，但定义都来自配置，所以设置面板改一次，两边同时生效。
+
+- **优先级 = 数组下标，越靠前越高**。扫描时按规则**倒序**逐条盖章（后画的覆盖先画的），
+  所以下标 0 的规则最后落笔，能压住所有重叠片段；同一起点时更不必说。
+  实现见 `widget/cui_logview_scan.c` 的 `lv_rules_stamp` / `lv_rules_stamp_merge`。
+- **区分大小写 / 全词匹配只对字面量生效**。`regex = true` 时这两位一律不看，模式原文
+  决定一切（`(?i)` 表示不区分，`\b` 表示边界）——打开正则不会悄悄改写用户的模式。
+  查找栏（`cui_logview_find.c` 的 `ls_compile`）用的是同一套口径。
+- 字段是正向语义：`case_sensitive = true` 才区分大小写，**默认 false（不区分）**。
+  旧配置里的反义键 `ignore_case` 在读盘时取反迁移，写盘只写 `case_sensitive`。
+- 开关的互斥只由调用方维护：正则开 ⇒ 另两位清掉；大小写/整词开 ⇒ 关正则；大小写与
+  整词可以同时开。设置面板（`src/lexer_settings.c`）与查找栏的按钮、Alt+C/W/R 都是这么写的。
+- 上限 64 条：`CIM_CONFIG_RULE_MAX` 与 `CUI_LOGVIEW_RULE_LIMIT`
+  （= `CUI_LOGVIEW_STYLE_COUNT - 1`）必须一致。
+
 ## 5. `uartview` 串口页
 
 ```text

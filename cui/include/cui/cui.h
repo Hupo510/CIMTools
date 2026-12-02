@@ -697,6 +697,9 @@ typedef struct cui_input_opts {
     cui_control_size size;
     cui_size width;
     float height;              /* 高度，单位为点；正数对单行也生效（内联编辑用），负值填满空间 */
+    cui_font font;             /* 文本字体，默认 CUI_FONT_BODY；等宽预览传 CUI_FONT_MONO 或宿主字体 */
+    cui_color color;           /* 文本颜色；alpha 为 0 表示跟随主题前景色 */
+    cui_color background;      /* 输入框底色；alpha 为 0 表示跟随主题 SURFACE */
     const char *prefix;        /* 值之前的弱化文本，例如 "$" 或 "https://" */
     const char *suffix;        /* 值之后的弱化文本，例如 "USD" 或 "kg" */
 } cui_input_opts;
@@ -759,6 +762,18 @@ CUI_API bool cui_calendar(cui_ctx *ui, const char *id, cui_date *value);
 typedef struct cui_date_opts { int _; const char *label; const char *placeholder; cui_size width; } cui_date_opts;
 CUI_API bool cui_date_picker_ex(cui_ctx *ui, const char *id, cui_date *value, const cui_date_opts *opts);
 
+/* 颜色触发器 + HSV 弹层。返回 true 表示本次帧里颜色变了。
+ *  size 为 SM 时高度与其它小控件一致（30），可以并排放进紧凑的工具行；
+ *  compact 只画色块（hex 进提示气泡）；allow_clear 在预设色板末尾加一个透明
+ *  网格格（悬停有提示），点它把 alpha 置 0（rgb 保留），用来表达"没有颜色"。
+ *  alpha 为 0 时，触发器和预设项都画成棋盘格，而不是任何一种纯色。 */
+typedef struct cui_color_picker_opts {
+    int _;
+    cui_control_size size;
+    bool compact;
+    bool allow_clear;
+} cui_color_picker_opts;
+CUI_API bool cui_color_picker_ex(cui_ctx *ui, const char *id, cui_color *value, const cui_color_picker_opts *opts);
 CUI_API bool cui_color_picker(cui_ctx *ui, const char *id, cui_color *value);
 
 /* ------------------------------------------------------------------------ */

@@ -171,6 +171,8 @@ bool cui_xxx_ex(cui_ctx *ui, const xxx_entry *items, int count, const xxx_opts *
 | 拖拽改宽度 | 上一帧 `cui__interact(handle, CUI_IF_DRAG)` → `drag_w = clamp(mx - panel.x)`；松手后弹簧吸附 + 滞回切形态 | patterns |
 | 分组标题折叠后退化成线 | 同一条目数组里放 `SECTION`，按 `t` 在"标题文字"与"短分隔线"之间切换 | patterns |
 | 多实例 | 全部子 id 由 `opts.id` 派生，并 `cui_push_id` 包住内部循环 | internals |
+| 输入框做等宽/彩色预览 | `cui_input(..., .font = mono, .color = ink, .background = back, .height = 30)`（alpha=0 回退主题） | api-map |
+| 一行里塞两个紧凑色块 | `cui_color_picker_ex(..., .size = CUI_SIZE_SM, .compact = true, .allow_clear = true)` | api-map |
 
 ## 诊断手册（症状 → 第一嫌疑）
 

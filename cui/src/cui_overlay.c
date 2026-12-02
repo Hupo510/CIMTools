@@ -1645,8 +1645,75 @@ void cui__color_picker_open(cui_ctx *ui, cui_id id, cui_color value) {
     if (p) p->at_mouse = false;
 }
 
-/** 绘制颜色触发器，并将其 HSV 控件与调用方提供的 RGB 对齐。 */
-bool cui_color_picker(cui_ctx *ui, const char *id_str, cui_color *value) {
+/* ---------------------------------------------------------------- 透明网格
+ * 取色器里"纯透明"不是一个颜色，画成任何纯色都会被当成某种色号，所以用棋盘格
+ * 表达"这里什么都没有"——触发器和预设项都用它。
+ *
+ * 组件没有圆角裁剪（只有矩形 cui_push_clip），所以圆形的棋盘格靠"整格都在圆内
+ * 才画"来收边：底色铺满整圆，边缘缺掉的深色格由底色补上，看上去仍是圆的。 */
+typedef struct { unsigned light, dark; } cui__checker;
+
+static void cui__paint_checker(cui_ctx *ui, cui_node *n, void *data) {
+    cui__checker *c = data;
+    cui_rect r = n->rect;
+    cui_draw_rect(ui, r, n->radius, CUI_RGB(c->light));
+    float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f;
+    float rad = CUI_MIN(r.w, r.h) * 0.5f;
+    float cell = CUI_MAX(2.5f, r.h / 6.0f);      /* 6×6 格：小圆点上仍能看出棋盘 */
+    float half = cell * 0.5f;
+    float lim = rad - half * 1.05f;              /* 留一格半：格子角最多探出 0.7 点，被描边压掉 */
+    if (lim <= 0) return;
+    int rows = (int)ceilf(r.h / cell), cols = (int)ceilf(r.w / cell);
+    cui_push_clip(ui, r);
+    for (int gy = 0; gy < rows; gy++) {
+        for (int gx = 0; gx < cols; gx++) {
+            if (((gx + gy) & 1) == 0) continue;
+            float x = r.x + (float)gx * cell, y = r.y + (float)gy * cell;
+            float dx = x + half - cx, dy = y + half - cy;
+            if (dx * dx + dy * dy > lim * lim) continue;
+            cui_rect q = { x, y, cell, cell };
+            cui_draw_rect(ui, q, CUI_CORNERS(0), CUI_RGB(c->dark));
+        }
+    }
+    cui_pop_clip(ui);
+    /* 边框要压在格子之上（组件的 border 在 paint 之前画，会被底色盖掉），
+     * 顺便让"当前选中"的 2 点高亮环也能显示在棋盘格上。 */
+    float bw = n->border > 0 ? (float)n->border : 1.0f;
+    cui_color bc = n->border_color.a ? n->border_color : cui__rgba(0, 0, 0, 46);
+    cui_draw_rect_border(ui, r, n->radius, cui__rgba(0, 0, 0, 0), bc, bw);
+}
+
+/* 棋盘两格的颜色：都从主题推导，深色主题下是两级灰，浅色主题下是两级浅灰，
+ * 不会像纯白/纯黑那样在某一套主题里格格不入。 */
+static void cui__checker_colors(cui_ctx *ui, cui__checker *c) {
+    cui_color base = CUI_C(ui, SURFACE), ink = CUI_C(ui, FOREGROUND);
+    cui_color a = cui_mix(base, ink, 0.20f);
+    cui_color b = cui_mix(base, ink, 0.55f);
+    c->light = ((unsigned)a.r << 16) | ((unsigned)a.g << 8) | (unsigned)a.b;
+    c->dark = ((unsigned)b.r << 16) | ((unsigned)b.g << 8) | (unsigned)b.b;
+}
+
+/* 一个圆形透明色块节点（22 点或紧凑尺寸），返回节点下标。 */
+static int cui__checker_node(cui_ctx *ui, cui_id id, float size) {
+    int n = cui__leaf(ui, id, CUI_PX(size), CUI_PX(size));
+    cui__checker *c = cui__frame_alloc(ui, sizeof *c);
+    cui__checker_colors(ui, c);
+    ui->nodes[n].radius = CUI_CORNERS(size * 0.5f);
+    ui->nodes[n].paint = cui__paint_checker;
+    ui->nodes[n].paint_data = c;
+    ui->nodes[n].border = 1;
+    ui->nodes[n].border_color = cui__rgba(0, 0, 0, 30);
+    return n;
+}
+
+/** 绘制颜色触发器，并将其 HSV 控件与调用方提供的 RGB 对齐。
+ *  size 决定高度（SM 用于紧凑的工具行）；compact 只画色块，hex 文本进提示气泡；
+ *  allow_clear 在预设色板末尾多一个透明网格项，点它把 alpha 置 0（用于"无背景"）。
+ *  值为纯透明时，触发器本身也画成透明网格，而不是"某种颜色"。 */
+bool cui_color_picker_ex(cui_ctx *ui, const char *id_str, cui_color *value, const cui_color_picker_opts *o) {
+    cui_color_picker_opts d;
+    memset(&d, 0, sizeof d);
+    if (!o) o = &d;
     cui_id id = cui_make_id(ui, id_str);
     cui_id pid = id ^ 0xC010Eu;
     cui__color_state *st = cui_state(ui, id, sizeof *st);
@@ -1664,11 +1731,14 @@ bool cui_color_picker(cui_ctx *ui, const char *id_str, cui_color *value) {
     }
     float *hv = cui_state(ui, id ^ 1u, sizeof(float));
     cui__tween(ui, hv, r.hovered ? 1.0f : 0.0f, CUI__T_HOVER);
+    float h = cui__control_height(ui, o->size);
     int i = cui__node_new(ui, id);
     cui_node *n = &ui->nodes[i];
-    n->dir = CUI_ROW; n->align = CUI_ALIGN_CENTER; n->gap = 8;
-    n->h = CUI_PX(36); n->pad[1] = CUI__FIELD_PAD; n->pad[3] = 6;
-    n->radius = CUI_CORNERS(CUI__R_CONTROL(ui, 36));
+    n->dir = CUI_ROW; n->align = CUI_ALIGN_CENTER; n->justify = CUI_JUSTIFY_CENTER; n->gap = 8;
+    n->h = CUI_PX(h);
+    if (o->compact) { n->w = CUI_PX(h); n->pad[1] = n->pad[3] = 0; }
+    else { n->pad[1] = CUI__FIELD_PAD; n->pad[3] = 6; }
+    n->radius = CUI_CORNERS(CUI__R_CONTROL(ui, h));
     n->bg = CUI_C(ui, SURFACE);
     n->border = 1;
     n->border_color = cui__control_edge(ui, *hv);
@@ -1676,14 +1746,23 @@ bool cui_color_picker(cui_ctx *ui, const char *id_str, cui_color *value) {
     cui__mark_interactive(ui, i, CUI_IF_FOCUSABLE);
     if (r.hovered) cui__set_cursor(ui, CUI_CURSOR_HAND);
     cui__open(ui, i);
-    int sw = cui__leaf(ui, 0, CUI_PX(24), CUI_PX(24));
-    ui->nodes[sw].bg = *value;
-    ui->nodes[sw].radius = CUI_CORNERS(12);
-    ui->nodes[sw].border = 1;
-    ui->nodes[sw].border_color = cui__rgba(0, 0, 0, 30);
-    int t = cui__text_node(ui, cui__frame_printf(ui, "#%02X%02X%02X", value->r, value->g, value->b), -1, CUI_FONT_MONO,
-                           cui__fs(ui, ui->theme.text_body), CUI_C(ui, FOREGROUND), false);
-    ui->nodes[t].line_height = 1.3f;
+    float sw = o->compact ? h - 10 : h - 12;
+    if (!value->a) {
+        /* 纯透明：画透明网格。写"无"字在紧凑形态里挤不下，而网格本身就是通用
+         * 语义（谁看到棋盘格都知道是"没有颜色"）。 */
+        cui__checker_node(ui, 0, sw);
+    } else {
+        int swatch = cui__leaf(ui, 0, CUI_PX(sw), CUI_PX(sw));
+        ui->nodes[swatch].bg = *value;
+        ui->nodes[swatch].radius = CUI_CORNERS(sw * 0.5f);
+        ui->nodes[swatch].border = 1;
+        ui->nodes[swatch].border_color = cui__rgba(0, 0, 0, 30);
+    }
+    if (!o->compact) {
+        int t = cui__text_node(ui, value->a ? cui__frame_printf(ui, "#%02X%02X%02X", value->r, value->g, value->b) : "透明",
+                               -1, CUI_FONT_MONO, cui__fs(ui, ui->theme.text_body), CUI_C(ui, FOREGROUND), false);
+        ui->nodes[t].line_height = 1.3f;
+    }
     cui__close(ui);
     cui__focus_ring(ui, i, r.focus_visible ? 1.0f : 0.0f);
     ui->last_id = id;
@@ -1699,7 +1778,9 @@ bool cui_color_picker(cui_ctx *ui, const char *id_str, cui_color *value) {
         if (hr.active && ui->mdown[0] && hrr.w > 0) st->h = cui__clampf((ui->mx - hrr.x) / hrr.w, 0, 0.9999f) * 360.0f;
         if ((sr.active || hr.active) && ui->mdown[0]) {
             *value = cui__hsv(st->h, st->s, st->v);
-            value->a = old.a;
+            /* 从"透明"里拖出一个颜色：alpha 必须同时变回不透明，
+             * 否则改了 HSV 却依然看不见（"无背景"要按住色相环拖不动）。 */
+            value->a = old.a ? old.a : 255;
         }
         int svn = cui__leaf(ui, svid, CUI_FILL, CUI_PX(150));
         cui__mark_interactive(ui, svn, 0);
@@ -1715,27 +1796,61 @@ bool cui_color_picker(cui_ctx *ui, const char *id_str, cui_color *value) {
         ui->nodes[hn].paint = cui__paint_hue;
         ui->nodes[hn].paint_data = hp;
         static const uint32_t presets[8] = { 0x111111, 0x7747ff, 0x0562ef, 0x00864b, 0xf3ad20, 0xc25300, 0xd1403a, 0xd23286 };
+        const int total = o->allow_clear ? 9 : 8;   /* 第 9 个是"纯透明"格 */
         int row = cui__node_new(ui, 0);
         ui->nodes[row].dir = CUI_ROW; ui->nodes[row].justify = CUI_JUSTIFY_BETWEEN;
         cui__open(ui, row);
-        for (int k = 0; k < 8; k++) {
+        for (int k = 0; k < total; k++) {
             cui_id cid = cui__hash(&k, sizeof k, pid);
             cui_interact cr = cui__interact(ui, cid, 0);
-            int c = cui__leaf(ui, cid, CUI_PX(22), CUI_PX(22));
-            cui_color pc = CUI_RGB(presets[k]);
-            ui->nodes[c].bg = pc;
-            ui->nodes[c].radius = CUI_CORNERS(11);
-            bool same = pc.r == value->r && pc.g == value->g && pc.b == value->b;
-            if (same) { ui->nodes[c].border = 2; ui->nodes[c].border_color = CUI_C(ui, SURFACE_RAISED); ui->nodes[c].elevation = CUI_ELEVATION_RESTING; }
+            bool clear = (k == 8);
+            int c;
+            if (clear) {
+                c = cui__checker_node(ui, cid, 22);
+            } else {
+                c = cui__leaf(ui, cid, CUI_PX(22), CUI_PX(22));
+                ui->nodes[c].bg = CUI_RGB(presets[k]);
+                ui->nodes[c].radius = CUI_CORNERS(11);
+            }
+            bool same = clear ? !value->a
+                              : (value->a && presets[k] == (((unsigned)value->r << 16) |
+                                                            ((unsigned)value->g << 8) | value->b));
+            if (same) {
+                ui->nodes[c].border = 2;
+                ui->nodes[c].border_color = CUI_C(ui, SURFACE_RAISED);
+                ui->nodes[c].elevation = CUI_ELEVATION_RESTING;
+            }
             cui__mark_interactive(ui, c, 0);
             if (cr.hovered) cui__set_cursor(ui, CUI_CURSOR_HAND);
-            if (cr.clicked) { pc.a = old.a; *value = pc; cui__rgb_to_hsv(pc, &st->h, &st->s, &st->v); }
+            if (cr.clicked) {
+                if (clear) {
+                    /* 只清 alpha，保留 rgb：再点别的预设时回到它，比从白色重来顺手。 */
+                    value->a = 0;
+                } else {
+                    cui_color pc = CUI_RGB(presets[k]);
+                    pc.a = old.a ? old.a : 255;
+                    *value = pc;
+                    cui__rgb_to_hsv(pc, &st->h, &st->s, &st->v);
+                }
+            }
+            if (clear) {
+                ui->last_id = cid;                 /* tooltip 认 last_id，见 toggle_group */
+                cui_tooltip(ui, "透明（无颜色）");
+            }
         }
         cui__close(ui);
         cui__popup_end(ui);
+        /* 弹层里给透明格挂过提示，last_id 被改成格子 id 了；恢复成触发器，
+         * 否则调用方紧接着的 cui_tooltip 会认错锚点（气泡跑到格子上）。 */
+        ui->last_id = id;
     }
     st->last = *value;
     return memcmp(&old, value, sizeof old) != 0;
+}
+
+/* 旧签名：中等尺寸、显示 hex、不提供"透明"。 */
+bool cui_color_picker(cui_ctx *ui, const char *id_str, cui_color *value) {
+    return cui_color_picker_ex(ui, id_str, value, NULL);
 }
 
 /* ------------------------------------------------------------------------ */

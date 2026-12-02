@@ -293,6 +293,19 @@ static bool cfg_parse_rules(json_t *list, cui_logview_rule *out, size_t cap, siz
         r->underline = json_is_true(json_object_get(item, "underline"));
         r->background_set = json_is_true(json_object_get(item, "background_set"));
         r->fixed_background = json_is_true(json_object_get(item, "fixed_background"));
+        /* 新键 case_sensitive（true = 区分大小写，默认 false = 不区分）。
+         * 老配置里是反义键 ignore_case，读到时取反迁移，免得升级后所有规则的
+         * 大小写敏感度悄悄翻一遍。 */
+        json_t *cs = json_object_get(item, "case_sensitive");
+        if (json_is_boolean(cs)) {
+            r->case_sensitive = json_is_true(cs);
+        } else {
+            json_t *legacy = json_object_get(item, "ignore_case");
+            r->case_sensitive = json_is_boolean(legacy) ? !json_is_true(legacy) : false;
+        }
+        r->whole_word = json_is_true(json_object_get(item, "whole_word"));
+        /* 互斥由写入口保证；文件是手改的也可能出现"正则 + 整词"，
+         * 这种组合本身不矛盾（正则里包边界），照收。 */
     }
     *count = n;
     return true;
@@ -428,7 +441,8 @@ static unsigned long long cfg_sig_lexer(void) {
                                  | ((unsigned long long)(unsigned)r->background << 32);
         flags ^= (unsigned long long)(r->regex ? 1u : 0u) | (r->bold ? 2u : 0u)
                | (r->italic ? 4u : 0u) | (r->underline ? 8u : 0u)
-               | (r->background_set ? 16u : 0u) | (r->fixed_background ? 32u : 0u);
+               | (r->background_set ? 16u : 0u) | (r->fixed_background ? 32u : 0u)
+               | (r->case_sensitive ? 64u : 0u) | (r->whole_word ? 128u : 0u);
         h ^= flags;
         h *= 1099511628211ULL;
     }
@@ -631,6 +645,8 @@ static json_t *cfg_rules_json(void) {
         json_object_set_new(item, "underline", json_boolean(r->underline));
         json_object_set_new(item, "background_set", json_boolean(r->background_set));
         json_object_set_new(item, "fixed_background", json_boolean(r->fixed_background));
+        json_object_set_new(item, "case_sensitive", json_boolean(r->case_sensitive));
+        json_object_set_new(item, "whole_word", json_boolean(r->whole_word));
         json_array_append_new(list, item);
     }
     return list;
@@ -1142,6 +1158,10 @@ bool cim_config_set_rules(const cui_logview_rule *rules, size_t count) {
     g.dirty |= CFG_DIRTY_LEXER;
     cfg_commit();
     return true;
+}
+
+bool cim_config_reset_rules(void) {
+    return cim_config_set_rules(k_default_rules, CFG_DEFAULT_RULE_COUNT);
 }
 
 /* ---- 查找历史 ---- */

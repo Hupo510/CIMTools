@@ -649,7 +649,9 @@ int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_inp
     if (rf.hovered) cui__set_cursor(ui, CUI_CURSOR_TEXT);
     bool was_focused = ui->focus == id;
     float size = cui__fs(ui, o->size == CUI_SIZE_SM ? ui->theme.text_sm : ui->theme.text_body);
-    cui_font font = CUI_FONT_BODY;
+    /* 宿主可以指定字体（等宽预览、代码输入）。默认仍是正文角色；
+     * 内联编辑覆盖时以覆盖值为准——它替换的那段文本决定了字体。 */
+    cui_font font = o->font ? o->font : CUI_FONT_BODY;
     if (ui->tf_override) {   /* 内联编辑：字体与它所替换的文本一致 */
         font = ui->tf_font;
         size = ui->tf_size;
@@ -712,7 +714,8 @@ int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_inp
         bn->pad[1] = bn->pad[3] = CUI__FIELD_PAD;
         if (multiline) { bn->pad[0] = bn->pad[2] = 8; }
         if (o->icon || search_icon) bn->pad[3] = CUI__FIELD_PAD_ICON;
-        bn->bg = disabled ? CUI_C(ui, SURFACE_MUTED) : CUI_C(ui, SURFACE);
+        bn->bg = o->background.a ? o->background
+                                 : (disabled ? CUI_C(ui, SURFACE_MUTED) : CUI_C(ui, SURFACE));
         bn->border = 1;
         cui_color border = cui__control_edge(ui, e->hover);
         cui_color focus_c = cui__edge_on(ui);
@@ -762,7 +765,8 @@ int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_inp
     p->caret_phase = ui->time - ui->caret_time;
     p->font = font; p->size = size;
     p->placeholder = o->placeholder;
-    p->text = CUI_C(ui, FOREGROUND);
+    /* color.a == 0 表示"跟主题走"：光标、选区、占位色不变，只有正文换色。 */
+    p->text = o->color.a ? o->color : CUI_C(ui, FOREGROUND);
     p->placeholder_color = CUI_C(ui, TEXT_MUTED);
     p->caret = cui__emphasis(ui);
     p->selection = ui->accent == CUI_ACCENT_NEUTRAL ? cui_alpha(cui_oklch(0.6f, 0.13f, 250, 1), 0.28f) : cui_alpha(CUI_C(ui, ACCENT), 0.26f);
