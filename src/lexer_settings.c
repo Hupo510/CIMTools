@@ -6,10 +6,12 @@
  *  设置菜单 →「词法分析规则…」打开右侧抽屉（cui_sheet）。抽屉里一行一条规则，
  *  从左到右：
  *
- *      ⠿  规则文本（等宽、字色=规则色）  [Aa|ab|.*]  ■前景  ■背景  🗑
+ *      ⠿  规则文本（等宽、字色=规则色）  [Aa|ab|.*]  [B|I|U]  ■前景  ■背景  🗑
  *
- *  三个图标按钮依次是：区分大小写、全词匹配、使用正则表达式（图标与查找栏同一套，
- *  不写字，标签只出现在提示气泡里）。
+ *  第一组三个图标按钮依次是：区分大小写、全词匹配、使用正则表达式（图标与查找栏
+ *  同一套，不写字，标签只出现在提示气泡里）。紧跟着的第二组是字形三连：粗体、
+ *  斜体、下划线——三件事互相独立，用 cui_button_group 连成一排，读起来是"同一个
+ *  词的三种排法"，不是一个词三个无关开关。
  *
  *  行用 cui_reorder_item 构建，所以整行可以拖动排序：**越靠前优先级越高**。
  *  这是组件扫描器的实现约定（widget/cui_logview_scan.c）：规则按**倒序**应用，
@@ -20,7 +22,8 @@
  * ----------------------------------------------------------------------------
  *  插件式控件很容易"一个大一个小"：输入框默认按行高撑（28.5），取色器以前写死
  *  36，切换组按 control_sm=30。这里统一用 LP_ROW_H = 30：输入框显式 `height`，
- *  取色器走 SM 紧凑形态，切换组与图标按钮用 CUI_SIZE_SM，行高就自然对齐了。
+ *  取色器走 SM 紧凑形态，切换组、按钮组与图标按钮用 CUI_SIZE_SM，行高就自然
+ *  对齐了（按钮组的 SM 高度也是 control_sm=30，组不会被撑高）。
  *
  *  三、颜色预览
  * ----------------------------------------------------------------------------
@@ -36,6 +39,10 @@
  *      ② 通过才 cim_config_set_rules 写配置 —— 正则写错时盘上仍是上一版好规则，
  *         正文不会突然变成一片单色；错误只显示在抽屉顶部。
  *  关闭抽屉时补一次应用，改完直接点关闭也不会丢。
+ *
+ *  规则文本输入框**不走按键即生效**：打字只改草稿，失焦或回车才提交（见规则行
+ *  ① 号注释）。每按一个键就重编译整张规则表、重扫整屏，代价是正文不停地"失去
+ *  高亮 → 补回来"，看起来就是改规则时日志一直在闪。
  *
  *  五、id 命名空间
  * ----------------------------------------------------------------------------
@@ -78,6 +85,9 @@ struct lexer_panel {
     int next_uid;
     bool was_open;
     bool dirty;                       /* 有未落盘的修改 */
+    /* 有"打了字但还没提交"的规则文本（焦点还在输入框里）。提交时机是失焦 /
+     * 回车 / 关闭抽屉（见规则行 ① 号注释），提交后与其它改动一样走去抖落盘。 */
+    bool text_pending;
     double touched_at;                /* 最后一次修改的时间戳 */
     bool error_valid;
     char error[192];
@@ -120,6 +130,7 @@ static void lp_load(lexer_panel *p) {
         p->order[i] = i;
     }
     p->dirty = false;
+    p->text_pending = false;
     p->error_valid = false;
 }
 
@@ -230,6 +241,36 @@ static bool lp_flags(cui_ctx *ui, cui_logview_rule *rule) {
     return true;
 }
 
+/* 字形三连：粗体 / 斜体 / 下划线。三者互相独立，可以任意组合。
+ * 用一个按钮组连成一排：组内按钮紧挨着、只隔一条细线，读起来是"同一个词的三种
+ * 排法"；若拆成三个散按钮，视觉上会和右边的前景/背景取色器混成一片。
+ * 只放 B / I / U 三个字形图标，不写字——它们是排版里的通用记号，一眼就认得，
+ * 省下来的宽度留给规则文本（这一行已经挤了六个控件）。中文名在提示气泡里。
+ * 选中态按组件对 selected 的约定染强调色，而不是填底色：组里已经有边框和分隔线，
+ * 再叠一层灰底会糊成一块。 */
+static bool lp_style(cui_ctx *ui, cui_logview_rule *rule) {
+    bool bold = rule->bold, italic = rule->italic, underline = rule->underline;
+    cui_button_group(ui) {
+        if (cui_button(ui, "###lx.bold", .icon = CUI_ICON_BOLD, .size = CUI_SIZE_SM,
+                       .color = bold ? CUI_COLOR_ACCENT : CUI_COLOR_TEXT_SECONDARY,
+                       .tooltip = "粗体"))
+            bold = !bold;
+        if (cui_button(ui, "###lx.italic", .icon = CUI_ICON_ITALIC, .size = CUI_SIZE_SM,
+                       .color = italic ? CUI_COLOR_ACCENT : CUI_COLOR_TEXT_SECONDARY,
+                       .tooltip = "斜体"))
+            italic = !italic;
+        if (cui_button(ui, "###lx.underline", .icon = CUI_ICON_UNDERLINE, .size = CUI_SIZE_SM,
+                       .color = underline ? CUI_COLOR_ACCENT : CUI_COLOR_TEXT_SECONDARY,
+                       .tooltip = "下划线"))
+            underline = !underline;
+    }
+    if (bold == rule->bold && italic == rule->italic && underline == rule->underline) return false;
+    rule->bold = bold;
+    rule->italic = italic;
+    rule->underline = underline;
+    return true;
+}
+
 /* 前景/背景两个紧凑取色器。返回是否变化。 */
 static bool lp_colors(cui_ctx *ui, cui_logview_rule *rule) {
     bool changed = false;
@@ -275,7 +316,9 @@ bool lexer_panel_draw(cui_ctx *ui, lexer_panel *p, bool *open) {
     if (*open && !p->was_open) lp_load(p);
     bool changed = false;
 
-    /* 关闭时补一次应用：用户可能刚输完就点 ×，不能等去抖。 */
+    /* 关闭时补一次应用：用户可能刚输完就点 ×，不能等去抖。打了字还没失焦的
+     * 也算改动——输入框跟着抽屉一起消失，不会再收到 BLURRED。 */
+    if (!*open && p->text_pending) { p->text_pending = false; p->dirty = true; }
     if (!*open && p->dirty) { changed |= lp_apply(p); p->dirty = false; }
 
     bool touched = false;
@@ -320,7 +363,10 @@ bool lexer_panel_draw(cui_ctx *ui, lexer_panel *p, bool *open) {
             cui_reorder_item(ui, k) {
                 cui_push_id_int(ui, s->uid);
 
-                /* ① 规则文本：等宽、字色/底色就是规则色，高度与右侧控件一致 */
+                /* ① 规则文本：等宽、字色/底色就是规则色，高度与右侧控件一致。
+                 * 打字只改草稿（cui_input 直接写 s->text），不提交：每按一个键就
+                 * 重编译一遍正则表、重扫整屏，既白烧 CPU，也会让正文反复失去高亮
+                 * ——那正是"改规则时日志闪个不停"的来源。焦点离开或回车才提交。 */
                 cui_color ink, back;
                 lp_ink(ui, &s->rule, &ink, &back);
                 int flags = cui_input(ui, "pattern", s->text, sizeof s->text,
@@ -331,15 +377,24 @@ bool lexer_panel_draw(cui_ctx *ui, lexer_panel *p, bool *open) {
                                       .font = mono,
                                       .color = ink,
                                       .background = back);
-                if (flags & CUI_CHANGED) row_dirty = true;
+                if (flags & CUI_CHANGED) p->text_pending = true;
+                /* 只有"确实改过、且这次要点火"才提交：没改过就失焦（对着输入框
+                 * 点一下再点开）不该触发一次重编规则。 */
+                if (p->text_pending && (flags & (CUI_SUBMITTED | CUI_BLURRED))) {
+                    p->text_pending = false;
+                    row_dirty = true;
+                }
 
                 /* ② 三个匹配选项（互斥逻辑见 lp_flags） */
                 if (lp_flags(ui, &s->rule)) row_dirty = true;
 
-                /* ③ 前景 / 背景 */
+                /* ③ 字形三连：粗体 / 斜体 / 下划线（独立开关） */
+                if (lp_style(ui, &s->rule)) row_dirty = true;
+
+                /* ④ 前景 / 背景 */
                 if (lp_colors(ui, &s->rule)) row_dirty = true;
 
-                /* ④ 删除 */
+                /* ⑤ 删除 */
                 if (cui_icon_button(ui, CUI_ICON_TRASH_2, .size = CUI_SIZE_SM,
                                     .color = CUI_COLOR_TEXT_MUTED,
                                     .tooltip = "删除这条规则")) {

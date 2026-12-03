@@ -951,8 +951,8 @@ cui_logview_status cui_logview_view_set_style(cui_logview_view *v, uint16_t id, 
     return CUI_LOGVIEW_OK;
 }
 
-/* 换词法回调：必须同时丢弃所有已缓存的样式引用（它们来自旧回调的语义），
- * 否则新旧样式混杂会出现"一半高亮一半没有"的中间态。 */
+/* 换词法回调：结果面板里逐行抓的样式引用必须丢（它们来自旧回调的语义），
+ * 正文的绘制快照**不丢**——原因见下面那行注释。 */
 void cui_logview_view_set_lexer(cui_logview_view *v, const cui_logview_lexer_desc *desc) {
     if (!v) return;
     if (v->find.result_page) for (unsigned i = 0; i < v->find.result_page->count; i++) {
@@ -961,7 +961,14 @@ void cui_logview_view_set_lexer(cui_logview_view *v, const cui_logview_lexer_des
     if (v->find.result_staged) for (unsigned i = 0; i < v->find.result_staged->count; i++) {
         cui_logview_style_release(v->find.result_staged->rows[i].styles); v->find.result_staged->rows[i].styles = NULL;
     }
-    cui_logview_style_release(v->appearance.snapshot); v->appearance.snapshot = NULL;
+    /* 正文快照留到新样式就绪为止：它是上一代规则的"分段 + 配色"，丢掉就等于
+     * 下一次绘制整屏按默认样式（单一前景色）重画一遍——改一条规则的配色，正文
+     * 就会白闪一下，串口日志尤其明显（每帧都在追加，新样式要好几帧才补齐）。
+     * 留着是安全的：快照持有的是缓存块的引用计数，块本身由 lexer 管理且不会被
+     * 这里释放；样式 id 在新旧两代里含义相同（都是"第 i 条规则"），所以这期间
+     * 看到的是"旧分段配新颜色"，最多一两帧，比整屏掉色轻得多。
+     * lv_appearance_poll 会比对 snapshot_revision 与 state.revision（换回调时
+     * 已经自增），新样式一补齐就把它换掉。 */
     memset(&v->appearance.desc, 0, sizeof v->appearance.desc);
     if (desc) v->appearance.desc = *desc;
     /* SGR 是独立开关，不能被"重新设置词法回调"顺手关掉。 */

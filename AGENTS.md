@@ -282,6 +282,19 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
 - 词法规则由配置提供、全程序共用一套：`logview_shared_rules_create()` 只是把
   `cim_config_rules()` 拿到的表编译成 `cui_logview_rules`，日志页与每个串口面板都走它。
   改规则就等于改配置，不要在别处再写一份正则表。
+- 规则抽屉里的规则文本**失焦 / 回车才提交**（`CUI_BLURRED | CUI_SUBMITTED`），
+  打字只改草稿、不写盘。别改回"按键即生效"：每按一个键就重编译整张正则表、让所有
+  视图重扫一遍，正文会一直"失去高亮 → 补回来"，看起来就是日志在闪。抽屉关闭时
+  要补一次提交（输入框跟着抽屉消失，不会再收到 BLURRED）。
+- 换词法回调（`cui_logview_view_set_lexer`）**不能丢掉正文的样式快照**：丢了就等于
+  下一帧整屏按默认前景色重画，实测改一条规则会连续两帧"整篇变灰"再恢复。旧快照
+  持有缓存块的引用计数，是安全的；`lv_appearance_poll` 会在新样式补齐后换掉它，
+  这期间看到的是"旧分段 + 新配色"，最多一两帧。结果面板里逐行抓的样式要照旧释放。
+- 样式段容量 `LX_RUNS`（`widget/cui_logview_scan.c`）是**每块** 32 KiB 的上限，
+  不是整个文件。4096 段只够 30 KiB 左右的文件：再大的文件整块按 LIMIT 丢弃，
+  表现是"前几行有颜色、之后整篇灰掉"，改规则也救不回来（块级缓存里没有样式）。
+  普通日志 70~90 字节一行就要十几段，所以留到 16384。遇到"大文件突然没高亮"，
+  先看 `cui_logview_lexer_state.status` 是不是 `CUI_LOGVIEW_LIMIT`。
 - 查找历史同样是全局一份（`cui_logview_history`，最多 `CUI_LOGVIEW_HISTORY_MAX`
   即 100 条，MRU + 文本/选项去重）：`cim_config_history()` 返回对象，
   每个视图用 `cui_logview_view_set_history()` 接上（borrowed，不转移所有权）。
