@@ -88,6 +88,9 @@
 #define UV_PORT_NAME_CAP      64
 #define UV_PORT_DESC_CAP      192
 #define UV_TITLE_CAP          96
+/* 设备实例 ID 的长度（"\\?\USB#VID_..&PID_..#6&..#0000#{guid}"）：
+ * 拔掉的那一刻把它记下来，重插后 COM 号可能会变，只能靠它认人。 */
+#define UV_DEVICE_ID_CAP      256
 #define UV_LOG_PATH_CAP       1024
 #define UV_PORT_CHOICE_CAP    64
 #define UV_SEND_CAP           2048
@@ -140,6 +143,12 @@ typedef struct uv_port {
     char name[UV_PORT_NAME_CAP];     /* "COM3" */
     char description[UV_PORT_DESC_CAP];
     char title[UV_TITLE_CAP];        /* "COM3###uart_p0"：标题会变，身份不变 */
+
+    /* 打开着的时候设备被拔掉：句柄与线程已经收掉（留着只会读到错误），
+     * 等同一台设备重新插入就自动接回来。wait_id 是拔掉那一刻的设备实例 ID：
+     * 重插后 COM 号可能换，只有它能把"还是那台设备"认出来。 */
+    bool wait_insert;
+    char wait_id[UV_DEVICE_ID_CAP];
 
     uv_baud baud, applied_baud;      /* applied_* 是上一次真正写进 DCB 的值 */
     int data_bits_index, stop_bits_index, parity_index;
@@ -494,6 +503,10 @@ static int uv_find_port_name(const uv_page *p, const char *name) {
 /* 槽位与日志视图                                                            */
 /* ------------------------------------------------------------------------ */
 
+/* 进入 / 退出"等设备插回来"的状态（定义在下面，槽位分配要先用到）。 */
+static void uv_wait_begin(uv_port *a, const char *device_id);
+static void uv_wait_cancel(uv_port *a);
+
 /* 找一个空槽位并把要复用的缓冲接上。缓冲和临界区在页面存续期间一直留着，
  * 所以反复开关串口不会反复申请/初始化。 */
 static uv_port *uv_slot_alloc(uv_page *p) {
@@ -514,6 +527,7 @@ static uv_port *uv_slot_alloc(uv_page *p) {
         a->owner = p;
         a->panel_open = true;
         a->name[0] = a->description[0] = a->title[0] = 0;
+        uv_wait_cancel(a);              /* 槽位会被复用：别把上一路的等待状态带过来 */
         a->baud = p->setup_baud;
         a->data_bits_index = p->setup_data_bits;
         a->stop_bits_index = p->setup_stop_bits;
@@ -556,6 +570,53 @@ static uv_port *uv_slot_alloc(uv_page *p) {
 
 static void uv_port_title(uv_port *a) {
     snprintf(a->title, sizeof a->title, "%s###uart_p%d", a->name[0] ? a->name : "串口", a->slot);
+}
+
+/* 本地时间，精确到毫秒。"设备什么时候被拔掉的"要说清楚，秒级还不够：
+ * 插拔往往连着发生，只有毫秒能分出先后。 */
+static void uv_stamp_ms(char *out, size_t cap) {
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    snprintf(out, cap, "%04d-%02d-%02d %02d:%02d:%02d.%03d",
+             (int)t.wYear, (int)t.wMonth, (int)t.wDay,
+             (int)t.wHour, (int)t.wMinute, (int)t.wSecond, (int)t.wMilliseconds);
+}
+
+/* 已经按 snprintf 写好的文本，末尾要是被截在半个 UTF-8 序列上，就把那半个字去掉。
+ * 设备描述是 UTF-8，直接按字节截会在轻提示里留一个乱码方块。 */
+static void uv_utf8_clip(char *s) {
+    size_t n = strlen(s);
+    if (!n) return;
+    size_t i = n;
+    while (i > 0 && ((unsigned char)s[i - 1] & 0xC0u) == 0x80u) i--;
+    if (!i) return;
+    unsigned char lead = (unsigned char)s[i - 1];
+    size_t need = lead >= 0xF0u ? 4 : lead >= 0xE0u ? 3 : lead >= 0xC0u ? 2 : 1;
+    if (n - (i - 1) < need) s[i - 1] = 0;
+}
+
+/* 一处设备在界面上的统一说法："COM3:USB-Enhanced-SERIAL-A CH342"。
+ * 给不够宽的地方（轻提示标题）留了裁剪：截断后去掉半个字，再接省略号。 */
+static void uv_port_label(const char *name, const char *desc, char *out, size_t cap) {
+    if (!out || !cap) return;
+    if (desc && desc[0]) snprintf(out, cap, "%s:%s", name ? name : "", desc);
+    else                 snprintf(out, cap, "%s", name ? name : "");
+    if (strlen(out) + 1 >= cap) {
+        uv_utf8_clip(out);
+        size_t n = strlen(out);
+        if (n + 4 <= cap) memcpy(out + n, "…", 4);   /* "…" 是三个字节 + NUL */
+    }
+}
+
+/* 进入 / 退出"等设备插回来"的状态。 */
+static void uv_wait_begin(uv_port *a, const char *device_id) {
+    a->wait_insert = true;
+    snprintf(a->wait_id, sizeof a->wait_id, "%s", device_id ? device_id : "");
+}
+
+static void uv_wait_cancel(uv_port *a) {
+    a->wait_insert = false;
+    a->wait_id[0] = 0;
 }
 
 static void uv_port_theme(uv_port *a, bool light) {
@@ -1021,6 +1082,7 @@ static void uv_port_stop(uv_page *p, uv_port *a, bool announce) {
     /* 关闭是「这一路已经不在了」，所以这条消息不再属于某个槽位 */
     if (announce) uv_msg(p, "已关闭 %s", a->name);
     else if (p->msg_slot == a->slot) p->msg_slot = -1;   /* 槽位会被下一路复用，别把旧消息带过去 */
+    uv_wait_cancel(a);
     a->used = false;
     a->panel_open = false;
     a->tab_id = 0;
@@ -1033,6 +1095,7 @@ static bool uv_switch_port(cui_ctx *ui, uv_page *p, uv_port *a, const char *name
     char old[UV_PORT_NAME_CAP];
     snprintf(old, sizeof old, "%s", a->name);
     uv_port_stop_serial(a);
+    uv_wait_cancel(a);              /* 用户主动换成别的口：不再等原来那台回来 */
 
     snprintf(a->name, sizeof a->name, "%s", name);
     int idx = uv_find_port_name(p, name);
@@ -1221,6 +1284,54 @@ static void uv_ports_reselect(uv_page *p, const char *name) {
     p->setup_port = selected;
 }
 
+/* 等重插的那一路回来了：按实例 ID 认人，名字换成新的（重插可能换 COM 号）后
+ * 自动打开。打不开就留在等待态——原因已经写进日志并弹了轻提示，设备下次再
+ * 插进来还会再试。 */
+static void uv_wait_resume(cui_ctx *ui, uv_page *p, const char *device_id,
+                           const char *name, const char *desc) {
+    if (!name || !name[0]) return;
+    for (int i = 0; i < UV_MAX_PORTS; i++) {
+        uv_port *a = &p->slots[i];
+        if (!a->used || !a->wait_insert) continue;
+        /* 认人优先用设备实例 ID；老记录里没有 ID（理论上不会有）才退回端口名 */
+        bool same = a->wait_id[0] && device_id && device_id[0]
+                        ? !strcmp(a->wait_id, device_id)
+                        : !strcmp(a->name, name);
+        if (!same) continue;
+
+        const char *d = desc ? desc : "";
+        if (strcmp(a->name, name) || strcmp(a->description, d)) {
+            snprintf(a->name, sizeof a->name, "%s", name);
+            snprintf(a->description, sizeof a->description, "%s", d);
+            uv_port_title(a);
+        }
+        if (!uv_port_open_serial(ui, p, a)) return;
+
+        uv_wait_cancel(a);
+        char line[64];
+        uv_format_line(&a->baud, a->data_bits_index, a->stop_bits_index, a->parity_index,
+                       line, sizeof line);
+        uv_msg_at(p, a->slot, "已自动重新连接 %s @ %s", a->name, line);
+        if (ui) {
+            char label[UV_PORT_NAME_CAP + UV_PORT_DESC_CAP + 8];
+            uv_port_label(a->name, a->description, label, sizeof label);
+            cui_toast(ui, "设备已重新接入", .description = label,
+                      .tone = CUI_TONE_SUCCESS, .duration = 4);
+        }
+    }
+}
+
+/* 整表重查之后（睡眠唤醒）再扫一遍：睡着时的插拔不会补发通知，等待中的那几路
+ * 可能已经回来了。 */
+static void uv_wait_resume_scan(cui_ctx *ui, uv_page *p) {
+    if (!p->ports) return;
+    for (size_t i = 0; i < p->ports->length; i++) {
+        const win_serial_port_info *it = p->ports->items[i];
+        if (!it || !it->port_name) continue;
+        uv_wait_resume(ui, p, it->device_id, it->port_name, it->device_description);
+    }
+}
+
 void uartview_page_device_changed(uv_page *p, bool arrived, const char *device_id) {
     if (!p || !device_id || !device_id[0]) return;
 
@@ -1252,6 +1363,8 @@ void uartview_page_device_changed(uv_page *p, bool arrived, const char *device_i
         /* 列表里原本没有才是"新接入"；重新接入（换了端口号）也报，因为用户看到的
          * 端口号变了 */
         uv_msg(p, at < 0 ? "已接入 %s" : "%s 已重新接入", name);
+        /* 等重插的那一路：同一台设备回来了就自动接上，失败会自己写日志与轻提示 */
+        uv_wait_resume(p->dev_app ? cui_app_ui(p->dev_app) : NULL, p, device_id, name, desc);
     } else {
         if (at < 0) return;               /* 不在列表里：本来就不显示它 */
         const win_serial_port_info *item = p->ports->items[at];
@@ -1259,12 +1372,37 @@ void uartview_page_device_changed(uv_page *p, bool arrived, const char *device_i
         uv_ports_remove_at(p, at);
         uv_ports_reselect(p, keep);
         if (!name[0]) return;
-        /* 打开着的那一路不会因为拔掉就自动关：日志、原始文件都得留着。只提示
-         * "这一路已断开"，是否重开由用户决定（重插后可能是另一个 COM 号）。 */
-        if (uv_find_slot(p, name) >= 0)
-            uv_msg(p, "%s 已移除：这一路已断开，重新插入后请重新打开", name);
-        else
+
+        int slot = uv_find_slot(p, name);
+        if (slot < 0) {
             uv_msg(p, "%s 已移除", name);
+            return;
+        }
+
+        uv_port *a = &p->slots[slot];
+        /* 轻提示标题、状态栏都放不下完整描述：截到 104 字节，留出"… 设备被拔除" */
+        char label[104];
+        uv_port_label(a->name, a->description, label, sizeof label);
+        bool was_open = a->serial != NULL;
+        if (was_open) {
+            /* 打开着的那一路：句柄已经没用了（再读只会是错误），收掉线程与句柄，
+             * 面板、日志、参数都留着，进入"等它插回来"的状态。 */
+            uv_port_stop_serial(a);
+            uv_wait_begin(a, device_id);
+
+            char when[40], detail[80];
+            uv_stamp_ms(when, sizeof when);
+            snprintf(detail, sizeof detail, "拔除时间 %s", when);
+            /* 消息回调在帧与帧之间执行，ui 可以正常用（没有正在构建的帧） */
+            cui_ctx *ui = p->dev_app ? cui_app_ui(p->dev_app) : NULL;
+            if (ui) {
+                char title[128];
+                snprintf(title, sizeof title, "%s 设备被拔除", label);
+                cui_toast(ui, title, .description = detail,
+                          .tone = CUI_TONE_WARNING, .duration = 8);
+            }
+        }
+        uv_msg(p, was_open ? "%s 已拔除，等待重新插入" : "%s 已移除", label);
     }
 }
 
@@ -1512,8 +1650,10 @@ static bool uv_port_start(cui_ctx *ui, uv_page *p) {
         return false;
     }
     const char *name = p->ports->items[p->setup_port]->port_name;
-    if (uv_find_slot(p, name) >= 0) {
-        uv_msg(p, "%s 已经打开了", name);
+    int existing = uv_find_slot(p, name);
+    if (existing >= 0) {
+        uv_msg(p, p->slots[existing].wait_insert ? "%s 已拔除，正在等它重新插入"
+                                                : "%s 已经打开了", name);
         return false;
     }
 
@@ -1805,12 +1945,34 @@ static void uv_draw_port(cui_ctx *ui, uv_page *p, uv_port *a) {
  * 状态栏比表单矮，标签比悬停提示更直接。 */
 static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
     int n = uv_bar_choices(p, a);
-    /* 临时开关：只松/接句柄，面板、日志、参数都留着。文字跟着状态走，
-     * 关掉之后这一格写的是「已关闭」，点它就是把串口接回来。 */
-    bool powered = a->serial != NULL;
-    if (cui_status_bar_switch(ui, "uart.bar.power", powered ? "已打开" : "已关闭", &powered,
-                              .tooltip = powered ? "关闭串口" : "打开串口")) {
-        uv_port_toggle_power(ui, p, a, powered);
+    /* 串口这一路的状态：只松/接句柄，面板、日志、参数都留着。
+     * 三种状态各有自己的图标与文字：
+     *   已打开  插头  绿（点它 = 关闭串口，下次点回来）
+     *   待插入  时钟  琥珀（打开着被拔掉，等同一台设备回来；点它 = 放弃等待）
+     *   已关闭  断开  灰（点它 = 打开串口）
+     * 文字后面挂 ### 稳定 key：数值会变，身份不能变，否则悬停提示会跟着闪。 */
+    {
+        const char *word, *icon, *tip;
+        cui_tone tone = CUI_TONE_NEUTRAL;
+        if (a->serial) {
+            word = "已打开"; icon = CUI_CODICON_PLUG;
+            tone = CUI_TONE_SUCCESS; tip = "关闭串口";
+        } else if (a->wait_insert) {
+            word = "待插入"; icon = CUI_CODICON_CLOCK;
+            tone = CUI_TONE_WARNING; tip = "设备已拔除，等待同一台设备重新插入；点击放弃等待";
+        } else {
+            word = "已关闭"; icon = CUI_CODICON_DEBUG_DISCONNECT; tip = "打开串口";
+        }
+        snprintf(p->stat[9], sizeof p->stat[9], "%s###uart.bar.power", word);
+        if (cui_status_bar_item(ui, p->stat[9], .icon = icon, .tone = tone, .tooltip = tip)) {
+            if (a->wait_insert) {
+                /* 串口本来就断了，这一下只是"不再等了"：面板与日志原样保留 */
+                uv_wait_cancel(a);
+                uv_msg_at(p, a->slot, "已放弃等待 %s 重新插入", a->name);
+            } else {
+                uv_port_toggle_power(ui, p, a, !a->serial);
+            }
+        }
     }
 
     int sel = p->bar_index < 0 ? 0 : p->bar_index;
@@ -2103,6 +2265,8 @@ void uartview_page_tick(cui_ctx *ui, uv_page *p) {
     if (p->ports_stale) {
         p->ports_stale = false;
         uv_refresh_ports(p, false);
+        /* 睡着时的插拔不会补发通知：重查完顺手看看等待中的那几路回来没有 */
+        uv_wait_resume_scan(ui, p);
     }
     unsigned pending = 0;
     for (int i = 0; i < UV_MAX_PORTS; i++) {

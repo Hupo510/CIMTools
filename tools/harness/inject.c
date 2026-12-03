@@ -41,6 +41,9 @@
  *                      按键会自动展开成"下一帧按下、再下一帧抬起"。
  *      nodes:600       打印命中表里 rect.y >= 600 的项（找控件坐标用）
  *      log             打印一帧输入快照（hot / active / focus / edit）
+ *      devchg:del,COM3  伪造一次设备拔除 / 插回（devchg:add,COM3）：走真实的
+ *                      WM_DEVICECHANGE → cui_app 登记回调这条链路，用来验设备
+ *                      通知，不必真拔 USB。不写端口名就取枚举表里的第一台。
  *
  *  五、配套环境变量
  * ----------------------------------------------------------------------------
@@ -73,6 +76,9 @@
 #include <cui/cui.h>
 #include <cui/cui_app.h>
 #include "cui_internal.h"
+
+#include "win_devnotify.h"
+#include "win_listports.h"
 
 /* ---------------------------------------------------------------- 工具函数 */
 
@@ -201,6 +207,68 @@ static void cim_print_hits(cui_ctx *ui, float min_y) {
     }
 }
 
+/* ---------------------------------------------------------------- 伪造插拔 */
+
+/* 本进程主窗口：伪造插拔时把消息投给它（cim_inject 每次刷新） */
+static HWND cim_hwnd;
+
+/* 不真拔 USB 也能走一遍设备通知链路：把枚举表里某台设备当成"刚到了 / 刚走了"，
+ * 按系统同样的格式造一条 WM_DEVICECHANGE 发给本进程的主窗口。走的是窗口过程
+ * → cui_app 登记的回调，与真实插拔完全同一条路径。
+ *
+ *      devchg:del,COM3     把 COM3 当拔掉（不写端口名就取第一台）
+ *      devchg:add,COM3     把 COM3 当插回来
+ *
+ * 回调里做的事不少（停接收线程、改列表、弹轻提示），所以必须发在主窗口的消息
+ * 循环里：这里 SendMessage 是同步的，调用点又正好在两帧之间，不会打断构建。 */
+static void cim_fake_devchg(HWND hwnd, const char *arg) {
+    if (!hwnd) return;
+    bool arrived = !strncmp(arg, "add", 3);
+    char want[64] = "";
+    const char *comma = strchr(arg, ',');
+    if (comma) snprintf(want, sizeof want, "%s", comma + 1);
+    else if (strncmp(arg, "add", 3) && strncmp(arg, "del", 3)) snprintf(want, sizeof want, "%s", arg);
+
+    win_serial_port_list *list = win_serial_list_ports_get();
+    if (!list) return;
+    const win_serial_port_info *pick = NULL;
+    for (size_t i = 0; i < list->length && !pick; i++) {
+        const win_serial_port_info *it = list->items[i];
+        if (!it || !it->device_id || !it->device_id[0]) continue;
+        if (!want[0] || (it->port_name && !strcmp(it->port_name, want))) pick = it;
+    }
+    if (!pick) {
+        fprintf(stderr, "cim: devchg 找不到设备 %s\n", want[0] ? want : "(第一台)");
+        win_serial_list_ports_free(list);
+        return;
+    }
+
+    /* dbcc_name 的格式："\\?\USB#VID_1A86&PID_55D2&MI_00#6&..#0000#{com-port-guid}" */
+    char name[512];
+    size_t n = 0;
+    name[n++] = '\\'; name[n++] = '\\'; name[n++] = '?'; name[n++] = '\\';
+    for (const char *p = pick->device_id; *p && n + 64 < sizeof name; p++)
+        name[n++] = (*p == '\\') ? '#' : *p;
+    const char *suffix = "#{86e0d1e0-8089-11d0-9ce4-08003e301f73}";
+    for (const char *p = suffix; *p; p++) name[n++] = *p;
+    name[n] = 0;
+
+    size_t bytes = sizeof(DEV_BROADCAST_DEVICEINTERFACE) + n + 1;
+    DEV_BROADCAST_DEVICEINTERFACE *db = (DEV_BROADCAST_DEVICEINTERFACE *)calloc(1, bytes);
+    if (!db) { win_serial_list_ports_free(list); return; }
+    db->dbcc_size = (DWORD)bytes;
+    db->dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
+    /* COM 端口接口类 GUID（GUID_DEVINTERFACE_COMPORT）：与 win_devnotify.c 同一个 */
+    db->dbcc_classguid = (GUID){0x86e0d1e0, 0x8089, 0x11d0,
+                                {0x9c, 0xe4, 0x08, 0x00, 0x3e, 0x30, 0x1f, 0x73}};
+    memcpy(db->dbcc_name, name, n + 1);
+    SendMessageW(hwnd, WM_DEVICECHANGE,
+                 arrived ? DBT_DEVICEARRIVAL : DBT_DEVICEREMOVECOMPLETE, (LPARAM)db);
+    free(db);
+    win_serial_list_ports_free(list);
+    fprintf(stderr, "cim: devchg %s %s\n", arrived ? "add" : "del", name);
+}
+
 /* ---------------------------------------------------------------- 主入口 */
 
 /* 注入分两个阶段：draw 之前投输入，draw 之后才能看命中表。nodes 只在 post
@@ -296,6 +364,8 @@ static void cim_run(cui_ctx *ui, int f, int post) {
                      * 判断拦掉（cui_textedit.c），后面的 text 步骤就什么也打不进去。 */
                     if (mods) cim_push_key(frame + 3, CIM_EV_KEYDOWN, CUI_KEY_NONE, 0);
                 }
+            } else if (!strcmp(body, "devchg")) {
+                cim_fake_devchg(cim_hwnd, arg);
             } else if (!strcmp(body, "nodes")) {
                 cim_print_hits(ui, arg[0] ? (float)atof(arg) : 0.0f);
             } else if (!strcmp(body, "log")) {
@@ -316,5 +386,8 @@ static void cim_run(cui_ctx *ui, int f, int post) {
 }
 
 /* src/main.c 里的两个钩子（都在 CIM_HARNESS 下才编译） */
-void cim_inject(cui_app *app, cui_ctx *ui, int f) { (void)app; cim_run(ui, f, 0); }
+void cim_inject(cui_app *app, cui_ctx *ui, int f) {
+    if (!cim_hwnd) cim_hwnd = (HWND)cui_app_native_window(app);
+    cim_run(ui, f, 0);
+}
 void cim_after_draw(cui_ctx *ui, int f) { cim_run(ui, f, 1); }

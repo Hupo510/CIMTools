@@ -215,6 +215,17 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   `uartview_page_unwatch_devices()` 负责注销句柄，它挂在窗口上，窗口必须先于
   句柄活着。唤醒（`WM_POWERBROADCAST`）只置一个"重查"标记：睡眠期间的插拔
   不会补发通知，下一帧整表重查一次；除这两种情况外不做任何周期性枚举。
+- **打开着被拔掉**：收掉线程与句柄（再读只会是错误），面板/日志/参数都留着，
+  进入"等它插回来"的状态（`uv_port.wait_insert` + `wait_id` 记设备实例 ID）。
+  拔掉的**那一刻**弹一条 `cui_toast`：标题 `<COMx:描述> 设备被拔除`，描述另起
+  一行写毫秒级时间（`uv_stamp_ms`）。重插后 `uv_wait_resume()` 按实例 ID 认人，
+  COM 号变了就先改名再自动打开；打不开就留在等待态，下次插入还会再试。
+  别用端口名判断"是不是同一台设备"——换 COM 号是常事。
+- 状态栏第一格是这一路的连接状态，**三态一个控件**（`cui_status_bar_item`）：
+  `已打开`（插头 + 成功色）/ `待插入`（时钟 + 警告色）/ `已关闭`（断开 + 中性）。
+  点击语义按状态走：打开时=关闭，等待时=放弃等待（串口本来就断了，只清标记），
+  关闭时=打开。文字后面必须带 `###uart.bar.power` 稳定 key，否则状态一变 id 就变，
+  悬停提示会闪（同"文件 落盘/字节"那一格）。
 - 右键菜单的「展开查找结果」必须和正文 Ctrl+点击**走同一个组件入口**
   （`cui_logview_view_search_peek()`），锚点取最近匹配、不移动光标；可点与否
   用 `cui_logview_view_search_peek_ready()` 判断（栏没开/条件为空/没有命中都
@@ -539,6 +550,7 @@ timeout 30 env \
 | `key:enter` | 按键：enter / esc / backspace / delete / tab / left…down，修饰键写 `key:65,ctrl` |
 | `nodes:700` | 打印命中表里 `rect.y >= 700` 的项（**找控件坐标的第一步**） |
 | `log` | 打印一帧 `hot / active / focus / edit` 快照 |
+| `devchg:del,COM3` | 伪造设备拔除（`add` 为插回）：按系统格式造一条 `WM_DEVICECHANGE` 投给主窗口，走**真实的**窗口过程 → 登记回调链路。不写端口名就取枚举表第一台。验串口插拔、自动重连全靠它，不必真拔 USB |
 
 找坐标的固定套路：先空跑一次把底部控件的矩形打出来，再照着填 `click`。
 
