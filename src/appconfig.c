@@ -155,6 +155,7 @@ typedef struct {
     wchar_t path_w[640];
     wchar_t lock_w[700];
     char path_u8[1024];
+    char dir_u8[512];
 
     /* 词法规则：pattern 深拷贝到下面的二维数组，rules[i].pattern 指过来 */
     size_t rule_count;
@@ -1089,6 +1090,22 @@ void cim_config_attach_window(void *hwnd) {
 const char *cim_config_path(void) {
     cim_config_load();
     return g.path_u8;
+}
+
+/* 配置目录本身。串口原始日志落在它下面的 logs\ 里：整机只有一份配置，
+ * 日志也就跟着它走，安装到 Program Files 时同样可写。
+ * 返回空串表示这台机器连 LOCALAPPDATA 都取不到（内存模式）。 */
+const char *cim_config_dir(void) {
+    cim_config_load();
+    if (!g.dir_u8[0] && g.dir_w[0] &&
+        !WideCharToMultiByte(CP_UTF8, 0, g.dir_w, -1, g.dir_u8, (int)sizeof g.dir_u8, NULL, NULL))
+        g.dir_u8[0] = 0;
+    return g.dir_u8;
+}
+
+const wchar_t *cim_config_dir_w(void) {
+    cim_config_load();
+    return g.dir_w;
 }
 
 void cim_config_save(void) {

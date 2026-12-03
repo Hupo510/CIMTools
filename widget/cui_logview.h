@@ -740,6 +740,15 @@ void cui_logview_view_draw(cui_ctx *ui, const char *id,
 
 /* 以下接口均由 UI 线程调用。append 会复制内容，完成结果由视图自动消费。 */
 cui_logview_status cui_logview_view_append(cui_logview_view *view, const void *text, size_t length);
+
+/* 后台推进（不绘制时必须每帧调）：只回收 append/open/refresh 等 IO 完成项，
+ * 更新长度，不排版、不提交索引、不请求唤醒。
+ *
+ * 为什么需要它：append 的任务结果只在 draw 里回收，视图在后台标签页时没人画，
+ * 32 个写槽很快被"已完成但没取走"的任务占满，之后所有 append 都返回
+ * WOULD_BLOCK；宿主只能丢显示数据（原始流落盘不受影响）。
+ * 同一视图当帧既 pump 又 draw 是安全的：pump 只是提前做掉同一批 take。 */
+void cui_logview_view_pump(cui_ctx *ui, cui_logview_view *view);
 /* 跳到原文字节位置；tail=true 表示切换为"持续跟随末尾"。 */
 void cui_logview_view_reveal(cui_logview_view *view, uint64_t offset, bool tail);
 void cui_logview_view_font_size(cui_logview_view *view, float size);

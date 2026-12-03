@@ -299,6 +299,16 @@ char *cui__frame_printf(cui_ctx *ui, const char *fmt, ...);
 结果就是数据在涨、画面不动。这类分支必须有超时兜底（几十毫秒），并且增强结果
 在补齐之后能就地刷新到已交付的快照上，而不是只能等下一份快照。
 
+**提交/回收两段的队列，必须有不绘制的泵。** `cui_logview_view_append()` 只提交
+任务（每视图 32 槽 + 8 MiB 载荷预算），完成项由 `draw` 里的 `lv_poll` take 走。
+视图在后台标签页不 draw 时没人回收，槽被"已完成"占满，之后的 append 全部
+`WOULD_BLOCK`，宿主只能丢显示数据。`cui_logview_view_pump()` 是给这种宿主的：
+只收 open/append/refresh/copy 的结果、更新 `info.size`，不交换快照、不排版、
+不请求唤醒；`changed` 记到 `v->dirty`，切回前台那一帧再重排。宿主每帧 tick
+对**所有**视图调用，与它是不是前台标签无关。临时验证见
+`build/verify/test_bg_pump.c`：不 pump 时 400 次 append 成功 32 次、失败 368 次；
+pump 后 400/400。
+
 ## 11. 常用片段
 
 ```c

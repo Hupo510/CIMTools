@@ -346,8 +346,13 @@ static void lv_info(cui_logview_view *v, const cui_logview_progress *p) {
  *    1) 先收文件和写/索引/复制结果（可能改变 info.size，进而决定要不要重排）
  *    2) 再交换排版快照（用 1) 更新过的几何去校验世代）
  *    3) 最后轮询搜索/样式/同词/选词（它们可能需要 wakeup）
+ *
+ *  render=false 是"后台泵"：只收 IO 结果、更新长度，不排版、不提交索引/刷新、
+ *  不请求唤醒。标签页在后台不绘制时，宿主必须每帧调它一次——否则追加任务的
+ *  完成项没人 take，32 个槽被占满，之后的 append 全部 WOULD_BLOCK，宿主只能
+ *  丢显示数据（串口多开时这就是"后台标签丢很多"的直接原因）。
  * -------------------------------------------------------------------------*/
-void lv_poll(cui_ctx *ui, cui_logview_view *v) {
+static void lv_poll_ex(cui_ctx *ui, cui_logview_view *v, bool render) {
     cui_logview_result r = {0};
     bool changed = false;
     if (v->open_id && cui_logview_worker_take(v->io, v->open_id, &r) == CUI_LOGVIEW_OK) {
@@ -381,14 +386,15 @@ void lv_poll(cui_ctx *ui, cui_logview_view *v) {
     if (v->opened && !v->refresh_stale) {
         double now = cui_time(ui);
         /* 200 ms 一次刷新：串口工具里数据到达的节奏远慢于此；
-         * 背压时缩短到 20 ms 重试，避免队列满时静默停止刷新。 */
-        if (!v->refresh_id && now >= v->refresh_at) {
+         * 背压时缩短到 20 ms 重试，避免队列满时静默停止刷新。
+         * 后台标签不主动刷新：信息由 append 的完成项带回，没必要多占 worker。 */
+        if (render && !v->refresh_id && now >= v->refresh_at) {
             cui_logview_request q = {0}; q.kind = CUI_LOGVIEW_TASK_REFRESH;
             cui_logview_status status = cui_logview_worker_submit(v->io, &q, &v->refresh_id);
             v->refresh_at = now + (status == CUI_LOGVIEW_WOULD_BLOCK ? .02 : .2);
         }
         /* 空闲宿主也唤醒：没有外部输入时也需要下一帧来消费刷新结果。 */
-        cui_request_wakeup(ui, v->refresh_id ? .02f : (float)fmax(0, v->refresh_at - now));
+        if (render) cui_request_wakeup(ui, v->refresh_id ? .02f : (float)fmax(0, v->refresh_at - now));
     }
     if (v->index_id) {
         cui_logview_worker_progress(v->io, v->index_id, &v->index_progress);
@@ -418,6 +424,12 @@ void lv_poll(cui_ctx *ui, cui_logview_view *v) {
             }
         }
         cui_logview_result_dispose(&r);
+    }
+    /* 后台泵到这里就够了：显示相关的事（快照交换、样式补齐、排版请求）
+     * 都留给真正绘制的那一帧。changed 记成 dirty，切回前台立即重排。 */
+    if (!render) {
+        if (changed) v->dirty = true;
+        return;
     }
     /* ---- 帧边界交换整个快照 ---- */
     cui__lv_lock(&v->lock);
@@ -476,6 +488,14 @@ void lv_poll(cui_ctx *ui, cui_logview_view *v) {
     lv_appearance_poll(ui, v);
     lv_occurrence_poll(ui, v);
     lv_word_poll(ui, v);
+}
+
+void lv_poll(cui_ctx *ui, cui_logview_view *v) { lv_poll_ex(ui, v, true); }
+
+/* 后台推进：只收 IO 完成项，不排版、不唤醒。见 lv_poll_ex 文件内说明。 */
+void cui_logview_view_pump(cui_ctx *ui, cui_logview_view *v) {
+    if (!v) return;
+    lv_poll_ex(ui, v, false);
 }
 
 /* ============================================================================

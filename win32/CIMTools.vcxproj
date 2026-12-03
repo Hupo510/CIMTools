@@ -118,6 +118,7 @@
     <ClCompile Include="..\src\appconfig.c" />
     <ClCompile Include="..\src\lexer_settings.c" />
     <ClCompile Include="..\src\main.c" />
+    <ClCompile Include="..\src\rawlog.c" />
     <ClCompile Include="..\src\uartview.c" />
     <ClCompile Include="..\widget\cui_sidenav.c" />
     <ClCompile Include="..\widget\cui_status_ext.c" />

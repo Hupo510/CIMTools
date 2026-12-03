@@ -76,6 +76,12 @@ void cim_config_attach_window(void *hwnd);
 /* 实际使用的配置文件路径（UTF-8）。诊断用，界面不显示它。 */
 const char *cim_config_path(void);
 
+/* 配置目录（UTF-8 / 宽字符，不含结尾反斜杠）。串口原始日志放在它下面的
+ * logs\ 里：和配置同生共死，安装到 Program Files 时也可写。
+ * 返回空串/NULL 表示这台机器取不到 LOCALAPPDATA（内存模式，不落盘）。 */
+const char *cim_config_dir(void);
+const wchar_t *cim_config_dir_w(void);
+
 /* 立即把当前内存里的全部配置写盘。正常不用调：setter 已经写过了；这是给
  * "批改一堆再一起写"留的口子。 */
 void cim_config_save(void);

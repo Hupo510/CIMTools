@@ -54,6 +54,7 @@
 #include "appconfig.h"   /* 自定义波特率、最近串口、查找历史都存在配置里 */
 #include "win_listports.h"
 #include "win_serial.h"
+#include "rawlog.h"      /* 原始字节落盘：数据面不依赖界面 */
 
 #include <stdarg.h>
 #include <stdint.h>
@@ -63,6 +64,7 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <shellapi.h>   /* ShellExecuteW：右键菜单里打开原始日志 / 日志目录 */
 
 #ifndef UV_MIN
 #  define UV_MIN(a, b) ((a) < (b) ? (a) : (b))
@@ -75,8 +77,8 @@
 #define UV_MAX_PORTS          8
 /* 每一路的环形缓冲：日志正文另外落在临时文件里，这里只放“还没交给视图”的数据。 */
 #define UV_RX_CAP             (1u * 1024u * 1024u)
-#define UV_PENDING_MAX        (256u * 1024u)
-#define UV_DRAW_RX_LIMIT      (256u * 1024u)
+#define UV_PENDING_MAX        (1u * 1024u * 1024u)
+#define UV_DRAW_RX_LIMIT      (512u * 1024u)
 #define UV_RX_CHUNK           65536u
 #define UV_LOG_FLUSH_MS       80u
 #define UV_LOG_RETRY_MS       20u
@@ -145,6 +147,11 @@ typedef struct uv_port {
     HANDLE reader;
     volatile LONG stop_reader;
 
+    /* 原始接收流：读线程收到字节后**直接**写这个文件，不经过 UI、不经过日志视图。
+     * 硬性要求是串口数据一个字节都不能丢，所以落盘路径上不能有任何"界面画不画"
+     * "视图队列满没满"的条件。文件保留到用户自己清理，关串口不删。 */
+    rawlog raw;
+
     CRITICAL_SECTION rx_lock;
     bool rx_lock_ready;
     unsigned char *rx;
@@ -210,7 +217,7 @@ struct uv_page {
 
     char message[256];
     int msg_slot;                    /* 这条消息属于哪一路串口：-1 表示与具体串口无关 */
-    char stat[9][192];
+    char stat[10][192];
     /* 下拉里显示的是 "COM3:设备描述"：描述有时很长，缓冲按名字 + 描述的最大长度定 */
     char choice_text[UV_PORT_CHOICE_CAP][UV_PORT_NAME_CAP + UV_PORT_DESC_CAP + 4];
     const char *choices[UV_PORT_CHOICE_CAP];
@@ -472,6 +479,13 @@ static uv_port *uv_slot_alloc(uv_page *p) {
         a->serial = NULL;
         a->reader = NULL;
         a->stop_reader = 0;
+        rawlog_close(&a->raw, false);   /* 槽位上次用过的文件先收干净（buf 保留复用） */
+        a->raw.len = 0;
+        a->raw.bytes = 0;
+        a->raw.failed = 0;
+        a->raw.error = 0;
+        a->raw.path[0] = 0;
+        a->raw.path_w[0] = 0;
         a->rx_head = a->rx_tail = a->rx_used = 0;
         a->rx_total = a->rx_dropped = a->log_dropped = 0;
         a->pending_len = 0;
@@ -722,6 +736,11 @@ static DWORD WINAPI uv_reader_main(LPVOID user) {
         DWORD got = 0;
         if (!win_serial_read(a->serial, chunk, want, &got, 50) || !got) continue;
 
+        /* 先落盘、再进显示环：哪怕后面环溢出、视图队列满、界面一帧都没画，
+         * 这一块也已经进了文件。落盘的顺序是"读线程 -> 64 KB 缓冲 -> 文件"，
+         * 全程不碰 UI 的任何锁。 */
+        rawlog_write(&a->raw, chunk, got);
+
         EnterCriticalSection(&a->rx_lock);
         if (got >= a->rx_cap) {
             a->rx_dropped += a->rx_used;
@@ -754,12 +773,14 @@ static DWORD WINAPI uv_reader_main(LPVOID user) {
             if (now - a->last_wake >= 16) { a->last_wake = now; pg->wake(pg->wake_user); }
         }
     }
+    /* 线程退出前把缓冲落干净：即使 UI 之后没能正常收尾，文件也是完整的 */
+    rawlog_flush(&a->raw);
     return 0;
 }
 
 /* 只停线程与句柄，保留视图和参数（状态栏里换设备时用）。 */
 static void uv_port_stop_serial(uv_port *a) {
-    if (!a->serial && !a->reader) return;
+    if (!a->serial && !a->reader) { rawlog_close(&a->raw, true); return; }
     InterlockedExchange(&a->stop_reader, 1);
     if (a->serial) win_serial_cancel_read(a->serial);
     if (a->reader) {
@@ -771,6 +792,8 @@ static void uv_port_stop_serial(uv_port *a) {
         win_serial_destroy(a->serial);
         a->serial = NULL;
     }
+    /* 读线程已经退出，这里收尾是安全的。文件保留（收到过数据的话）。 */
+    rawlog_close(&a->raw, true);
     InterlockedExchange(&a->stop_reader, 0);
 }
 
@@ -803,6 +826,22 @@ static void uv_toast_open_failed(cui_ctx *ui, const uv_port *a, const char *line
     cui_toast(ui, title, .description = detail, .tone = CUI_TONE_DANGER, .duration = 6);
 }
 
+/* 原始日志目录：<配置目录>\logs。和配置同生共死：安装到 Program Files 时
+ * 程序目录通常不可写，LOCALAPPDATA 一定可写。 */
+static bool uv_raw_open(uv_port *a) {
+    const wchar_t *base = cim_config_dir_w();
+    if (!base || !base[0]) {
+        a->raw.error = ERROR_PATH_NOT_FOUND;
+        return false;
+    }
+    wchar_t dir[1024];
+    if (_snwprintf(dir, sizeof dir / sizeof dir[0], L"%ls\\logs", base) < 0) {
+        a->raw.error = ERROR_BUFFER_OVERFLOW;
+        return false;
+    }
+    return rawlog_open(&a->raw, dir, a->name[0] ? a->name : "port", a->slot);
+}
+
 static bool uv_port_open_serial(cui_ctx *ui, uv_page *p, uv_port *a) {
     if (a->serial) return true;
     char line[64];
@@ -823,9 +862,19 @@ static bool uv_port_open_serial(cui_ctx *ui, uv_page *p, uv_port *a) {
     }
 
     InterlockedExchange(&a->stop_reader, 0);
+    /* 原始流落盘先于接收线程：线程一开跑就可能收到数据，必须保证那时文件已就绪。
+     * 打不开文件不阻止串口工作（界面上还能看），但状态栏会一直报落盘失败。 */
+    if (!uv_raw_open(a)) {
+        uv_msg_at(p, a->slot, "%s 的原始日志无法创建（系统错误 %ld），这路数据不会落盘",
+                  a->name, (long)a->raw.error);
+        if (ui) cui_toast(ui, "原始日志无法落盘",
+                          .description = "串口仍可接收，但数据不会写入文件；请检查日志目录权限。",
+                          .tone = CUI_TONE_DANGER, .duration = 8);
+    }
     a->reader = CreateThread(NULL, 0, uv_reader_main, a, 0, NULL);
     if (!a->reader) {
         DWORD error = GetLastError();
+        rawlog_close(&a->raw, true);
         win_serial_destroy(a->serial);
         a->serial = NULL;
         uv_msg_at(p, a->slot, "无法创建 %s 的接收线程（系统错误 %lu）", a->name, (unsigned long)error);
@@ -893,6 +942,11 @@ static void uv_port_drain(uv_port *a) {
         uv_rx_format(a, a->drain, take);
         a->last_rx_tick = now;
         total += take;
+        /* 循环里每攒够 128 KB 就提交一次：一帧最多搬 512 KB，而视图一条任务
+         * 能吃下的远不止这些，早点交出去就不会把待提交缓冲撑爆（撑爆就是
+         * log_dropped，界面缺一段）。WOULD_BLOCK 时 uv_flush_log 会保留缓冲，
+         * 下一轮再试，不丢。 */
+        if (a->pending_len >= UV_LOG_FLUSH_BYTES) uv_flush_log(a);
     }
     ULONGLONG tick = GetTickCount64();
     /* 十六进制视图攒着的半行：一串数据就这么结束了（后面没有新字节来触发上面的
@@ -1507,6 +1561,26 @@ static void uv_context_menu(cui_ctx *ui, uv_page *p) {
         uv_msg_at(p, a->slot, "已滚动到底部");
     }
 
+    cui_menu_separator(ui);
+
+    /* 显示可以跟不上，但原始字节一定在文件里。给用户两个直达入口：
+     * 直接打开这份原始日志，或打开整个 logs 目录看历史。文件只共享读，
+     * 正在接收时用记事本打开也能看（只是不会自动刷新）。 */
+    if (cui_menu_item(ui, "打开原始日志", .icon = CUI_CODICON_FILE,
+                      .disabled = !a->raw.path_w[0])) {
+        ShellExecuteW(NULL, L"open", a->raw.path_w, NULL, NULL, SW_SHOWNORMAL);
+    }
+    if (cui_menu_item(ui, "打开日志文件夹", .icon = CUI_CODICON_FOLDER)) {
+        const wchar_t *base = cim_config_dir_w();
+        if (base && base[0]) {
+            wchar_t dir[1024];
+            if (_snwprintf(dir, sizeof dir / sizeof dir[0], L"%ls\\logs", base) > 0) {
+                CreateDirectoryW(dir, NULL);
+                ShellExecuteW(NULL, L"open", dir, NULL, NULL, SW_SHOWNORMAL);
+            }
+        }
+    }
+
     cui_context_menu_end(ui);
 }
 
@@ -1674,15 +1748,36 @@ static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
     unsigned long long lost = a->rx_dropped + a->log_dropped;
     if (lost) {
         uv_fmt_bytes(lost, p->stat[4], sizeof p->stat[4]);
-        snprintf(p->stat[5], sizeof p->stat[5], "丢弃 %s", p->stat[4]);
+        snprintf(p->stat[5], sizeof p->stat[5], "显示丢弃 %s", p->stat[4]);
         cui_status_bar_item(ui, p->stat[5], .tone = CUI_TONE_DANGER,
-                            .tooltip = "环形缓冲或日志视图来不及接收而丢弃的字节");
+                            .tooltip = "显示链路来不及处理而少显示的字节。"
+                                       "原始字节已单独落盘，文件里是完整的");
+    }
+
+    /* 落盘是硬性要求，所以单独占一格：写失败必须一眼看见，不能混进"显示丢弃"。 */
+    long long raw_failed = (long long)a->raw.failed;
+    if (raw_failed > 0) {
+        uv_fmt_bytes((unsigned long long)raw_failed, p->stat[8], sizeof p->stat[8]);
+        snprintf(p->stat[6], sizeof p->stat[6], "落盘失败 %s", p->stat[8]);
+        cui_status_bar_item(ui, p->stat[6], .tone = CUI_TONE_DANGER,
+                            .tooltip = a->raw.error ? "写原始日志失败（系统错误码见日志目录）"
+                                                    : "写原始日志失败");
+    } else if (a->raw.file) {
+        uv_fmt_bytes((unsigned long long)a->raw.bytes, p->stat[8], sizeof p->stat[8]);
+        snprintf(p->stat[6], sizeof p->stat[6], "落盘 %s", p->stat[8]);
+        cui_status_bar_item(ui, p->stat[6], .tooltip = a->raw.path[0] ? a->raw.path
+                                                                     : "原始字节已写入日志文件");
+    } else if (a->serial) {
+        /* 串口开着却没有文件：rawlog_open 失败。这是硬性要求没做到，必须红着。 */
+        snprintf(p->stat[6], sizeof p->stat[6], "未落盘");
+        cui_status_bar_item(ui, p->stat[6], .tone = CUI_TONE_DANGER,
+                            .tooltip = "原始日志文件创建失败，这路数据只存在于界面缓冲中");
     }
 
     if (st.caret_line) {
-        snprintf(p->stat[6], sizeof p->stat[6], "行%llu, 列%llu",
+        snprintf(p->stat[9], sizeof p->stat[9], "行%llu, 列%llu",
                  (unsigned long long)st.caret_line, (unsigned long long)st.caret_column);
-        cui_status_bar_item(ui, p->stat[6], .tooltip = "光标位置");
+        cui_status_bar_item(ui, p->stat[9], .tooltip = "光标位置");
     }
 
     uv_fmt_bytes((unsigned long long)st.size, p->stat[1], sizeof p->stat[1]);
@@ -1798,6 +1893,10 @@ void uartview_page_tick(cui_ctx *ui, uv_page *p) {
         uv_port *a = &p->slots[i];
         if (!a->used) continue;
         a->tab_id = 0;
+        /* 后台标签也要推进视图的 IO 队列：它不绘制，append 的完成项就没人取，
+         * 32 个写槽一满，后面收到的显示数据只能丢。原始流落盘不受影响，但界面
+         * 会缺一段，用户看到的就是"后台串口丢了很多"。 */
+        if (ui && a->view) cui_logview_view_pump(ui, a->view);
         if (a->rx_used) pending = 1;
         if (a->pending_len) pending = 1;
         uv_port_drain(a);
@@ -1862,6 +1961,7 @@ void uartview_page_destroy(uv_page *p) {
         if (a->rx_lock_ready) DeleteCriticalSection(&a->rx_lock);
         free(a->pending);
         free(a->rx);
+        rawlog_free(&a->raw);
     }
     win_serial_list_ports_free(p->ports);
     free(p);
