@@ -237,7 +237,12 @@ static void draw(app_state *s, cui_ctx *ui) {
     }
     if (chg.bauds || chg.baud_last) uartview_page_sync_bauds();
 
-    /* ---- ① 主题：每帧最多切一次，且必须在任何绘制之前 ---- */
+    /* ---- ① 数据泵：先把收到的字节搬进日志，再看主题与绘制 ----
+     * 放在这里而不是 uartview_page_draw 里：接收缓冲只有 1 MB，满了会丢数据，
+     * 而"这一页画不画"取决于用户停在哪个页面。数据通路不能挂在可见性上。 */
+    uartview_page_tick(ui, s->uartview);
+
+    /* ---- ② 主题：每帧最多切一次，且必须在任何绘制之前 ---- */
     bool page_light = logview_page_light(s->logview);
     if (page_light != s->light) {
         if (s->light_push) logview_page_set_light(s->logview, s->light);  /* 菜单改的 → 推给页面 */
@@ -316,6 +321,10 @@ static void parse_arguments(app_state *s, char *path, size_t cap) {
 /* ============================================================================
  *  七、入口
  * ==========================================================================*/
+
+/* 收包线程的唤醒回调：只投一条空消息，任意线程可调。 */
+static void app_wake(void *user) { cui_app_wake((cui_app *)user); }
+
 int main(void) {
     app_state s;
     memset(&s, 0, sizeof s);
@@ -381,6 +390,9 @@ int main(void) {
         cui_app_destroy(s.app);
         return 5;
     }
+    /* 收包线程要能把界面从"无限等待"里叫醒：否则界面闲着时没有帧，数据泵不跑，
+     * 1 MB 接收缓冲满了就静默丢包（见 uartview_page_tick 的说明）。 */
+    uartview_page_set_waker(s.uartview, app_wake, s.app);
     s.lexer = lexer_panel_create();
     if (!s.lexer) {
         uartview_page_destroy(s.uartview);

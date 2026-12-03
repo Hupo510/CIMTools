@@ -278,14 +278,18 @@ bool lexer_panel_draw(cui_ctx *ui, lexer_panel *p, bool *open) {
     /* 关闭时补一次应用：用户可能刚输完就点 ×，不能等去抖。 */
     if (!*open && p->dirty) { changed |= lp_apply(p); p->dirty = false; }
 
-    if (p->font_owner != ui) { p->font_owner = ui; p->font = cui_logview_mono_font(ui); }
-    cui_font mono = p->font;
     bool touched = false;
     int drop = -1;
     bool add = false, reset = false;
 
     cui_sheet(ui, LP_TITLE, open, .side = CUI_SIDE_RIGHT, .size = LP_WIDTH,
               .description = "越靠前优先级越高：靠前的规则会覆盖靠后的规则的重叠部分。") {
+        /* 字体在 body 里取，不是函数顶部：cui_sheet 的 body 只在抽屉真正绘制时
+         * 才执行（关闭且收尾动画结束后 begin 返回 false，整个 body 都不跑），
+         * 所以抽屉关着时连取字体这一步都没有。取到之后缓存在面板里，之后每帧
+         * 只是一次指针比较。 */
+        if (p->font_owner != ui) { p->font_owner = ui; p->font = cui_logview_mono_font(ui); }
+        cui_font mono = p->font;
         /* ---- 工具行 ---- */
         cui_row(ui, .gap = 8) {
             if (cui_button(ui, "新增规则", .icon = CUI_ICON_PLUS, .size = CUI_SIZE_SM,

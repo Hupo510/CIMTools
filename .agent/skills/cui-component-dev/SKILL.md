@@ -145,6 +145,30 @@ bool cui_xxx_ex(cui_ctx *ui, const xxx_entry *items, int count, const xxx_opts *
 10. **颜色只用主题令牌**：`CUI_C(ui, ACCENT)`、`CUI_C(ui, TEXT_SECONDARY)`。
     原始 RGB 在深色主题下必翻车；需要透明叠加用 `cui_alpha`。
 
+## 帧内执行：资源与可见性
+
+绘制函数每帧跑一遍，所以帧内代码分三档：
+
+- **状态读取、局部变量**：随便写。
+- **资源获取**（字体、纹理、句柄）：取一次就缓存；位置要落在"真要画"的作用域里。
+- **创建型调用**（`*_load` / `*_create` / `malloc` / `fopen` / `pcre2_compile`）：
+  **禁止**出现在 draw/paint 路径。命中即缺陷，除非紧跟一次性守卫并在注释里写明。
+
+一条判断法：**只在 `cui_sheet` / `cui_popover` / `cui_dock_panel` 的 body 里用到的值，
+不能写在 `begin` 之前**。这些容器不可见时 `begin` 返回 false（`CUI__SCOPE_IF`），
+body 与 `end` 都不执行；写在前面就是"面板关着也白算"，很容易连带每帧创建资源。
+
+反例（2026-12，真实事故）：`lexer_panel_draw()` 在顶部取等宽字体，而它只在抽屉 body
+里用 —— 抽屉关着也每帧新建 2 个 DirectWrite 字体（15 KB/帧），挂机一晚 6.8 GB，
+CPU 还因每帧遍历字体表从 0.4% 爬到 2.2%。两层修法：挪进 body + 加载接口去重。
+
+**反向也成立**：数据通路不能挂在可见性上。串口收包泵在 `uartview_page_tick()`
+（帧首无条件调用），不在 `uartview_page_draw()` 里，否则换页/最小化就静默丢包。
+
+定量验证：同一 exe 用 `CUI_SCREENSHOT_FRAMES=1500` 连续跑 1500 帧，私有内存应持平；
+斜率/帧数就是每帧泄漏的字节数。工程侧的完整规则见仓库根 `AGENTS.md`
+「帧内执行：可见性、资源与数据泵」。
+
 ## 决策表：公开 API 还是内部 API
 
 | 需求 | 用什么 | 理由 |

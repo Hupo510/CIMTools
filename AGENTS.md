@@ -128,6 +128,52 @@ main()
 - 不要每帧 append；串口页当前约每 80 ms 批量提交。
 - 不要每次 append 都强制跳尾。持续 following 状态会自然跟随，用户向上滚动时不应被拉回。
 
+### 帧内执行：可见性、资源与数据泵
+
+立即模式下「绘制函数 = 每帧跑一遍」，所以帧内代码要按代价分三档，不能一律平铺：
+
+1. **状态读取 / 局部变量声明**：随便写，代价可以忽略。
+2. **资源获取**（字体、纹理、句柄、布局字符串）：只能**取一次**并缓存；取的位置
+   必须落在"真正要画"的作用域里。`cui_logview_mono_font()` 这类 API 首帧会真的
+   加载，之后才便宜，不能放在绘制路径的顶部。
+3. **资源创建 / 磁盘 IO / 全量扫描**（`*_load`、`*_create`、`malloc`、`fopen`、
+   `GetTempFileName`、`pcre2_compile`、遍历整份文档）：**禁止出现在绘制路径**。
+   要么提前到初始化，要么由事件触发，要么交给后台线程。
+
+判断方法只有一条：**「闭包在外、使用在内」就是要挪的信号**。某个值只在
+`cui_sheet(...) { }` / `cui_popover(...) { }` / `cui_dock_panel(...) { }` 的 body 里
+被用到，却写在 `begin` 之前，就一定在面板隐藏时白算。这几个容器在不可见时
+`begin` 直接返回 false（`CUI__SCOPE_IF`），body 与 `end` 都不执行 —— 把重活挪进去
+就等于免费获得"不可见不执行"。抽屉的进出动画期间 body 仍会执行，这是对的（要画）。
+
+**反向约束同样重要：数据通路不能挂在绘制上。** 串口接收线程只往 1 MB 环形缓冲写，
+满了就静默丢数据；把"从缓冲搬进日志"的泵放在 `uartview_page_draw()` 里，用户切到
+日志页、或窗口最小化时就停泵（115200 下约 90 秒开始丢包）。所以泵是
+`uartview_page_tick()`，由 `main.c` 的帧首无条件调用，与"画哪一页"无关；泵里发现
+还有数据就 `cui_request_wakeup()`，否则界面闲着时帧循环会一直睡、泵也跟着停。
+
+已踩过的坑（2026-12）：`lexer_panel_draw()` 在函数顶部取等宽字体，而它只在抽屉
+body 里用 —— 抽屉关着也每帧加载 2 个 DirectWrite 字体（15 KB/帧），挂机一晚 6.8 GB，
+CPU 还因为每帧遍历字体表从 0.4% 爬到 2.2%。修法两层：把取字体挪进 body（惰性）+
+`cui_font_load_system()` 按 (家族, 字重, 等宽) 去重（兜底）。
+
+自检：
+
+```bash
+# 1) 名字带 draw/paint 的函数里出现"创建型"调用，一律人工确认
+grep -rnE '\b\w+_(load|create|open)[a-z_]*\s*\(|\b(malloc|calloc|realloc)\s*\(|\b(fopen|CreateFileW?|GetTempFileNameW?)\s*\(' src/*.c widget/*.c
+
+# 2) 可隐藏容器的用法：检查 begin 之前有没有白算（重活要挪进 body）
+grep -rn "cui_sheet(\|cui_popover(\|cui_modal(\|cui_dock_panel(" src widget
+
+# 3) 定量验证：同一 exe 跑固定帧数，比较私有内存是否随帧数线性上涨
+CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<某个变体>.exe
+#    （CUI_SCREENSHOT 会把 desc.continuous 打开，帧才会连续推进；见「调试」）
+```
+
+定量验证的标准很简单：**1500 帧前后私有内存应当持平**。线性上涨就是"每帧漏一点"，
+斜率除以帧数就是漏掉的字节数。
+
 ### 串口
 
 - 串口读取必须在后台线程，不能阻塞 UI 主循环。
@@ -495,6 +541,11 @@ timeout 60 env CIM_WINDOW=900x640 CIM_SCRIPT="40:click:484,482" \
   进程会一直开着窗口，看起来像卡死。
 - **界面静止时不出帧**：`cui_app_frame` 靠 `cui_needs_redraw` / 事件驱动，静止
   之后会阻塞。要按帧推进的自动化必须开 `desc.continuous`（`--harness` 已开）。
+- **重活写在可隐藏容器的外面**：只在 `cui_sheet` / `cui_popover` / `cui_dock_panel`
+  的 body 里用到的值，若写在 `begin` 之前，面板隐藏时白算（且往往每帧创建资源）。
+  判断与验证方法见「帧内执行：可见性、资源与数据泵」。
+- **数据通路挂在绘制上**：串口收包泵必须在 `uartview_page_tick()`（帧首无条件调用），
+  不能留在 `uartview_page_draw()` 里，否则换页/最小化就静默丢数据。
 - **注入点击不能同帧 move+down**：命中表用的是上一帧鼠标位置，详见「调试」。
 - **`ui->nodes` 没有最终矩形**：量控件位置看 `ui->prev_hits` 或 `cui__prev_rect`。
 - **状态栏/工具栏里自绘的控件要报真实宽度**：`cui__status_fits` 会再加一遍条目

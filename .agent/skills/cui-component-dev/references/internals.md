@@ -287,6 +287,12 @@ char *cui__frame_printf(cui_ctx *ui, const char *fmt, ...);
 不要用 `malloc`（会泄漏），也不要用栈地址（回调执行时栈已失效）。
 `cui__frame_printf` 适合拼 id 与临时标签。
 
+**帧内不要"创建资源"。** 字体、纹理、文件句柄都只在首次真正需要时取一次并缓存；
+`cui_font_load_system()` 现在按 (家族, 字重, 等宽) 去重，重复加载返回同一个 ID，
+但它首帧会真的走 DirectWrite，所以仍不该出现在每帧路径上。同理，只在
+`cui_sheet` / `cui_popover` / `cui_dock_panel` body 里用到的资源，也不要写在 `begin`
+之前 —— 那些 body 在隐藏时根本不执行，写在前面等于每帧白取一次。
+
 ## 11. 常用片段
 
 ```c

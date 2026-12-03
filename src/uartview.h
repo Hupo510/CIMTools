@@ -33,6 +33,16 @@ typedef struct uv_page uv_page;
  * 返回 NULL 表示内存不足。 */
 uv_page *uartview_page_create(cui_ctx *ui, bool light);
 
+/* 注册"有数据到达就叫醒界面"的回调（可在收包线程里被调用，必须线程安全）。
+ * 典型实现是 `cui_app_wake(app)`：没有它，界面静止时帧循环会一直睡，泵不跑，
+ * 1 MB 接收缓冲迟早溢出丢数据。销毁前会自己摘掉，不必手动置空。 */
+void uartview_page_set_waker(uv_page *page, void (*wake)(void *user), void *user);
+
+/* 每帧数据泵：把接收缓冲搬进日志、按秒刷新串口设备列表。与"这一页是否可见"
+ * 无关，宿主每帧都要调（放在帧首、draw_page 之前）。接收环形缓冲只有 1 MB，
+ * 停泵就会静默丢数据。 */
+void uartview_page_tick(cui_ctx *ui, uv_page *page);
+
 /* 每帧绘制一次。必须在 uartview_page_create 和 destroy 之间调用。 */
 void uartview_page_draw(cui_ctx *ui, uv_page *page);
 

@@ -131,6 +131,11 @@ cui_text_metrics cui_measure_text(cui_ctx *ui, cui_font font, float size,
 ⚠️ **`height` 不是行框高**：1.45 是多行排版用的经验值，换字体可能与
 `cui__font_line_height` 不一致。垂直居中的正确基准见 `text-rendering.md`。
 
+`cui_font_load_system(ui, family, weight, mono)` 在同一次上下文里按
+(家族, 字重, 等宽) **去重**：同参数重复调用返回同一个 ID，不会再新建 DirectWrite
+对象。但首帧是真的加载，所以只在初始化或"真正要画"的作用域里取一次，别放在
+每帧路径上（见 `SKILL.md`「帧内执行：资源与可见性」）。
+
 ## 5. 布局（cui.h:456）
 
 尺寸：

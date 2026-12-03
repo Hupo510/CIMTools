@@ -51,6 +51,8 @@ void cui__plat_present(cui_app *app, const void *bgra, int w, int h, int stride)
  * 改为显示整个缓冲区 */
 bool cui__plat_present_part(cui_app *app, const void *bgra, int w, int h, int stride, int x, int y, int pw, int ph);
 void cui__plat_wait(cui_app *app, double timeout);   /* < 0 时等待下一个事件 */
+/* 从任意线程叫醒事件循环（投递一条空消息即可）。应用已退出时无操作。 */
+void cui__plat_wake(cui_app *app);
 void cui__plat_metrics(cui_app *app, float *w, float *h, float *scale, int *fb_w, int *fb_h);
 void cui__plat_set_title(cui_app *app, const char *title);
 /* 让窗口的非客户区（标题栏、边框）与当前主题一致。每帧渲染完调用一次，

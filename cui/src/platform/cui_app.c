@@ -185,6 +185,7 @@ cui_ctx *cui_app_ui(cui_app *app) { app = cui__app_or_current(app); return app ?
 void cui_app_quit(cui_app *app) { app = cui__app_or_current(app); if (app) app->running = false; }
 bool cui_app_is_software(cui_app *app) { app = cui__app_or_current(app); return app && app->software; }
 void *cui_app_native_window(cui_app *app) { app = cui__app_or_current(app); return app ? cui__plat_native(app) : NULL; }
+void cui_app_wake(cui_app *app) { if (app && app->running) cui__plat_wake(app); }
 const char *cui_app_backend(cui_app *app) { (void)app; return cui__plat_name(); }
 
 void cui_app_set_title(cui_app *app, const char *title) {

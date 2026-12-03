@@ -126,6 +126,8 @@ typedef struct uv_baud {
 
 /* 一路串口。缓冲区与临界区跟着槽位走（关掉再开不重新申请 1 MB），
  * 其余字段每次打开时重置。 */
+struct uv_page;   /* 收包线程要回指所属页面，先声明 */
+
 typedef struct uv_port {
     bool used;
     bool panel_open;                 /* 交给停靠空间的关闭开关：它为 false 就是标签上的 x 被点了 */
@@ -171,10 +173,18 @@ typedef struct uv_port {
     unsigned char drain[UV_RX_CHUNK];
 
     cui_id tab_id;                   /* 本帧这个面板的标签 id，用来判断焦点是不是在它上面 */
+
+    struct uv_page *owner;           /* 所属页面：收包线程借它叫醒界面 */
+    ULONGLONG last_wake;             /* 上次叫醒的时刻，用来节流 */
 } uv_port;
 
 struct uv_page {
     bool light;
+
+    /* 收包线程叫醒界面用（可以为 NULL）：界面静止时帧循环在无限等待，
+     * 没人叫醒它就不会有帧，泵也不会跑，环形缓冲迟早溢出。 */
+    void (*wake)(void *user);
+    void *wake_user;
 
     win_serial_port_list *ports;
     ULONGLONG next_refresh;
@@ -448,6 +458,7 @@ static uv_port *uv_slot_alloc(uv_page *p) {
         }
         a->slot = i;
         a->used = true;
+        a->owner = p;
         a->panel_open = true;
         a->name[0] = a->description[0] = a->title[0] = 0;
         a->baud = p->setup_baud;
@@ -735,6 +746,13 @@ static DWORD WINAPI uv_reader_main(LPVOID user) {
             a->rx_total += got;
         }
         LeaveCriticalSection(&a->rx_lock);
+        /* 收到了就敲一下界面：静止时帧循环在无限等待，没有这一下就不会有帧，
+         * 泵不跑，这块缓冲迟早溢出丢数据。节流到 ≤60 次/秒，别把消息队列刷满。 */
+        struct uv_page *pg = a->owner;
+        if (pg && pg->wake) {
+            ULONGLONG now = GetTickCount64();
+            if (now - a->last_wake >= 16) { a->last_wake = now; pg->wake(pg->wake_user); }
+        }
     }
     return 0;
 }
@@ -1728,8 +1746,14 @@ static void uv_settle(cui_ctx *ui, uv_page *p) {
     }
 }
 
-uv_page *uartview_page_create(cui_ctx *ui, bool light) {
-    if (!ui) return NULL;
+/* 收包线程 → 界面：数据到了就把帧循环叫醒一次（回调必须线程安全，内部自己节流）。 */
+void uartview_page_set_waker(uv_page *p, void (*wake)(void *user), void *user) {
+    if (!p) return;
+    p->wake = wake;
+    p->wake_user = user;
+}
+
+uv_page *uartview_page_create(cui_ctx *ui, bool light) {    if (!ui) return NULL;
     uv_page *p = (uv_page *)calloc(1, sizeof *p);
     if (!p) return NULL;
 
@@ -1756,16 +1780,33 @@ uv_page *uartview_page_create(cui_ctx *ui, bool light) {
     return p;
 }
 
-void uartview_page_draw(cui_ctx *ui, uv_page *p) {
-    if (!ui || !p) return;
+/* 每帧"泵"：把接收环形缓冲搬进日志视图，与这一页画不画无关。
+ *
+ * 为什么不能放在 uartview_page_draw 里：接收线程只往 1 MB 环形缓冲里写，满了就
+ * **丢数据**（uv_reader_main 的 rx_dropped）。以前这段泵在绘制路径里，用户切到
+ * 「日志」页、或者窗口最小化时这一页根本不画，缓冲最多撑约 1 分钟（115200）就
+ * 开始静默丢包。数据通路不该依赖可见性，所以把它抬到帧循环里、由宿主每帧调用。
+ *
+ * 有数据待搬时顺便请求一次唤醒：否则界面闲着（没有输入、没有动画）时帧循环会
+ * 一直睡，泵也跟着停。 */
+void uartview_page_tick(cui_ctx *ui, uv_page *p) {
+    if (!p) return;
 
     if (GetTickCount64() >= p->next_refresh) uv_refresh_ports(p, false);
+    unsigned pending = 0;
     for (int i = 0; i < UV_MAX_PORTS; i++) {
         uv_port *a = &p->slots[i];
         if (!a->used) continue;
         a->tab_id = 0;
+        if (a->rx_used) pending = 1;
+        if (a->pending_len) pending = 1;
         uv_port_drain(a);
     }
+    if (pending && ui) cui_request_wakeup(ui, 0.02f);
+}
+
+void uartview_page_draw(cui_ctx *ui, uv_page *p) {
+    if (!ui || !p) return;
 
     if (p->layout_dirty) {
         if (cui_dock_load(ui, UV_DOCK_ID, p->layout)) p->layout_dirty = false;
@@ -1811,6 +1852,10 @@ void uartview_page_set_light(uv_page *p, bool light) {
 
 void uartview_page_destroy(uv_page *p) {
     if (!p) return;
+    /* 先摘掉叫醒回调，再停线程：线程那边会在持有回指指针的情况下调用它，
+     * 而这个回调背后是 cui_app，销毁顺序不容出错。 */
+    p->wake = NULL;
+    p->wake_user = NULL;
     for (int i = 0; i < UV_MAX_PORTS; i++) {
         uv_port *a = &p->slots[i];
         if (a->used) uv_port_stop(p, a, false);

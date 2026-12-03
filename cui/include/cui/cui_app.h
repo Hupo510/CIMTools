@@ -90,6 +90,14 @@ typedef struct cui_app_desc {
 CUI_API cui_app *cui_app_create(const cui_app_desc *desc);
 CUI_API void cui_app_destroy(cui_app *app);
 
+/* 从**任意线程**请求一帧：把事件循环从等待中叫醒，让它跑一次 frame。
+ *
+ * 用途：后台线程产生了必须尽快显示的数据（串口收包、日志流），而界面此刻静止
+ * 时只剩无限等待。只做"叫醒"，不保证一定出帧：被 `cui_app_destroy` 之后调用
+ * 无效果，所以调用方仍要自己保证线程先于应用退出（宿主先 join 线程再 destroy）。
+ * 频率高时自己节流（例如 ≤60 次/秒），否则会把事件队列刷满。 */
+CUI_API void cui_app_wake(cui_app *app);
+
 /* 呈现上一帧，等待输入或动画，然后开始新帧。窗口关闭或调用了 cui_app_quit 后
  * 返回 false。 */
 CUI_API bool cui_app_frame(cui_app *app);

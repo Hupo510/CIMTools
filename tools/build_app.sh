@@ -30,6 +30,7 @@
 #        --check         只编译不链接；配合 -s 做语法检查
 #        --full          先删对象目录
 #        --debug         /Od /Zi /MDd
+#        --symbols       Release 也带 /Zi + /DEBUG，产出匹配的 PDB（UMDH/cdb 用）
 #        --jobs N        并行度（默认交给 cl 的 /MP，不加额外限制）
 # ============================================================================
 
@@ -47,6 +48,7 @@ EXTRA_SRCS=""
 CHECK=0
 FULL=0
 DEBUG=0
+SYMBOLS=0
 JOBS=""
 
 need_arg() { [ $# -ge 2 ] || { echo "参数 $1 缺少值（--help 看用法）" >&2; exit 2; }; }
@@ -60,6 +62,7 @@ while [ $# -gt 0 ]; do
         --check)      CHECK=1; shift ;;
         --full)       FULL=1; shift ;;
         --debug)      DEBUG=1; shift ;;
+        --symbols)    SYMBOLS=1; shift ;;
         --jobs)       need_arg "$@"; JOBS="/MP$2"; shift 2 ;;
         --help)       sed -n '2,40p' "$0"; exit 0 ;;
         -*)           echo "未知参数：$1（--help 看用法）" >&2; exit 2 ;;
@@ -92,6 +95,14 @@ if [ "$DEBUG" = "1" ]; then
     OPT="/Od /Zi /FS /D_DEBUG"; RT="/MDd"; CFG="Debug"
 else
     OPT="/O2 /Ob2 /Gy /Gw /DNDEBUG"; RT="/MD"; CFG="Release"
+fi
+
+# --symbols：Release 也带 /Zi 并让链接器产出匹配的 PDB。
+# 供 UMDH / cdb 取调用栈与行号用；默认不开，避免日常构建多出一个 3MB PDB。
+LINKDBG=""
+if [ "$SYMBOLS" = "1" ]; then
+    case "$OPT" in *Zi*) ;; *) OPT="$OPT /Zi" ;; esac
+    LINKDBG="/DEBUG /PDB:$(win "$(dirname "${OUT:-win32/x64/Release/CIMTools.exe}")/CIMTools.pdb")"
 fi
 
 WARN="/W4 /wd4100 /wd4201 /wd4204 /wd4221 /wd4244 /wd4267 /wd4305 /wd4996"
@@ -185,10 +196,10 @@ run_step() {
     fi
 }
 
-run_step "1/3 C" cl /nologo /c /std:c17 /utf-8 $MP $WARN $DEFS $OPT $RT $INCS "/Fo${OBJW}\\" $C_SRCS
+run_step "1/3 C" cl /nologo /c /std:c17 /utf-8 $MP $WARN $DEFS $OPT $RT $INCS "/Fo${OBJW}\\" "/Fd${OBJW}\\vc.pdb" $C_SRCS
 
 if [ -n "${CPP_SRCS// /}" ]; then
-    run_step "2/3 C++" cl /nologo /c /std:c++17 /EHsc /utf-8 $MP $WARN $DEFS $OPT $RT $INCS "/Fo${OBJW}\\" $CPP_SRCS
+    run_step "2/3 C++" cl /nologo /c /std:c++17 /EHsc /utf-8 $MP $WARN $DEFS $OPT $RT $INCS "/Fo${OBJW}\\" "/Fd${OBJW}\\vc.pdb" $CPP_SRCS
 else
     echo "[2/3 C++] 跳过（无 C++ 源）"
 fi
@@ -204,7 +215,7 @@ fi
 
 mkdir -p "$(dirname "$OUT")"
 rm -f "$OUT"
-run_step "3/3 link" link /nologo /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup /OPT:REF /OPT:ICF \
+run_step "3/3 link" link /nologo /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup /OPT:REF /OPT:ICF $LINKDBG \
     "/OUT:$(win "$OUT")" "$OBJW"/*.obj $LIBS
 
 SIZE=$(stat -c %s "$OUT" 2>/dev/null || echo "?")

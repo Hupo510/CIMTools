@@ -660,6 +660,16 @@ void cui__plat_set_size(cui_app *app, int width, int height) {
 
 void *cui__plat_native(cui_app *app) { return cui__w(app)->hwnd; }
 
+/* 任意线程叫醒事件循环：投递一条 WM_NULL。
+ * MsgWaitForMultipleObjectsEx 的掩码里有 QS_POSTMESSAGE，消息一到等待就返回，
+ * cui_app_frame 随即开始新的一帧；WM_NULL 本身在消息循环里什么都不做。
+ * PostMessage 对已销毁的窗口只会失败，不会崩，所以不需要额外同步。 */
+void cui__plat_wake(cui_app *app) {
+    if (!app) return;
+    cui__win32 *w = cui__w(app);
+    if (w && w->hwnd) PostMessageW(w->hwnd, WM_NULL, 0, 0);
+}
+
 void cui__plat_wait(cui_app *app, double timeout) {
     if (timeout != 0) {
         /* QS_ALLINPUT 去掉 QS_RAWINPUT：CUI 不注册原始输入，而 Wine 会保留该位，
