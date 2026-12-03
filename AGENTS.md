@@ -99,6 +99,22 @@ main()
 - 状态栏文本只保存指针，传入的字符串必须活到本帧结束。
 - 普通控件也应避免依赖函数栈上的临时字符串。
 
+### 原生窗口消息（CUI 的 `cui_app_register_msg`）
+
+- 应用需要系统消息（`WM_DEVICECHANGE`、`WM_POWERBROADCAST` 等）时，登记
+  `cui_app_register_msg(app, msg, fn, user)`，**不要**去子类化窗口过程：CUI 的
+  窗口类是全进程共用的，子类化会把自己的过程串进所有窗口，退出时还得记得摘。
+- 回调只在后端**没有自己处理**的消息上被调用（鼠标、键盘、绘制、主题这些后端
+  已经消化了，登记它们没有意义）。返回 `true` 表示已处理，`*result` 就是消息
+  结果；返回 `false` 继续交给 `DefWindowProc`。回调在事件循环线程、帧之间同步
+  执行，可以改应用状态，但不要在里面画界面或做长时间阻塞的操作。
+- 热路径代价是一次整数比较：没登记任何消息时窗口过程连表都不看；登记后在
+  `default` 分支里按登记顺序比对 `msg`。上限 `CUI_APP_MSG_MAX`（8）条，满了
+  返回 `false`；同一 `(msg, fn)` 重复登记是幂等的，只更新 `user`。
+- 注销用 `cui_app_unregister_msg(app, msg, fn)`，成对调用放在"窗口销毁之前"
+  （本工程里是 `uartview_page_destroy`），否则回调可能在页面数据已经释放之后
+  被触达。
+
 ### 停靠面板
 
 - 串口页使用 `cui_dockspace` 和 `cui_dock_panel`。
@@ -191,12 +207,22 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   按较大的定），点击即定位原始日志。所有"打开它所在位置"的入口（状态栏、
   右键菜单）都走 `uv_reveal_path()`（`explorer /select,`），不要再各写一份
   `ShellExecute` 打开目录 —— 用户要的是"选中这个文件"，不是"打开 logs"。
+- **设备列表是事件驱动的，不要加回定时轮询**：启动时
+  `uartview_page_watch_devices()` 注册 `win_serial_register_device_notify`，并在
+  CUI 里登记 `WM_DEVICECHANGE` / `WM_POWERBROADCAST`；插拔时用
+  `win_serial_device_id_from_notify` 取设备实例 ID，`uartview_page_device_changed()`
+  只增删受影响的那一项（同一设备换了 COM 号 = 先删旧项再插入）。页面销毁时
+  `uartview_page_unwatch_devices()` 负责注销句柄，它挂在窗口上，窗口必须先于
+  句柄活着。唤醒（`WM_POWERBROADCAST`）只置一个"重查"标记：睡眠期间的插拔
+  不会补发通知，下一帧整表重查一次；除这两种情况外不做任何周期性枚举。
 - 右键菜单的「展开查找结果」必须和正文 Ctrl+点击**走同一个组件入口**
   （`cui_logview_view_search_peek()`），锚点取最近匹配、不移动光标；可点与否
   用 `cui_logview_view_search_peek_ready()` 判断（栏没开/条件为空/没有命中都
   置灰）。不要在宿主里自己判定"有没有结果"，那会和组件内部的快照世代不一致。
   它在菜单里的快捷键列写 `Ctrl+单击`：这个手势组合的是鼠标，不进 `cui_shortcut`，
-  只在菜单里说明，别写成 `Ctrl+Click` 之类的英文或干脆留空。
+  只在菜单里说明，别写成 `Ctrl+Click` 之类的英文或干脆留空。**日志页与串口页
+  必须有这一项，且文案/图标/置灰条件一致**——两个页面的正文是同一个组件，
+  用户不该在两个地方看到两套菜单。
 - 状态栏的 `行n, 列n` 一格可点击：把光标所在行**居中**（`cui_logview_view_reveal_center`），
   不动光标、不改选区，并退出跟随末尾 —— 跟随开着的话居中当帧就会被数据拽回底部。
   行列文字用 `cui_logview_view_caret_hint()`：光标滚出视口后那一格必须还在

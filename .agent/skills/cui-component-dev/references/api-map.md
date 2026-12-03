@@ -335,3 +335,24 @@ cui_id_scope / cui_disabled_scope / cui_focus_scope`。
 #define cui_sidenav(ui, entries, count, ...) \
     cui_sidenav_ex((ui), (entries), (count), CUI__OPTS(cui_sidenav_opts, __VA_ARGS__))
 ```
+
+## 11. 原生窗口消息（cui_app.h）
+
+窗口过程只把后端**没处理**的消息交给用户登记项，其余（鼠标、键盘、绘制、
+主题、DPI、IME 等）照旧由 CUI 消费。热路径代价是一次整数比较，没登记时连表
+都不看。
+
+```c
+typedef bool (*cui_app_msg_fn)(void *user, unsigned int msg,
+                               uintptr_t wparam, uintptr_t lparam, intptr_t *result);
+#define CUI_APP_MSG_MAX 8
+bool cui_app_register_msg(cui_app *app, unsigned int msg, cui_app_msg_fn fn, void *user);
+void cui_app_unregister_msg(cui_app *app, unsigned int msg, cui_app_msg_fn fn);
+```
+
+- 回调在事件循环线程、两帧之间同步执行；返回 `true` = 已处理，`*result` 即消息
+  结果（`false` 时继续走 `DefWindowProc`）。
+- 同一 `(msg, fn)` 重复登记只更新 `user`；表满返回 `false`。
+- 只在 win32 后端派发；其他后端登记成功但永远不会被调用。
+- 本工程唯一的用户是串口页（`uv_device_msg`，`WM_DEVICECHANGE` +
+  `WM_POWERBROADCAST`），见 `src/uartview.c` 的 `uartview_page_watch_devices`。

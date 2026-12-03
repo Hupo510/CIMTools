@@ -20,6 +20,7 @@
 #define CIMTOOLS_UARTVIEW_H
 
 #include <cui/cui.h>
+#include <cui/cui_app.h>
 
 #include <stdbool.h>
 
@@ -38,7 +39,18 @@ uv_page *uartview_page_create(cui_ctx *ui, bool light);
  * 1 MB 接收缓冲迟早溢出丢数据。销毁前会自己摘掉，不必手动置空。 */
 void uartview_page_set_waker(uv_page *page, void (*wake)(void *user), void *user);
 
-/* 每帧数据泵：把接收缓冲搬进日志、按秒刷新串口设备列表。与"这一页是否可见"
+/* 开始 / 停止监听系统串口插拔（Windows）。watch 之后设备列表不再定时重枚举：
+ * 插拔通知按设备实例 ID 只增删受影响的那一项，睡眠唤醒后补一次整表重查。
+ * 必须在窗口还活着时调用；unwatch 负责注销设备通知句柄，销毁页面之前必须调
+ * （否则句柄会挂在已销毁的窗口上）。可以重复调用，watch 幂等。 */
+void uartview_page_watch_devices(uv_page *page, cui_app *app);
+void uartview_page_unwatch_devices(uv_page *page, cui_app *app);
+
+/* 设备的到达 / 移除。device_id 是设备实例标识（与 win_serial_device_id_from_notify
+ * 的返回一致）。宿主一般不用直接调：watch 之后由窗口消息回调转进来。 */
+void uartview_page_device_changed(uv_page *page, bool arrived, const char *device_id);
+
+/* 每帧数据泵：把接收缓冲搬进日志。与"这一页是否可见"
  * 无关，宿主每帧都要调（放在帧首、draw_page 之前）。接收环形缓冲只有 1 MB，
  * 停泵就会静默丢数据。 */
 void uartview_page_tick(cui_ctx *ui, uv_page *page);

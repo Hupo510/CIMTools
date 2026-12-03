@@ -393,6 +393,10 @@ int main(void) {
     /* 收包线程要能把界面从"无限等待"里叫醒：否则界面闲着时没有帧，数据泵不跑，
      * 1 MB 接收缓冲满了就静默丢包（见 uartview_page_tick 的说明）。 */
     uartview_page_set_waker(s.uartview, app_wake, s.app);
+    /* 串口插拔交给系统通知：注册设备通知，并在窗口消息循环里接 WM_DEVICECHANGE。
+     * 之后设备列表只在真发生插拔时变化，不再定时重枚举。注销由页面销毁时
+     * 自己做（窗口还活着），这里不需要配对调用。 */
+    uartview_page_watch_devices(s.uartview, s.app);
     s.lexer = lexer_panel_create();
     if (!s.lexer) {
         uartview_page_destroy(s.uartview);

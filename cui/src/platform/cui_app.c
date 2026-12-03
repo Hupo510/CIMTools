@@ -188,6 +188,47 @@ void *cui_app_native_window(cui_app *app) { app = cui__app_or_current(app); retu
 void cui_app_wake(cui_app *app) { if (app && app->running) cui__plat_wake(app); }
 const char *cui_app_backend(cui_app *app) { (void)app; return cui__plat_name(); }
 
+/* ---- 原生窗口消息登记 ----------------------------------------------------------
+ * 表很小（CUI_APP_MSG_MAX 条），登记与注销都不在热路径上；查找发生在窗口过程
+ * 收到一条**无人认领**的消息时，条数为 0 就只剩一次整数比较。 */
+bool cui_app_register_msg(cui_app *app, unsigned int msg, cui_app_msg_fn fn, void *user) {
+    app = cui__app_or_current(app);
+    if (!app || !fn) return false;
+    for (int i = 0; i < app->msg_hook_count; i++) {
+        if (app->msg_hooks[i].msg == msg && app->msg_hooks[i].fn == fn) {
+            app->msg_hooks[i].user = user;      /* 重复登记同一项：只换用户数据 */
+            return true;
+        }
+    }
+    if (app->msg_hook_count >= CUI_APP_MSG_MAX) return false;
+    cui_app_msg_hook *h = &app->msg_hooks[app->msg_hook_count++];
+    h->msg = msg;
+    h->fn = fn;
+    h->user = user;
+    return true;
+}
+
+void cui_app_unregister_msg(cui_app *app, unsigned int msg, cui_app_msg_fn fn) {
+    app = cui__app_or_current(app);
+    if (!app) return;
+    for (int i = 0; i < app->msg_hook_count; i++) {
+        if (app->msg_hooks[i].msg != msg || app->msg_hooks[i].fn != fn) continue;
+        /* 后面的项前移：顺序无关紧要，但保持"按登记顺序尝试"的语义简单 */
+        for (int j = i; j + 1 < app->msg_hook_count; j++) app->msg_hooks[j] = app->msg_hooks[j + 1];
+        app->msg_hook_count--;
+        return;
+    }
+}
+
+bool cui__app_dispatch_msg(cui_app *app, unsigned int msg, uintptr_t wparam, uintptr_t lparam, intptr_t *result) {
+    if (!app || app->msg_hook_count == 0) return false;
+    for (int i = 0; i < app->msg_hook_count; i++) {
+        if (app->msg_hooks[i].msg != msg) continue;
+        if (app->msg_hooks[i].fn(app->msg_hooks[i].user, msg, wparam, lparam, result)) return true;
+    }
+    return false;
+}
+
 void cui_app_set_title(cui_app *app, const char *title) {
     app = cui__app_or_current(app);
     if (!app) return;

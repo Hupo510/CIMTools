@@ -45,6 +45,7 @@
  * ==========================================================================*/
 
 #include <cui/cui.h>
+#include <cui/cui_app.h>
 #include <cui/cui_icons.h>
 
 #include "cui_logview.h"
@@ -52,6 +53,7 @@
 #include "logview.h"
 #include "uartview.h"
 #include "appconfig.h"   /* 自定义波特率、最近串口、查找历史都存在配置里 */
+#include "win_devnotify.h"   /* 系统串口插拔通知：注册/注销/从消息里取设备 ID */
 #include "win_listports.h"
 #include "win_serial.h"
 #include "rawlog.h"      /* 原始字节落盘：数据面不依赖界面 */
@@ -194,7 +196,13 @@ struct uv_page {
     void *wake_user;
 
     win_serial_port_list *ports;
-    ULONGLONG next_refresh;
+    /* 设备通知句柄（win_serial_register_device_notify）。插拔事件按设备实例 ID
+     * 增量更新列表，所以不再定时重枚举；见 uartview_page_watch_devices。 */
+    HDEVNOTIFY dev_notify;
+    cui_app *dev_app;                /* watch 时登记的应用：销毁时用来摘回调与句柄 */
+    /* 休眠唤醒后通知可能补不齐（睡着时的插拔不会重放）：只置这一位，下一帧
+     * 整表重查一次。它不是轮询——平时永远为 false。 */
+    bool ports_stale;
 
     /* 主页上待打开的那一组参数 */
     int setup_port;
@@ -1174,12 +1182,142 @@ static void uv_refresh_ports(uv_page *p, bool announce) {
     int selected = uv_find_port_name(p, keep);
     if (selected < 0 && p->ports && p->ports->length) selected = 0;
     p->setup_port = selected;
-    p->next_refresh = GetTickCount64() + 2500;
 
     if (announce) {
         uv_msg(p, "设备列表已刷新：%llu 个串口",
                (unsigned long long)(p->ports ? p->ports->length : 0));
     }
+}
+
+/* ------------------------------------------------------------------------ */
+/* 设备通知：插拔即时增删，平时不轮询                                        */
+/* ------------------------------------------------------------------------ */
+/* 列表里按设备实例 ID 找一台。两侧都做过大写规范化（见 win_listports.c 与
+ * win_devnotify.c），所以直接比较字符串。 */
+static int uv_find_port_id(const uv_page *p, const char *device_id) {
+    if (!p->ports || !device_id || !device_id[0]) return -1;
+    for (size_t i = 0; i < p->ports->length; i++) {
+        const win_serial_port_info *item = p->ports->items[i];
+        if (item && item->device_id && !strcmp(item->device_id, device_id)) return (int)i;
+    }
+    return -1;
+}
+
+/* 从列表里摘掉一项并释放。设备数是个位数，前移比维护链表省事。 */
+static void uv_ports_remove_at(uv_page *p, int index) {
+    if (!p->ports || index < 0 || (size_t)index >= p->ports->length) return;
+    win_serial_port_info *item = p->ports->items[index];
+    for (size_t i = (size_t)index; i + 1 < p->ports->length; i++)
+        p->ports->items[i] = p->ports->items[i + 1];
+    p->ports->length--;
+    p->ports->items[p->ports->length] = NULL;
+    win_serial_port_info_free(item);
+}
+
+/* 让选中项落在 name 上。增删都会挪下标，不能继续用旧下标——那是另一台设备。 */
+static void uv_ports_reselect(uv_page *p, const char *name) {
+    int selected = uv_find_port_name(p, name);
+    if (selected < 0 && p->ports && p->ports->length) selected = 0;
+    p->setup_port = selected;
+}
+
+void uartview_page_device_changed(uv_page *p, bool arrived, const char *device_id) {
+    if (!p || !device_id || !device_id[0]) return;
+
+    /* 选中项按名字记住：后面无论插入还是删除，都把选中的那台找回来 */
+    char keep[UV_PORT_NAME_CAP] = "";
+    if (p->ports && p->setup_port >= 0 && (size_t)p->setup_port < p->ports->length)
+        snprintf(keep, sizeof keep, "%s", p->ports->items[p->setup_port]->port_name);
+
+    int at = uv_find_port_id(p, device_id);
+    char name[UV_PORT_NAME_CAP] = "";
+    char desc[UV_PORT_DESC_CAP] = "";
+
+    if (arrived) {
+        /* 实例 ID → 端口名/描述：只查这一台，不重枚举整张表。查询失败说明它不是
+         * 串口（U 盘、打印机、网卡…），与这一页无关，静默忽略。 */
+        win_serial_port_info *info = win_serial_port_info_from_id(device_id);
+        if (!info) return;
+        if (info->port_name) snprintf(name, sizeof name, "%s", info->port_name);
+        if (info->device_description) snprintf(desc, sizeof desc, "%s", info->device_description);
+        uint64_t file_time = info->file_time;
+        win_serial_port_info_free(info);
+        if (!name[0]) return;
+
+        /* 同一台设备重新接入可能换了 COM 号：旧项作废，再按新的到达时间排序 */
+        if (at >= 0) uv_ports_remove_at(p, at);
+        p->ports = win_serial_list_ports_append(p->ports, name, desc, device_id, file_time);
+        if (p->ports) win_serial_list_ports_sort(p->ports);
+        uv_ports_reselect(p, keep);
+        /* 列表里原本没有才是"新接入"；重新接入（换了端口号）也报，因为用户看到的
+         * 端口号变了 */
+        uv_msg(p, at < 0 ? "已接入 %s" : "%s 已重新接入", name);
+    } else {
+        if (at < 0) return;               /* 不在列表里：本来就不显示它 */
+        const win_serial_port_info *item = p->ports->items[at];
+        if (item->port_name) snprintf(name, sizeof name, "%s", item->port_name);
+        uv_ports_remove_at(p, at);
+        uv_ports_reselect(p, keep);
+        if (!name[0]) return;
+        /* 打开着的那一路不会因为拔掉就自动关：日志、原始文件都得留着。只提示
+         * "这一路已断开"，是否重开由用户决定（重插后可能是另一个 COM 号）。 */
+        if (uv_find_slot(p, name) >= 0)
+            uv_msg(p, "%s 已移除：这一路已断开，重新插入后请重新打开", name);
+        else
+            uv_msg(p, "%s 已移除", name);
+    }
+}
+
+/* 窗口消息回调：只挑串口的到达/移除，其余原样交回后端。 */
+static bool uv_device_msg(void *user, unsigned int msg, uintptr_t wp, uintptr_t lp, intptr_t *result) {
+    uv_page *p = (uv_page *)user;
+    (void)result;
+    if (!p) return false;
+    if (msg == WM_DEVICECHANGE) {
+        if (wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE) {
+            const char *id = win_serial_device_id_from_notify((LPARAM)lp);
+            if (id && id[0]) uartview_page_device_changed(p, wp == DBT_DEVICEARRIVAL, id);
+            /* 列表和状态栏都变了：让这一帧之后立刻再出一帧。设备插拔经常发生在
+             * 窗口闲着（没有输入、没有动画）的时候，不主动请求就只在下次鼠标
+             * 移动时才看见变化。 */
+            if (p->dev_app) cui_request_redraw(cui_app_ui(p->dev_app));
+        }
+        /* 插拔消息对界面没有别的含义，吃掉；注意返回 true 时 result 为 0，与
+         * DefWindowProc 对该消息的返回值一致 */
+        return true;
+    }
+    if (msg == WM_POWERBROADCAST) {
+        /* 睡眠期间的插拔不会被补发，醒后整表重查一次（下一帧，不在这里枚举：
+         * 消息回调保持最短，且枚举结果由帧内的代码统一使用）。 */
+        p->ports_stale = true;
+        return false;                     /* 电源消息继续交给系统默认处理 */
+    }
+    return false;
+}
+
+void uartview_page_watch_devices(uv_page *p, cui_app *app) {
+    if (!p || !app) return;
+    p->dev_app = app;
+    if (!p->dev_notify) {
+        HWND hwnd = (HWND)cui_app_native_window(app);
+        if (hwnd) p->dev_notify = win_serial_register_device_notify(hwnd);
+        /* 注册失败不致命：主页还有刷新按钮，启动时也枚举过一次 */
+    }
+    /* 消息回调无论通知句柄是否拿到都登记：WM_POWERBROADCAST 只置一位标记，不依赖
+     * 设备句柄。重复登记同一回调在 CUI 里是幂等的。 */
+    cui_app_register_msg(app, WM_DEVICECHANGE, uv_device_msg, p);
+    cui_app_register_msg(app, WM_POWERBROADCAST, uv_device_msg, p);
+}
+
+void uartview_page_unwatch_devices(uv_page *p, cui_app *app) {
+    if (!p || !app) return;
+    cui_app_unregister_msg(app, WM_DEVICECHANGE, uv_device_msg);
+    cui_app_unregister_msg(app, WM_POWERBROADCAST, uv_device_msg);
+    if (p->dev_notify) {
+        win_serial_unregister_device_notify(p->dev_notify);
+        p->dev_notify = NULL;
+    }
+    p->dev_app = NULL;
 }
 
 /* 主页卡片上的候选列表，文字是 "COM3:设备描述"：设备一多，光看端口号分不清
@@ -1461,7 +1599,7 @@ static void uv_draw_setup(cui_ctx *ui, uv_page *p) {
                 if (no_port) {
                     cui_text(ui, "未发现串口设备", .width = CUI_FILL, .size = 12,
                              .color = CUI_COLOR_TEXT_SECONDARY);
-                    cui_text(ui, "接上设备后点右上角的刷新，或稍等两秒自动重新枚举。",
+                    cui_text(ui, "接上设备后会自动出现在这里；也可以点右上角的刷新重新枚举。",
                              .width = CUI_FILL, .size = 11, .color = CUI_COLOR_TEXT_MUTED);
                 } else {
                     uv_field(ui, "串口设备", "uart.setup.port", p->choices, n, &p->setup_port, false);
@@ -1960,7 +2098,12 @@ uv_page *uartview_page_create(cui_ctx *ui, bool light) {    if (!ui) return NULL
 void uartview_page_tick(cui_ctx *ui, uv_page *p) {
     if (!p) return;
 
-    if (GetTickCount64() >= p->next_refresh) uv_refresh_ports(p, false);
+    /* 设备列表不再定时重枚举：插拔由系统通知直接改（见 uv_device_msg），
+     * 只有"睡眠期间可能错过通知"这一种情况才整表重查一次。 */
+    if (p->ports_stale) {
+        p->ports_stale = false;
+        uv_refresh_ports(p, false);
+    }
     unsigned pending = 0;
     for (int i = 0; i < UV_MAX_PORTS; i++) {
         uv_port *a = &p->slots[i];
@@ -2024,6 +2167,9 @@ void uartview_page_set_light(uv_page *p, bool light) {
 
 void uartview_page_destroy(uv_page *p) {
     if (!p) return;
+    /* 设备通知挂在窗口上：窗口还在（销毁顺序里页面先于 cui_app），先摘干净，
+     * 免得句柄随页面一起消失。宿主显式调过 unwatch 也没关系，函数是幂等的。 */
+    uartview_page_unwatch_devices(p, p->dev_app);
     /* 先摘掉叫醒回调，再停线程：线程那边会在持有回指指针的情况下调用它，
      * 而这个回调背后是 cui_app，销毁顺序不容出错。 */
     p->wake = NULL;

@@ -470,6 +470,13 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         }
         break;
     default:
+        /* 应用登记过的原生消息（WM_DEVICECHANGE、WM_POWERBROADCAST…）。后端自己
+         * 处理的消息不会走到这里，所以热路径上只多这一处比较；没有登记项时
+         * 连表都不看。 */
+        if (app->msg_hook_count > 0) {
+            intptr_t result = 0;
+            if (cui__app_dispatch_msg(app, msg, (uintptr_t)wp, (uintptr_t)lp, &result)) return (LRESULT)result;
+        }
         break;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);

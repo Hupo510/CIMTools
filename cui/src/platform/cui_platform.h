@@ -6,6 +6,13 @@
 #include "cui/cui_app.h"
 #include "cui/cui_render.h"
 
+/* 一条消息登记项：msg + 回调 + 用户数据。 */
+typedef struct cui_app_msg_hook {
+    unsigned int msg;
+    cui_app_msg_fn fn;
+    void *user;
+} cui_app_msg_hook;
+
 struct cui_app {
     cui_ctx *ui;
     cui_app_desc desc;
@@ -36,6 +43,11 @@ struct cui_app {
     int screenshot_frames;
     int frames;
     cui_window_placement placement;   /* desc.placement 所指向的副本（当提供时） */
+
+    /* 用户登记的原生窗口消息回调（cui_app_register_msg）。为空时消息循环只多
+     * 一次整数比较，不影响任何按键、鼠标路径。 */
+    cui_app_msg_hook msg_hooks[CUI_APP_MSG_MAX];
+    int msg_hook_count;
 };
 
 /* 由各后端实现。 */
@@ -71,6 +83,9 @@ bool cui__plat_open_url(const char *url);
 void cui__app_render(cui_app *app);                   /* 结束帧（若已开启）、渲染、呈现 */
 void cui__app_live_frame(cui_app *app);               /* 在缩放循环内部运行一帧 */
 void cui__app_set_clipboard_cache(cui_app *app, const char *utf8);
+/* 把一条原生窗口消息交给用户登记的回调：第一条返回 true 的就算处理完，
+ * 其 result 作为消息结果。没有登记项或没人处理时返回 false。 */
+bool cui__app_dispatch_msg(cui_app *app, unsigned int msg, uintptr_t wparam, uintptr_t lparam, intptr_t *result);
 
 void cui__plat_maximize(cui_app *app);
 void cui__plat_minimize(cui_app *app);

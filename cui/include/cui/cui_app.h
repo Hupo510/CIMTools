@@ -149,6 +149,28 @@ CUI_API void *cui_app_native_window(cui_app *app);
 /* 当前活跃后端的名称："win32"、"cocoa"、"x11"、"sdl2"、"glfw"。 */
 CUI_API const char *cui_app_backend(cui_app *app);
 
+/* 原生窗口消息回调。窗口过程收到注册过的消息时，在事件循环线程里同步调用。
+ *
+ * 用途：接通只有原生窗口才收得到的通知（WM_DEVICECHANGE、WM_POWERBROADCAST
+ * 等），应用不必自己去挂窗口子类过程。回调返回 true 表示已处理，返回值写进
+ * result 作为该消息的结果；返回 false 则继续交给后端默认处理（DefWindowProc）。
+ *
+ * 只有 Windows 后端会派发：其他平台的窗口系统没有可对应的"窗口消息"，注册
+ * 只是登记，永远不会被调用。后端自己已经处理的消息（鼠标、键盘、绘制等）不会
+ * 走到回调，注册它们没有意义。 */
+typedef bool (*cui_app_msg_fn)(void *user, unsigned int msg, uintptr_t wparam, uintptr_t lparam, intptr_t *result);
+
+/* 一次最多登记这么多条消息；满了返回 false。 */
+#define CUI_APP_MSG_MAX 8
+
+/* 登记 msg 的回调（同一 msg 可登记多个，按登记顺序尝试）。user 原样传回。
+ * 在 cui_app_create 之后、事件循环运行期间任意时刻调用都可以，但不要在与
+ * 该消息自己的回调里增删登记项。 */
+CUI_API bool cui_app_register_msg(cui_app *app, unsigned int msg, cui_app_msg_fn fn, void *user);
+
+/* 注销登记项：只移除 msg 与 fn 都相同的那一条。没有匹配项时什么都不做。 */
+CUI_API void cui_app_unregister_msg(cui_app *app, unsigned int msg, cui_app_msg_fn fn);
+
 /* 原生文件对话框。阻塞；用户确认后返回 true 并将所选路径（UTF-8）写入 out。在
  * Linux 上，安装了 zenity 或 kdialog 时使用它们。传入 NULL 作为 app 表示使用当
  * 前应用（在 cui_app_run 回调中很方便）。在 Windows 上，调用线程已使用多线程

@@ -792,8 +792,8 @@ static void lv_tabs(cui_ctx *ui, lv_page *p) {
  *      ③ 之后每帧 cui_context_menu_begin_at 填项（弹层归 CUI 管：点外面、
  *         Esc、选完一项都会自己关）。
  *
- *  菜单项：复制（无选区时禁用）、查找、分隔线、滚动到顶部、滚动到底部、
- *  自动适配。每一项都配了含义对应的 codicon 图标。
+ *  菜单项：复制（无选区时禁用）、查找、展开查找结果（无命中时禁用）、分隔线、
+ *  滚动到顶部、滚动到底部、自动适配。每一项都配了含义对应的 codicon 图标。
  *
  *  自动适配的含义：本组件按窗口宽度自动折行，所以"适配"就是让字号跟着窗口
  *  宽度走——宽窗口放大到更易读，窄窗口缩小以减少折行。以 15 px / 900 DIP
@@ -842,6 +842,18 @@ static void lv_context_menu(cui_ctx *ui, lv_page *p, lv_tab *t, cui_id body_id, 
          * 没有选区时只展开查找栏（函数内部处理两种情况）。 */
         cui_logview_view_search_open_selection(t->view);
         lv_msg(p, "查找");
+    }
+    /* 展开结果面板：与"在命中上 Ctrl+单击"完全同一效果，只是锚点取最近匹配，
+     * 不需要用户先把鼠标移到某条命中上。没有有效条件/还没命中时置灰。
+     * 快捷键栏写"Ctrl+单击"：它组合的是鼠标不是按键，所以不进 cui_shortcut，
+     * 只在菜单里把这个手势说明白（与串口页一致）。 */
+    if (cui_menu_item(ui, "展开查找结果", .icon = CUI_CODICON_LIST_UNORDERED,
+                      .shortcut = "Ctrl+单击",
+                      .disabled = !cui_logview_view_search_peek_ready(t->view))) {
+        if (cui_logview_view_search_peek(t->view) == CUI_LOGVIEW_OK)
+            lv_msg(p, "已展开最近匹配附近的结果");
+        else
+            lv_msg(p, "没有可展开的查找结果");
     }
 
     cui_menu_separator(ui);
