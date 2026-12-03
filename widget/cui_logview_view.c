@@ -273,8 +273,25 @@ void cui_logview_view_destroy(cui_logview_view *v) {
 void lv_request(cui_logview_view *v) {
     v->dirty = true;
     if (!v->opened || v->width <= 0 || v->height <= 0) return;
-    v->generation++;
     cui__lv_lock(&v->lock);
+    /* 单飞 + 尾部合并。
+     *
+     * 跟随末尾时每来一块数据都会要求重排。如果上一份还没排完就换代，后台排版
+     * 会在 lv_cancelled 处被打断，紧接着下一份又被下一代打断——一旦追加快于
+     * 排版（超长行、慢盘、规则很重），就会出现"每一份都没落地"的活锁，视口
+     * 停在原地看着数据往下堆。跟随请求与在飞请求的差别只是尾巴又长了一截，
+     * 让它把手上的这份排完、结果落地后本帧末尾再发一份即可：吞吐只受排版
+     * 速度限制，画面持续推进。
+     *
+     * 位置类请求（滚动/跳转/字号/切主题）不参与合并——用户要立刻响应：只要
+     * 退出跟随或几何变了，这里就走正常路径换代，把在飞任务取消掉。 */
+    if (v->following && v->job.tail && (v->pending || v->busy || v->ready) &&
+        v->job.width == v->width && v->job.height == v->height &&
+        v->job.font_size == v->size) {
+        cui__lv_unlock(&v->lock);
+        return;   /* dirty 保持为真：结果落地后本帧末尾会再发一次 */
+    }
+    v->generation++;
     v->job.generation = v->generation;
     v->job.anchor = v->following ? v->info.size : v->anchor;
     if (v->job.anchor > v->info.size) v->job.anchor = v->info.size;
@@ -984,18 +1001,29 @@ static int lv_body_styles_publish(cui_logview_view *v, lv_snapshot *page) {
     return true;
 }
 
-/* 返回 true = 可以交付；false = 样式还没齐，调用方把快照留在 staged。 */
+/* 返回 true = 可以交付；false = 样式还没齐，调用方把快照留在 staged。
+ *
+ * 补色是"增强"，几何才是契约：交付被无限期挡在补色上，比晚一点上色糟糕得多。
+ * 跟随末尾时可见区一直在往后移，而每次追加都会作废 EOF 那个词法块、要求重扫，
+ * 于是"所有可见字素都有样式"这个条件可以在数据不停的情况下永远不成立——视口
+ * 会停在原地看着数据往下堆（实测 1.6 MB/s 停 9 秒，无换行的流直接永久停住）。
+ * 所以这里给一段很短的等待窗口，超时就先按无样式交付；词法补齐后
+ * lv_appearance_poll 会在原地重新发布样式（snapshot_revision 变了），文字颜色
+ * 随后自己补上，不需要再来一份快照。 */
 bool lv_body_styles_prepare(cui_ctx *ui, cui_logview_view *v, lv_snapshot *page) {
     if (!page || !page->count || (!v->appearance.desc.lex && !v->appearance.desc.sgr)) return true;
     unsigned last = page->top + (unsigned)ceilf(v->height / page->line_height) + 1;
     if (last > page->count) last = page->count;
     cui_logview_lexer_request(v->appearance.lexer, v->info.size, page->rows[page->top].start, page->rows[last - 1].next);
     int published = lv_body_styles_publish(v, page);
-    if (published < 0) { v->status = CUI_LOGVIEW_NOMEM; return true; }
-    if (published > 0) return true;
+    if (published < 0) { v->status = CUI_LOGVIEW_NOMEM; v->staged_since = 0; return true; }
+    if (published > 0) { v->staged_since = 0; return true; }
     cui_logview_lexer_state state; cui_logview_lexer_get_state(v->appearance.lexer, &state);
     /* 词法任务已经失败时不要再等，直接显示无颜色的正文（比一直转圈好）。 */
-    if (state.status != CUI_LOGVIEW_OK && state.status != CUI_LOGVIEW_PENDING) return true;
+    if (state.status != CUI_LOGVIEW_OK && state.status != CUI_LOGVIEW_PENDING) { v->staged_since = 0; return true; }
+    double now = cui_time(ui);
+    if (v->staged_since <= 0) v->staged_since = now;
+    if (now - v->staged_since >= .04) { v->staged_since = 0; return true; }   /* 40 ms 兜底 */
     cui_request_wakeup(ui, .005f); return false;
 }
 

@@ -338,6 +338,7 @@ struct cui_logview_view {
     /* --- 文件任务 ID 与刷新节奏 --- */
     uint64_t open_id, index_id, copy_id, writes[32];
     lv_snapshot *staged;         /* UI 持有、等待补色的正文快照 */
+    double staged_since;         /* staged 开始等补色的时刻；0 = 没在等 */
     uint64_t refresh_id;
     double refresh_at;
     bool refresh_stale;

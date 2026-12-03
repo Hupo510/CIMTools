@@ -500,18 +500,24 @@ static bool lv_add(lv_row *row, const lv_cell *cell) {
  *  返回 0 有两种含义（文件开头 / 被取消），调用方看 r->status 区分。
  * -------------------------------------------------------------------------*/
 static uint64_t lv_line_start(lv_reader *r, uint64_t at, unsigned lines) {
-    while (at) {
+    /* 往回最多找一个块（64 KiB）。超长行（hex dump、没有 LF 的二进制流）在这
+     * 一块里找不到行首，就从块边界开始排：那一行本来就要折行，从行中间开始
+     * 排不影响可见结果。不设上限会一路扫回文件开头，单次排版成本变成 O(文件
+     * 大小)——跟随末尾时每次追加都重排一遍，视口就再也追不上了。 */
+    uint64_t stop = at > LV_CHUNK ? at - LV_CHUNK : 0;
+    while (at > stop) {
         uint64_t base = at > LV_CHUNK ? at - LV_CHUNK : 0;
+        if (base < stop) base = stop;
         cui_logview_result out = {0};
-        if (!lv_io(r, CUI_LOGVIEW_TASK_READ, base, (size_t)(at - base), &out)) return 0;
-        if (out.progress.status != CUI_LOGVIEW_OK) { r->status = out.progress.status; cui_logview_result_dispose(&out); return 0; }
+        if (!lv_io(r, CUI_LOGVIEW_TASK_READ, base, (size_t)(at - base), &out)) return stop;
+        if (out.progress.status != CUI_LOGVIEW_OK) { r->status = out.progress.status; cui_logview_result_dispose(&out); return stop; }
         unsigned char *p = out.data;
         for (size_t i = out.data_size; i; i--) if (p[i - 1] == '\n' && !--lines) {
             uint64_t start = base + i; cui_logview_result_dispose(&out); return start;
         }
         cui_logview_result_dispose(&out); at = base;
     }
-    return 0;
+    return stop;
 }
 
 /* ============================================================================
