@@ -766,7 +766,9 @@ CUI_API bool cui_date_picker_ex(cui_ctx *ui, const char *id, cui_date *value, co
  *  size 为 SM 时高度与其它小控件一致（30），可以并排放进紧凑的工具行；
  *  compact 只画色块（hex 进提示气泡）；allow_clear 在预设色板末尾加一个透明
  *  网格格（悬停有提示），点它把 alpha 置 0（rgb 保留），用来表达"没有颜色"。
- *  alpha 为 0 时，触发器和预设项都画成棋盘格，而不是任何一种纯色。 */
+ *  alpha 为 0 时，触发器和预设项都画成棋盘格，而不是任何一种纯色。
+ *  放进 cui_group 时不再画自己的边框与底色（外壳由组负责），高度扣掉组的上下
+ *  内边距，和 toggle group 的成员完全对齐。 */
 typedef struct cui_color_picker_opts {
     int _;
     cui_control_size size;
@@ -1305,6 +1307,13 @@ CUI_API bool cui_otp_input(cui_ctx *ui, const char *id, char *code, int length);
 /* 相连按钮。把按钮放在 begin 与 end 之间。 */
 CUI_API void cui_button_group_begin(cui_ctx *ui);
 CUI_API void cui_button_group_end(cui_ctx *ui);
+
+/* 控件组：把若干紧凑控件圈进同一个圆角矩形，外框与 cui_toggle_group 完全一致
+ * （SURFACE 底、1 点边框、四边 3 点内边距、成员间隔 2 点），整组高度等于 size
+ * 对应的控件高。组内成员自己收紧形态：取色器不再画自己的边框与底色，色块缩到
+ * 内边距以内；尺寸按 size 传入，不用手工减内边距。 */
+CUI_API void cui_group_begin(cui_ctx *ui, cui_control_size size);
+CUI_API void cui_group_end(cui_ctx *ui);
 
 /* 把文本复制到剪贴板并用对勾确认的图标按钮。
  * 对勾出现或消失时，键盘聚焦仍留在该按钮上。 */
@@ -5261,6 +5270,7 @@ CUI_API const cui_draw_data *cui_get_draw_data(cui_ctx *ui);
 #define cui_radio_cards(ui, id, ch, n, idx, ...) cui_radio_cards_ex((ui), (id), (ch), (n), (idx), CUI__OPTS(cui_radio_cards_opts, __VA_ARGS__))
 #define cui_tag_input(ui, id, buf, cap, ...) cui_tag_input_ex((ui), (id), (buf), (cap), CUI__OPTS(cui_tag_opts, __VA_ARGS__))
 #define cui_button_group(ui)                CUI__SCOPE(cui_button_group_begin(ui), cui_button_group_end(ui))
+#define cui_group(ui, size)                 CUI__SCOPE(cui_group_begin((ui), (size)), cui_group_end(ui))
 #define cui_hold_button(ui, label, ...)     cui_hold_button_ex((ui), (label), CUI__OPTS(cui_hold_opts, __VA_ARGS__))
 #define cui_reorder_item(ui, pos)           CUI__SCOPE(cui_reorder_item_begin((ui), (pos)), cui_reorder_item_end(ui))
 #define cui_timeline_item(ui, title, ...)   cui_timeline_item_ex((ui), (title), CUI__OPTS(cui_timeline_opts, __VA_ARGS__))

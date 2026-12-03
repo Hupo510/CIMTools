@@ -6,12 +6,14 @@
  *  设置菜单 →「词法分析规则…」打开右侧抽屉（cui_sheet）。抽屉里一行一条规则，
  *  从左到右：
  *
- *      ⠿  规则文本（等宽、字色=规则色）  [Aa|ab|.*]  [B|I|U]  ■前景  ■背景  🗑
+ *      ⠿  规则文本（等宽、字色=规则色）  [Aa|ab|.*]  [B|I|U]  [■|■]  🗑
  *
  *  第一组三个图标按钮依次是：区分大小写、全词匹配、使用正则表达式（图标与查找栏
  *  同一套，不写字，标签只出现在提示气泡里）。紧跟着的第二组是字形三连：粗体、
- *  斜体、下划线——三件事互相独立，用 cui_button_group 连成一排，读起来是"同一个
- *  词的三种排法"，不是一个词三个无关开关。
+ *  斜体、下划线——三件事互相独立，用 cui_toggle_group 圈成一个圆角矩形，读起来
+ *  是"同一个词的三种排法"，不是一个词三个无关开关。最后的前景、背景两个取色器
+ *  用 cui_group 圈在同一个圆角矩形里：它们是同一条规则的两个颜色，分开画就成了
+ *  两个孤立的色块。
  *
  *  行用 cui_reorder_item 构建，所以整行可以拖动排序：**越靠前优先级越高**。
  *  这是组件扫描器的实现约定（widget/cui_logview_scan.c）：规则按**倒序**应用，
@@ -22,8 +24,8 @@
  * ----------------------------------------------------------------------------
  *  插件式控件很容易"一个大一个小"：输入框默认按行高撑（28.5），取色器以前写死
  *  36，切换组按 control_sm=30。这里统一用 LP_ROW_H = 30：输入框显式 `height`，
- *  取色器走 SM 紧凑形态，切换组、按钮组与图标按钮用 CUI_SIZE_SM，行高就自然
- *  对齐了（按钮组的 SM 高度也是 control_sm=30，组不会被撑高）。
+ *  取色器走 SM 紧凑形态并放进 cui_group（组高 = 控件高，成员扣掉 3+3 内边距），
+ *  切换组与图标按钮用 CUI_SIZE_SM，行高就自然对齐了。
  *
  *  三、颜色预览
  * ----------------------------------------------------------------------------
@@ -242,60 +244,52 @@ static bool lp_flags(cui_ctx *ui, cui_logview_rule *rule) {
 }
 
 /* 字形三连：粗体 / 斜体 / 下划线。三者互相独立，可以任意组合。
- * 用一个按钮组连成一排：组内按钮紧挨着、只隔一条细线，读起来是"同一个词的三种
- * 排法"；若拆成三个散按钮，视觉上会和右边的前景/背景取色器混成一片。
+ * 用 cui_toggle_group：外框一个圆角矩形、组内三项各自带选中底色，和左边那组
+ * 匹配选项（也是 toggle group）读起来是同一种控件；若换成三个散按钮，视觉上会和
+ * 右边的前景/背景色块混成一片。
  * 只放 B / I / U 三个字形图标，不写字——它们是排版里的通用记号，一眼就认得，
- * 省下来的宽度留给规则文本（这一行已经挤了六个控件）。中文名在提示气泡里。
- * 选中态按组件对 selected 的约定染强调色，而不是填底色：组里已经有边框和分隔线，
- * 再叠一层灰底会糊成一块。 */
+ * 省下来的宽度留给规则文本（这一行已经挤了六个控件）。中文名在提示气泡里。 */
 static bool lp_style(cui_ctx *ui, cui_logview_rule *rule) {
-    bool bold = rule->bold, italic = rule->italic, underline = rule->underline;
-    cui_button_group(ui) {
-        if (cui_button(ui, "###lx.bold", .icon = CUI_ICON_BOLD, .size = CUI_SIZE_SM,
-                       .color = bold ? CUI_COLOR_ACCENT : CUI_COLOR_TEXT_SECONDARY,
-                       .tooltip = "粗体"))
-            bold = !bold;
-        if (cui_button(ui, "###lx.italic", .icon = CUI_ICON_ITALIC, .size = CUI_SIZE_SM,
-                       .color = italic ? CUI_COLOR_ACCENT : CUI_COLOR_TEXT_SECONDARY,
-                       .tooltip = "斜体"))
-            italic = !italic;
-        if (cui_button(ui, "###lx.underline", .icon = CUI_ICON_UNDERLINE, .size = CUI_SIZE_SM,
-                       .color = underline ? CUI_COLOR_ACCENT : CUI_COLOR_TEXT_SECONDARY,
-                       .tooltip = "下划线"))
-            underline = !underline;
-    }
-    if (bold == rule->bold && italic == rule->italic && underline == rule->underline) return false;
-    rule->bold = bold;
-    rule->italic = italic;
-    rule->underline = underline;
+    static const char *const icons[3] = { CUI_ICON_BOLD, CUI_ICON_ITALIC, CUI_ICON_UNDERLINE };
+    static const char *const labels[3] = { "粗体", "斜体", "下划线" };
+    bool vals[3] = { rule->bold, rule->italic, rule->underline };
+    if (!cui_toggle_group(ui, "style", labels, 3, vals,
+                          .icons = icons, .icon_only = true, .size = CUI_SIZE_SM)) return false;
+    rule->bold = vals[0];
+    rule->italic = vals[1];
+    rule->underline = vals[2];
     return true;
 }
 
-/* 前景/背景两个紧凑取色器。返回是否变化。 */
+/* 前景/背景两个紧凑取色器，圈在同一个圆角矩形里（cui_group）：它们是"同一条规则
+ * 的两个颜色"，分开画就是两个孤零零的色块，看不出是一对。组内取色器自动收成贴边
+ * 色块，外框由组画，和右邻的字形组、左邻的匹配组是同一套外壳。 */
 static bool lp_colors(cui_ctx *ui, cui_logview_rule *rule) {
     bool changed = false;
     cui_color fg = CUI_RGB(rule->foreground);
-    cui_color_picker_opts po = { .size = CUI_SIZE_SM, .compact = true };
-    if (cui_color_picker_ex(ui, "fg", &fg, &po)) {
-        rule->foreground = lp_pack(fg);
-        changed = true;
-    }
-    cui_tooltip(ui, "前景颜色（文字颜色）");
-
     cui_color bg = rule->background_set ? CUI_RGB(rule->background) : CUI_TRANSPARENT;
-    if (cui_color_picker_ex(ui, "bg", &bg, &(cui_color_picker_opts){
-            .size = CUI_SIZE_SM, .compact = true, .allow_clear = true })) {
-        if (!bg.a) {                        /* 透明 = 没有背景 */
-            rule->background = 0;
-            rule->background_set = false;
-        } else {
-            rule->background = lp_pack(bg);
-            rule->background_set = true;
-            rule->fixed_background = false; /* 跟随主题做明度适配，别锁死原色 */
+    cui_group(ui, CUI_SIZE_SM) {
+        if (cui_color_picker_ex(ui, "fg", &fg, &(cui_color_picker_opts){
+                .size = CUI_SIZE_SM, .compact = true })) {
+            rule->foreground = lp_pack(fg);
+            changed = true;
         }
-        changed = true;
+        cui_tooltip(ui, "前景颜色（文字颜色）");
+
+        if (cui_color_picker_ex(ui, "bg", &bg, &(cui_color_picker_opts){
+                .size = CUI_SIZE_SM, .compact = true, .allow_clear = true })) {
+            if (!bg.a) {                        /* 透明 = 没有背景 */
+                rule->background = 0;
+                rule->background_set = false;
+            } else {
+                rule->background = lp_pack(bg);
+                rule->background_set = true;
+                rule->fixed_background = false; /* 跟随主题做明度适配，别锁死原色 */
+            }
+            changed = true;
+        }
+        cui_tooltip(ui, "背景颜色（弹层里可设为透明）");
     }
-    cui_tooltip(ui, "背景颜色（弹层里可设为透明）");
     return changed;
 }
 

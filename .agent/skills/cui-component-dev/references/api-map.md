@@ -286,6 +286,11 @@ void cui__icon_node(cui_ctx *ui, const char *icon, float size, cui_color color);
   `alpha == 0` 时触发器和预设项都自动画成棋盘格——纯透明不能画成任何一种纯色，
   否则会被读成某个色号；透明态的业务含义仍由调用方决定（例如"没有背景"）。
 
+- `cui_group(ui, CUI_SIZE_SM) { … }`：把一个圆角矩形借给里面几个紧凑控件（外框与
+  `cui_toggle_group` 相同：SURFACE 底、1 点边框、3 点内边距、成员间隔 2 点，整组高
+  等于该 size 的控件高）。组内取色器会自动收成贴边色块、不画自己的边框底色，所以
+  "前景 + 背景"这类成对颜色能看起来是一个控件。按钮不进这个组，用 `cui_button_group`。
+
 - `cui_popover_ex` 之外的 `cui_popover_opts.plain`：不画浮层面板（背景/边框/圆角/
   阴影/内边距全交给内容）。当浮层里**只放一个自带边框的控件**（`cui_scrub`、
   单个输入框之类）时用它：默认面板会给内容再套一层框，两层圆角对不齐，边上多一圈。

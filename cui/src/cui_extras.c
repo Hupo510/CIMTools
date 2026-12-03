@@ -373,6 +373,50 @@ static bool cui__otp_input_body(cui_ctx *ui, const char *id_str, char *code, int
 }
 
 /* ------------------------------------------------------------------------ */
+/* Group container                                                          */
+/* ------------------------------------------------------------------------ */
+
+/* toggle group 与 cui_group 共用的外壳。两处都靠这十几个字段定"一个圆角矩形"：
+ * 底色 SURFACE、1 点 BORDER 边框、四边 3 点内边距、成员间隔 2 点，半径跟随控件
+ * 高度（不超过主题的 radius_control）。成员高度 = 控件高 - 2*CUI__GROUP_PAD，
+ * 所以整组正好是控件高（30 点），放进工具行不会把行撑高。 */
+int cui__group_open(cui_ctx *ui, cui_id gid, cui_control_size size) {
+    float h = cui__control_height(ui, size);
+    int row = cui__node_new(ui, gid);
+    cui_node *n = &ui->nodes[row];
+    n->dir = CUI_ROW;
+    n->align = CUI_ALIGN_CENTER;
+    n->gap = 2;
+    n->pad[0] = n->pad[1] = n->pad[2] = n->pad[3] = CUI__GROUP_PAD;
+    n->radius = CUI_CORNERS(CUI_MIN(ui->theme.radius_control, h * 0.5f));
+    n->border = 1;
+    n->border_color = CUI_C(ui, BORDER);
+    n->bg = CUI_C(ui, SURFACE);
+    n->self_align = CUI__ALIGN_NOSTRETCH;
+    cui__open(ui, row);
+    return row;
+}
+
+void cui__group_close(cui_ctx *ui, int row) {
+    if (row < 0) return;
+    cui__close(ui);
+    ui->last_node = row;
+}
+
+/* 控件组：把若干紧凑控件圈进同一个圆角矩形（外框见 cui__group_open）。组内成员
+ * 自己决定怎么收紧：取色器不再画自己的边框和底色，按钮照旧走 button group 那套。 */
+void cui_group_begin(cui_ctx *ui, cui_control_size size) {
+    cui__group_open(ui, 0, size);
+    ui->group_depth++;
+}
+
+void cui_group_end(cui_ctx *ui) {
+    int row = cui__current(ui);
+    if (ui->group_depth > 0) ui->group_depth--;
+    cui__group_close(ui, row);
+}
+
+/* ------------------------------------------------------------------------ */
 /* Button group                                                             */
 /* ------------------------------------------------------------------------ */
 

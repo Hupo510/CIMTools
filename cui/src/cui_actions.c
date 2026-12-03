@@ -116,17 +116,8 @@ bool cui_toggle_group_ex(cui_ctx *ui, const char *id_str, const char *const *lab
     cui__tg_state *st = cui_state(ui, gid, sizeof *st);
     bool changed = false;
     cui_id move_from = 0, next_focus = 0;
-    float h = cui__control_height(ui, o->size);
-    float inner = h - 6;
-    int row = cui__node_new(ui, gid);
-    cui_node *rn = &ui->nodes[row];
-    rn->dir = CUI_ROW; rn->align = CUI_ALIGN_CENTER; rn->gap = 2;
-    rn->pad[0] = rn->pad[1] = rn->pad[2] = rn->pad[3] = 3;
-    rn->radius = CUI_CORNERS(CUI_MIN(ui->theme.radius_control, h * 0.5f));
-    rn->border = 1; rn->border_color = CUI_C(ui, BORDER);
-    rn->bg = CUI_C(ui, SURFACE);
-    rn->self_align = CUI__ALIGN_NOSTRETCH;
-    cui__open(ui, row);
+    float inner = cui__control_height(ui, o->size) - 2 * CUI__GROUP_PAD;
+    int row = cui__group_open(ui, gid, o->size);
     for (int k = 0; k < count; k++) {
         cui_id iid = cui__hash(&k, sizeof k, gid);
         cui_interact r = cui__interact(ui, iid, CUI_IF_FOCUSABLE);
@@ -175,9 +166,8 @@ bool cui_toggle_group_ex(cui_ctx *ui, const char *id_str, const char *const *lab
         ui->animating = true;
     }
     st->init = true;
-    cui__close(ui);
+    cui__group_close(ui, row);
     ui->last_id = gid;
-    ui->last_node = row;
     return changed;
 }
 

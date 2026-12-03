@@ -1722,7 +1722,8 @@ static int cui__checker_node(cui_ctx *ui, cui_id id, float size) {
 /** 绘制颜色触发器，并将其 HSV 控件与调用方提供的 RGB 对齐。
  *  size 决定高度（SM 用于紧凑的工具行）；compact 只画色块，hex 文本进提示气泡；
  *  allow_clear 在预设色板末尾多一个透明网格项，点它把 alpha 置 0（用于"无背景"）。
- *  值为纯透明时，触发器本身也画成透明网格，而不是"某种颜色"。 */
+ *  值为纯透明时，触发器本身也画成透明网格，而不是"某种颜色"。
+ *  在 cui_group 里时外壳交给组（底色、边框、内边距），触发器只留贴边的色块。 */
 bool cui_color_picker_ex(cui_ctx *ui, const char *id_str, cui_color *value, const cui_color_picker_opts *o) {
     cui_color_picker_opts d;
     memset(&d, 0, sizeof d);
@@ -1744,22 +1745,32 @@ bool cui_color_picker_ex(cui_ctx *ui, const char *id_str, cui_color *value, cons
     }
     float *hv = cui_state(ui, id ^ 1u, sizeof(float));
     cui__tween(ui, hv, r.hovered ? 1.0f : 0.0f, CUI__T_HOVER);
+    /* 在 cui_group 里：外壳由组画（SURFACE 底 + 边框 + 内边距），触发器只剩一枚
+     * 贴边的色块，高度去掉组的上下内边距，悬停时按 HOVER 填底。和 button group
+     * 里的按钮"组内自动换形态"是同一个约定。 */
+    bool grouped = ui->group_depth > 0;
     float h = cui__control_height(ui, o->size);
+    if (grouped) h -= 2 * CUI__GROUP_PAD;
     int i = cui__node_new(ui, id);
     cui_node *n = &ui->nodes[i];
     n->dir = CUI_ROW; n->align = CUI_ALIGN_CENTER; n->justify = CUI_JUSTIFY_CENTER; n->gap = 8;
     n->h = CUI_PX(h);
-    if (o->compact) { n->w = CUI_PX(h); n->pad[1] = n->pad[3] = 0; }
+    if (o->compact || grouped) { n->w = CUI_PX(h); n->pad[1] = n->pad[3] = 0; }
     else { n->pad[1] = CUI__FIELD_PAD; n->pad[3] = 6; }
-    n->radius = CUI_CORNERS(CUI__R_CONTROL(ui, h));
-    n->bg = CUI_C(ui, SURFACE);
-    n->border = 1;
-    n->border_color = cui__control_edge(ui, *hv);
+    if (grouped) {
+        n->radius = CUI_CORNERS(CUI_MIN(ui->theme.radius_control - 3, h * 0.5f));
+        n->bg = cui_alpha(CUI_C(ui, HOVER), *hv);
+    } else {
+        n->radius = CUI_CORNERS(CUI__R_CONTROL(ui, h));
+        n->bg = CUI_C(ui, SURFACE);
+        n->border = 1;
+        n->border_color = cui__control_edge(ui, *hv);
+    }
     n->self_align = CUI__ALIGN_NOSTRETCH;
     cui__mark_interactive(ui, i, CUI_IF_FOCUSABLE);
     if (r.hovered) cui__set_cursor(ui, CUI_CURSOR_HAND);
     cui__open(ui, i);
-    float sw = o->compact ? h - 10 : h - 12;
+    float sw = grouped ? h - 4 : (o->compact ? h - 10 : h - 12);
     if (!value->a) {
         /* 纯透明：画透明网格。写"无"字在紧凑形态里挤不下，而网格本身就是通用
          * 语义（谁看到棋盘格都知道是"没有颜色"）。 */
@@ -2069,6 +2080,7 @@ void cui__widgets_begin_frame(cui_ctx *ui) {
     ui->acc_depth = 0;
     ui->tree_depth = 0;
     ui->button_group_depth = 0;
+    ui->group_depth = 0;
     ui->building.reorder = NULL;
     ui->dialog_depth = 0;
     ui->building.split = NULL;

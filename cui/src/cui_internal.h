@@ -721,6 +721,7 @@ struct cui_ctx {
     bool acc_dis[32]; int acc_depth;
     int tree_depth;
     int button_group_depth;
+    int group_depth;           /* 在 cui_group 里：成员自己收紧尺寸、不画外壳 */
     int layer_seq;             /* 每当弹出层或模态框打开时递增 */
     /* 为下一个文本框一次性覆盖字体（内联编辑） */
     bool tf_override;
@@ -793,6 +794,13 @@ void cui__widgets_begin_frame(cui_ctx *ui);
 void cui__widgets_end_frame(cui_ctx *ui);   /* 提示条、工具提示 */
 void cui__tooltip_passive(cui_ctx *ui, cui_id anchor, const char *text);   /* 按矩形判断悬停，用于非交互对象 */
 void cui__spinner_node(cui_ctx *ui, float size, cui_color c);   /* 弧形加载指示器（cui_widgets.c），也用于按钮 */
+/* 组容器的外壳：SURFACE 底、1 点边框、四边 3 点内边距、成员间隔 2 点，与
+ * cui_toggle_group 的外框同一套数字。cui_group 与 toggle group 都用它，避免两处
+ * 手抄同一组常量后慢慢走样。返回行节点下标（已 cui__open 且入了组深度）；
+ * 收尾用 cui__group_close。 */
+#define CUI__GROUP_PAD 3.0f
+int cui__group_open(cui_ctx *ui, cui_id gid, cui_control_size size);
+void cui__group_close(cui_ctx *ui, int row);
 void cui__overlay_end_frame(cui_ctx *ui);
 float cui__control_height(cui_ctx *ui, cui_control_size s);
 cui_popup *cui__popup_get(cui_ctx *ui, cui_id id, bool create);
