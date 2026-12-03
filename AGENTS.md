@@ -242,8 +242,12 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   （离屏沿用上次算出的值），否则"把光标找回来"的入口正好在最需要它时消失。
   有选区时同一格追加 `(已选择N)`，N 是**原文字节数**——串口页与 `src/logview`
   必须用同一个单位，否则同一个选区在两个页面里显示两个数，复制上限就对不上了。
-  用 `state.selection_bytes` 而不是自己算 `caret - anchor`：那个字段已经把端点上的
-  行尾 CR 减掉了（CR 是零宽字素，End/拖到行尾会把它圈进选区，用户眼里没有这个字）。
+  用 `state.selection_bytes` 而不是自己算 `caret - anchor`：那个字段已经剪掉了
+  选区**靠后那一端**连续的行尾 CR（CR 是零宽字素，End/拖到行尾会把它圈进选区，
+  用户眼里没有这个字；`\r\r\n` 连着几个就剪几个）。只剪尾部：靠前那一端的 CR
+  本来就不在范围里，多行选区中段的 CRLF 是真正的换行，照常计入。
+  `cui_logview_view_copy` 用同一条规则剪贴板内容，状态栏的数字与复制出的字节数
+  才对得上。
 - 选区的两个端点都是**字节坐标**，行尾那个不可见的 CR 会被顺手圈进来，所以
   "选区 → 查询词"不能直接拿原文：`lv_find_open_selection` 走 `lf_query_text()`
   去两端空白、只取第一行再右截空白。逐行引擎没有跨行匹配，带着 `\r`/`\n`

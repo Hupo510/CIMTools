@@ -719,8 +719,10 @@ typedef struct cui_logview_view_state {
     uint64_t requested_generation, displayed_generation;
     uint64_t top_byte, anchor, caret, size, known_lines;
     /* 选区长度（原文字节，与复制上限同一单位）。end/anchor 的差值，但**减掉**
-     * 端点上的行尾 CR：CR 是零宽字素，End 键或拖到行尾会把它圈进来，
-     * 用户眼里却没有这个字符，状态栏按"看得见的字"计数更符合直觉。 */
+     * 选区靠后那一端上连续的行尾 CR：CR 是零宽字素，End 键或拖到行尾会把它
+     * 圈进来，用户眼里却没有这个字符。连着几个就减几个（`\r\r\n` 也认），
+     * 且只减尾部——多行选区中间的 CRLF 是真正的换行，照常计入。
+     * 与复制的内容一致：`cui_logview_view_copy` 同样截掉尾部的 CR。 */
     uint64_t selection_bytes;
     float requested_size, displayed_size, displayed_width;
     unsigned visible_rows;

@@ -409,15 +409,22 @@ static void lv_poll_ex(cui_ctx *ui, cui_logview_view *v, bool render) {
     }
     if (v->copy_id && cui_logview_worker_take(v->io, v->copy_id, &r) == CUI_LOGVIEW_OK) {
         v->copy_id = 0; v->copy_status = r.progress.status;
+        /* 选区是**原文字节**，行尾那些零宽 CR（`\r\n` 里的，或者一行末尾连着好几个
+         * 的）会被 End/拖到行尾一起圈进来：用户看不见，粘出去却是不可见字符。
+         * 只截尾部，且一路截到底——多行选区中段的 CRLF 是真正要保留的换行，
+         * 不能动；靠前那一端的 CR 本来就不在范围里。 */
+        const char *bytes = (const char *)r.data;
+        size_t length = bytes ? r.data_size : 0;
+        while (length && bytes[length - 1] == '\r') length--;
         if (v->copy_status == CUI_LOGVIEW_OK) {
             /* 剪贴板 API 收 C 字符串：内容里出现 NUL 就无法无损表达，
              * 明确报 INVALID 而不是悄悄截断。 */
-            if (memchr(r.data, 0, r.data_size)) v->copy_status = CUI_LOGVIEW_INVALID;
+            if (memchr(bytes, 0, length)) v->copy_status = CUI_LOGVIEW_INVALID;
             else {
-                char *text = malloc(r.data_size + 1);
+                char *text = malloc(length + 1);
                 if (!text) v->copy_status = CUI_LOGVIEW_NOMEM;
                 else {
-                    memcpy(text, r.data, r.data_size); text[r.data_size] = 0;
+                    memcpy(text, bytes, length); text[length] = 0;
                     cui_set_clipboard_text(ui, text);
                     free(text);
                 }
@@ -714,18 +721,31 @@ bool cui_logview_view_caret_hint(cui_logview_view *v, uint64_t *line, uint64_t *
     return true;
 }
 
-/* 这个位置是否停在"行尾 CR 之后"。是 → 那 1 个字节是看不见的（CR 是零宽字素），
- * 状态栏的"已选择"不该把它算进去：End 键选到行尾、拖到行尾都会顺手圈上它。
- * 只在端点落在已排版快照里时能判断，判不出来就当它不算（宁可多数一个字节，
- * 也不能凭空减——数字变小但内容没变更让人困惑）。 */
-static unsigned lv_invisible_eol(cui_logview_view *v, uint64_t at) {
+/* 停在行尾的端点之后，连着有几个看不见的 CR 字节。
+ *
+ * 只有 LF 结束逻辑行，行尾的 CR 是**零宽字素**：End 键选到行尾、拖到行尾都会把它
+ * 圈进选区，用户眼里却看不到这个字符。数据里还可能连着好几个（`\r\r\n` 这种被
+ * 工控设备当换行用的写法），所以这里要一路数到底，不能只看最后一个。
+ *
+ * 只对"选区在原文顺序里靠后的那一端"有意义：靠前那一端停在行尾时，这些 CR 在它
+ * 前面、根本不在选区里，再减就成了凭空减少。多行选区中间那些 CRLF 也不处理——
+ * 它们是用户真正要保留的换行。
+ *
+ * 端点不在已排版快照里时判不出来，返回 0（宁可多数一个字节，也不能凭空减——
+ * 数字变小但内容没变更让人困惑）。 */
+static unsigned lv_trailing_cr(cui_logview_view *v, uint64_t at) {
     lv_snapshot *s = v->shown;
     if (!s || !at) return 0;
     for (unsigned i = 0; i < s->count; i++) {
         lv_row *r = &s->rows[i];
         if (r->end != at || !r->count) continue;
-        const lv_cell *last = &r->cells[r->count - 1];
-        return (!last->length && !last->control && last->text[0] == '\r') ? 1u : 0u;
+        unsigned n = 0;
+        while (n < r->count) {
+            const lv_cell *cell = &r->cells[r->count - 1 - n];
+            if (cell->length || cell->control || cell->text[0] != '\r') break;
+            n++;
+        }
+        return n;
     }
     return 0;
 }
@@ -738,8 +758,9 @@ void cui_logview_view_get_state(cui_logview_view *v, cui_logview_view_state *out
     out->top_byte = v->anchor; out->anchor = v->selection; out->caret = v->caret;
     uint64_t span = v->caret > v->selection ? v->caret - v->selection : v->selection - v->caret;
     if (span) {
-        /* 两个端点各查一次；无选区时不能查——否则 0 - 1 会回绕成一个天文数字。 */
-        unsigned ghost = lv_invisible_eol(v, v->selection) + lv_invisible_eol(v, v->caret);
+        /* 只在靠后的那一端剪行尾 CR；无选区时根本不查——0 - 1 会回绕成天文数字。 */
+        uint64_t hi = v->caret > v->selection ? v->caret : v->selection;
+        unsigned ghost = lv_trailing_cr(v, hi);
         out->selection_bytes = span > ghost ? span - ghost : 0;
     }
     out->size = v->info.size; out->known_lines = v->info.known_lines;
