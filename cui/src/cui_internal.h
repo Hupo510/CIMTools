@@ -143,6 +143,21 @@ float cui__tween(cui_ctx *ui, float *x, float target, float duration);   /* 指�
 #define CUI__FIELD_PAD_ICON 10.0f /* 输入框：带图标的一侧 */
 #define CUI__R_SMALL 6.0f   /* 行内的标记：附件标签片、进度条、事件 */
 
+/* ---- 层序分带 ----
+ * z 不只决定"画在谁上面"，也决定"点击落到谁身上"：cui__paint 先按 z 稳定排序再
+ * 逐个建命中表，绘制顺序与命中优先级是同一份顺序。所以分带是硬约定：
+ *   [0, CUI__Z_LAYER)   页面级浮动：盖住页面内容，但必须留在弹出层与抽屉之下；
+ *   [CUI__Z_LAYER, ...) 弹出层与模态框：CUI__Z_LAYER + ++layer_seq，后开的在上。
+ * 页面里随手写的 1250 / 1500 一旦越过 CUI__Z_LAYER，抽屉就再也盖不住它——被抢走
+ * 的不只是外观：抽屉打开时，点在浮动控件那块的鼠标也不会落到遮罩上，"点外面关闭"
+ * 跟着一起失效。新增页面级浮动请从这条带里取数，别再写裸数字。 */
+#define CUI__Z_CONTENT 900   /* 页面级浮动里最低的档：选区工具条 */
+#define CUI__Z_PEEK    910   /* 页面内的整屏浮层：查找结果 Peek 面板 */
+#define CUI__Z_HOVER   920   /* 悬停提示 */
+#define CUI__Z_TIP     950   /* 挂在控件上的即时提示条 */
+#define CUI__Z_FIND    960   /* 查找栏：盖住页面、仍在抽屉与对话框之下 */
+#define CUI__Z_LAYER   1000  /* 弹出层/模态框起点，按打开顺序递增 */
+
 /* ---- 字体 ---- */
 typedef struct cui_glyph {
     uint32_t key_cp;

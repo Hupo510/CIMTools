@@ -2160,7 +2160,7 @@ static void lv_annotation_ui(cui_ctx *ui, cui_logview_view *v, cui_canvas_result
     if (!text) return;
     /* 浮层内容是纯文本，用日志字体显示中文；限高 220 防止占满应用窗口。 */
     cui_push_id_int(ui, (int)canvas_id);
-    int root = cui__float_begin(ui, tip_id, 1300, 0, CUI__PLACE_POINT, 0);
+    int root = cui__float_begin(ui, tip_id, CUI__Z_HOVER, 0, CUI__PLACE_POINT, 0);
     cui_node *node = &ui->nodes[root];
     cui_vec2 viewport = cui_viewport_size(ui);
     float width = fminf(420, viewport.x - 12);

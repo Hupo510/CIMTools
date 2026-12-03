@@ -1275,7 +1275,10 @@ void lv_find_draw(cui_ctx *ui, cui_logview_view *v, cui_id canvas_id) {
     if (!f->open || v->rect.w < 20) return;
     cui_push_id_int(ui, (int)canvas_id); cui_push_id(ui, "logview-find");
     cui_id fid = cui_make_id(ui, "floating");
-    int root = cui__float_begin(ui, fid, 1500, 0, CUI__PLACE_POINT, 0);
+    /* z 取页面带里最高的那一档，不是更大的裸数字：搜索栏要盖住正文，但必须被
+     * 抽屉/对话框连同遮罩一起盖住，否则它会浮在抽屉标题上，而且它那块鼠标也
+     * 不会落到遮罩上——"点抽屉外面关闭"会跟着失效。 */
+    int root = cui__float_begin(ui, fid, CUI__Z_FIND, 0, CUI__PLACE_POINT, 0);
     cui_vec2 mouse = cui_mouse_pos(ui);
     unsigned total_rows = 1;
     float available = fmaxf(1, v->rect.w - 14);
@@ -1641,7 +1644,7 @@ bool lv_find_hover(cui_ctx *ui, cui_logview_view *v, cui_canvas_result hit, bool
             /* 用"虚拟锚点"（cui__state_entry 直接写一个矩形）让浮层贴着命中位置，
              * 而不是贴着整个画布。 */
             cui__state_entry(ui, anchor)->rect = f->hover_rect;
-            int tip = cui__float_begin(ui, cui_make_id(ui, "result-tooltip"), 1400, anchor, CUI_PLACE_TOP_START, 6);
+            int tip = cui__float_begin(ui, cui_make_id(ui, "result-tooltip"), CUI__Z_TIP, anchor, CUI_PLACE_TOP_START, 6);
             cui_node *node = &ui->nodes[tip];
             node->w = node->h = CUI_FIT;
             node->pad[0] = node->pad[2] = 6; node->pad[1] = node->pad[3] = 8;
@@ -1863,7 +1866,7 @@ void lv_result_draw(cui_ctx *ui, cui_logview_view *v, cui_id canvas_id) {
     f->zone_height = height;
     float y = v->rect.y + f->zone_top;
     /* 全屏透明浮层内放文档绝对矩形，绕过普通 popover 固定 8px 窗口边距。 */
-    int layer = cui__float_begin(ui, cui_make_id(ui, "result-layer"), 1250, 0, CUI__PLACE_FULL, 0);
+    int layer = cui__float_begin(ui, cui_make_id(ui, "result-layer"), CUI__Z_PEEK, 0, CUI__PLACE_FULL, 0);
     ui->nodes[layer].paint = lf_zone_arrow; ui->nodes[layer].paint_data = v;
     int root = cui__absolute(ui, cui_make_id(ui, "result-zone"), v->rect.x, y, v->rect.w, height);
     cui__open(ui, root);

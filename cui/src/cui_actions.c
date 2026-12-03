@@ -448,7 +448,7 @@ int cui_speed_dial_ex(cui_ctx *ui, const char *id_str, const cui_speed_action *a
     int result = -1;
     if (r.clicked) {
         st->open = !st->open;
-        if (st->open) st->z = 1000 + ++ui->layer_seq;
+        if (st->open) st->z = CUI__Z_LAYER + ++ui->layer_seq;
     }
     if (st->open) {
         if (cui_key_pressed(ui, CUI_KEY_ESCAPE)) { st->open = false; ui->kpressed[CUI_KEY_ESCAPE] = 0; }

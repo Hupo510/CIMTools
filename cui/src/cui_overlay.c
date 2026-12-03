@@ -31,7 +31,7 @@ void cui__popup_set(cui_ctx *ui, cui_id id, bool open) {
     if (!p) return;
     if (open && !p->open) {
         p->opened_frame = ui->frame;
-        p->z = 1000 + ++ui->layer_seq;
+        p->z = CUI__Z_LAYER + ++ui->layer_seq;
         cui__menu_nav *nav = cui_state(ui, id ^ 0x4E4156u, sizeof *nav);
         nav->highlight = -1;
         nav->keyboard = false;
@@ -105,7 +105,7 @@ bool cui__popup_begin_ex(cui_ctx *ui, cui_id id, cui_id anchor, int placement, f
     if (!p->open && p->s.x <= 0.01f) { p->s.x = 0; p->s.v = 0; return false; }
     float t = cui__clampf(p->s.x, 0, 1);
     p->anchor = anchor;
-    int z = p->z ? p->z : 1000 + ++ui->layer_seq;
+    int z = p->z ? p->z : CUI__Z_LAYER + ++ui->layer_seq;
     p->z = z;
     int root;
     if (p->at_mouse) {
@@ -848,7 +848,7 @@ static bool cui__modal_begin(cui_ctx *ui, cui_id id, const char *title, bool *op
     cui__modal_state *st = cui_state(ui, id, sizeof *st);
     bool is_open = open && *open;
     if (is_open && !st->was_open) {
-        st->opened = ui->frame; st->z = 1000 + ++ui->layer_seq;
+        st->opened = ui->frame; st->z = CUI__Z_LAYER + ++ui->layer_seq;
         st->dx = st->dy = st->w = st->h = 0; st->grab = 0;   /* 对话框以其自身尺寸居中打开 */
     }
     st->was_open = is_open;
@@ -860,7 +860,7 @@ static bool cui__modal_begin(cui_ctx *ui, cui_id id, const char *title, bool *op
     if (!is_open && st->t.x <= 0.01f) { st->t.x = 0; st->t.v = 0; return false; }
     float t = cui__clampf(st->t.x, 0, 1);
     cui_id scrim_id = id ^ 0x5C819u;
-    int z = st->z ? st->z : 1000 + ++ui->layer_seq;
+    int z = st->z ? st->z : CUI__Z_LAYER + ++ui->layer_seq;
     st->z = z;
     /* Esc 与外部点击：仅最顶层的模态响应，且仅当其内部没有已打开的弹层时 */
     bool topmost = ui->prev_modal.id == 0 || ui->prev_modal.id == id;

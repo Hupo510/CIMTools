@@ -1078,7 +1078,7 @@ bool cui_result_card_ex(cui_ctx *ui, const char *id_str, cui_texture image, cons
 /* Selection bar                                                            */
 /* ------------------------------------------------------------------------ */
 
-#define CUI__SELBAR_Z 900          /* over the page, under popups and dialogs */
+#define CUI__SELBAR_Z CUI__Z_CONTENT   /* over the page, under popups and dialogs */
 #define CUI__SELBAR_RISE 10.0f     /* how far it slides up as it appears */
 
 typedef struct { cui_spring t; int shown; float clear_hover, clear_focus; } cui__selbar_state;
