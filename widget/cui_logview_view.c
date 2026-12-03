@@ -528,6 +528,20 @@ void cui_logview_view_reveal(cui_logview_view *v, uint64_t offset, bool tail) {
     lv_request(v);
 }
 
+/* 居中跳转：同样按字节偏移定位，但把目标行放到视口正中，并退出跟随。
+ * 用途是"把光标/选区挪回眼前"（状态栏的行列格点击）——这时用户已经知道
+ * 自己在哪一行，缺的是上下文，所以不采用 reveal 的"贴顶"语义。 */
+void cui_logview_view_reveal_center(cui_logview_view *v, uint64_t offset) {
+    if (!v) return;
+    lv_annotations_clear_hover(v);
+    v->pending_key = CUI_KEY_NONE;
+    v->prefetch = false; v->scroll_pending = 0;
+    v->anchor = offset < v->info.size ? offset : v->info.size;
+    v->following = false; v->shift = 0;
+    v->center_match = true;
+    lv_request(v);
+}
+
 /* ----------------------------------------------------------------------------
  *  搜索结果跳转：中间三分之一是"稳定区"
  * --------------------------------------------------------------------------
@@ -656,7 +670,9 @@ cui_logview_status cui_logview_view_copy(cui_logview_view *v) {
 
 /* 光标行列：行号取排版快照里的逻辑行号（未索引时为 0，与行号栏的 "..."
  * 一致）；列按逻辑行内的字素计数，软换行不把列号打回 1。光标不在已排版区
- * 时无法定位；字节 0 是唯一不需要快照就能确定的锚点。 */
+ * 时无法定位；字节 0 是唯一不需要快照就能确定的锚点。
+ * 算出来的行会顺手记进 caret_hint：光标滚出视口后，状态栏那一格靠它继续
+ * 显示上次的位置（见 cui_logview_view_caret_hint）。 */
 static void lv_caret_position(cui_logview_view *v, uint64_t *line, uint64_t *column) {
     *line = 0; *column = 0;
     if (v->caret == 0) { *line = 1; *column = 1; }
@@ -681,6 +697,21 @@ static void lv_caret_position(cui_logview_view *v, uint64_t *line, uint64_t *col
         if (stop) break;
     }
     *column = col;
+    /* 算到了就记下来：行号在没索引到的时候也是 0，只有列没有意义，
+     * 所以只认"行已知"的那一次。 */
+    if (*line) {
+        v->caret_hint_line = *line;
+        v->caret_hint_column = *column;
+        v->caret_hint_known = true;
+    }
+}
+
+/* 状态栏用：光标离屏时给上次算出的行列，保证那一格不会滚动一下就消失。 */
+bool cui_logview_view_caret_hint(cui_logview_view *v, uint64_t *line, uint64_t *column) {
+    if (!v || !v->caret_hint_known) return false;
+    if (line) *line = v->caret_hint_line;
+    if (column) *column = v->caret_hint_column;
+    return true;
 }
 
 /* 对外状态快照：只复制值，不泄露任何工作线程内部指针。 */

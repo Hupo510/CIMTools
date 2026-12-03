@@ -1586,8 +1586,11 @@ static void uv_context_menu(cui_ctx *ui, uv_page *p) {
         uv_msg_at(p, a->slot, "查找");
     }
     /* 展开结果面板：与"在命中上 Ctrl+点击"完全同一效果，只是锚点取最近匹配，
-     * 不需要用户先把鼠标移到某条命中上。没有有效条件/还没命中时置灰。 */
+     * 不需要用户先把鼠标移到某条命中上。没有有效条件/还没命中时置灰。
+     * 快捷键栏写"Ctrl+单击"：它组合的是鼠标不是按键，所以不进 cui_shortcut，
+     * 只在菜单里把这个手势说明白。 */
     if (cui_menu_item(ui, "展开查找结果", .icon = CUI_CODICON_LIST_UNORDERED,
+                      .shortcut = "Ctrl+单击",
                       .disabled = !cui_logview_view_search_peek_ready(a->view))) {
         if (cui_logview_view_search_peek(a->view) == CUI_LOGVIEW_OK)
             uv_msg_at(p, a->slot, "已展开最近匹配附近的结果");
@@ -1612,7 +1615,7 @@ static void uv_context_menu(cui_ctx *ui, uv_page *p) {
 
     /* 显示可以跟不上，但原始字节一定在文件里。给用户两个直达入口：
      * 打开这份原始日志本身，或在资源管理器里定位它（选中文件，方便复制/删除）。 */
-    if (cui_menu_item(ui, "打开原始日志", .icon = CUI_CODICON_FILE,
+    if (cui_menu_item(ui, "使用默认文件编辑器打开", .icon = CUI_CODICON_FILE,
                       .disabled = !a->raw.path_w[0])) {
         ShellExecuteW(NULL, L"open", a->raw.path_w, NULL, NULL, SW_SHOWNORMAL);
     }
@@ -1772,8 +1775,28 @@ static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
     memset(&st, 0, sizeof st);
     cui_logview_view_get_state(a->view, &st);
 
-    /* 与 src/logview 的状态栏同一套说法：同词 → 光标 → 字节 → 行，
-     * 只有真的有事发生时那一项才出现，平时不占地方 */
+    /* 与 src/logview 的状态栏同一套说法。两处细节：
+     *
+     *  1) 顺序按"宽度变化频率"排，且宽度会涨的项一律排在光标位置右边。
+     *     光标一动行列就得跟着变，它右侧又有同词/丢弃/文件在涨，把它放右边
+     *     会被反复左右推；放最左则左边只有留白，谁也推不动它。
+     *  2) 文字会变的格都带 "###稳定 key"。状态栏控件的 id 取自标签文字
+     *     （见 cui_make_id 的约定），不带 key 的话每来一批数据 id 就换一个，
+     *     悬停态与提示气泡的计时全部从头开始，表现为气泡"一闪一闪"。 */
+
+    /* 光标位置：点击把光标所在行居中显示（不动光标、不改选区）。
+     * 用 caret_hint 而不是 st.caret_line：滚出视口后那一格必须还在，
+     * 否则"把光标找回来"的入口正好在需要它的时候消失。 */
+    {
+        uint64_t line = 0, col = 0;
+        if (cui_logview_view_caret_hint(a->view, &line, &col)) {
+            snprintf(p->stat[9], sizeof p->stat[9], "行%llu, 列%llu###uart.bar.caret",
+                     (unsigned long long)line, (unsigned long long)col);
+            if (cui_status_bar_item(ui, p->stat[9],
+                                    .tooltip = "光标位置\n点击把光标所在行居中显示"))
+                cui_logview_view_reveal_center(a->view, st.caret);
+        }
+    }
 
     cui_logview_search_state occ;
     memset(&occ, 0, sizeof occ);
@@ -1781,21 +1804,21 @@ static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
     if (occ.count > 0) {
         char num[32];
         uv_fmt_count((unsigned long long)occ.count, num, sizeof num);
-        snprintf(p->stat[7], sizeof p->stat[7], "%s 处同词", num);
+        snprintf(p->stat[7], sizeof p->stat[7], "%s 处同词###uart.bar.occ", num);
         cui_status_bar_item(ui, p->stat[7], .tooltip = "当前搜索词在日志里的出现次数");
     }
 
     unsigned long long lost = a->rx_dropped + a->log_dropped;
     if (lost) {
         uv_fmt_bytes(lost, p->stat[4], sizeof p->stat[4]);
-        snprintf(p->stat[5], sizeof p->stat[5], "显示丢弃 %s", p->stat[4]);
+        snprintf(p->stat[5], sizeof p->stat[5], "显示丢弃 %s###uart.bar.lost", p->stat[4]);
         cui_status_bar_item(ui, p->stat[5], .tone = CUI_TONE_DANGER,
                             .tooltip = "显示链路来不及处理而少显示的字节。"
                                        "原始字节已单独落盘，文件里是完整的");
     }
 
     /* 落盘是硬性要求，但"落盘多少 / 界面这份日志多长"本来就是同一个问题，
-     * 拆成两格既占地方又容易读错，所以合并成一格：`文件 落盘/字节 单位`。
+     * 拆成两格既占地方又容易读错，所以合并成一格：`文件: 落盘/字节 单位`。
      * 两个数用同一单位（按较大的那个定），才能一眼看出差多少。
      * 点击这一格在资源管理器里定位这份原始日志。 */
     {
@@ -1803,7 +1826,7 @@ static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
         char pair[64];
         uv_fmt_bytes_pair((unsigned long long)a->raw.bytes, (unsigned long long)st.size,
                           pair, sizeof pair);
-        snprintf(p->stat[6], sizeof p->stat[6], "文件 %s", pair);
+        snprintf(p->stat[6], sizeof p->stat[6], "文件: %s###uart.bar.file", pair);
         if (raw_failed > 0) {
             /* 写失败必须一眼看见：红字 + 提示里给出失败字节与错误码 */
             snprintf(p->stat[1], sizeof p->stat[1],
@@ -1820,22 +1843,12 @@ static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
         } else if (a->serial) {
             /* 串口开着却没有文件：rawlog_open 失败，硬性要求没做到，必须红着 */
             uv_fmt_bytes_pair(0, (unsigned long long)st.size, pair, sizeof pair);
-            snprintf(p->stat[6], sizeof p->stat[6], "无文件 %s", pair);
+            snprintf(p->stat[6], sizeof p->stat[6], "无文件 %s###uart.bar.file", pair);
             if (cui_status_bar_item(ui, p->stat[6], .tone = CUI_TONE_DANGER,
                                     .tooltip = "原始日志文件创建失败，这路数据只存在于界面缓冲中"))
                 uv_reveal_path(a->raw.path_w);
         }
     }
-
-    if (st.caret_line) {
-        snprintf(p->stat[9], sizeof p->stat[9], "行%llu, 列%llu",
-                 (unsigned long long)st.caret_line, (unsigned long long)st.caret_column);
-        cui_status_bar_item(ui, p->stat[9], .tooltip = "光标位置");
-    }
-
-    uv_fmt_count((unsigned long long)st.known_lines, p->stat[2], sizeof p->stat[2]);
-    snprintf(p->stat[3], sizeof p->stat[3], "%s 行", p->stat[2]);
-    cui_status_bar_item(ui, p->stat[3], .tooltip = "日志行数");
 }
 
 static void uv_status(cui_ctx *ui, uv_page *p) {

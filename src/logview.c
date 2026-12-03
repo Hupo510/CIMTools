@@ -651,41 +651,34 @@ static void lv_status(cui_ctx *ui, lv_page *p) {
                 memset(&st, 0, sizeof st);
                 cui_logview_view_get_state(t->view, &st);
 
-                /* 光标位置。行号在索引扫到之前为 0（行号栏同时显示 "..."），
-                 * 这时整项先不出现，不显示猜出来的行号。已选择按原文字节计，
-                 * 与文件大小、复制上限同一单位。 */
-                if (st.caret_line) {
-                    uint64_t sel = st.caret > st.anchor ? st.caret - st.anchor : st.anchor - st.caret;
-                    if (sel)
-                        snprintf(p->stat[5], sizeof p->stat[5], u8"行%llu, 列%llu (已选择%llu)",
-                                 (unsigned long long)st.caret_line,
-                                 (unsigned long long)st.caret_column, (unsigned long long)sel);
-                    else
-                        snprintf(p->stat[5], sizeof p->stat[5], u8"行%llu, 列%llu",
-                                 (unsigned long long)st.caret_line,
-                                 (unsigned long long)st.caret_column);
-                    cui_status_bar_item(ui, p->stat[5], .tooltip = "光标位置");
+                /* 顺序按"宽度变化频率"排：光标位置最左，宽度会涨的字节数最右。
+                 * 光标一动行列就得跟着变，它右侧的格一涨就会把它左右推。
+                 * 文字会变的格都带 "###稳定 key"：控件 id 取自标签文字，
+                 * 不带 key 每变一次 id 就换一个，悬停与提示气泡的计时全部重来。 */
+
+                /* 光标位置。行列取 caret_hint：行号索引还没扫到时它返回 false，
+                 * 整项先不出现，不显示猜出来的行号；光标滚出视口后沿用上次的值
+                 * （否则"点一下回到光标"的入口正好在最需要它的时候消失）。
+                 * 已选择按原文字节计，与文件大小、复制上限同一单位。
+                 * 点击把光标所在行居中显示（不动光标、不改选区）。 */
+                {
+                    uint64_t line = 0, col = 0;
+                    if (cui_logview_view_caret_hint(t->view, &line, &col)) {
+                        uint64_t sel = st.caret > st.anchor ? st.caret - st.anchor : st.anchor - st.caret;
+                        if (sel)
+                            snprintf(p->stat[5], sizeof p->stat[5],
+                                     u8"行%llu, 列%llu (已选择%llu)###logview.bar.caret",
+                                     (unsigned long long)line, (unsigned long long)col,
+                                     (unsigned long long)sel);
+                        else
+                            snprintf(p->stat[5], sizeof p->stat[5],
+                                     u8"行%llu, 列%llu###logview.bar.caret",
+                                     (unsigned long long)line, (unsigned long long)col);
+                        if (cui_status_bar_item(ui, p->stat[5],
+                                                .tooltip = "光标位置\n点击把光标所在行居中显示"))
+                            cui_logview_view_reveal_center(t->view, st.caret);
+                    }
                 }
-
-                lv_fmt_bytes((unsigned long long)st.size, p->stat[1], sizeof p->stat[1]);
-                snprintf(p->stat[0], sizeof p->stat[0], u8"字节 %s", p->stat[1]);
-                cui_status_bar_item(ui, p->stat[0], .tooltip = "文件大小");
-
-                lv_fmt_count((unsigned long long)st.known_lines, p->stat[1], sizeof p->stat[1]);
-                if (st.index_complete)
-                    snprintf(p->stat[2], sizeof p->stat[2], u8"%s 行", p->stat[1]);
-                else
-                    snprintf(p->stat[2], sizeof p->stat[2], u8"%s 行（索引中）", p->stat[1]);
-                cui_status_bar_item(ui, p->stat[2]);
-
-                /* 索引进度：只在没完成时出现，避免常驻噪音 */
-                if (!st.index_complete && st.layout_total > 0) {
-                    double k = (double)st.layout_completed / (double)st.layout_total;
-                    cui_status_bar_progress(ui, (float)k, .label = "索引", .width = 56);
-                }
-
-                snprintf(p->stat[3], sizeof p->stat[3], "%.0f px", st.requested_size);
-                cui_status_bar_item(ui, p->stat[3], .tooltip = "字体大小");
 
                 cui_logview_search_state occ;
                 memset(&occ, 0, sizeof occ);
@@ -693,9 +686,22 @@ static void lv_status(cui_ctx *ui, lv_page *p) {
                 if (occ.count > 0) {
                     char num[48];
                     lv_fmt_count((unsigned long long)occ.count, num, sizeof num);
-                    snprintf(p->stat[4], sizeof p->stat[4], u8"%s 处同词", num);
+                    snprintf(p->stat[4], sizeof p->stat[4], u8"%s 处同词###logview.bar.occ", num);
                     cui_status_bar_item(ui, p->stat[4]);
                 }
+
+                snprintf(p->stat[3], sizeof p->stat[3], "%.0f px", st.requested_size);
+                cui_status_bar_item(ui, p->stat[3], .tooltip = "字体大小");
+
+                /* 索引进度：只在没完成时出现，避免常驻噪音 */
+                if (!st.index_complete && st.layout_total > 0) {
+                    double k = (double)st.layout_completed / (double)st.layout_total;
+                    cui_status_bar_progress(ui, (float)k, .label = "索引", .width = 56);
+                }
+
+                lv_fmt_bytes((unsigned long long)st.size, p->stat[1], sizeof p->stat[1]);
+                snprintf(p->stat[0], sizeof p->stat[0], u8"字节 %s###logview.bar.size", p->stat[1]);
+                cui_status_bar_item(ui, p->stat[0], .tooltip = "文件大小");
             }
         }
     }

@@ -347,6 +347,10 @@ struct cui_logview_view {
 
     /* --- 布局/交互参数 --- */
     uint64_t generation, anchor, caret, selection, caret_line;
+    /* 上次真正算出过的行列（含滚动前的值）：光标离屏时状态栏要靠它继续显示，
+     * 否则"滚远了想点回光标"那一刻，那一格正好消失。 */
+    uint64_t caret_hint_line, caret_hint_column;
+    bool caret_hint_known;
     float size, width, height, pref_x, gutter, dpi;
     cui_key pending_key;
     bool pending_extend, center_match;

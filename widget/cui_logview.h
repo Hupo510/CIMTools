@@ -751,6 +751,14 @@ cui_logview_status cui_logview_view_append(cui_logview_view *view, const void *t
 void cui_logview_view_pump(cui_ctx *ui, cui_logview_view *view);
 /* 跳到原文字节位置；tail=true 表示切换为"持续跟随末尾"。 */
 void cui_logview_view_reveal(cui_logview_view *view, uint64_t offset, bool tail);
+/* 同 reveal，但把该字节所在行放到视口正中并退出跟随。光标/选区"回到眼前"
+ * 用这个：用户已经知道自己在哪，缺的是上下文。 */
+void cui_logview_view_reveal_center(cui_logview_view *view, uint64_t offset);
+/* 光标行列（状态栏那格用）。离屏时沿用上次算出的值并返回 true：
+ * 光标滚出视口恰恰是最需要"点一下把它找回来"的时候，
+ * 若这时按 state.caret_line==0 把它隐藏，功能等于不存在。
+ * 从未算到过（刚打开、行号还没索引出来）返回 false。 */
+bool cui_logview_view_caret_hint(cui_logview_view *view, uint64_t *line, uint64_t *column);
 void cui_logview_view_font_size(cui_logview_view *view, float size);
 void cui_logview_view_scroll(cui_logview_view *view, int rows);
 /* 设置原文字节选区。交互产生的选区按字素边界；程序调用需自行保证边界。 */

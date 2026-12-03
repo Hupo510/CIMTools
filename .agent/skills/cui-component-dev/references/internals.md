@@ -309,6 +309,21 @@ char *cui__frame_printf(cui_ctx *ui, const char *fmt, ...);
 `build/verify/test_bg_pump.c`：不 pump 时 400 次 append 成功 32 次、失败 368 次；
 pump 后 400/400。
 
+**标签文字会变，id 不能跟着变。** `cui_make_id()` 默认拿文字做种子，所以
+`"字节 1.2 MB"` 这种每帧都在涨的标签会让控件每帧换一个 id：悬停补间、
+`cui_tooltip` 的悬停计时（`ui->hot == tt->anchor` 才显示）全部从头开始，
+用户看到的就是提示气泡一闪一闪。约定写法是 `"字节 1.2 MB###logview.bar.size"`：
+`cui__display_len` 在第一个 `##` 处截断只显示前半段，`cui_make_id` 只哈希 `###`
+之后那段。判据很简单——指针不动、内容在涨，`ui->hot` 必须保持不变
+（`CIM_LOG=1` 打的就是它）。状态栏 `cui_status_bar_item` 的 `label` 直接支持这个
+写法，不需要额外传 id。
+
+**"回到光标"要能看见光标。** `cui_logview_view_state.caret_line` 只在光标落在已排版
+区时才有值，所以直接拿它控制状态栏那一格的显隐，会在用户滚远之后把"点一下回到光标"
+的入口一起藏掉。`cui_logview_view_caret_hint()` 给的是"上次算出的行列"（离屏沿用），
+跳转本身用 `cui_logview_view_reveal_center()`：把该行放到视口正中并退出跟随
+（跟随开着的话下一批数据会立刻把视口拽回底部）。
+
 ## 11. 常用片段
 
 ```c
