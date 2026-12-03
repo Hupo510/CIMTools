@@ -74,11 +74,13 @@ typedef struct {
     float hover, focus;
     cui_spring on;      /* 0..1 选中程度 */
     cui_spring press;   /* 0..1 按下程度，只有开关用得到 */
+    cui_spring pend;    /* 0..1 等待态程度，只有三态电源开关用得到 */
     bool init;
 } cui__sbc_toggle_state;
 
 typedef struct {
     float t, v, hover, press;
+    float pend, pend_v;  /* 0..1 等待态程度及其速度 */
     int kind;           /* 0 复选框，1 开关，2 单选按钮 */
 } cui__sbc_toggle_paint;
 
@@ -95,28 +97,55 @@ static void cui__sbc_paint_toggle(cui_ctx *ui, cui_node *n, void *data) {
         cui_draw_rect_border(ui, r, rad, cui_mix(CUI_C(ui, SURFACE), on, t), cui_mix(border, on, t), 1);
         cui__draw_check(ui, r, t, 1.6f, glyph);
     } else if (p->kind == 1) {
-        /* 轨道与滑块：滑块按下时向行进方向伸长、变细，松手回圆 */
+        /* 轨道与滑块：滑块按下时向行进方向伸长、变细，松手回圆。
+         * 等待态（pend）不换一套画法，而是同一条路走到一半：轨道按"开"上色，滑块
+         * 从端点滑到轨道正中，同时圆点淡出、换成三个小点——三态之间的过渡因此是
+         * 连续的，拔掉设备那一瞬间看到的是"滑到中间停住"，而不是换了个控件。 */
         float h = r.h;
+        float pend = cui__clampf(p->pend, 0, 1);
+        float fill = CUI_MAX(t, pend);       /* 等待态的轨道就是"开"的颜色 */
         cui_color track = cui_mix(CUI_C(ui, CONTROL_TRACK), CUI_C(ui, CONTROL_TRACK_HOVER), p->hover);
-        cui_draw_rect(ui, r, CUI_CORNERS(h * 0.5f), cui_mix(track, on, t));
+        cui_draw_rect(ui, r, CUI_CORNERS(h * 0.5f), cui_mix(track, on, fill));
         float pad = 2.0f, d = CUI_MAX(4.0f, h - pad * 2.0f);
-        float stretch = p->press * 2.0f;
+        float stretch = p->press * 2.0f * (1.0f - pend);   /* 小点不该被拉长 */
         float tw = d + stretch;
         float travel = CUI_MAX(0.0f, r.w - pad * 2.0f - tw);
-        float x = r.x + pad + travel * t;
+        float pos = cui__lerp(t, 0.5f, pend);
+        float x = r.x + pad + travel * pos;
         /* 移动中按速度轻微拉伸，落定时恢复圆润；锚在出发端，绝不探出轨道 */
-        float speed = fabsf(p->v) * CUI_MAX(travel, 1.0f);
+        float speed = (fabsf(p->v) + fabsf(p->pend_v) * 0.6f) * CUI_MAX(travel, 1.0f);
         float sx = 1.0f + CUI_MIN(0.22f, speed / 1200.0f), sy = 1.0f / sx;
         float thw = tw * sx, thh = d * sy;
-        x = cui__clampf(x - (thw - tw) * t, r.x + pad, r.x + r.w - pad - thw);
+        x = cui__clampf(x - (thw - tw) * pos, r.x + pad, r.x + r.w - pad - thw);
         if (n->rtl) x = r.x + r.w - (x - r.x) - thw;
-        /* 8 点的滑块上只留一圈贴着边缘的影：原来给 20 点滑块的两层柔和阴影在这个
-         * 尺寸会糊成一团灰晕，把滑块本身吃掉 */
         cui_rect th = { x, r.y + (r.h - thh) * 0.5f, thw, thh };
-        cui_vec2 o1 = { 0, 1 };
-        cui_draw_shadow(ui, th, CUI_CORNERS(d * 0.5f), 1.0f, 0, o1, cui__rgba(0, 0, 0, ui->mode == CUI_THEME_DARK ? 70 : 28));
-        cui_color thumb = cui_mix(CUI_C(ui, CONTROL_THUMB), CUI_C(ui, CONTROL_THUMB_ON), t);
-        cui_draw_rect_border(ui, th, CUI_CORNERS(thh * 0.5f), thumb, cui__rgba(0, 0, 0, 18), 0.5f);
+        float fa = 1.0f - pend;              /* 滑块的剩余不透明度 */
+        if (fa > 0.01f) {
+            /* 8 点的滑块上只留一圈贴着边缘的影：原来给 20 点滑块的两层柔和阴影在这个
+             * 尺寸会糊成一团灰晕，把滑块本身吃掉 */
+            cui_vec2 o1 = { 0, 1 };
+            cui_draw_shadow(ui, th, CUI_CORNERS(d * 0.5f), 1.0f, 0, o1,
+                            cui_alpha(cui__rgba(0, 0, 0, ui->mode == CUI_THEME_DARK ? 70 : 28), fa));
+            cui_color thumb = cui_mix(CUI_C(ui, CONTROL_THUMB), CUI_C(ui, CONTROL_THUMB_ON), t);
+            cui_draw_rect_border(ui, th, CUI_CORNERS(thh * 0.5f), cui_alpha(thumb, fa),
+                                 cui_alpha(cui__rgba(0, 0, 0, 18), fa), 0.5f);
+        }
+        if (pend > 0.01f) {
+            /* 三个小点：静止的"…"。不跑循环动画——状态栏一秒钟重画几十次只为让点
+             * 眨一下不值得；靠三点的透明度递减（实 / 半 / 淡）已经足够读成"还在等"。
+             * 点跟着滑块中心走，滑块停到正中时它们正好落在轨道中央。 */
+            float rr = CUI_MAX(1.0f, d * 0.12f);
+            /* 点与点之间留出比点本身更宽的缝：12 点高的轨道上，挨得太近的三个圆
+             * 会糊成一条胶囊，看上去只是"滑块变宽了"，读不出三个点。 */
+            float step = rr * 2.0f + d * 0.26f;
+            float cx = x + thw * 0.5f, cy = r.y + r.h * 0.5f;
+            cui_color dot = cui_mix(CUI_C(ui, CONTROL_THUMB), CUI_C(ui, CONTROL_THUMB_ON), t);
+            static const float k[3] = { 1.0f, 0.66f, 0.40f };
+            for (int i = 0; i < 3; i++) {
+                cui_vec2 c = { cx + ((float)i - 1.0f) * step, cy };
+                cui_draw_circle(ui, c, rr, cui_alpha(dot, pend * k[i]));
+            }
+        }
     } else {
         /* 单选：圆框 + 圆点，圆点略微弹出后回落 */
         float rr = r.w * 0.5f;
@@ -144,9 +173,10 @@ static float cui__sbc_toggle_w(cui_ctx *ui, int kind, const char *label) {
     return CUI__SBC_PAD * 2 + cw + gap + lw;
 }
 
-/* 建一行 [控件][标签]。reserve 为 false 时不动状态栏的预算（单选组已经整组预留过）。 */
+/* 建一行 [控件][标签]。reserve 为 false 时不动状态栏的预算（单选组已经整组预留过）。
+ * pending 只对开关有意义：三态电源开关的"等待"态。 */
 static bool cui__sbc_toggle_row(cui_ctx *ui, cui_id id, int kind, const char *label, bool checked,
-                                const cui_status_check_opts *o, bool reserve) {
+                                bool pending, const cui_status_check_opts *o, bool reserve) {
     bool disabled = o->disabled || cui_is_disabled(ui);
     float lw = cui__sbc_text_w(ui, label);
     if (reserve) {
@@ -170,6 +200,7 @@ static bool cui__sbc_toggle_row(cui_ctx *ui, cui_id id, int kind, const char *la
     else if (r.keyboard_activate) cui__spring(ui, &st->on, target, 0.2f, 0.0f);   /* 按键直接切换 */
     else cui__spring(ui, &st->on, target, 0.26f, target > 0.5f ? 0.22f : 0.0f);   /* 勾选时略有回弹；取消勾选时没有 */
     if (kind == 1) cui__spring(ui, &st->press, r.pressed ? 1.0f : 0.0f, CUI_SPRING_SNAPPY);
+    cui__spring(ui, &st->pend, pending ? 1.0f : 0.0f, CUI_SPRING_SMOOTH);
 
     float cw = kind == 1 ? CUI__SBC_SWITCH_W : CUI__SBC_BOX;
     float ch = kind == 1 ? CUI__SBC_SWITCH_H : CUI__SBC_BOX;
@@ -193,6 +224,7 @@ static bool cui__sbc_toggle_row(cui_ctx *ui, cui_id id, int kind, const char *la
     ui->nodes[ctl].self_align = CUI_ALIGN_CENTER;
     cui__sbc_toggle_paint *p = CUI_PAINT_DATA(ui, cui__sbc_toggle_paint);
     p->t = st->on.x; p->v = st->on.v; p->hover = st->hover; p->press = st->press.x;
+    p->pend = st->pend.x; p->pend_v = st->pend.v;
     p->kind = kind;
     ui->nodes[ctl].paint = cui__sbc_paint_toggle;
     ui->nodes[ctl].paint_data = p;
@@ -219,7 +251,7 @@ bool cui_status_bar_checkbox_ex(cui_ctx *ui, const char *id_str, const char *lab
     if (!o) o = &d;
     if (!label) label = "";
     cui_id id = cui_make_id(ui, id_str) ^ 0x5CB00001u;
-    if (cui__sbc_toggle_row(ui, id, 0, label, *value, o, true)) { *value = !*value; return true; }
+    if (cui__sbc_toggle_row(ui, id, 0, label, *value, false, o, true)) { *value = !*value; return true; }
     return false;
 }
 
@@ -229,8 +261,26 @@ bool cui_status_bar_switch_ex(cui_ctx *ui, const char *id_str, const char *label
     if (!o) o = &d;
     if (!label) label = "";
     cui_id id = cui_make_id(ui, id_str) ^ 0x5CB00002u;
-    if (cui__sbc_toggle_row(ui, id, 1, label, *value, o, true)) { *value = !*value; return true; }
+    if (cui__sbc_toggle_row(ui, id, 1, label, *value, false, o, true)) { *value = !*value; return true; }
     return false;
+}
+
+/* 三态电源开关：关 / 开 / 等设备回来。等待态的画法见 cui__sbc_paint_toggle。 */
+bool cui_status_bar_power_ex(cui_ctx *ui, const char *id_str, const char *label,
+                             cui_status_power_state *state, const cui_status_check_opts *o) {
+    cui_status_check_opts d;
+    memset(&d, 0, sizeof d);
+    if (!o) o = &d;
+    if (!label) label = "";
+    if (!state) return false;
+    /* 等待态在语义上是"开着，但设备不在了"：轨道、文字都按开处理，只有滑块居中
+     * 并变成三个点。所以点击它落到关闭，而不是"再打开一次"。 */
+    bool on = *state != CUI_STATUS_POWER_OFF;
+    bool pend = *state == CUI_STATUS_POWER_WAIT;
+    cui_id id = cui_make_id(ui, id_str) ^ 0x5CB00005u;
+    if (!cui__sbc_toggle_row(ui, id, 1, label, on, pend, o, true)) return false;
+    *state = on ? CUI_STATUS_POWER_OFF : CUI_STATUS_POWER_ON;
+    return true;
 }
 
 bool cui_status_bar_radio_ex(cui_ctx *ui, const char *id_str, const char *label, int *value, int option, const cui_status_check_opts *o) {
@@ -239,7 +289,7 @@ bool cui_status_bar_radio_ex(cui_ctx *ui, const char *id_str, const char *label,
     if (!o) o = &d;
     if (!label) label = "";
     cui_id id = cui__hash(&option, sizeof option, cui_make_id(ui, id_str) ^ 0x5CB00003u);
-    if (cui__sbc_toggle_row(ui, id, 2, label, *value == option, o, true)) {
+    if (cui__sbc_toggle_row(ui, id, 2, label, *value == option, false, o, true)) {
         if (*value == option) return false;
         *value = option;
         return true;
@@ -277,7 +327,7 @@ bool cui_status_bar_radio_group_ex(cui_ctx *ui, const char *id_str, const char *
     cui__open(ui, row);
     for (int k = 0; k < count; k++) {
         cui_id id = cui__hash(&k, sizeof k, gid);
-        if (cui__sbc_toggle_row(ui, id, 2, items[k], *index == k, &gi, false)) changed = k + 1;
+        if (cui__sbc_toggle_row(ui, id, 2, items[k], *index == k, false, &gi, false)) changed = k + 1;
     }
     cui__close(ui);
     cui_pop_id(ui);

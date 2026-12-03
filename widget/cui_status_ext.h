@@ -11,6 +11,7 @@
  *   控件        原有                   紧凑
  *   复选框      18×18，间距 10，行高约 22   12×12，间距 5，行高 18
  *   开关        36×20，间距 12          22×12，间距 6
+ *   三态开关    无（开关只有两态）       同开关；等待态滑块停在正中并画成三个点
  *   单选按钮    18×18                  12×12
  *   单选组      竖排一列，项间距 10       横排一行，项间距 2（含各自 3 点内边距）
  *   分段开关组  无（用单选组代替）        整组 18 高、单段 14 高，一体式底框
@@ -53,6 +54,22 @@ typedef struct cui_status_check_opts {
 CUI_API bool cui_status_bar_checkbox_ex(cui_ctx *ui, const char *id, const char *label, bool *value, const cui_status_check_opts *opts);
 /* 状态栏上的开关：22×12 的轨道，滑块直径 8。值变化时返回 true。 */
 CUI_API bool cui_status_bar_switch_ex(cui_ctx *ui, const char *id, const char *label, bool *value, const cui_status_check_opts *opts);
+/* 三态电源开关：关 / 开 / 等设备回来。
+ *
+ * 等待态画成和"开"完全一样（轨道同一个颜色），只是滑块停在轨道正中、不再是圆点
+ * 而是三个小点——一眼看出它在等，而不是已经连上。三态之间都用弹簧过渡：轨道颜色
+ * 跟着"开"量走，滑块同时从端点滑到中点并淡出成点。
+ *
+ * 点击：开 → 关、等 → 关（放弃等待）、关 → 开。每次点击都返回 true，*state 已经
+ * 改成点击后的状态，调用方按它动作即可。 */
+typedef enum cui_status_power_state {
+    CUI_STATUS_POWER_OFF = 0,    /* 关 */
+    CUI_STATUS_POWER_ON = 1,     /* 开 */
+    CUI_STATUS_POWER_WAIT = 2,   /* 开着但设备没了：等同一台设备插回来 */
+} cui_status_power_state;
+
+CUI_API bool cui_status_bar_power_ex(cui_ctx *ui, const char *id, const char *label,
+                                     cui_status_power_state *state, const cui_status_check_opts *opts);
 /* 状态栏上的单选按钮：12×12 圆点，*value == option 时为选中。
  * 选中项变化时返回 true。 */
 CUI_API bool cui_status_bar_radio_ex(cui_ctx *ui, const char *id, const char *label, int *value, int option, const cui_status_check_opts *opts);
@@ -120,6 +137,8 @@ CUI_API bool cui_status_bar_settings_ex(cui_ctx *ui, const char *id,
     cui_status_bar_checkbox_ex((ui), (id), (label), (v), CUI__OPTS(cui_status_check_opts, __VA_ARGS__))
 #define cui_status_bar_switch(ui, id, label, v, ...) \
     cui_status_bar_switch_ex((ui), (id), (label), (v), CUI__OPTS(cui_status_check_opts, __VA_ARGS__))
+#define cui_status_bar_power(ui, id, label, st, ...) \
+    cui_status_bar_power_ex((ui), (id), (label), (st), CUI__OPTS(cui_status_check_opts, __VA_ARGS__))
 #define cui_status_bar_radio(ui, id, label, v, opt, ...) \
     cui_status_bar_radio_ex((ui), (id), (label), (v), (opt), CUI__OPTS(cui_status_check_opts, __VA_ARGS__))
 #define cui_status_bar_radio_group(ui, id, items, n, idx, ...) \

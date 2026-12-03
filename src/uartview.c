@@ -572,16 +572,6 @@ static void uv_port_title(uv_port *a) {
     snprintf(a->title, sizeof a->title, "%s###uart_p%d", a->name[0] ? a->name : "串口", a->slot);
 }
 
-/* 本地时间，精确到毫秒。"设备什么时候被拔掉的"要说清楚，秒级还不够：
- * 插拔往往连着发生，只有毫秒能分出先后。 */
-static void uv_stamp_ms(char *out, size_t cap) {
-    SYSTEMTIME t;
-    GetLocalTime(&t);
-    snprintf(out, cap, "%04d-%02d-%02d %02d:%02d:%02d.%03d",
-             (int)t.wYear, (int)t.wMonth, (int)t.wDay,
-             (int)t.wHour, (int)t.wMinute, (int)t.wSecond, (int)t.wMilliseconds);
-}
-
 /* 已经按 snprintf 写好的文本，末尾要是被截在半个 UTF-8 序列上，就把那半个字去掉。
  * 设备描述是 UTF-8，直接按字节截会在轻提示里留一个乱码方块。 */
 static void uv_utf8_clip(char *s) {
@@ -1313,10 +1303,13 @@ static void uv_wait_resume(cui_ctx *ui, uv_page *p, const char *device_id,
                        line, sizeof line);
         uv_msg_at(p, a->slot, "已自动重新连接 %s @ %s", a->name, line);
         if (ui) {
-            char label[UV_PORT_NAME_CAP + UV_PORT_DESC_CAP + 8];
+            /* 与"设备被拔除"同一个版式：第一行 设备 + 结果，第二行 眼下的连接参数 */
+            char label[104], title[128], detail[80];
             uv_port_label(a->name, a->description, label, sizeof label);
-            cui_toast(ui, "设备已重新接入", .description = label,
-                      .tone = CUI_TONE_SUCCESS, .duration = 4);
+            snprintf(title, sizeof title, "%s 已重新接入", label);
+            snprintf(detail, sizeof detail, "已自动连接 %s", line);
+            cui_toast(ui, title, .description = detail,
+                      .tone = CUI_TONE_SUCCESS, .duration = 6);
         }
     }
 }
@@ -1390,16 +1383,16 @@ void uartview_page_device_changed(uv_page *p, bool arrived, const char *device_i
             uv_port_stop_serial(a);
             uv_wait_begin(a, device_id);
 
-            char when[40], detail[80];
-            uv_stamp_ms(when, sizeof when);
-            snprintf(detail, sizeof detail, "拔除时间 %s", when);
-            /* 消息回调在帧与帧之间执行，ui 可以正常用（没有正在构建的帧） */
+            /* 消息回调在帧与帧之间执行，ui 可以正常用（没有正在构建的帧）。
+             * 两条轻提示（拔掉 / 插回来）用同一个版式：第一行"哪个设备 + 怎么了"，
+             * 第二行是下一步。不给时间戳——它只是让两条提示长得不一样，而"什么时候
+             * 拔的"对用户没有用（日志里有每一路自己的时间）。 */
             cui_ctx *ui = p->dev_app ? cui_app_ui(p->dev_app) : NULL;
             if (ui) {
                 char title[128];
                 snprintf(title, sizeof title, "%s 设备被拔除", label);
-                cui_toast(ui, title, .description = detail,
-                          .tone = CUI_TONE_WARNING, .duration = 8);
+                cui_toast(ui, title, .description = "等待设备重新插入，插入后自动重连",
+                          .tone = CUI_TONE_WARNING, .duration = 6);
             }
         }
         uv_msg(p, was_open ? "%s 已拔除，等待重新插入" : "%s 已移除", label);
@@ -1946,31 +1939,29 @@ static void uv_draw_port(cui_ctx *ui, uv_page *p, uv_port *a) {
 static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
     int n = uv_bar_choices(p, a);
     /* 串口这一路的状态：只松/接句柄，面板、日志、参数都留着。
-     * 三种状态各有自己的图标与文字：
-     *   已打开  插头  绿（点它 = 关闭串口，下次点回来）
-     *   待插入  时钟  琥珀（打开着被拔掉，等同一台设备回来；点它 = 放弃等待）
-     *   已关闭  断开  灰（点它 = 打开串口）
-     * 文字后面挂 ### 稳定 key：数值会变，身份不能变，否则悬停提示会跟着闪。 */
+     * 三态电源开关：
+     *   已打开  开：轨道绿、滑块靠右（点它 = 关闭串口）
+     *   待插入  开的样子，但滑块停在正中、变成三个点（打开着被拔掉，等同一台设备
+     *           回来；点它 = 放弃等待，落到关闭态）
+     *   已关闭  关：轨道灰、滑块靠左（点它 = 打开串口）
+     * id 是固定的 "uart.bar.power"：文字变、状态变，动画与悬停底都不会跟着丢。 */
     {
-        const char *word, *icon, *tip;
-        cui_tone tone = CUI_TONE_NEUTRAL;
-        if (a->serial) {
-            word = "已打开"; icon = CUI_CODICON_PLUG;
-            tone = CUI_TONE_SUCCESS; tip = "关闭串口";
-        } else if (a->wait_insert) {
-            word = "待插入"; icon = CUI_CODICON_CLOCK;
-            tone = CUI_TONE_WARNING; tip = "设备已拔除，等待同一台设备重新插入；点击放弃等待";
-        } else {
-            word = "已关闭"; icon = CUI_CODICON_DEBUG_DISCONNECT; tip = "打开串口";
-        }
-        snprintf(p->stat[9], sizeof p->stat[9], "%s###uart.bar.power", word);
-        if (cui_status_bar_item(ui, p->stat[9], .icon = icon, .tone = tone, .tooltip = tip)) {
+        cui_status_power_state st = a->serial ? CUI_STATUS_POWER_ON
+                                   : a->wait_insert ? CUI_STATUS_POWER_WAIT
+                                                    : CUI_STATUS_POWER_OFF;
+        const char *word = st == CUI_STATUS_POWER_ON   ? "已打开"
+                         : st == CUI_STATUS_POWER_WAIT ? "待插入"
+                                                       : "已关闭";
+        const char *tip = st == CUI_STATUS_POWER_ON   ? "关闭串口"
+                        : st == CUI_STATUS_POWER_WAIT ? "设备已拔除，等待同一台设备重新插入；点击放弃等待"
+                                                      : "打开串口";
+        if (cui_status_bar_power(ui, "uart.bar.power", word, &st, .tooltip = tip)) {
             if (a->wait_insert) {
                 /* 串口本来就断了，这一下只是"不再等了"：面板与日志原样保留 */
                 uv_wait_cancel(a);
                 uv_msg_at(p, a->slot, "已放弃等待 %s 重新插入", a->name);
             } else {
-                uv_port_toggle_power(ui, p, a, !a->serial);
+                uv_port_toggle_power(ui, p, a, st == CUI_STATUS_POWER_ON);
             }
         }
     }
