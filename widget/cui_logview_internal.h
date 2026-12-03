@@ -418,6 +418,8 @@ void lv_find_poll(cui_ctx *ui, cui_logview_view *v);
 void lv_find_draw(cui_ctx *ui, cui_logview_view *v, cui_id canvas_id);
 void lv_find_open_selection(cui_logview_view *v);
 void lv_find_highlights(cui_ctx *ui, cui_logview_view *v, const lv_row *row, float x, float y, float h);
+void lv_find_selection_marks(cui_ctx *ui, cui_logview_view *v, const lv_row *row, float x, float y, float h,
+                             uint64_t sa, uint64_t sb);
 bool lv_find_hover(cui_ctx *ui, cui_logview_view *v, cui_canvas_result hit, bool result);
 void lv_result_draw(cui_ctx *ui, cui_logview_view *v, cui_id canvas_id);
 void lv_find_destroy(cui_logview_view *v);

@@ -2085,8 +2085,9 @@ static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
         uint64_t line = 0, col = 0;
         if (cui_logview_view_caret_hint(a->view, &line, &col)) {
             /* 已选择按原文字节计，与 src/logview 的说法一致：同一个数在
-             * 两个页面里不能一个按字节、一个按字符，否则复制上限看着对不上 */
-            uint64_t sel_bytes = st.caret > st.anchor ? st.caret - st.anchor : st.anchor - st.caret;
+             * 两个页面里不能一个按字节、一个按字符，否则复制上限看着对不上。
+             * 行尾 CR 由 view 减掉（它是零宽字素，用户眼里没有这个字）。 */
+            uint64_t sel_bytes = st.selection_bytes;
             if (sel_bytes)
                 snprintf(p->stat[9], sizeof p->stat[9], "行%llu, 列%llu (已选择%llu)###uart.bar.caret",
                          (unsigned long long)line, (unsigned long long)col,

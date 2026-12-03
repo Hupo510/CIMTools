@@ -530,6 +530,29 @@ static void lv_find_resume(cui_logview_view *v) {
     f->pending_nav = true; f->pending_backwards = false;
 }
 
+/* 把一段选区原文收敛成"真正能命中的查询词"。
+ *
+ * 为什么必须收敛：选区的两个端点都落在**字节**坐标上，而行尾有一个不可见的
+ * CR（零宽字素），End 键与"拖到行尾"都会把它圈进选区——于是选 `[0m` 得到
+ * 四个字节 `[ 0 m \r`。搜索引擎是逐行匹配、并且在匹配前就把行尾 CR 去掉的，
+ * 带着这个 CR 去查必然零结果（状态栏那句"已选择4"正是这么来的）。
+ * 换行更麻烦：跨行的查询在逐行引擎里**不可能**命中。
+ *
+ * 所以规则是：去掉两端空白（含 \r\n）→ 只取第一行 → 再去掉行尾空白。
+ * 多行选区取首行不是偷懒：逐行引擎没有"跨行匹配"这回事，把整段拼成查询词
+ * 只会得到一个必然 0 结果的词；而多行选中时用户要的通常就是第一行那句话。
+ * 返回写入 out 的字节数；0 表示这段选区没有可用文本。 */
+static size_t lf_query_text(const char *data, size_t n, char *out, size_t cap) {
+    size_t a = 0, b = n;
+    while (a < b && (data[a] == ' ' || data[a] == '\t' || data[a] == '\r' || data[a] == '\n')) a++;
+    while (b > a && (data[b - 1] == ' ' || data[b - 1] == '\t' || data[b - 1] == '\r' || data[b - 1] == '\n')) b--;
+    for (size_t i = a; i < b; i++) if (data[i] == '\r' || data[i] == '\n') { b = i; break; }
+    while (b > a && (data[b - 1] == ' ' || data[b - 1] == '\t')) b--;
+    if (b <= a || b - a >= cap) return 0;
+    memcpy(out, data + a, b - a); out[b - a] = 0;
+    return b - a;
+}
+
 /* Ctrl+F：把当前选区异步读成查询词。
  * 不直接 memcpy 正文：正文只在磁盘上，读它必须走后台；而且选区可能含 NUL
  * 或超长（几 MB），那种情况应当"什么都不填"而不是填一段被截断的文本。 */
@@ -719,17 +742,20 @@ void lv_find_poll(cui_ctx *ui, cui_logview_view *v) {
         }
         cui_logview_search_release(snap);
     }
-    /* Ctrl+F 的选区读取结果：只在"规则没被换掉、内容不含 NUL、长度合法"时填入。 */
+    /* Ctrl+F 的选区读取结果：只在"规则没被换掉、内容不含 NUL、长度合法"时填入。
+     * 原文不直接当查询词：先收敛掉行尾不可见的 CR/LF 与两端空白（见 lf_query_text），
+     * 否则"选到行尾"这种最常见的用法会查不到任何东西。 */
     cui_logview_result result = {0};
     if (f->query_id && cui_logview_worker_take(v->io, f->query_id, &result) == CUI_LOGVIEW_OK) {
         f->query_id = 0;
         if (f->query_rule == f->rules[f->active].id && result.progress.status == CUI_LOGVIEW_OK &&
             result.data_size < CUI_LOGVIEW_SEARCH_QUERY && !memchr(result.data, 0, result.data_size)) {
             lv_find_rule *r = &f->rules[f->active];
-            memcpy(r->text, result.data, result.data_size); r->text[result.data_size] = 0;
-            /* 选区当查询词时默认按字面量、区分大小写：用户选的是原文，
-             * 期望"找同样的这段字"，不是"按正则解释它"。 */
-            r->regex = false; r->enabled = true; lf_submit(v, true); f->focus = true;
+            if (lf_query_text(result.data, result.data_size, r->text, sizeof r->text)) {
+                /* 选区当查询词时默认按字面量、区分大小写：用户选的是原文，
+                 * 期望"找同样的这段字"，不是"按正则解释它"。 */
+                r->regex = false; r->enabled = true; lf_submit(v, true); f->focus = true;
+            }
         }
         cui_logview_result_dispose(&result);
     }
@@ -879,6 +905,46 @@ static float lf_x(const lv_row *row, uint64_t at) {
     return row->count ? row->cells[row->count - 1].x + row->cells[row->count - 1].width : 0;
 }
 
+/* 命中色：自动同词最低调，当前导航到的那条用 current_search，其余用 search。 */
+static cui_color lf_hit_color(cui_logview_view *v, const cui_logview_search_hit *h, bool automatic) {
+    if (automatic) return lv_occurrence_color(&v->appearance.theme);
+    return (h->start == v->selection && h->end == v->caret) ? v->appearance.theme.current_search
+                                                           : v->appearance.theme.search;
+}
+
+/* 把命中色按 3:1 压进底下的颜色。
+ * 用在这里的唯一场景是"命中落在选区里"：纯命中色会抹掉"这段被选中"，
+ * 纯选区色会抹掉"这里有命中"，两个信息都得留下，所以只能混。 */
+static cui_color lf_over(cui_color mark, cui_color base) {
+    return (cui_color){
+        (uint8_t)((mark.r * 3 + base.r + 2) / 4),
+        (uint8_t)((mark.g * 3 + base.g + 2) / 4),
+        (uint8_t)((mark.b * 3 + base.b + 2) / 4), 255};
+}
+
+/* 遍历"某条规则落在本显示行上的命中"。
+ * 分成两处绘制（选区之下、选区之上各一遍），共用这一个遍历器，
+ * 免得两处各写一份 rank/get 循环后悄悄走样。 */
+typedef struct {
+    cui_logview_search_snapshot *snapshot;
+    uint32_t id;
+    uint64_t ordinal;
+} lf_scan;
+
+static void lf_scan_begin(lf_scan *it, cui_logview_view *v, const lv_row *row, unsigned r) {
+    bool automatic = r == 0;
+    it->snapshot = automatic ? v->occurrence.snapshot : v->find.snapshot;
+    it->id = automatic ? 1 : v->find.rules[r - 1].id;
+    it->ordinal = cui_logview_search_rank(it->snapshot, it->id, row->start);
+    if (it->ordinal) it->ordinal--;          /* 起于上一显示行、延续到本行的匹配 */
+}
+
+static bool lf_scan_next(lf_scan *it, const lv_row *row, cui_logview_search_hit *h) {
+    while (cui_logview_search_get(it->snapshot, it->id, it->ordinal++, h) && h->start <= row->end)
+        if (!(h->end < row->start || (h->end == row->start && h->start != h->end))) return true;
+    return false;
+}
+
 /* ----------------------------------------------------------------------------
  *  绘制一行的所有命中覆盖
  * --------------------------------------------------------------------------
@@ -902,18 +968,13 @@ void lv_find_highlights(cui_ctx *ui, cui_logview_view *v, const lv_row *row, flo
     for (unsigned r = 0; r <= CUI_LOGVIEW_SEARCH_RULES; r++) {
         bool automatic = r == 0;
         if (automatic ? !v->occurrence.snapshot : !f->rules[r - 1].id) continue;
-        cui_logview_search_snapshot *snapshot = automatic ? v->occurrence.snapshot : f->snapshot;
-        uint32_t id = automatic ? 1 : f->rules[r - 1].id;
-        uint64_t ordinal = cui_logview_search_rank(snapshot, id, row->start);
-        if (ordinal) ordinal--;
+        lf_scan it;
+        lf_scan_begin(&it, v, row, r);
         cui_logview_search_hit h;
-        while (cui_logview_search_get(snapshot, id, ordinal++, &h) && h.start <= row->end) {
-            if (h.end < row->start || (h.end == row->start && h.start != h.end)) continue;
+        while (lf_scan_next(&it, row, &h)) {
             float a = lf_x(row, h.start), b = lf_x(row, h.end);
-            cui_color color = automatic ? lv_occurrence_color(&v->appearance.theme) :
-                (h.start == v->selection && h.end == v->caret) ? v->appearance.theme.current_search
-                                                               : v->appearance.theme.search;
-            cui_draw_rect(ui, (cui_rect){x + a, y, fmaxf(2, b - a), height}, CUI_CORNERS(0), color);
+            cui_draw_rect(ui, (cui_rect){x + a, y, fmaxf(2, b - a), height}, CUI_CORNERS(0),
+                          lf_hit_color(v, &h, automatic));
             /* 悬停的那一条加 1 像素下划线（VS Code 的蓝线），提示"点它能跳" */
             if (!automatic && f->hovered && (cui_key_mods(ui) & CUI_MOD_CTRL) &&
                 h.rule_id == f->hover_hit.rule_id && h.start == f->hover_hit.start && h.end == f->hover_hit.end)
@@ -929,6 +990,33 @@ void lv_find_highlights(cui_ctx *ui, cui_logview_view *v, const lv_row *row, flo
                     v->appearance.paint_overlays[k] = automatic ? 4
                         : (h.start == v->selection && h.end == v->caret) ? 2 : 1;
             }
+        }
+    }
+}
+
+/* 选区之上的那一层：把"落在选区里的命中"重新描一遍。
+ *
+ * 为什么要有这一层：选区整行覆盖，命中色画在它下面就被完全盖掉了，
+ * 于是"选中一段文字"看起来就像把这段的查找结果删掉了（用户报的就是这个）。
+ * 这里只重描与选区相交的那一段，颜色是命中色压在选区色上（lf_over），
+ * 选区之外的部分保持原样，所以"选区 + 命中"两个信息同时成立。
+ * 同词高亮也走这条路：它的颜色同样会被选区吃掉。 */
+void lv_find_selection_marks(cui_ctx *ui, cui_logview_view *v, const lv_row *row,
+                             float x, float y, float height, uint64_t sa, uint64_t sb) {
+    if (sa >= sb || !row->count) return;
+    lv_find *f = &v->find;
+    for (unsigned r = 0; r <= CUI_LOGVIEW_SEARCH_RULES; r++) {
+        bool automatic = r == 0;
+        if (automatic ? !v->occurrence.snapshot : !f->rules[r - 1].id) continue;
+        lf_scan it;
+        lf_scan_begin(&it, v, row, r);
+        cui_logview_search_hit h;
+        while (lf_scan_next(&it, row, &h)) {
+            if (h.end <= sa || h.start >= sb) continue;
+            float a = lf_x(row, h.start > sa ? h.start : sa);
+            float b = lf_x(row, h.end < sb ? h.end : sb);
+            cui_draw_rect(ui, (cui_rect){x + a, y, fmaxf(2, b - a), height}, CUI_CORNERS(0),
+                          lf_over(lf_hit_color(v, &h, automatic), v->appearance.theme.selection));
         }
     }
 }

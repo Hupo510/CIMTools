@@ -718,6 +718,10 @@ typedef struct cui_logview_view_desc {
 typedef struct cui_logview_view_state {
     uint64_t requested_generation, displayed_generation;
     uint64_t top_byte, anchor, caret, size, known_lines;
+    /* 选区长度（原文字节，与复制上限同一单位）。end/anchor 的差值，但**减掉**
+     * 端点上的行尾 CR：CR 是零宽字素，End 键或拖到行尾会把它圈进来，
+     * 用户眼里却没有这个字符，状态栏按"看得见的字"计数更符合直觉。 */
+    uint64_t selection_bytes;
     float requested_size, displayed_size, displayed_width;
     unsigned visible_rows;
     bool loading, following, index_complete;

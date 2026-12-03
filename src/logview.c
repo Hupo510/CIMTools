@@ -668,12 +668,14 @@ static void lv_status(cui_ctx *ui, lv_page *p) {
                 /* 光标位置。行列取 caret_hint：行号索引还没扫到时它返回 false，
                  * 整项先不出现，不显示猜出来的行号；光标滚出视口后沿用上次的值
                  * （否则"点一下回到光标"的入口正好在最需要它的时候消失）。
-                 * 已选择按原文字节计，与文件大小、复制上限同一单位。
+                 * 已选择按原文字节计，与文件大小、复制上限同一单位；行尾 CR 由
+                 * view 减掉——它是零宽字素，End/拖到行尾会把它圈进选区，
+                 * 但用户眼里没有这个字，算进去只会让人以为选多了。
                  * 点击把光标所在行居中显示（不动光标、不改选区）。 */
                 {
                     uint64_t line = 0, col = 0;
                     if (cui_logview_view_caret_hint(t->view, &line, &col)) {
-                        uint64_t sel = st.caret > st.anchor ? st.caret - st.anchor : st.anchor - st.caret;
+                        uint64_t sel = st.selection_bytes;
                         if (sel)
                             snprintf(p->stat[5], sizeof p->stat[5],
                                      u8"行%llu, 列%llu (已选择%llu)###logview.bar.caret",

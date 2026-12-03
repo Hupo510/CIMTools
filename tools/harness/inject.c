@@ -115,6 +115,11 @@ static int cim_key_code(const char *name) {
     if (!strcmp(token, "right")) return CUI_KEY_RIGHT;
     if (!strcmp(token, "up")) return CUI_KEY_UP;
     if (!strcmp(token, "down")) return CUI_KEY_DOWN;
+    /* 行首/行尾与翻页：选整行、跳视口这类脚本天天要用，别逼脚本写枚举数字。 */
+    if (!strcmp(token, "home")) return CUI_KEY_HOME;
+    if (!strcmp(token, "end")) return CUI_KEY_END;
+    if (!strcmp(token, "pgup")) return CUI_KEY_PAGE_UP;
+    if (!strcmp(token, "pgdn")) return CUI_KEY_PAGE_DOWN;
     /* 单个字母/数字：CUI_KEY_A..Z 与 CUI_KEY_0..9 是连续枚举，按偏移算，
      * 不要写 ASCII 码（68 是 'D'，但 CUI_KEY_D 只有 18）。 */
     if (n == 1) {

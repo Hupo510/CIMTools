@@ -714,12 +714,34 @@ bool cui_logview_view_caret_hint(cui_logview_view *v, uint64_t *line, uint64_t *
     return true;
 }
 
+/* 这个位置是否停在"行尾 CR 之后"。是 → 那 1 个字节是看不见的（CR 是零宽字素），
+ * 状态栏的"已选择"不该把它算进去：End 键选到行尾、拖到行尾都会顺手圈上它。
+ * 只在端点落在已排版快照里时能判断，判不出来就当它不算（宁可多数一个字节，
+ * 也不能凭空减——数字变小但内容没变更让人困惑）。 */
+static unsigned lv_invisible_eol(cui_logview_view *v, uint64_t at) {
+    lv_snapshot *s = v->shown;
+    if (!s || !at) return 0;
+    for (unsigned i = 0; i < s->count; i++) {
+        lv_row *r = &s->rows[i];
+        if (r->end != at || !r->count) continue;
+        const lv_cell *last = &r->cells[r->count - 1];
+        return (!last->length && !last->control && last->text[0] == '\r') ? 1u : 0u;
+    }
+    return 0;
+}
+
 /* 对外状态快照：只复制值，不泄露任何工作线程内部指针。 */
 void cui_logview_view_get_state(cui_logview_view *v, cui_logview_view_state *out) {
     if (!v || !out) return;
     memset(out, 0, sizeof *out);
     out->requested_generation = v->generation; out->requested_size = v->size;
     out->top_byte = v->anchor; out->anchor = v->selection; out->caret = v->caret;
+    uint64_t span = v->caret > v->selection ? v->caret - v->selection : v->selection - v->caret;
+    if (span) {
+        /* 两个端点各查一次；无选区时不能查——否则 0 - 1 会回绕成一个天文数字。 */
+        unsigned ghost = lv_invisible_eol(v, v->selection) + lv_invisible_eol(v, v->caret);
+        out->selection_bytes = span > ghost ? span - ghost : 0;
+    }
     out->size = v->info.size; out->known_lines = v->info.known_lines;
     out->following = v->following; out->index_complete = v->info.index_complete;
     out->status = v->status; out->copy_status = v->copy_status; out->append_status = v->append_status;
@@ -1873,13 +1895,14 @@ static void lv_progress_paint(cui_ctx *ui, cui_rect rect, cui_logview_view *v) {
  *    1) 当前行高亮（最底）
  *    2) 词法背景色（可能覆盖当前行高亮的一部分）
  *    3) 搜索/同词覆盖层（lv_find_highlights）
- *    4) 选区
+ *    4) 选区；紧跟 4.5) 选区之内那一段命中的重描（lv_find_selection_marks）
  *    5) 行号（只在逻辑行首行显示，软换行的后续行不重复显示行号）
  *    6) 字素（控制标签走反显方块，普通字素走文本）
  *    7) 下划线/删除线/双下划线/备注下划线
  *    8) 光标
  *  顺序错的后果很具体：选区画在文字之上会盖住字；行号画在正文之后会被
- *  长行裁掉右边缘；备注下划线画在选区之下则看不见。
+ *  长行裁掉右边缘；备注下划线画在选区之下则看不见。4.5 这一层是因为选区
+ *  必然整块覆盖 3，不补一层的话"选中一段"就等于把这段的命中标记删掉。
  * -------------------------------------------------------------------------*/
 void lv_rows_paint(cui_ctx *ui, cui_logview_view *v, lv_snapshot *s, cui_rect rect, cui_id id) {
     if (!s) return;
@@ -1921,6 +1944,9 @@ void lv_rows_paint(cui_ctx *ui, cui_logview_view *v, lv_snapshot *s, cui_rect re
             float a = lv_x(r, sa), b = sb > r->end ? s->width : lv_x(r, sb);
             cui_draw_rect(ui, (cui_rect){text_x + a, y, fmaxf(2, b - a), s->line_height},
                 CUI_CORNERS(0), v->appearance.theme.selection);
+            /* 选区整块覆盖，会把压在它下面的查找/同词标记全吃掉；
+             * 所以选区之内的那一段命中要在选区**之上**再描一遍。 */
+            lv_find_selection_marks(ui, v, r, text_x, y, s->line_height, sa, sb);
         }
         if (r->start == r->logical_start) {
             /* 只在逻辑行首显示行号：软换行产生的后续显示行不重复编号。
