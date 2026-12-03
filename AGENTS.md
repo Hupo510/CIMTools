@@ -56,6 +56,8 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `tools/build_app.sh` | 命令行全量构建（cl/link 直编），中间物一律进 `build/` |
 | `tools/harness/inject.c` | 调试用的点击/键盘注入器，只在 `--harness` 构建里参与编译 |
 | `tools/cap_window.ps1` | 抓整窗（含标题栏/边框）截图；内置截图只有客户区 |
+| `tools/memwatch.ps1` | 长时间挂机采样内存/CPU/句柄/线程/临时文件，出 CSV；可选 cdb 快照 |
+| `tools/memwatch-report.ps1` | 读上面的 CSV 出趋势、线性拟合、阶跃与判读 |
 | `build/` | 全部编译中间物与临时产物（已在 `.gitignore`，可随时删） |
 | `.agent/skills/` | 项目技能和深入开发资料：`cimtools-project`、`cui-component-dev`、`jansson` |
 
@@ -281,6 +283,7 @@ bash tools/build_app.sh                # 正式构建 → win32/x64/Release/CIMT
 bash tools/build_app.sh --harness      # 注入版调试构建 → build/harness/CIMTools.exe
 bash tools/build_app.sh --full         # 先清 build/obj/app 再全量编
 bash tools/build_app.sh --check src/uartview.c   # 只语法检查，不链接
+bash tools/build_app.sh --symbols      # Release 也带 PDB（UMDH/cdb 要调用栈时用）
 ```
 
 脚本做的事：定位最高版本 MSVC 与 Windows SDK → 从 `win32/CIMTools.vcxproj`

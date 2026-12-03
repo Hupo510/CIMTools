@@ -81,6 +81,11 @@ struct lexer_panel {
     double touched_at;                /* 最后一次修改的时间戳 */
     bool error_valid;
     char error[192];
+    /* 面板用的等宽字体在本上下文里只取一次。cui_logview_mono_font() 会新建
+     * 两个 DirectWrite 字体对象（Consolas + NSimSun，各约 7 KB）；旧代码把它
+     * 写在每帧路径的顶部，成了"每帧泄漏 15 KB"——挂机一晚就是几个 GB。 */
+    cui_ctx *font_owner;
+    cui_font font;
 };
 
 /* ----------------------------------------------------------------------------
@@ -273,7 +278,8 @@ bool lexer_panel_draw(cui_ctx *ui, lexer_panel *p, bool *open) {
     /* 关闭时补一次应用：用户可能刚输完就点 ×，不能等去抖。 */
     if (!*open && p->dirty) { changed |= lp_apply(p); p->dirty = false; }
 
-    cui_font mono = cui_logview_mono_font(ui);
+    if (p->font_owner != ui) { p->font_owner = ui; p->font = cui_logview_mono_font(ui); }
+    cui_font mono = p->font;
     bool touched = false;
     int drop = -1;
     bool add = false, reset = false;

@@ -192,6 +192,11 @@ struct cui_font_data {
     bool editor_metrics; /* 编辑器行框：用可打印 ASCII 墨迹范围，不用整字体极限盒。 */
     int fallbacks[4];
     int fallback_count;
+    /* 系统字体的身份，用于去重：家族名 + 字重 + 等宽标志相同的两次
+     * cui_font_load_system() 必须落到同一个槽位。空家族名表示该槽位不是
+     * 按家族名加载的（内嵌 TTF、内存字体），不参与去重。 */
+    char family[32];
+    int weight;
     int gi_ascii[128];
     float adv_ascii[128];              /* em 单位 */
     float tab_adv;                     /* 最宽数字，em 单位 */
@@ -439,13 +444,34 @@ static cui_font cui__dw_register(cui_ctx *ui, cui_dw_font *dw, const cui_dw_metr
  * @param family UTF-8 家族名，如 `Segoe UI`；可为 NULL 取默认
  * @param weight 字重，100..900，常规 400、半粗 600
  * @param mono 是否按等宽网格排版
- * @return 新的公开字体 ID；系统无此字体或分配失败返回 -1
+ * @return 公开字体 ID；同一上下文里已经加载过同家族/字重/等宽标志时返回原 ID；
+ *         系统无此字体或分配失败返回 -1
+ * @note 字体度量在加载后不再改变，所以"同参数"就是"同一个对象"。去重不只是
+ *       省内存：调用方常在每帧的绘制/布局路径上取字体，没有去重时每帧都会
+ *       让 DirectWrite 新建一份（约 7 KB 一份，且旧的一份再也不会被引用），
+ *       长时间运行会把私有内存推到 GB 级。内嵌 TTF 与内存/文件字体走各自
+ *       的加载入口，不受这里影响。
  */
 cui_font cui_font_load_system(cui_ctx *ui,const char *family,int weight,bool mono) {
     if (!ui) return -1;
+    if (!family) family = "";
+    for (int i = 0; i < ui->font_count; i++) {
+        const cui_font_data *fd = &ui->fonts[i];
+        if (fd->family[0] && fd->weight == weight && fd->mono == mono &&
+            strcmp(fd->family, family) == 0)
+            return CUI__USER_FONT_BASE + i;
+    }
     cui_dw_metrics m;
     cui_dw_font *dw=cui_dw_open(family,weight,&m);
-    return cui__dw_register(ui,dw,&m,mono);
+    cui_font id = cui__dw_register(ui,dw,&m,mono);
+    if (id >= 0) {
+        cui_font_data *fd = cui__fd(ui, cui__resolve_font(ui, id));
+        if (fd) {
+            snprintf(fd->family, sizeof fd->family, "%s", family);
+            fd->weight = weight;
+        }
+    }
+    return id;
 }
 
 /**
@@ -618,6 +644,7 @@ void cui_font_add_fallback(cui_ctx *ui, cui_font font, cui_font fallback) {
     cui_font_data *fd = cui__fd(ui, cui__resolve_font(ui, font));
     int fb = cui__resolve_font(ui, fallback);
     if (!fd || fd->fallback_count >= 4 || fb < 0) return;
+    for (int i = 0; i < fd->fallback_count; i++) if (fd->fallbacks[i] == fb) return;
 #ifdef CUI_TEXT_SHAPING
     cui__shape_cache_clear(ui);
 #endif
@@ -1314,7 +1341,7 @@ float cui__text_width(cui_ctx *ui, cui_font font, float size, const char *text, 
  */
 void cui__font_editor_metrics(cui_ctx *ui, cui_font font) {
     cui_font_data *fd=cui__fd(ui,cui__resolve_font(ui,font));
-    if (!fd) return;
+    if (!fd || fd->editor_metrics) return;
     fd->editor_metrics=true;
     for (int i=0;i<ui->font_count;i++) ui->fonts[i].metrics_fonts=0;
 }
