@@ -779,6 +779,14 @@ bool cui_logview_view_search_next(cui_logview_view *view, uint32_t rule_id, bool
 void cui_logview_view_search_open(cui_logview_view *view, bool peek);
 /* Ctrl+F 同款：有选区时后台读入选区填进查询框并开始搜索；无选区只展开搜索栏。 */
 void cui_logview_view_search_open_selection(cui_logview_view *view);
+/* 就地展开结果面板（正文里 Ctrl+点击命中的同一效果），不改查询条件。
+ * 锚点取"最近匹配"：光标落在某条命中上就是它，否则取光标之后最近的一条，
+ * 再否则退回最后一条；命中不在视口里时先把正文滚过去。
+ * 搜索栏没开、条件为空或还没有任何命中时返回 NOT_FOUND 且不改状态。 */
+cui_logview_status cui_logview_view_search_peek(cui_logview_view *view);
+/* "展开查找结果"能否用：搜索栏开着、当前条件有文本、且已找到至少一条命中。
+ * 菜单据此置灰，避免点开一个必然是空的列表。 */
+bool cui_logview_view_search_peek_ready(cui_logview_view *view);
 /* 预留：按文件存取历史。组件不替宿主决定"历史存在哪、什么格式"，
  * 所以这两个函数始终返回 UNSUPPORTED；持久化请用下面的共享历史对象。 */
 cui_logview_status cui_logview_view_search_history_load(cui_logview_view *view, const char *path);

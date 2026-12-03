@@ -32,6 +32,7 @@
  *      down:X,Y        按下左键      up:X,Y     抬起左键
  *      click:X,Y       单击（自动展开成 move / down / up 三步）
  *      dclick:X,Y      双击
+ *      rclick:X,Y      右键单击（打开上下文菜单）；rdown / rup 是它的两步
  *      text:HELLO      投递一串字符（走 cui_input_text，中文也可以）
  *      scroll:-3       滚轮，以行为单位，+dy 向上滚（配合 move 指到可滚区域上）
  *      key:enter       按一下键。可选 enter / esc / backspace / delete / tab /
@@ -134,7 +135,7 @@ static int cim_key_mods(const char *s) {
 
 /* click / dclick 会展开成跨帧的 move / down / up，统一排进这张小表里按帧号执行。
  * 队列很短（一次脚本顶多几十个事件），线性扫就行。 */
-enum { CIM_EV_MOVE, CIM_EV_DOWN, CIM_EV_UP, CIM_EV_KEYDOWN, CIM_EV_KEYUP };
+enum { CIM_EV_MOVE, CIM_EV_DOWN, CIM_EV_UP, CIM_EV_RDOWN, CIM_EV_RUP, CIM_EV_KEYDOWN, CIM_EV_KEYUP };
 
 typedef struct cim_ev {
     int at;          /* 帧号 */
@@ -171,6 +172,12 @@ static void cim_run_queue(cui_ctx *ui, int f) {
                 break;
             case CIM_EV_UP:
                 cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+                break;
+            case CIM_EV_RDOWN:
+                cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
+                break;
+            case CIM_EV_RUP:
+                cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
                 break;
             case CIM_EV_KEYDOWN:
                 cui_input_key(ui, (cui_key)cim_q[i].key, true, cim_q[i].mods);
@@ -250,6 +257,15 @@ static void cim_run(cui_ctx *ui, int f, int post) {
                 cim_push(f, CIM_EV_DOWN, x, y);
             } else if (!strcmp(body, "up") && cim_xy(arg, &x, &y)) {
                 cim_push(f, CIM_EV_UP, x, y);
+            } else if (!strcmp(body, "rdown") && cim_xy(arg, &x, &y)) {
+                cim_push(f, CIM_EV_RDOWN, x, y);
+            } else if (!strcmp(body, "rup") && cim_xy(arg, &x, &y)) {
+                cim_push(f, CIM_EV_RUP, x, y);
+            } else if (!strcmp(body, "rclick") && cim_xy(arg, &x, &y)) {
+                /* 右键菜单走的是"按下那一帧打开"的路径，同样要跨帧落位 */
+                cim_push(f, CIM_EV_MOVE, x, y);
+                cim_push(f + 2, CIM_EV_RDOWN, x, y);
+                cim_push(f + 3, CIM_EV_RUP, x, y);
             } else if (!strcmp(body, "click") && cim_xy(arg, &x, &y)) {
                 /* 移进去之后要等两帧：命中表是在 begin_frame 里按"上一帧的鼠标
                  * 位置"算的，落位当帧 hot 还是 0 */

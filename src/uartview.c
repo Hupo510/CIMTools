@@ -417,6 +417,44 @@ static void uv_fmt_count(unsigned long long v, char *out, size_t cap) {
     else snprintf(out, cap, "%.1f M", (double)v / 1000000.0);
 }
 
+/* 两个字节数用**同一个单位**写出来（"1.2/45.6 MB"）。单位按较大的那个定：
+ * 状态栏这一格的用途就是对比"落盘了多少 / 日志有多长"，左右不同单位就没法看。 */
+static void uv_fmt_bytes_pair(unsigned long long a, unsigned long long b, char *out, size_t cap) {
+    static const char *const units[] = { "B", "KB", "MB", "GB", "TB" };
+    unsigned long long big = a > b ? a : b;
+    int u = 0;
+    while (big >= 1024ull && u < (int)(sizeof units / sizeof units[0]) - 1) { big /= 1024ull; u++; }
+    if (u == 0) {
+        snprintf(out, cap, "%llu/%llu B", a, b);   /* 小到几百字节时小数点没有意义 */
+    } else {
+        double scale = (double)(1ull << (10 * u));
+        snprintf(out, cap, "%.1f/%.1f %s", (double)a / scale, (double)b / scale, units[u]);
+    }
+}
+
+/* 在资源管理器中定位一个文件：打开它所在目录并选中它。
+ * 文件已经不在了（还没收到字节就被清掉、被移走）就退化成只打开目录——
+ * 点了没反应是最糟的反馈，尤其在这种"数据到底存哪了"的场景里。 */
+static void uv_reveal_path(const wchar_t *path) {
+    if (!path || !path[0]) return;
+    if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) {
+        wchar_t args[1200];
+        args[0] = 0;
+        args[sizeof args / sizeof args[0] - 1] = 0;
+        if (_snwprintf(args, sizeof args / sizeof args[0], L"/select,\"%ls\"", path) > 0) {
+            ShellExecuteW(NULL, L"open", L"explorer.exe", args, NULL, SW_SHOWNORMAL);
+            return;
+        }
+    }
+    wchar_t dir[1024];
+    size_t n = 0;
+    while (path[n] && n + 1 < sizeof dir / sizeof dir[0]) { dir[n] = path[n]; n++; }
+    dir[n] = 0;
+    while (n && dir[n - 1] != L'\\') n--;
+    if (n) dir[n - 1] = 0;
+    ShellExecuteW(NULL, L"open", n ? dir : path, NULL, NULL, SW_SHOWNORMAL);
+}
+
 static int uv_open_count(const uv_page *p) {
     int n = 0;
     for (int i = 0; i < UV_MAX_PORTS; i++) if (p->slots[i].used) n++;
@@ -1495,8 +1533,8 @@ static void uv_draw_send_bar(cui_ctx *ui, uv_page *p, uv_port *a) {
  *  面板里，每个面板各有一份菜单，切走之后就收不掉了。所以这里在页面作用域
  *  统一定位、填充、分派一次。
  *
- *  菜单项与日志页一致：复制（无选区时禁用）、查找、分隔线、滚动到顶部、
- *  滚动到底部。 */
+ *  菜单项与日志页一致：复制（无选区时禁用）、查找、展开查找结果（无命中时禁用）、
+ *  分隔线、滚动到顶部、滚动到底部。 */
 static void uv_context_menu(cui_ctx *ui, uv_page *p) {
     /* 绑定的视图已经销毁（面板被 × 关掉）：菜单里的"复制/滚动"没有对象了 */
     if (p->ctx_view) {
@@ -1547,6 +1585,15 @@ static void uv_context_menu(cui_ctx *ui, uv_page *p) {
         cui_logview_view_search_open_selection(a->view);
         uv_msg_at(p, a->slot, "查找");
     }
+    /* 展开结果面板：与"在命中上 Ctrl+点击"完全同一效果，只是锚点取最近匹配，
+     * 不需要用户先把鼠标移到某条命中上。没有有效条件/还没命中时置灰。 */
+    if (cui_menu_item(ui, "展开查找结果", .icon = CUI_CODICON_LIST_UNORDERED,
+                      .disabled = !cui_logview_view_search_peek_ready(a->view))) {
+        if (cui_logview_view_search_peek(a->view) == CUI_LOGVIEW_OK)
+            uv_msg_at(p, a->slot, "已展开最近匹配附近的结果");
+        else
+            uv_msg_at(p, a->slot, "没有可展开的查找结果");
+    }
 
     cui_menu_separator(ui);
 
@@ -1564,21 +1611,14 @@ static void uv_context_menu(cui_ctx *ui, uv_page *p) {
     cui_menu_separator(ui);
 
     /* 显示可以跟不上，但原始字节一定在文件里。给用户两个直达入口：
-     * 直接打开这份原始日志，或打开整个 logs 目录看历史。文件只共享读，
-     * 正在接收时用记事本打开也能看（只是不会自动刷新）。 */
+     * 打开这份原始日志本身，或在资源管理器里定位它（选中文件，方便复制/删除）。 */
     if (cui_menu_item(ui, "打开原始日志", .icon = CUI_CODICON_FILE,
                       .disabled = !a->raw.path_w[0])) {
         ShellExecuteW(NULL, L"open", a->raw.path_w, NULL, NULL, SW_SHOWNORMAL);
     }
-    if (cui_menu_item(ui, "打开日志文件夹", .icon = CUI_CODICON_FOLDER)) {
-        const wchar_t *base = cim_config_dir_w();
-        if (base && base[0]) {
-            wchar_t dir[1024];
-            if (_snwprintf(dir, sizeof dir / sizeof dir[0], L"%ls\\logs", base) > 0) {
-                CreateDirectoryW(dir, NULL);
-                ShellExecuteW(NULL, L"open", dir, NULL, NULL, SW_SHOWNORMAL);
-            }
-        }
+    if (cui_menu_item(ui, "在文件资源管理器中显示", .icon = CUI_CODICON_FOLDER,
+                      .disabled = !a->raw.path_w[0])) {
+        uv_reveal_path(a->raw.path_w);
     }
 
     cui_context_menu_end(ui);
@@ -1754,24 +1794,37 @@ static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
                                        "原始字节已单独落盘，文件里是完整的");
     }
 
-    /* 落盘是硬性要求，所以单独占一格：写失败必须一眼看见，不能混进"显示丢弃"。 */
-    long long raw_failed = (long long)a->raw.failed;
-    if (raw_failed > 0) {
-        uv_fmt_bytes((unsigned long long)raw_failed, p->stat[8], sizeof p->stat[8]);
-        snprintf(p->stat[6], sizeof p->stat[6], "落盘失败 %s", p->stat[8]);
-        cui_status_bar_item(ui, p->stat[6], .tone = CUI_TONE_DANGER,
-                            .tooltip = a->raw.error ? "写原始日志失败（系统错误码见日志目录）"
-                                                    : "写原始日志失败");
-    } else if (a->raw.file) {
-        uv_fmt_bytes((unsigned long long)a->raw.bytes, p->stat[8], sizeof p->stat[8]);
-        snprintf(p->stat[6], sizeof p->stat[6], "落盘 %s", p->stat[8]);
-        cui_status_bar_item(ui, p->stat[6], .tooltip = a->raw.path[0] ? a->raw.path
-                                                                     : "原始字节已写入日志文件");
-    } else if (a->serial) {
-        /* 串口开着却没有文件：rawlog_open 失败。这是硬性要求没做到，必须红着。 */
-        snprintf(p->stat[6], sizeof p->stat[6], "未落盘");
-        cui_status_bar_item(ui, p->stat[6], .tone = CUI_TONE_DANGER,
-                            .tooltip = "原始日志文件创建失败，这路数据只存在于界面缓冲中");
+    /* 落盘是硬性要求，但"落盘多少 / 界面这份日志多长"本来就是同一个问题，
+     * 拆成两格既占地方又容易读错，所以合并成一格：`文件 落盘/字节 单位`。
+     * 两个数用同一单位（按较大的那个定），才能一眼看出差多少。
+     * 点击这一格在资源管理器里定位这份原始日志。 */
+    {
+        long long raw_failed = (long long)a->raw.failed;
+        char pair[64];
+        uv_fmt_bytes_pair((unsigned long long)a->raw.bytes, (unsigned long long)st.size,
+                          pair, sizeof pair);
+        snprintf(p->stat[6], sizeof p->stat[6], "文件 %s", pair);
+        if (raw_failed > 0) {
+            /* 写失败必须一眼看见：红字 + 提示里给出失败字节与错误码 */
+            snprintf(p->stat[1], sizeof p->stat[1],
+                     "写盘失败 %lld 字节（系统错误 %ld），未写入的部分只在界面缓冲里",
+                     raw_failed, (long)a->raw.error);
+            if (cui_status_bar_item(ui, p->stat[6], .tone = CUI_TONE_DANGER,
+                                    .tooltip = p->stat[1]))
+                uv_reveal_path(a->raw.path_w);
+        } else if (a->raw.file) {
+            snprintf(p->stat[1], sizeof p->stat[1], "%s\n点击在资源管理器中显示",
+                     a->raw.path[0] ? a->raw.path : "原始字节已写入日志文件");
+            if (cui_status_bar_item(ui, p->stat[6], .tooltip = p->stat[1]))
+                uv_reveal_path(a->raw.path_w);
+        } else if (a->serial) {
+            /* 串口开着却没有文件：rawlog_open 失败，硬性要求没做到，必须红着 */
+            uv_fmt_bytes_pair(0, (unsigned long long)st.size, pair, sizeof pair);
+            snprintf(p->stat[6], sizeof p->stat[6], "无文件 %s", pair);
+            if (cui_status_bar_item(ui, p->stat[6], .tone = CUI_TONE_DANGER,
+                                    .tooltip = "原始日志文件创建失败，这路数据只存在于界面缓冲中"))
+                uv_reveal_path(a->raw.path_w);
+        }
     }
 
     if (st.caret_line) {
@@ -1779,10 +1832,6 @@ static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
                  (unsigned long long)st.caret_line, (unsigned long long)st.caret_column);
         cui_status_bar_item(ui, p->stat[9], .tooltip = "光标位置");
     }
-
-    uv_fmt_bytes((unsigned long long)st.size, p->stat[1], sizeof p->stat[1]);
-    snprintf(p->stat[0], sizeof p->stat[0], "字节 %s", p->stat[1]);
-    cui_status_bar_item(ui, p->stat[0], .tooltip = "已接收并写入日志的字节");
 
     uv_fmt_count((unsigned long long)st.known_lines, p->stat[2], sizeof p->stat[2]);
     snprintf(p->stat[3], sizeof p->stat[3], "%s 行", p->stat[2]);

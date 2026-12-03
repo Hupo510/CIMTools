@@ -430,6 +430,64 @@ void cui_logview_view_search_open(cui_logview_view *v, bool peek) {
 /* 公开包装：与 Ctrl+F 完全同一条路径，供右键菜单的"查找"使用。 */
 void cui_logview_view_search_open_selection(cui_logview_view *v) { lv_find_open_selection(v); }
 
+/* 当前条件是否"有结果可看"。菜单置灰用：只判断，不改任何状态。
+ * 快照可能比引擎旧（本轮扫描还没发布），那种情况下也按"还没有结果"处理，
+ * 点开一个必然是空的面板没有意义。 */
+bool cui_logview_view_search_peek_ready(cui_logview_view *v) {
+    if (!v) return false;
+    lv_find *f = &v->find;
+    lv_find_rule *r = &f->rules[f->active];
+    if (!f->open || !r->id || !r->text[0] || !r->enabled) return false;
+    cui_logview_search_snapshot *snap = cui_logview_search_retain(f->snapshot);
+    bool ready = snap && cui_logview_search_snapshot_matches(f->engine, snap) &&
+                 cui_logview_search_count(snap, 0) > 0;
+    cui_logview_search_release(snap);
+    return ready;
+}
+
+/* 就地展开结果面板，等价于在命中上 Ctrl+点击（面板贴着那条命中展开）。
+ * 区别只在于"点哪一条"：这里点的是最近匹配——光标刚被导航过去的那条，
+ * 或者光标之后最近的一条，这样展开的列表正是用户眼前的内容。
+ * 面板的 y 由正文绘制按 zone_anchor 反解（见 lv_paint 里的 zone_y），
+ * 所以锚点行不在视口里时必须先滚过去，否则面板会停在上一处锚点那里。 */
+cui_logview_status cui_logview_view_search_peek(cui_logview_view *v) {
+    if (!v) return CUI_LOGVIEW_INVALID;
+    lv_find *f = &v->find;
+    lv_find_rule *r = &f->rules[f->active];
+    if (!f->open || !r->id || !r->text[0] || !r->enabled) return CUI_LOGVIEW_NOT_FOUND;
+    cui_logview_search_snapshot *snap = cui_logview_search_retain(f->snapshot);
+    if (!snap || !cui_logview_search_snapshot_matches(f->engine, snap)) {
+        cui_logview_search_release(snap);
+        snap = cui_logview_search_acquire(f->engine);
+    }
+    if (!snap) return CUI_LOGVIEW_PENDING;
+    uint64_t total = cui_logview_search_count(snap, 0);
+    /* rank(caret+1) = 起点在光标之前（含光标上那条）的命中条数，0-based 就是 rank-1。 */
+    uint64_t rank = total ? cui_logview_search_rank(snap, 0, v->caret + 1) : 0;
+    cui_logview_search_hit hit;
+    memset(&hit, 0, sizeof hit);
+    bool found = false;
+    if (rank && cui_logview_search_get(snap, 0, rank - 1, &hit) && hit.end >= v->caret)
+        found = true;                                        /* 光标正落在这条命中上 */
+    if (!found && rank < total) found = cui_logview_search_get(snap, 0, rank, &hit);
+    if (!found && rank)         found = cui_logview_search_get(snap, 0, rank - 1, &hit);
+    cui_logview_search_release(snap);
+    if (!found) return CUI_LOGVIEW_NOT_FOUND;
+
+    /* 与 Ctrl+点击同一套展开状态：不改 caret/选区，展开后焦点交给结果面板，
+     * 键盘继续 PgDn/F3 时作用于面板。filter 归零：菜单展开的是全部结果。 */
+    f->peek = true; f->filter = 0;
+    f->selection = f->dragging = false;
+    f->near_byte = f->zone_anchor = hit.start;
+    f->result_caret = v->caret;
+    f->result_center = f->result_focus = true; f->rebuild = true;
+    f->result_tail = f->result_visual_seek = false;
+    f->last_click = -1;
+    lv_word_cancel(v);
+    lv_reveal_match(v, hit.start);
+    return CUI_LOGVIEW_OK;
+}
+
 /* 关掉搜索栏 = 停止这一次查找，条件本身留着。
  *
  * 关栏意味着"先看看正文"，不是"把查询忘了"：所以要从引擎里摘掉规则，让命中

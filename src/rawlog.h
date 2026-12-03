@@ -12,8 +12,10 @@
  *
  *  写盘策略
  * ----------------------------------------------------------------------------
- *  64 KB 缓冲，满了 WriteFile 一次。写失败时未写部分留在缓冲里等下次重试；
- *  缓冲满了仍写不进去，才把这块计入 failed（界面上有红字，不静默）。
+ *  64 KB 缓冲，满了 WriteFile 一次；不满也会每 200 ms 刷一次——低速串口
+ *  （115200 下 64 KB 要 5.7 秒）不能等到填满才落盘，否则崩溃丢的就是十几秒
+ *  的数据。写失败时未写部分留在缓冲里等下次重试；缓冲满了仍写不进去，才把
+ *  这块计入 failed（界面上有红字，不静默）。
  *  文件只共享读：正在接收时用记事本打开也能看。
  * ==========================================================================*/
 #ifndef CIMTOOLS_RAWLOG_H
@@ -30,6 +32,8 @@ extern "C" {
 #endif
 
 #define RAWLOG_BUF_SIZE (64u * 1024u)
+/* 缓冲不满也最多攒这么久（毫秒）。见上面"写盘策略"。 */
+#define RAWLOG_FLUSH_MS 200u
 
 typedef struct rawlog {
     HANDLE file;
@@ -37,6 +41,7 @@ typedef struct rawlog {
     wchar_t path_w[1024];  /* 真正传给 Win32 的 */
     unsigned char *buf;    /* 复用：关掉再开不重新申请 */
     size_t len;
+    unsigned long long last_flush;   /* 上次刷盘的时刻（GetTickCount64），只由写线程访问 */
     volatile LONG64 bytes;   /* 已成功落盘 */
     volatile LONG64 failed;  /* 写不进去的字节（硬性要求下应为 0） */
     volatile LONG error;     /* 最近一次错误码 */

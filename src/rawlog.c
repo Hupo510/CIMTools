@@ -41,6 +41,7 @@ bool rawlog_open(rawlog *r, const wchar_t *dir, const char *tag, int index) {
         }
     }
     r->len = 0;
+    r->last_flush = GetTickCount64();
 
     CreateDirectoryW(dir, NULL);   /* 已存在返回 ERROR_ALREADY_EXISTS，不算错 */
 
@@ -100,6 +101,7 @@ void rawlog_flush(rawlog *r) {
         if (off < r->len) memmove(r->buf, r->buf + off, r->len - off);
         r->len -= off;
     }
+    r->last_flush = GetTickCount64();
 }
 
 void rawlog_write(rawlog *r, const void *data, size_t length) {
@@ -122,6 +124,9 @@ void rawlog_write(rawlog *r, const void *data, size_t length) {
         length -= take;
         if (r->len == RAWLOG_BUF_SIZE) rawlog_flush(r);
     }
+    /* 时间兜底：低速率下 64 KB 要好几秒才填满，这段时间里字节只在内存里——
+     * 状态栏会显示"落盘 0"，进程意外退出还会整段丢掉。最多攒 RAWLOG_FLUSH_MS。 */
+    if (r->len && GetTickCount64() - r->last_flush >= RAWLOG_FLUSH_MS) rawlog_flush(r);
 }
 
 void rawlog_close(rawlog *r, bool discard_empty) {
