@@ -813,7 +813,17 @@ typedef enum cui_placement {
 } cui_placement;
 
 /* 锚定到上一个组件的气泡浮层。用 cui_popover_toggle / cui_popover_open 切换。 */
-typedef struct cui_popover_opts { int _; cui_placement placement; float width; float pad; float gap; } cui_popover_opts;
+typedef struct cui_popover_opts {
+    int _;
+    cui_placement placement;
+    float width;
+    float pad;
+    float gap;
+    /* 不画浮层面板：背景、边框、圆角、阴影、内边距全部交给内容自己。
+     * 用于"内容本身就是一个带边框的控件"（例如只放一个 cui_scrub）——
+     * 否则面板的框会和控件的框叠成两层。 */
+    bool plain;
+} cui_popover_opts;
 CUI_API bool cui_popover_begin(cui_ctx *ui, const char *id, const cui_popover_opts *opts);
 CUI_API void cui_popover_end(cui_ctx *ui);
 

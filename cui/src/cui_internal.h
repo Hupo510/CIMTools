@@ -797,6 +797,9 @@ void cui__overlay_end_frame(cui_ctx *ui);
 float cui__control_height(cui_ctx *ui, cui_control_size s);
 cui_popup *cui__popup_get(cui_ctx *ui, cui_id id, bool create);
 bool cui__popup_begin(cui_ctx *ui, cui_id id, cui_id anchor, int placement, float width, float pad, float gap, bool menu);
+/* plain=true：不画面板（背景/边框/圆角/阴影/内边距全交给内容自己），
+ * 用于"内容本身就是一个带边框的控件"的浮层，否则会套两层框。 */
+bool cui__popup_begin_ex(cui_ctx *ui, cui_id id, cui_id anchor, int placement, float width, float pad, float gap, bool menu, bool plain);
 void cui__popup_end(cui_ctx *ui);
 void cui__popup_set(cui_ctx *ui, cui_id id, bool open);
 void cui__close_all_popups(cui_ctx *ui);

@@ -1534,7 +1534,9 @@ static void uv_draw_send_bar(cui_ctx *ui, uv_page *p, uv_port *a) {
  *  统一定位、填充、分派一次。
  *
  *  菜单项与日志页一致：复制（无选区时禁用）、查找、展开查找结果（无命中时禁用）、
- *  分隔线、滚动到顶部、滚动到底部。 */
+ *  分隔线、打开原始日志/在资源管理器里定位、分隔线、滚动到顶部、滚动到底部。
+ *  滚动两项固定放在最下面：它们属于"看"的收尾动作，夹在打开入口中间会把
+ *  常用项推得更远。 */
 static void uv_context_menu(cui_ctx *ui, uv_page *p) {
     /* 绑定的视图已经销毁（面板被 × 关掉）：菜单里的"复制/滚动"没有对象了 */
     if (p->ctx_view) {
@@ -1600,6 +1602,20 @@ static void uv_context_menu(cui_ctx *ui, uv_page *p) {
 
     cui_menu_separator(ui);
 
+    /* 显示可以跟不上，但原始字节一定在文件里。给用户两个直达入口：
+     * 打开这份原始日志本身，或在资源管理器里定位它（选中文件，方便复制/删除）。
+     * 这两项放中间：滚动是浏览动作，翻到菜单最下面当"收尾"，与阅读顺序一致。 */
+    if (cui_menu_item(ui, "使用默认文件编辑器打开", .icon = CUI_CODICON_FILE,
+                      .disabled = !a->raw.path_w[0])) {
+        ShellExecuteW(NULL, L"open", a->raw.path_w, NULL, NULL, SW_SHOWNORMAL);
+    }
+    if (cui_menu_item(ui, "在文件资源管理器中显示", .icon = CUI_CODICON_FOLDER,
+                      .disabled = !a->raw.path_w[0])) {
+        uv_reveal_path(a->raw.path_w);
+    }
+
+    cui_menu_separator(ui);
+
     /* 顶部：reveal(0) 让后台从文件头重排；底部：reveal(末尾, tail) 直接切到
      * "持续跟随末尾"，两处都不依赖已缓存的范围，大文件同样一步到位 */
     if (cui_menu_item(ui, "滚动到顶部", .icon = CUI_CODICON_ARROW_UP)) {
@@ -1609,19 +1625,6 @@ static void uv_context_menu(cui_ctx *ui, uv_page *p) {
     if (cui_menu_item(ui, "滚动到底部", .icon = CUI_CODICON_ARROW_DOWN)) {
         cui_logview_view_reveal(a->view, UINT64_MAX, true);
         uv_msg_at(p, a->slot, "已滚动到底部");
-    }
-
-    cui_menu_separator(ui);
-
-    /* 显示可以跟不上，但原始字节一定在文件里。给用户两个直达入口：
-     * 打开这份原始日志本身，或在资源管理器里定位它（选中文件，方便复制/删除）。 */
-    if (cui_menu_item(ui, "使用默认文件编辑器打开", .icon = CUI_CODICON_FILE,
-                      .disabled = !a->raw.path_w[0])) {
-        ShellExecuteW(NULL, L"open", a->raw.path_w, NULL, NULL, SW_SHOWNORMAL);
-    }
-    if (cui_menu_item(ui, "在文件资源管理器中显示", .icon = CUI_CODICON_FOLDER,
-                      .disabled = !a->raw.path_w[0])) {
-        uv_reveal_path(a->raw.path_w);
     }
 
     cui_context_menu_end(ui);
@@ -1790,8 +1793,16 @@ static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
     {
         uint64_t line = 0, col = 0;
         if (cui_logview_view_caret_hint(a->view, &line, &col)) {
-            snprintf(p->stat[9], sizeof p->stat[9], "行%llu, 列%llu###uart.bar.caret",
-                     (unsigned long long)line, (unsigned long long)col);
+            /* 已选择按原文字节计，与 src/logview 的说法一致：同一个数在
+             * 两个页面里不能一个按字节、一个按字符，否则复制上限看着对不上 */
+            uint64_t sel_bytes = st.caret > st.anchor ? st.caret - st.anchor : st.anchor - st.caret;
+            if (sel_bytes)
+                snprintf(p->stat[9], sizeof p->stat[9], "行%llu, 列%llu (已选择%llu)###uart.bar.caret",
+                         (unsigned long long)line, (unsigned long long)col,
+                         (unsigned long long)sel_bytes);
+            else
+                snprintf(p->stat[9], sizeof p->stat[9], "行%llu, 列%llu###uart.bar.caret",
+                         (unsigned long long)line, (unsigned long long)col);
             if (cui_status_bar_item(ui, p->stat[9],
                                     .tooltip = "光标位置\n点击把光标所在行居中显示"))
                 cui_logview_view_reveal_center(a->view, st.caret);

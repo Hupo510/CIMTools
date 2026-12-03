@@ -82,6 +82,10 @@ static void cui__panel_style(cui_ctx *ui, cui_node *n, float pad) {
 }
 
 bool cui__popup_begin(cui_ctx *ui, cui_id id, cui_id anchor, int placement, float width, float pad, float gap, bool menu) {
+    return cui__popup_begin_ex(ui, id, anchor, placement, width, pad, gap, menu, false);
+}
+
+bool cui__popup_begin_ex(cui_ctx *ui, cui_id id, cui_id anchor, int placement, float width, float pad, float gap, bool menu, bool plain) {
     cui_popup *p = cui__popup_get(ui, id, false);
     if (!p) return false;
     p->last_frame = ui->frame;
@@ -112,7 +116,14 @@ bool cui__popup_begin(cui_ctx *ui, cui_id id, cui_id anchor, int placement, floa
         root = cui__float_begin(ui, id, z, anchor, placement, 6);
     }
     cui_node *n = &ui->nodes[root];
-    cui__panel_style(ui, n, pad);
+    /* plain：内容自带边框（例如一个 cui_scrub）。再画面板就是两层框套在一起，
+     * 而且面板的圆角半径比控件的大，视觉上会露出"多出来的一圈"。 */
+    if (plain) {
+        n->pad[0] = n->pad[1] = n->pad[2] = n->pad[3] = 0;
+        n->radius = CUI_CORNERS(0);
+    } else {
+        cui__panel_style(ui, n, pad);
+    }
     n->gap = gap;
     n->flags |= CUI_NF_HIT_OPAQUE;
     if (width > 0) n->w = CUI_PX(width);
@@ -162,7 +173,9 @@ bool cui_popover_begin(cui_ctx *ui, const char *id, const cui_popover_opts *o) {
     if (p->open && p->opened_frame == ui->frame) anchor = ui->last_id;
     if (!p->anchor || p->opened_frame + 1 >= ui->frame) p->anchor = ui->last_id;
     anchor = p->anchor;
-    return cui__popup_begin(ui, pid, anchor, o->placement, o->width, o->pad > 0 ? o->pad : 16, o->gap > 0 ? o->gap : 10, false);
+    float pad = o->plain ? 0.0f : (o->pad > 0 ? o->pad : 16);
+    return cui__popup_begin_ex(ui, pid, anchor, o->placement, o->width, pad,
+                               o->gap > 0 ? o->gap : 10, false, o->plain);
 }
 
 void cui_popover_end(cui_ctx *ui) { cui__popup_end(ui); }

@@ -123,6 +123,10 @@ cui_logview_status logview_shared_rules_create(cui_logview_rules **rules,
 #define LV_TITLE_MAX 320    /* 标题缓冲：显示名 + "##" + 序号 */
 #define LV_STAT_SLOTS 6     /* 状态栏常驻文本槽（见 lv_status 的注释） */
 
+/* 字号气泡的浮层 id。状态栏那一格既是触发器也是锚点：气泡贴着它向上展开，
+ * 与右键菜单共用同一套 popup 生命周期（点外面/Esc 关）。 */
+#define LV_FONT_POP "logview/font"
+
 /* 主题色令牌 → 实际色值。公开头文件只提供 CUI_COLOR_* 令牌，取色要自己解析；
  * 内部头文件的 CUI_C 宏在这里不可用（logview.c 只依赖公开 API）。 */
 #define LV_C(ui, tok) cui_color_of((ui), CUI_COLOR_##tok)
@@ -144,6 +148,11 @@ struct lv_page {
     bool light;                /* 当前是否浅色 */
     bool theme_dirty;          /* 需要把主题推给所有视图 */
     char message[256];         /* 状态栏左侧的"最近一次操作" */
+
+    /* 字号气泡里 scrub 的可变值。scrub 需要一个活得比本帧久的 float 指针，
+     * 而 state.requested_size 是排版完成后回写的只读结果，不能直接拿来拖。
+     * 打开气泡时用它播种，拖动时它就是"用户当下想要的值"。 */
+    float font_draft;
 
     /* 延迟销毁队列：本帧关掉的视图，下一帧开头再释放 */
     cui_logview_view *dying[LV_MAX_TABS];
@@ -690,8 +699,33 @@ static void lv_status(cui_ctx *ui, lv_page *p) {
                     cui_status_bar_item(ui, p->stat[4]);
                 }
 
-                snprintf(p->stat[3], sizeof p->stat[3], "%.0f px", st.requested_size);
-                cui_status_bar_item(ui, p->stat[3], .tooltip = "字体大小");
+                /* 字号：点这一格向上弹一个气泡，里面是一个可左右拖动的 scrub。
+                 * 组件把字号夹在 8..24（cui_logview_view_font_size），scrub
+                 * 也用同一区间——否则拖到 48 却只生效到 24，看着像"拖不动"。 */
+                snprintf(p->stat[3], sizeof p->stat[3], "%.0f px###logview.bar.font",
+                         st.requested_size);
+                if (cui_status_bar_item(ui, p->stat[3],
+                                        .tooltip = "字体大小\n点击调整（可左右拖动）")) {
+                    /* 用当前生效值播种：气泡每次重新打开都从"现在是多少"开始。
+                     * requested_size 在首帧排版前是 0，退回组件的默认 15。 */
+                    p->font_draft = st.requested_size > 0 ? st.requested_size : 15;
+                    cui_popover_toggle(ui, LV_FONT_POP);
+                }
+                /* 气泡紧跟在触发它的那一格之后构建：cui_popover 的锚点是
+                 * ui->last_id，隔到别处调用就会锚到最后一个节点上去。
+                 * 浮层是独立根节点（CUI_NF_FLOATING），不影响状态栏的排版预算。
+                 * plain：里面只有一个 cui_scrub，它自己就有边框——再套一层浮层
+                 * 面板就是两层框，圆角还对不上，看着像多了一圈。 */
+                cui_popover(ui, LV_FONT_POP, .placement = CUI_PLACE_TOP_END, .plain = true) {
+                    float size = p->font_draft > 0 ? p->font_draft : st.requested_size;
+                    if (cui_scrub(ui, "字号", &size, 8, 24,
+                                  .step = 1, .format = "%.0f", .suffix = "px")) {
+                        p->font_draft = size;
+                        cui_logview_view_font_size(t->view, size);
+                    } else {
+                        p->font_draft = size;
+                    }
+                }
 
                 /* 索引进度：只在没完成时出现，避免常驻噪音 */
                 if (!st.index_complete && st.layout_total > 0) {
@@ -721,12 +755,19 @@ static void lv_tabs(cui_ctx *ui, lv_page *p) {
         tabs[i].tooltip = p->tabs[i].path[0] ? p->tabs[i].path : "空白标签页";
         tabs[i].dirty = false;
     }
+    int sel_before = p->selected;
     int sel = p->selected;
     /* new_tab：条带末尾画 ＋（Chrome 式，紧贴最后一个标签，挤满时贴右缘不消失） */
     cui_doc_tabs_result r = cui_doc_tabs(ui, "logview/tabs", tabs, p->count, &sel,
                                          .shortcuts = true, .new_tab = true);
     p->selected = sel;
     if (p->selected < 0 && p->count > 0) p->selected = 0;
+
+    /* 切了标签：字号气泡讲的是上一条日志的字号，留着会去改新标签。
+     * 关标签同理（selected 也会变），所以只看选中项有没有变。
+     * 先问 is_open 再 close：close 会给不存在的浮层建状态，没必要。 */
+    if (p->selected != sel_before && cui_popover_is_open(ui, LV_FONT_POP))
+        cui_popover_close(ui, LV_FONT_POP);
 
     /* 先移动再关闭：若同一帧里两件事都发生（拖动落点 + x 关闭），按"先摆好
      * 位置、再删"处理，关闭的下标才是移动后的真实下标。新建放最后：关闭

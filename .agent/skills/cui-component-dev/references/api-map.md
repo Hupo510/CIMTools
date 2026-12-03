@@ -286,6 +286,11 @@ void cui__icon_node(cui_ctx *ui, const char *icon, float size, cui_color color);
   `alpha == 0` 时触发器和预设项都自动画成棋盘格——纯透明不能画成任何一种纯色，
   否则会被读成某个色号；透明态的业务含义仍由调用方决定（例如"没有背景"）。
 
+- `cui_popover_ex` 之外的 `cui_popover_opts.plain`：不画浮层面板（背景/边框/圆角/
+  阴影/内边距全交给内容）。当浮层里**只放一个自带边框的控件**（`cui_scrub`、
+  单个输入框之类）时用它：默认面板会给内容再套一层框，两层圆角对不齐，边上多一圈。
+  需要 padding 的普通气泡不要开它。
+
 ## 9. 自定义绘制（cui.h:5002）
 
 ```c
