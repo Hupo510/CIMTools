@@ -119,22 +119,27 @@ static void cui__sbc_paint_toggle(cui_ctx *ui, cui_node *n, void *data) {
         x = cui__clampf(x - (thw - tw) * pos, r.x + pad, r.x + r.w - pad - thw);
         if (n->rtl) x = r.x + r.w - (x - r.x) - thw;
         cui_rect th = { x, r.y + (r.h - thh) * 0.5f, thw, thh };
-        float fa = 1.0f - pend;              /* 滑块的剩余不透明度 */
+        float fa = 1.0f - pend;              /* 滑块的剩余量 */
         if (fa > 0.01f) {
+            /* 收缩着淡出，而不是原地淡出：等待态只剩中间三个点，背后不能留一个大圈
+             * 的影子。收缩锚在滑块中心，所以拔掉设备时看到的是"圆点缩成一个小点、
+             * 随后裂成三个点"，插回来时反过来长回去，两个方向都连续。 */
+            float kw = thw * fa, kh = thh * fa;
+            cui_rect sq = { th.x + (thw - kw) * 0.5f, th.y + (thh - kh) * 0.5f, kw, kh };
             /* 8 点的滑块上只留一圈贴着边缘的影：原来给 20 点滑块的两层柔和阴影在这个
              * 尺寸会糊成一团灰晕，把滑块本身吃掉 */
             cui_vec2 o1 = { 0, 1 };
-            cui_draw_shadow(ui, th, CUI_CORNERS(d * 0.5f), 1.0f, 0, o1,
+            cui_draw_shadow(ui, sq, CUI_CORNERS(kh * 0.5f), 1.0f, 0, o1,
                             cui_alpha(cui__rgba(0, 0, 0, ui->mode == CUI_THEME_DARK ? 70 : 28), fa));
             cui_color thumb = cui_mix(CUI_C(ui, CONTROL_THUMB), CUI_C(ui, CONTROL_THUMB_ON), t);
-            cui_draw_rect_border(ui, th, CUI_CORNERS(thh * 0.5f), cui_alpha(thumb, fa),
+            cui_draw_rect_border(ui, sq, CUI_CORNERS(kh * 0.5f), cui_alpha(thumb, fa),
                                  cui_alpha(cui__rgba(0, 0, 0, 18), fa), 0.5f);
         }
         if (pend > 0.01f) {
             /* 三个小点：静止的"…"。不跑循环动画——状态栏一秒钟重画几十次只为让点
              * 眨一下不值得；靠三点的透明度递减（实 / 半 / 淡）已经足够读成"还在等"。
              * 点跟着滑块中心走，滑块停到正中时它们正好落在轨道中央。 */
-            float rr = CUI_MAX(1.0f, d * 0.12f);
+            float rr = CUI_MAX(1.0f, d * 0.13f);
             /* 点与点之间留出比点本身更宽的缝：12 点高的轨道上，挨得太近的三个圆
              * 会糊成一条胶囊，看上去只是"滑块变宽了"，读不出三个点。 */
             float step = rr * 2.0f + d * 0.26f;
@@ -200,7 +205,8 @@ static bool cui__sbc_toggle_row(cui_ctx *ui, cui_id id, int kind, const char *la
     else if (r.keyboard_activate) cui__spring(ui, &st->on, target, 0.2f, 0.0f);   /* 按键直接切换 */
     else cui__spring(ui, &st->on, target, 0.26f, target > 0.5f ? 0.22f : 0.0f);   /* 勾选时略有回弹；取消勾选时没有 */
     if (kind == 1) cui__spring(ui, &st->press, r.pressed ? 1.0f : 0.0f, CUI_SPRING_SNAPPY);
-    cui__spring(ui, &st->pend, pending ? 1.0f : 0.0f, CUI_SPRING_SMOOTH);
+    /* 等待态用和开关本身一样的 0.26 s：0.40 s 的慢弹簧会让"缩成点"拖得像卡住 */
+    cui__spring(ui, &st->pend, pending ? 1.0f : 0.0f, CUI_SPRING_SNAPPY);
 
     float cw = kind == 1 ? CUI__SBC_SWITCH_W : CUI__SBC_BOX;
     float ch = kind == 1 ? CUI__SBC_SWITCH_H : CUI__SBC_BOX;
