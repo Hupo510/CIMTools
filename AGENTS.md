@@ -45,7 +45,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `src/appconfig.c/.h` | **全部程序配置**的读写与多实例同步：主题/强调色、词法规则、查找历史、自定义波特率、最近串口 |
 | `src/logview.c/.h` | 日志查看器页面、多标签、文件操作、共享规则入口 |
 | `src/uartview.c/.h` | 串口调试器页面、串口状态、接收线程、发送、共享日志规则 |
-| `src/lexer_settings.c/.h` | 设置菜单里的「词法分析规则」抽屉：草稿列表、拖动排序、试编译后才落盘 |
+| `src/lexer_settings.c/.h` | 设置菜单里的「词法渲染规则」抽屉：草稿列表、拖动排序、试编译后才落盘 |
 | `widget/` | 可复用 CUI 组件；`cui_logview*` 是日志引擎 |
 | `serial/` | Windows SetupAPI 串口枚举、重叠 I/O 读写、设备通知 |
 | `cui/` | CUI 框架、Win32 平台、DirectWrite、示例和组件参考 |

@@ -1344,8 +1344,21 @@ CUI_API void cui_timeline_item_ex(cui_ctx *ui, const char *title, const cui_time
 
 /* 可重排列表：拖动行以重排。`order` 按显示顺序保存你的项索引，并在行被放下时重
  * 写。按显示顺序构建行：for (i...) cui_reorder_item(ui, i) { draw item order[i]
- * }。顺序变化的那一帧返回 true。 */
-CUI_API void cui_reorder_begin(cui_ctx *ui, const char *id, int *order, int count);
+ * }。顺序变化的那一帧返回 true。
+ *
+ * 行的外壳尺寸可以在列表这一层统一给：gap 行内子项间距、row_gap 行与行之间、
+ * pad 行的上下内边距、pad_left/pad_right 左右内边距。任一项留 0 表示默认
+ * （10 / 6 / 10 / 14 / 8）。全是表单类控件、想让行更紧凑的列表可以把它们一起调小，
+ * 不用去改组件里的默认值。 */
+typedef struct cui_reorder_opts {
+    int _;
+    float gap;
+    float row_gap;
+    float pad;
+    float pad_left;
+    float pad_right;
+} cui_reorder_opts;
+CUI_API void cui_reorder_begin_ex(cui_ctx *ui, const char *id, int *order, int count, const cui_reorder_opts *opts);
 CUI_API bool cui_reorder_end(cui_ctx *ui);
 CUI_API void cui_reorder_item_begin(cui_ctx *ui, int position);
 CUI_API void cui_reorder_item_end(cui_ctx *ui);
@@ -5273,6 +5286,7 @@ CUI_API const cui_draw_data *cui_get_draw_data(cui_ctx *ui);
 #define cui_group(ui, size)                 CUI__SCOPE(cui_group_begin((ui), (size)), cui_group_end(ui))
 #define cui_hold_button(ui, label, ...)     cui_hold_button_ex((ui), (label), CUI__OPTS(cui_hold_opts, __VA_ARGS__))
 #define cui_reorder_item(ui, pos)           CUI__SCOPE(cui_reorder_item_begin((ui), (pos)), cui_reorder_item_end(ui))
+#define cui_reorder_begin(ui, id, order, n, ...) cui_reorder_begin_ex((ui), (id), (order), (n), CUI__OPTS(cui_reorder_opts, __VA_ARGS__))
 #define cui_timeline_item(ui, title, ...)   cui_timeline_item_ex((ui), (title), CUI__OPTS(cui_timeline_opts, __VA_ARGS__))
 #define cui_kanban_column_begin(ui, title, count, ...) cui_kanban_column_begin_ex((ui), (title), (count), CUI__OPTS(cui_kanban_column_opts, __VA_ARGS__))
 #define cui_week_calendar(ui, id, week, events, count, ...) cui_week_calendar_ex((ui), (id), (week), (events), (count), CUI__OPTS(cui_week_opts, __VA_ARGS__))

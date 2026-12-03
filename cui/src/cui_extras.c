@@ -754,17 +754,26 @@ struct cui_reorder_build {
     bool have_rects;
     bool changed;
     int item_node;
+    /* 行外壳的尺寸，由 cui_reorder_begin_ex 写好、item_begin 逐行套用 */
+    float gap, row_gap, pad_y, pad_l, pad_r;
     struct cui_reorder_build *prev;
 };
 
 static cui_id cui__reorder_item_id(struct cui_reorder_build *b, int item) { return cui__hash(&item, sizeof item, b->id ^ 0x5E0Du); }
 
-void cui_reorder_begin(cui_ctx *ui, const char *id_str, int *order, int count) {
+void cui_reorder_begin_ex(cui_ctx *ui, const char *id_str, int *order, int count, const cui_reorder_opts *o) {
     struct cui_reorder_build *b = cui__frame_alloc(ui, sizeof *b);
     b->id = cui_make_id(ui, id_str);
     b->order = order;
     b->count = count < CUI__REORDER_MAX ? count : CUI__REORDER_MAX;
     b->st = cui_state(ui, b->id, sizeof(cui__reorder_state));
+    /* 0 = 用默认：行内间距 10、行间 6、上下 10、左右 14/8。调用方整套给值时
+     * （例如把规则页的行压紧），行高就跟着这些数走，不用再改组件。 */
+    b->gap = o && o->gap > 0 ? o->gap : 10;
+    b->row_gap = o && o->row_gap > 0 ? o->row_gap : 6;
+    b->pad_y = o && o->pad > 0 ? o->pad : 10;
+    b->pad_l = o && o->pad_left > 0 ? o->pad_left : 14;
+    b->pad_r = o && o->pad_right > 0 ? o->pad_right : 8;
     b->prev = ui->building.reorder;
     ui->building.reorder = b;
     cui__reorder_state *st = b->st;
@@ -823,7 +832,7 @@ void cui_reorder_begin(cui_ctx *ui, const char *id_str, int *order, int count) {
     if (st->from >= 0 && !ui->mdown[0]) st->from = -1;   /* released without layout: just end the drag */
     cui__spring(ui, &st->lift, st->from >= 0 ? 1.0f : 0.0f, CUI_SPRING_SNAPPY);
     int col = cui__node_new(ui, b->id);
-    ui->nodes[col].gap = 6;
+    ui->nodes[col].gap = b->row_gap;
     ui->nodes[col].w = CUI_FILL;
     cui__open(ui, col);
     if (st->from >= 0) ui->active = b->id;   /* keep the pointer captured while dragging */
@@ -856,8 +865,8 @@ void cui_reorder_item_begin(cui_ctx *ui, int pos) {
     else cui__spring(ui, &is->y, target, CUI_SPRING_SMOOTH);
     int n = cui__node_new(ui, iid);
     cui_node *nd = &ui->nodes[n];
-    nd->dir = CUI_ROW; nd->align = CUI_ALIGN_CENTER; nd->gap = 10;
-    nd->pad[0] = nd->pad[2] = 10; nd->pad[1] = 14; nd->pad[3] = 8;
+    nd->dir = CUI_ROW; nd->align = CUI_ALIGN_CENTER; nd->gap = b->gap;
+    nd->pad[0] = nd->pad[2] = b->pad_y; nd->pad[1] = b->pad_l; nd->pad[3] = b->pad_r;
     nd->radius = CUI_CORNERS(ui->theme.radius_control - 4);
     nd->bg = CUI_C(ui, SURFACE);
     nd->border = 1;

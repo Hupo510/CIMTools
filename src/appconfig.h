@@ -110,7 +110,7 @@ void cim_config_set_light(bool light);
 int cim_config_accent(void);              /* cui_accent */
 void cim_config_set_accent(int accent);
 
-/* ---- 词法分析规则（全局共用一套）----
+/* ---- 词法渲染规则（全局共用一套）----
  * 返回的表在进程生命周期内有效，`pattern` 指向模块内部存储；没有配置时是
  * 内置的 11 条默认规则。count 不为 NULL 时写入条数。 */
 const cui_logview_rule *cim_config_rules(size_t *count);

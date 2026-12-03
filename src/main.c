@@ -77,7 +77,7 @@
 #include "logview.h"
 #include "uartview.h"
 #include "appconfig.h"   /* 主题/强调色、高亮规则、查找历史、波特率、最近串口都在这 */
-#include "lexer_settings.h"   /* 设置菜单里的词法分析规则抽屉 */
+#include "lexer_settings.h"   /* 设置菜单里的词法渲染规则抽屉 */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -197,7 +197,7 @@ static void draw_settings_menu(app_state *s, cui_ctx *ui) {
             want_light(s, false);
         cui_menu_separator(ui);
         /* 规则是全局的：抽屉里改完，日志页与串口页同时换新规则（见 draw 末尾）。 */
-        if (cui_menu_item(ui, "词法分析规则…", .icon = CUI_CODICON_REGEX))
+        if (cui_menu_item(ui, "词法渲染规则…", .icon = CUI_CODICON_REGEX))
             s->lexer_open = true;
     }
 }

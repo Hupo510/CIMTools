@@ -291,6 +291,11 @@ void cui__icon_node(cui_ctx *ui, const char *icon, float size, cui_color color);
   等于该 size 的控件高）。组内取色器会自动收成贴边色块、不画自己的边框底色，所以
   "前景 + 背景"这类成对颜色能看起来是一个控件。按钮不进这个组，用 `cui_button_group`。
 
+- `cui_reorder_begin(ui, id, order, n, .gap =, .row_gap =, .pad =, .pad_left =, .pad_right =)`：
+  可重排列表的行外壳尺寸全在列表这层给，0 表示默认（10 / 6 / 10 / 14 / 8）。一行全是
+  30 点高的表单控件时按默认会显得空，压成 `.gap = 6, .pad = 6, .pad_left = 10,
+  .pad_right = 4` 行高就从 50 降到 42（见 `src/lexer_settings.c` 的规则列表）。
+
 - `cui_popover_ex` 之外的 `cui_popover_opts.plain`：不画浮层面板（背景/边框/圆角/
   阴影/内边距全交给内容）。当浮层里**只放一个自带边框的控件**（`cui_scrub`、
   单个输入框之类）时用它：默认面板会给内容再套一层框，两层圆角对不齐，边上多一圈。

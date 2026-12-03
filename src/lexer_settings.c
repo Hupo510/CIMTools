@@ -1,9 +1,9 @@
 /* ============================================================================
- *  src/lexer_settings.c —— 词法分析规则设置面板
+ *  src/lexer_settings.c —— 词法渲染规则设置面板
  * ----------------------------------------------------------------------------
  *  一、界面
  * ----------------------------------------------------------------------------
- *  设置菜单 →「词法分析规则…」打开右侧抽屉（cui_sheet）。抽屉里一行一条规则，
+ *  设置菜单 →「词法渲染规则…」打开右侧抽屉（cui_sheet）。抽屉里一行一条规则，
  *  从左到右：
  *
  *      ⠿  规则文本（等宽、字色=规则色）  [Aa|ab|.*]  [B|I|U]  [■|■]  🗑
@@ -69,7 +69,7 @@
 /* 打字的去抖窗口：太短会在每个按键都编译一次 64 条正则，太长会觉得"卡"。 */
 #define LP_DEBOUNCE 0.25
 
-#define LP_TITLE "词法分析规则"
+#define LP_TITLE "词法渲染规则"
 #define LP_WIDTH 700.0f
 
 /* 一条规则的草稿。`rule.pattern` 永远指向自己的 text，不指向配置缓冲区：
@@ -347,8 +347,12 @@ bool lexer_panel_draw(cui_ctx *ui, lexer_panel *p, bool *open) {
             cui_alert(ui, "规则还没有生效", .description = p->error, .tone = CUI_TONE_DANGER);
         }
 
-        /* ---- 规则列表 ---- */
-        cui_reorder_begin(ui, "lexer/rules", p->order, p->count);
+        /* ---- 规则列表 ----
+         * 行外壳压紧（内边距 6/10/4、行内间距 6）：一行就是一条规则，内容全是
+         * 30 点高的紧凑控件，按默认的 10/14/8 会显得空。行高因此是 30+6+6+边框，
+         * 一屏能多放两条。 */
+        cui_reorder_begin(ui, "lexer/rules", p->order, p->count,
+                          .gap = 6, .pad = 6, .pad_left = 10, .pad_right = 4);
         for (int k = 0; k < p->count; k++) {
             const int slot = p->order[k];
             lp_slot *s = &p->slot[slot];
