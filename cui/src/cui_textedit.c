@@ -308,6 +308,7 @@ typedef struct {
     cui_text_layout_line *lines; int nlines;   /* 折行后的各行，仅文本域 */
     cui__edit_paint measure;             /* 字体、字号与遮罩，供 cui__x_at 使用 */
     bool shift, word_mod, line_mod, prim;
+    bool digits_only;                    /* 只收 0-9（见 cui_input_opts::digits_only） */
     bool moved, edited, vertical;
 } cui__edit_frame;
 
@@ -321,6 +322,19 @@ static void cui__edit_move(cui__edit_frame *c, int to) {
 /* 用 `text`（n 字节）替换选区，并把插入符置于其后 */
 static void cui__edit_replace_selection(cui__edit_frame *c, const char *text, int n, bool newlines) {
     cui_edit_state *e = c->e;
+    /* 只收数字的字段（周期、端口号…）：键入、粘贴、输入法上屏都会走到这里，
+     * 在这一层滤一次，上层就不用每帧回头去修正文本。全被滤掉就什么也不做——
+     * 连选区的撤销点也不必压，否则按一串字母会攒出一堆空历史。 */
+    if (c->digits_only) {
+        char *keep = cui__frame_alloc(c->ui, (size_t)n + 1);
+        int m = 0;
+        for (int i = 0; i < n; i++)
+            if (text[i] >= '0' && text[i] <= '9') keep[m++] = text[i];
+        if (m == 0) return;
+        keep[m] = 0;
+        text = keep;
+        n = m;
+    }
     int s0 = CUI_MIN(e->cursor, e->anchor), s1 = CUI_MAX(e->cursor, e->anchor);
     cui__delete_range(c->buf, &c->len, s0, s1);
     e->cursor = e->anchor = s0;
@@ -545,7 +559,8 @@ static void cui__edit_follow_caret(cui__edit_frame *c, const cui__edit_result *r
 /** 在同一帧内上报焦点丢失，使第二次 Escape 能到达对话框。 */
 static cui__edit_result cui__edit_logic(cui_ctx *ui, cui_id id, cui_edit_state *e, char *buf, size_t cap,
                                         bool multiline, bool password, bool read_only, cui_rect area,
-                                        cui_font font, float size, float line_h, cui_interact r) {
+                                        cui_font font, float size, float line_h, bool digits_only,
+                                        cui_interact r) {
     cui__edit_result res;
     memset(&res, 0, sizeof res);
     int len = (int)strlen(buf);
@@ -567,6 +582,7 @@ static cui__edit_result cui__edit_logic(cui_ctx *ui, cui_id id, cui_edit_state *
     c.ui = ui; c.e = e; c.buf = buf; c.cap = cap; c.len = len;
     c.multiline = multiline; c.password = password; c.read_only = read_only;
     c.area = area; c.font = font; c.size = size; c.line_h = line_h;
+    c.digits_only = digits_only;
     c.measure.font = font; c.measure.size = size; c.measure.password = password;
     if (multiline) c.nlines = cui__edit_lines(ui, font, size, buf, len, area.w, &c.lines);
 
@@ -661,7 +677,7 @@ int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_inp
     cui_rect area = cui__prev_rect(ui, area_id);
     bool password = o->password && !e->show_password;
     cui__edit_result er = cui__edit_logic(ui, id, e, buf, cap, multiline, password, o->read_only || disabled, area,
-                                          font, size, line_h, rf);
+                                          font, size, line_h, o->digits_only, rf);
     float wheel = multiline && !disabled && area.h > 0 ? cui__take_vertical_wheel(ui, area_id) : 0;
     if (wheel != 0) {
         /* 无论输入框是否聚焦，滚轮都会滚动文本 */
@@ -714,7 +730,8 @@ int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_inp
      * 控件用的，宽度由宿主决定，不该反过来把宿主撑开。 */
     bn->min_w = style == CUI__FIELD_BARE ? 40.0f : 80.0f;
     if (style == CUI__FIELD_BOXED) {
-        bn->pad[1] = bn->pad[3] = CUI__FIELD_PAD;
+        /* 左右内边距默认 12；窄字段（"1000 ms"）传 pad_x 收窄，字才不飘在中间 */
+        bn->pad[1] = bn->pad[3] = o->pad_x > 0 ? o->pad_x : CUI__FIELD_PAD;
         if (multiline) { bn->pad[0] = bn->pad[2] = 8; }
         bn->bg = o->background.a ? o->background
                                  : (disabled ? CUI_C(ui, SURFACE_MUTED) : CUI_C(ui, SURFACE));

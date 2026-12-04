@@ -17,8 +17,14 @@
  *   分段开关组  无（用单选组代替）        整组 18 高、单段 14 高，一体式底框
  *   选择框      高 36，内边距 12/10       高 18，内边距 6/5，列表项 24
  *   组合设置条  无                       一格条目，点击展开三行分段选项
+ *   紧凑下拉    无（cui_select 高 36）     高 26，普通控件的配色，列表项 24
  *
- * 七个函数都必须在 cui_status_bar(...) { ... } 的作用域内调用：它们会通过
+ * 最后那个 cui_compact_select 是**面板里**用的（一排小控件中的一格，比如"追加
+ * CRLF"），不是状态栏条目：它不参与状态栏的宽度预算，也不必在 cui_status_bar
+ * 里调用。它和 cui_status_bar_select 共用同一个弹出列表实现（cui__select_menu），
+ * 差别只在触发器那层皮——一个是栏里的内联条目，一个是带边框的独立小框。
+ *
+ * 其余七个函数都必须在 cui_status_bar(...) { ... } 的作用域内调用：它们会通过
  * cui__status_fits_node 把自己整块的宽度记进状态栏的宽度预算，栏太窄时按状态栏的
  * 规矩整体省掉该项（而不是把文字截成“UTF-…”）。在状态栏之外调用也能正常工作，只是
  * 没有预算可言，永远按完整尺寸绘制。
@@ -110,6 +116,30 @@ typedef struct cui_status_select_opts {
 
 /* *index 变化（或自定义值被接受）时返回 true。 */
 CUI_API bool cui_status_bar_select_ex(cui_ctx *ui, const char *id, const char *const *items, int count, int *index, const cui_status_select_opts *opts);
+
+/* 紧凑下拉（普通控件风）。
+ *
+ * 与 cui_status_bar_select 的区别只在"皮"：这个不是状态栏条目，而是面板里一排
+ * 小控件中的一格——底色 SURFACE、1 点边框（展开或聚焦转强调色）、5 点圆角、
+ * text_sm 的字、左侧可带一个说明用的标签，整体 26 点高。列表仍是朝上翻开、
+ * 24 点一行的那种，与状态栏那份共用同一个弹出列表实现。
+ *
+ * 用在表单行里又不想让 36 点的 cui_select 把行撑高的时候（"追加 CRLF"这种）。
+ * 宽度默认按内容，传 width 可以定死。 */
+typedef struct cui_compact_select_opts {
+    int _;
+    const char *tooltip;
+    bool disabled;
+    const char *const *icons;
+    const char *placeholder;   /* 未选中时显示的文字，默认 "—" */
+    float width;               /* 触发器宽度（点）；0 表示按内容 */
+    float height;              /* 高度（点）；0 表示 26 */
+    const char *label;         /* 触发器内部的说明文字（"追加"），可为 NULL */
+} cui_compact_select_opts;
+
+CUI_API bool cui_compact_select_ex(cui_ctx *ui, const char *id, const char *const *items, int count, int *index, const cui_compact_select_opts *opts);
+#define cui_compact_select(ui, id, items, n, idx, ...) \
+    cui_compact_select_ex((ui), (id), (items), (n), (idx), CUI__OPTS(cui_compact_select_opts, __VA_ARGS__))
 
 /* 组合设置条：一格条目，文字是各组当前值的拼接（默认 "设置:8,1,无"）。
  * 点击后在上方展开一张小面板，每个分组一行（组名 + 一排分段选项）；点某个
