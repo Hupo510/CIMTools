@@ -927,6 +927,14 @@ typedef struct cui_edit_state {
     float preferred_x;         /* 用于多行文本中的上下移动 */
     bool selecting;
     float hover, focus;
+    /* 多行文本的覆盖式滚动条：不占排版宽度、浮在文字上层，滚动后 0.9 秒自己隐去。
+     * bar_hot 是这一帧指针是否落在右侧命中带里（只用来换光标与加粗），
+     * bar_drag 是拇指被按住（1）；bar_t 是显隐补间。 */
+    bool bar_hot;
+    int bar_drag;
+    float bar_grab, bar_t;
+    float bar_total;           /* 内容总高（行数 × 行高），排版时更新 */
+    double last_scroll;        /* 最近一次滚动的时刻，用来延时隐藏 */
     char *undo[CUI__UNDO_MAX];
     int undo_cursor[CUI__UNDO_MAX];
     int undo_count, undo_pos;

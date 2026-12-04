@@ -191,6 +191,16 @@ BOOL win_serial_write_rts(win_serial_handle serial, BOOL rts);
  * @return 成功 TRUE，失败 FALSE。 */
 BOOL win_serial_write_dtr(win_serial_handle serial, BOOL dtr);
 
+/** @brief 读取 RTS 的实际状态（来自 DCB 的 fRtsControl）。
+ * @param serial 串口句柄。
+ * @return 被拉住时为 TRUE；HANDSHAKE/TOGGLE 等由流控接管的情况算未置位。 */
+BOOL win_serial_read_rts(win_serial_handle serial);
+
+/** @brief 读取 DTR 的实际状态（来自 DCB 的 fDtrControl）。
+ * @param serial 串口句柄。
+ * @return 被拉住时为 TRUE。 */
+BOOL win_serial_read_dtr(win_serial_handle serial);
+
 /** @brief 设置波特率。
  * @param serial 串口句柄。
  * @param baud_rate 波特率。

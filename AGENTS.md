@@ -295,6 +295,10 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
 - 实时配置失败时恢复上次成功值，避免 UI 与 DCB 状态不一致。
 - 波特率既可从常用值里选，也可自定义输入：下拉末尾的「自定义…」或双击触发器进入编辑，回车校验后提交，失败时轻提示并回退到进入编辑前的值。提交设备失败时文本也一起退回，避免显示值与实际 DCB 不一致。
 - Windows 串口注册表项是大小写敏感的 `PortName`。
+- **重复打开同一个设备不是"错误"，走轻提示**（`uv_port_start` 里的 `uv_find_slot`
+  分支）：`cui_toast` 说一句"串口已经打开 · COM3 已经在标签页里打开了"，状态栏
+  一个字都不改。状态栏那条写的是设备怎么了（打不开、拔掉了），"你点重了"不属于
+  这类；把它塞进状态栏还会顶掉真正有用的那一条。
 - 串口描述使用宽字符 API 后转 UTF-8；不要用 ANSI 字符串直接交给 CUI。
 - 只枚举 `DIGCF_PRESENT` 的活动设备；历史注册表项不代表设备存在。
 
@@ -370,6 +374,22 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   结尾"的文本给出了那一行（`start == len`），再补一行就多出一个幽灵空行 —— 插入
   符按 `cui__line_of` 落到"再下一行"，看起来就是回车之后光标掉到下一行下面去了。
   补行的条件是 `lines[n-1].start < len`。
+- **多行输入框的滚动条是覆盖式的**（`cui_edit_state::bar_*`）：不占排版宽度、画在
+  文字上层，需要滚动时才出现，停手 0.9 秒淡出（`cui__paint_scrollable_edit` 里
+  画，`cui__text_field` 里补间与预约唤醒）。因此**它的命中带（右侧 12 点）要先于
+  `cui__edit_pointer` 处理**——否则点一下拇指，插入符就跳到那一行的末尾去了。
+  拖拽用"抓取偏移"（`bar_grab`），和分隔条那套一致：按在拇指哪一点就保住那一点。
+  别把宽度从文本区里扣出去：扣了就会在滚动条出现/消失时重新折行，文字整段跳。
+- **单条发送面板的状态存在配置里**（`config.json` 的 `send.single`：text / append /
+  period_ms / hex / esc / rts / dtr），`uv_send_restore` 在分配槽位时铺回来，
+  `uv_send_persist` 每帧推一次（`cim_config_set_send_single` 自己逐字节比对，
+  变了才置 pending，配置模块去抖 0.6 秒再落盘）。**定时/循环的开关不存**：一启动
+  就往串口上自动发数据不是用户想要的。
+- **RTS/DTR 在每次打开串口（含临时关掉再接回、拔插后自动重连）后从串口读回来**：
+  `win_serial_read_rts/read_dtr` 读 DCB 的 `fRtsControl`/`fDtrControl`。以前是反
+  过来的——把界面记着的值硬写进线路，等于用上次的界面状态盖掉设备现在的状态；
+  现在界面上的勾永远等于"线路现在是什么样"。配置里的 rts/dtr 只在串口关着的时候
+  有意义，打开一次就会被真实电平覆盖。
 - **选项行的小控件统一 24 点高**（`UV_ROW_CTRL_H`）：周期输入框 `.height = 24`、
   追加下拉也吃同一个 `cui_compact_select_opts::height`、发送按钮 `UV_SEND_BTN_H =
   24`。每种控件默认各按自己的 size 取高度（SM 是 30，勾选框一行 24），不逐个压过

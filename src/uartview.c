@@ -672,6 +672,23 @@ static int uv_find_port_name(const uv_page *p, const char *name) {
 static void uv_wait_begin(uv_port *a, const char *device_id);
 static void uv_wait_cancel(uv_port *a);
 
+/* 单条发送面板的"上次的样子"从配置里铺回来：输入框内容、Hex/Esc、追加的换行、
+ * 周期。定时/循环的**开关**不恢复（见 appconfig.h 的说明：一启动就自动发数据
+ * 不是用户想要的），RTS/DTR 的两个勾先按配置摆着，串口一打开就会被线路的真实
+ * 电平覆盖（uv_port_open_serial）。 */
+static void uv_send_restore(uv_port *a) {
+    const cim_send_state *s = cim_config_send_single();
+    if (!s) return;
+    snprintf(a->send, sizeof a->send, "%s", s->text);
+    a->hex_send = s->hex;
+    a->esc_send = s->esc;
+    a->cr_index = s->cr_index;
+    if (s->period_ms >= UV_PERIOD_MIN && s->period_ms <= UV_PERIOD_MAX)
+        snprintf(a->period, sizeof a->period, "%d", s->period_ms);
+    a->rts = s->rts;
+    a->dtr = s->dtr;
+}
+
 /* 找一个空槽位并把要复用的缓冲接上。缓冲和临界区在页面存续期间一直留着，
  * 所以反复开关串口不会反复申请/初始化。 */
 static uv_port *uv_slot_alloc(uv_page *p) {
@@ -749,6 +766,7 @@ static uv_port *uv_slot_alloc(uv_page *p) {
         a->send_busy = false;
         a->send_busy_until = 0;
         a->tab_id = 0;
+        uv_send_restore(a);
         return a;
     }
     return NULL;
@@ -1170,11 +1188,14 @@ static bool uv_port_open_serial(cui_ctx *ui, uv_page *p, uv_port *a) {
     a->applied_stop_bits = a->stop_bits_index;
     a->applied_parity = a->parity_index;
 
-    /* 面板上记着的输出电平在打开后补写一次：DCB 是新配的，RTS/DTR 已经被
-     * configure 复位成"不置位"，和界面上的勾选状态对不上。用户可能是在串口
-     * 关着的时候勾的，这里补的就是那一下。失败不拦——有些转换器根本不接这两根线。 */
-    win_serial_write_rts(a->serial, a->rts ? TRUE : FALSE);
-    win_serial_write_dtr(a->serial, a->dtr ? TRUE : FALSE);
+    /* 输出电平以**线路的实际状态**为准：打开（含临时关掉再接回、拔插后自动重连）
+     * 之后从串口读一次 RTS/DTR，界面上的勾跟着它走。
+     *
+     * 以前这里是把界面记住的 a->rts/a->dtr 硬写进线路——DCB 每次打开都是新的，
+     * 写下去等于"用上次的界面状态盖掉设备现在的状态"。改成读回来之后，勾选永远
+     * 等于真实的电平：别的程序刚把 DTR 拉低、转换器上电默认电平不同，界面都说得对。 */
+    a->rts = win_serial_read_rts(a->serial) ? true : false;
+    a->dtr = win_serial_read_dtr(a->serial) ? true : false;
 
     /* 这一路现在真的能用了：设备与（自定义）速率都记进配置。下次启动时
      * 首页会默认选中这个设备，波特率候选表里也直接有这一档。 */
@@ -2105,8 +2126,15 @@ static bool uv_port_start(cui_ctx *ui, uv_page *p) {
     const char *name = p->ports->items[p->setup_port]->port_name;
     int existing = uv_find_slot(p, name);
     if (existing >= 0) {
-        uv_msg(p, p->slots[existing].wait_insert ? "%s 已拔除，正在等它重新插入"
-                                                : "%s 已经打开了", name);
+        /* 已经有一路开着同一个设备了：这不是错误，只是重复操作，用轻提示说一声，
+         * 别往状态栏里塞——那里说的是设备怎么了，不是"你点重了"。 */
+        char detail[192];
+        if (p->slots[existing].wait_insert)
+            snprintf(detail, sizeof detail, "%s 已拔除，正在等它重新插入", name);
+        else
+            snprintf(detail, sizeof detail, "%s 已经在标签页里打开了，切到那个标签就行", name);
+        cui_toast(ui, "串口已经打开", .description = detail,
+                  .tone = CUI_TONE_WARNING, .duration = 4);
         return false;
     }
 
@@ -2420,6 +2448,22 @@ static bool uv_period_accept(uv_page *p, uv_port *a) {
     return true;
 }
 
+/* 把这一帧面板上的值推给配置。cim_config_set_send_single 自己逐字节比对，
+ * 没变就什么都不做，所以每帧调没有代价；真正的写盘由配置模块去抖（0.6 秒）。
+ * 放在 uv_draw_single_send 的末尾：那时这一帧的输入都已经处理完了。 */
+static void uv_send_persist(const uv_port *a) {
+    cim_send_state s;
+    memset(&s, 0, sizeof s);
+    snprintf(s.text, sizeof s.text, "%s", a->send);
+    s.cr_index = a->cr_index;
+    s.period_ms = uv_period_ms(a);
+    s.hex = a->hex_send;
+    s.esc = a->esc_send;
+    s.rts = a->rts;
+    s.dtr = a->dtr;
+    cim_config_set_send_single(&s);
+}
+
 /* RTS / DTR：点一下立刻写线路。写失败就不改 a->rts/a->dtr，下一帧那个勾自己
  * 退回去——界面上的勾永远等于线路的真实电平，不会"看起来置了其实没置"。
  *
@@ -2668,6 +2712,8 @@ static void uv_draw_single_send(cui_ctx *ui, uv_page *p, uv_port *a) {
                               .disabled = !live))
             uv_send_now(p, a);
     }
+    /* 这一帧的值全部到齐了：推给配置（没变就是一次 memcmp）。 */
+    uv_send_persist(a);
 }
 
 /* 多条发送：一行一条指令，按顺序发或按周期轮流发。 */

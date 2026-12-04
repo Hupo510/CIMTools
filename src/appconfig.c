@@ -131,7 +131,8 @@ static const char *const k_accent_names[] = {
 #define CFG_DIRTY_BAUD    0x08u
 #define CFG_DIRTY_PORTS   0x10u
 #define CFG_DIRTY_DEFBAUD 0x20u
-#define CFG_DIRTY_ALL     0x3Fu
+#define CFG_DIRTY_SEND    0x40u
+#define CFG_DIRTY_ALL     0x7Fu
 
 /* FNV-1a 64：比 CRC32 少一层查表，用来判断"盘上这份内容是不是我自己写的"。 */
 static unsigned long long cfg_hash(const void *data, size_t len) {
@@ -171,6 +172,13 @@ typedef struct {
 
     cui_logview_history *history;
     unsigned long long history_rev;   /* 已经写进文件的历史版本 */
+
+    /* 单条发送面板：界面每帧把当前值推过来（cim_config_set_send_single），
+     * 变了才置 pending，去抖 0.6 秒再落盘——文本框每敲一个字都要写盘的话
+     * 磁盘和锁都受不了。 */
+    cim_send_state send;
+    bool send_pending;
+    unsigned long long send_at;
 
     /* ---- 多实例同步 ---- */
     unsigned dirty;                      /* 待写盘的 CFG_DIRTY_* 位 */
@@ -395,6 +403,45 @@ static void cfg_apply_uart(const json_t *root) {
     }
 }
 
+/* 单条发送面板的状态。字段都是"缺了就用默认"，范围越界也回默认：
+ * 手改配置把 period 写成 0，界面不该因此每 0 毫秒发一次。 */
+#define CFG_SEND_PERIOD_MIN 10
+#define CFG_SEND_PERIOD_MAX 600000
+#define CFG_SEND_PERIOD_DEF 1000
+/* 输入框这类"高频改"的字段攒这么久再写盘：手打那段命令的过程中不会有任何磁盘
+ * 动作，停手 0.6 秒后写一次。比"每帧写"省掉成百次 JSON 序列化 + 文件替换。 */
+#define CFG_SEND_DEBOUNCE_MS 600
+
+static void cfg_apply_send(const json_t *root) {
+    if (g.send_pending) return;   /* 本地刚改过：盘上那份是旧的，别拿它盖掉用户正在打的字 */
+    memset(&g.send, 0, sizeof g.send);
+    g.send.cr_index = 0;                       /* CRLF */
+    g.send.period_ms = CFG_SEND_PERIOD_DEF;
+
+    json_t *single = json_object_get(json_object_get(root, "send"), "single");
+    if (!json_is_object(single)) return;
+
+    json_t *text = json_object_get(single, "text");
+    if (json_is_string(text)) {
+        const char *v = json_string_value(text);
+        snprintf(g.send.text, sizeof g.send.text, "%s", v ? v : "");
+    }
+    json_t *cr = json_object_get(single, "append");
+    if (json_is_integer(cr)) {
+        json_int_t v = json_integer_value(cr);
+        if (v >= 0 && v <= 3) g.send.cr_index = (int)v;
+    }
+    json_t *period = json_object_get(single, "period_ms");
+    if (json_is_integer(period)) {
+        json_int_t v = json_integer_value(period);
+        if (v >= CFG_SEND_PERIOD_MIN && v <= CFG_SEND_PERIOD_MAX) g.send.period_ms = (int)v;
+    }
+    g.send.hex = json_is_true(json_object_get(single, "hex"));
+    g.send.esc = json_is_true(json_object_get(single, "esc"));
+    g.send.rts = json_is_true(json_object_get(single, "rts"));
+    g.send.dtr = json_is_true(json_object_get(single, "dtr"));
+}
+
 /* 整份应用（root 为 NULL 就是"全用默认值"）。文件是权威的：缺什么就回什么默认，
  * 不保留上一份的残值——否则用户把某个字段删掉之后界面不会有任何变化。 */
 static void cfg_apply(const json_t *root) {
@@ -416,6 +463,7 @@ static void cfg_apply(const json_t *root) {
     cfg_apply_rules(root);
     cfg_apply_history(root);
     cfg_apply_uart(root);
+    cfg_apply_send(root);
 }
 
 /* ============================================================================
@@ -814,6 +862,25 @@ static void cfg_patch_ports(json_t *root) {
     json_object_set_new(uart, "ports", out);
 }
 
+/* 单条发送面板。整棵 "send.single" 覆盖（这是"最后一次用过的样子"，没有并集
+ * 可言）；"send" 下将来别的子对象（比如多条发送）不动。 */
+static void cfg_patch_send(json_t *root) {
+    json_t *send = json_object_get(root, "send");
+    if (!json_is_object(send)) {
+        send = json_object();
+        json_object_set_new(root, "send", send);
+    }
+    json_t *single = json_object();
+    json_object_set_new(single, "text", json_string(g.send.text));
+    json_object_set_new(single, "append", json_integer(g.send.cr_index));
+    json_object_set_new(single, "period_ms", json_integer(g.send.period_ms));
+    json_object_set_new(single, "hex", json_boolean(g.send.hex));
+    json_object_set_new(single, "esc", json_boolean(g.send.esc));
+    json_object_set_new(single, "rts", json_boolean(g.send.rts));
+    json_object_set_new(single, "dtr", json_boolean(g.send.dtr));
+    json_object_set_new(send, "single", single);
+}
+
 /* 把本次 dirty 的那几块覆盖到盘上那份 JSON 上。没改的部分（包括别的实例刚写的、
  * 以及将来版本新增的字段）一个字节都不动。 */
 static void cfg_patch(json_t *root, unsigned dirty) {
@@ -835,6 +902,7 @@ static void cfg_patch(json_t *root, unsigned dirty) {
     if (dirty & CFG_DIRTY_BAUD) cfg_patch_bauds(root);
     if (dirty & CFG_DIRTY_DEFBAUD) cfg_patch_defbaud(root);
     if (dirty & CFG_DIRTY_PORTS) cfg_patch_ports(root);
+    if (dirty & CFG_DIRTY_SEND) cfg_patch_send(root);
 }
 
 /* 拿锁 → 读盘 → 打补丁 → 原子落盘 → 放锁。
@@ -1075,8 +1143,13 @@ void cim_config_shutdown(void) {
         && cui_logview_history_revision(g.history) != g.history_rev) {
         g.history_rev = cui_logview_history_revision(g.history);
         g.dirty |= CFG_DIRTY_HISTORY;
-        cfg_commit();
     }
+    /* 发送面板同理：打完字立刻关窗，那 0.6 秒的去抖等不到了 */
+    if (g.send_pending) {
+        g.send_pending = false;
+        g.dirty |= CFG_DIRTY_SEND;
+    }
+    if (g.ready && g.dirty) cfg_commit();
     cfg_watch_stop();
     if (g.history) cui_logview_history_destroy(g.history);
     g.history = NULL;
@@ -1127,6 +1200,13 @@ cim_config_changes cim_config_tick(void) {
     if (g.history && cui_logview_history_revision(g.history) != g.history_rev) {
         g.history_rev = cui_logview_history_revision(g.history);
         g.dirty |= CFG_DIRTY_HISTORY;
+        cfg_commit();
+    }
+
+    /* ②' 单条发送面板：界面每帧把当前值推过来，这里只负责"停手了再写" */
+    if (g.send_pending && GetTickCount64() - g.send_at >= CFG_SEND_DEBOUNCE_MS) {
+        g.send_pending = false;
+        g.dirty |= CFG_DIRTY_SEND;
         cfg_commit();
     }
 
@@ -1266,5 +1346,31 @@ bool cim_config_port_add(const char *name) {
     snprintf(g.ports[0], sizeof g.ports[0], "%s", name);
     g.dirty |= CFG_DIRTY_PORTS;
     cfg_commit();
+    return true;
+}
+
+/* ---- 单条发送面板 ---- */
+const cim_send_state *cim_config_send_single(void) {
+    cim_config_load();
+    return &g.send;
+}
+
+bool cim_config_set_send_single(const cim_send_state *s) {
+    cim_config_load();
+    if (!s) return false;
+    /* 先归一化到合法范围，再比：界面传来的越界值（周期框里删空了）不该反复
+     * 触发"变了"，也不该写进文件。 */
+    cim_send_state v;
+    memset(&v, 0, sizeof v);
+    snprintf(v.text, sizeof v.text, "%s", s->text);
+    v.cr_index = (s->cr_index >= 0 && s->cr_index <= 3) ? s->cr_index : 0;
+    v.period_ms = (s->period_ms >= CFG_SEND_PERIOD_MIN && s->period_ms <= CFG_SEND_PERIOD_MAX)
+                      ? s->period_ms : CFG_SEND_PERIOD_DEF;
+    v.hex = s->hex; v.esc = s->esc; v.rts = s->rts; v.dtr = s->dtr;
+
+    if (!memcmp(&g.send, &v, sizeof v)) return false;   /* 逐字节比：全是 POD */
+    g.send = v;
+    g.send_pending = true;
+    g.send_at = GetTickCount64();
     return true;
 }

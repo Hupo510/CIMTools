@@ -311,6 +311,22 @@ BOOL win_serial_write_rts(win_serial_handle serial, BOOL rts)
     return EscapeCommFunction(serial->port_handle, rts ? SETRTS : CLRRTS);
 }
 
+// 读取终端状态行：请求发送。
+// 引脚电平本身没有查询接口，最接近"线路现在是什么样"的就是 DCB 里的
+// fRtsControl：ENABLE 表示这根线被我们拉住，DISABLE 表示放开，HANDSHAKE /
+// TOGGLE 表示由硬件流控或发送节奏接管（此时用户控制不了它，按放开算）。
+// 读不到 DCB 时退回库内记录的值，至少不会让界面凭空乱跳。
+BOOL win_serial_read_rts(win_serial_handle serial)
+{
+    DCB dcb;
+    if ((serial == NULL) || (serial->port_handle == INVALID_HANDLE_VALUE))
+        return FALSE;
+    if (!GetCommState(serial->port_handle, &dcb))
+        return serial->rts_state;
+    serial->rts_state = (dcb.fRtsControl == RTS_CONTROL_ENABLE);
+    return serial->rts_state;
+}
+
 // 设置终端状态行：数据终端就绪
 BOOL win_serial_write_dtr(win_serial_handle serial, BOOL dtr)
 {
@@ -318,6 +334,19 @@ BOOL win_serial_write_dtr(win_serial_handle serial, BOOL dtr)
         return FALSE;
     serial->dtr_state = dtr;
     return EscapeCommFunction(serial->port_handle, dtr ? SETDTR : CLRDTR);
+}
+
+// 读取终端状态行：数据终端就绪。与 win_serial_read_rts 同理，看 DCB 的
+// fDtrControl：ENABLE 才是"这根线被拉住"，HANDSHAKE 归流控管。
+BOOL win_serial_read_dtr(win_serial_handle serial)
+{
+    DCB dcb;
+    if ((serial == NULL) || (serial->port_handle == INVALID_HANDLE_VALUE))
+        return FALSE;
+    if (!GetCommState(serial->port_handle, &dcb))
+        return serial->dtr_state;
+    serial->dtr_state = (dcb.fDtrControl == DTR_CONTROL_ENABLE);
+    return serial->dtr_state;
 }
 
 // 设置断点：控制TXD。激活后，可以进行传输

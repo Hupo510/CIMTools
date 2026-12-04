@@ -5,6 +5,19 @@
 
 /* cui_edit_state 与 CUI__UNDO_MAX 定义在 cui_internal.h 中（代码编辑器共用） */
 
+/* 滚动条的命中带宽度（贴右边缘）。拇指本身 6（悬停/按住时 8）点，带上多留几个
+ * 点给"想按但差一点"的手——它压不到文字上，因为拇指是画在文字上层的。 */
+#define CUI__EDIT_BAR 12.0f
+
+/* 拇指的位置与长度：长度按"可见比例"算，但不少于 28 点，否则内容一多就细成一条
+ * 线按不住。track 是扣除上下 3 点留白后的可用长度。 */
+static void cui__edit_thumb(float track, float view, float max, float pos, float *at, float *len) {
+    float total = view + max;
+    *len = CUI_MAX(28.0f, total > 0 ? track * (view / total) : track);
+    if (*len > track) *len = track;
+    *at = max > 0 ? cui__clampf(pos / max, 0, 1) * (track - *len) : 0;
+}
+
 typedef struct {
     const char *buf;
     int len;
@@ -19,6 +32,8 @@ typedef struct {
     float line_h;
     int line_count;
     cui_text_layout_line *lines;
+    float bar_t;               /* 覆盖式滚动条的显隐 0..1 */
+    bool bar_big;              /* 指针压在上面或被按住：加粗、加深 */
 } cui__edit_paint;
 
 static int cui__edit_mask(char *out, int cap, int len_cp) {
@@ -169,6 +184,17 @@ static void cui__paint_scrollable_edit(cui_ctx *ui, cui_node *n, void *data) {
         const cui_rect visible = { clip.x / s, clip.y / s, clip.w / s, clip.h / s };
         const cui_rect field = cui__xform_rect(ui, ui->nodes[n->parent].rect);
         cui__paint_add_hit(ui, n->id, cui__rect_intersect(field, visible), wheel);
+    }
+    /* 覆盖式滚动条：画在文字**上层**，不占排版宽度（文本区宽度不变，拇指压住
+     * 最右那几个字形；这是"滚动时不跳行"的代价，也是各处浮层滚动条的一致做法）。
+     * 只在需要滚动的时候出现，滚动后由 cui__text_field 补间淡出。 */
+    if (p->bar_t > 0.01f && bottom > 0.5f) {
+        float at, len;
+        const float w = p->bar_big ? 8.0f : 6.0f;
+        cui__edit_thumb(n->rect.h - 6, n->rect.h, bottom, p->scroll_y, &at, &len);
+        cui_draw_rect(ui, (cui_rect){ n->rect.x + n->rect.w - w - 3, n->rect.y + 3 + at, w, len },
+                      CUI_CORNERS(w * 0.5f),
+                      cui_alpha(CUI_C(ui, FOREGROUND), (p->bar_big ? 0.38f : 0.26f) * p->bar_t));
     }
 }
 
@@ -534,6 +560,7 @@ static void cui__edit_follow_caret(cui__edit_frame *c, const cui__edit_result *r
             if (full - e->scroll_x < area.w - 2) e->scroll_x = CUI_MAX(0, full - area.w + 2);
         }
     } else if (area.h > 0) {
+        float was = e->scroll_y;
         if (res->changed) c->nlines = cui__edit_lines(ui, c->font, c->size, c->buf, len, area.w, &c->lines);
         if (res->changed || c->moved || e->selecting) {   /* 仅在插入符移动时才跟随 */
             int ln = cui__line_of(c->lines, c->nlines, e->cursor);
@@ -543,6 +570,9 @@ static void cui__edit_follow_caret(cui__edit_frame *c, const cui__edit_result *r
         }
         float total = c->nlines * c->line_h;
         if (e->scroll_y > total - area.h) e->scroll_y = CUI_MAX(0, total - area.h);
+        /* 键盘把视图顶动了也算"刚滚过"：滚动条要跟着亮一下，否则按 PageDown
+         * 只会看到文字跳，不知道自己在整段里的哪个位置 */
+        if (e->scroll_y != was) e->last_scroll = ui->time;
     }
     if (ui->platform.set_text_input_rect) {
         cui_rect cr = area;
@@ -589,7 +619,42 @@ static cui__edit_result cui__edit_logic(cui_ctx *ui, cui_id id, cui_edit_state *
     c.measure.font = font; c.measure.size = size; c.measure.password = password;
     if (multiline) c.nlines = cui__edit_lines(ui, font, size, buf, len, area.w, &c.lines);
 
-    cui__edit_pointer(&c, r);
+    /* 覆盖式滚动条先于指针处理：点/拖右侧那条带子是滚文本，不是搬插入符——
+     * 交给 cui__edit_pointer 的话，按一下条子光标就跳到那一行的末尾去了。 */
+    bool bar_holds = false;
+    if (multiline && area.w > 0 && area.h > 0) {
+        float max_sy = (float)c.nlines * line_h - area.h;
+        if (max_sy > 0.5f) {
+            float zone = CUI_MIN(CUI__EDIT_BAR, area.w * 0.5f);
+            e->bar_hot = ui->mx >= area.x + area.w - zone && ui->my >= area.y &&
+                         ui->my <= area.y + area.h;
+            if (e->bar_hot && r.hovered) cui__set_cursor(ui, CUI_CURSOR_ARROW);
+            if (e->bar_hot && r.hovered && ui->mpressed[0]) {
+                float at, th;
+                cui__edit_thumb(area.h - 6, area.h, max_sy, e->scroll_y, &at, &th);
+                float ty = area.y + 3 + at;
+                /* 按在拇指上就保住按下的那一点（拖起来不会跳），按在空白处
+                 * 当成"抓拇指中间"，一下子就跳到那里 */
+                e->bar_grab = (ui->my >= ty && ui->my <= ty + th) ? ui->my - ty : th * 0.5f;
+                e->bar_drag = 1;
+                e->last_scroll = ui->time;
+            }
+            if (e->bar_drag && ui->mdown[0]) {
+                float at, th;
+                cui__edit_thumb(area.h - 6, area.h, max_sy, e->scroll_y, &at, &th);
+                float t = (ui->my - area.y - 3 - e->bar_grab) / CUI_MAX(1.0f, area.h - 6 - th);
+                e->scroll_y = cui__clampf(t, 0, 1) * max_sy;
+                e->last_scroll = ui->time;
+                bar_holds = true;
+            }
+        } else {
+            e->bar_hot = false;
+        }
+    } else {
+        e->bar_hot = false;
+    }
+    if (!ui->mdown[0]) e->bar_drag = 0;
+    if (!bar_holds) cui__edit_pointer(&c, r);
     if (!ui->mdown[0]) e->selecting = false;
 
     int mods = ui->mods;
@@ -623,6 +688,8 @@ static cui__edit_result cui__edit_logic(cui_ctx *ui, cui_id id, cui_edit_state *
     if ((c.edited || c.moved) && !c.vertical) e->preferred_x = -1;
 
     cui__edit_follow_caret(&c, &res);
+    /* 绘制时要判断"内容比可见区高多少"，排版在这里算完顺手记下来 */
+    e->bar_total = multiline ? (float)c.nlines * line_h : 0;
     return res;
 }
 
@@ -678,6 +745,16 @@ int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_inp
     }
     float line_h = CUI_MAX(size * (size > 18 ? 1.3f : 1.5f), cui__font_line_height(ui,font,size));
     cui_rect area = cui__prev_rect(ui, area_id);
+    /* 没聚焦时 cui__edit_logic 会提前返回，滚动条的命中带要在这里自己判一遍：
+     * 否则"鼠标停到条上加点亮、直接拖"这条路只在拿到焦点之后才通。 */
+    if (multiline && area.w > 0 && e->bar_total > area.h + 0.5f) {
+        float zone = CUI_MIN(CUI__EDIT_BAR, area.w * 0.5f);
+        e->bar_hot = ui->mx >= area.x + area.w - zone && ui->my >= area.y &&
+                     ui->my <= area.y + area.h;
+        if (e->bar_hot && rf.hovered) cui__set_cursor(ui, CUI_CURSOR_ARROW);
+    } else {
+        e->bar_hot = false;
+    }
     bool password = o->password && !e->show_password;
     cui__edit_result er = cui__edit_logic(ui, id, e, buf, cap, multiline, password, o->read_only || disabled, area,
                                           font, size, line_h, o->digits_only, rf);
@@ -688,6 +765,18 @@ int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_inp
         int wn = cui__edit_lines(ui, font, size, buf, (int)strlen(buf), area.w, &wl);
         float total = wn * line_h;
         e->scroll_y = cui__clampf(e->scroll_y - wheel * 40, 0, CUI_MAX(0, total - area.h));
+        e->last_scroll = ui->time;   /* 滚一下就把滚动条叫出来 */
+    }
+    /* 覆盖式滚动条的显隐：最近滚过 0.9 秒内、指针压在上面、或正被按住时显示。
+     * 淡出期间要有人出帧，所以按剩余时间预约一次唤醒。 */
+    if (multiline) {
+        bool can = e->bar_total > area.h + 0.5f;
+        bool recent = e->last_scroll > 0 && ui->time - e->last_scroll < 0.9;
+        bool show = can && (recent || e->bar_drag || (e->bar_hot && rf.hovered));
+        if (recent) cui__wakeup_after(ui, (float)(0.9 - (ui->time - e->last_scroll)) + 0.01f);
+        cui__tween(ui, &e->bar_t, show ? 1.0f : 0.0f, show ? 0.12f : 0.3f);
+    } else {
+        e->bar_t = 0;
     }
     int flags = 0;
     if (er.changed) flags |= CUI_CHANGED;
@@ -803,9 +892,13 @@ int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_inp
     p->caret = cui__emphasis(ui);
     p->selection = ui->accent == CUI_ACCENT_NEUTRAL ? cui_alpha(cui_oklch(0.6f, 0.13f, 250, 1), 0.28f) : cui_alpha(CUI_C(ui, ACCENT), 0.26f);
     p->line_h = line_h;
+    p->bar_t = multiline ? e->bar_t : 0.0f;
+    p->bar_big = e->bar_drag != 0 || (e->bar_hot && rf.hovered);
     if (multiline) {
         cui_rect a = area;
         p->line_count = cui__edit_lines(ui, font, size, p->buf, len, a.w > 0 ? a.w : 200, &p->lines);
+        /* 没聚焦的文本域也要知道内容多高：滚轮能滚它，滚动条就得能出来 */
+        e->bar_total = (float)p->line_count * line_h;
     }
     an_->paint = multiline && !disabled ? cui__paint_scrollable_edit : cui__paint_edit;
     an_->paint_data = p;

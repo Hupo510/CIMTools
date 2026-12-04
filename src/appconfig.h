@@ -13,6 +13,7 @@
  *      自定义波特率      用户在波特率下拉里输入并成功生效的速率
  *      默认波特率        上次真正用过的速率：主页"打开串口"预填它
  *      最近串口设备      上次打开的那一路，下次启动默认选它
+ *      单条发送面板      输入框内容、编码、追加、周期、RTS/DTR（见 cim_send_state）
  *
  *  写盘策略
  * ----------------------------------------------------------------------------
@@ -142,6 +143,32 @@ int cim_config_port_count(void);
 const char *cim_config_port_at(int index);   /* index 0 = 最近打开的 */
 const char *cim_config_last_port(void);      /* 没有记录时返回空串 */
 bool cim_config_port_add(const char *name);
+
+/* ---- 单条发送面板的状态 ----
+ * 面板上的每个输入型组件在这里留一份：输入框内容、Hex 编码、Esc 转义、末尾追加
+ * 的换行、周期（毫秒）、RTS/DTR。软件下次启动时面板直接铺开这一份，用户不用
+ * 重打上次那段命令。
+ *
+ * 「定时发送 / 循环发送」的**开关**不存：一启动就往串口上自动发数据太危险，
+ * 存了就得在打开时替你按下发送，不存才符合直觉。周期本身照存——开关关着的时候
+ * 那个数字仍然是用户填的。
+ *
+ * RTS/DTR 存在这里只是为了"面板关着时也知道上次是什么"，真正打开串口（含重连）
+ * 之后一律以**线路实际电平**为准，见 uartview 的 uv_port_open_serial。 */
+#define CIM_CONFIG_SEND_TEXT_CAP 2048   /* 与 uartview 的 UV_SEND_CAP 一致 */
+
+typedef struct {
+    char text[CIM_CONFIG_SEND_TEXT_CAP];
+    int cr_index;            /* 0=CRLF 1=LF 2=CR 3=无（与 uartview 的 UV_CR_* 同序） */
+    int period_ms;           /* 10..600000，越界按 1000 处理 */
+    bool hex, esc, rts, dtr;
+} cim_send_state;
+
+/* 当前保存的那一份（进程内有效，别改它）。没配置过时是"空文本 + CRLF + 1000ms"。 */
+const cim_send_state *cim_config_send_single(void);
+/* 覆盖保存。内容没变就什么都不做、返回 false。写盘有 ~0.6 秒的去抖：
+ * 输入框每敲一个字都调它也不会把磁盘写爆（见 cim_config_tick）。 */
+bool cim_config_set_send_single(const cim_send_state *s);
 
 #ifdef __cplusplus
 }
