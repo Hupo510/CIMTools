@@ -1441,6 +1441,18 @@ static void lo_lane(cui_ctx *ui, cui_logview_view *v, cui_rect track, unsigned l
     }
 }
 
+/* 右侧滚动条（10 DIP）的物理像素盒。左边界向上对齐、右边界向下对齐到物理
+ * 像素：右边不再统一让出 1 像素——以前滑块、标记的宽度都按 `rect.w - pixel`
+ * 算，比轨道窄一列，右边就露出一条轨道色的缝，看着像"缺了个像素"。对齐后两边
+ * 都落在真实像素上，1.25 / 1.5 倍缩放下也不会留半像素。 */
+static cui_rect lv_scrollbar_box(cui_ctx *ui, cui_rect rect) {
+    float scale = cui_dpi_scale(ui), pixel = 1 / scale;
+    float x0 = ceilf((rect.x + rect.w - 10) * scale) / scale;
+    float x1 = floorf((rect.x + rect.w) * scale) / scale;
+    if (x1 - x0 < 6 * pixel) x1 = x0 + 10;   /* 极窄/极端缩放下保住轨道宽度 */
+    return (cui_rect){x0, rect.y, x1 - x0, rect.h};
+}
+
 /* 所有全局位置用同一个 [0,size] → 轨道映射，不用滑块行高近似。 */
 void lv_overview_paint(cui_ctx *ui, cui_logview_view *v, cui_rect rect) {
     lv_overview *o = &v->overview;
@@ -1449,8 +1461,9 @@ void lv_overview_paint(cui_ctx *ui, cui_logview_view *v, cui_rect rect) {
     float pixel = 1 / cui_dpi_scale(ui);
     cui_push_clip(ui, rect);
     /* 滚动条占右侧 10 DIP；开了扫描进度条时再让出 2 像素。 */
-    float left = ceilf((rect.x + rect.w - 10) * cui_dpi_scale(ui)) * pixel + (CUI_LOGVIEW_SCROLL_PROGRESS ? 2 * pixel : 0);
-    float lane_width = (rect.x + rect.w - pixel - left) / 3;
+    cui_rect bar = lv_scrollbar_box(ui, rect);
+    float left = bar.x + (CUI_LOGVIEW_SCROLL_PROGRESS ? 2 * pixel : 0);
+    float lane_width = (bar.x + bar.w - left) / 3;
     for (unsigned lane = 0; lane < 3; lane++)
         lo_lane(ui, v, (cui_rect){left + lane * lane_width, rect.y, lane_width, rect.h}, lane);
     /* 当前选区与光标位置独立突出，不能被大量普通命中淹没。 */
@@ -1532,8 +1545,13 @@ cui_logview_status cui_logview_view_marker_summary(cui_logview_view *v, const cu
  *  为什么用字节而不是行数：折行后总行数要全文排版才知道，而字节数是现成的。
  *  副作用是"短行多的区域滑块走得快"，但位置指示仍然单调、可点击，够用。
  *  最小 20 DIP 是"还能用鼠标抓住"的底线。
+ *
+ *  `scrollable` 可以为 NULL：内容一屏放得下（span 为 0）时返回 false，绘制方
+ *  据此**不画滑块**——满高的滑块和轨道一样长，整条滚动条糊成一块，看不出
+ *  "这里没有可滚的东西"。轨道照画，右侧不会因为有没有滑块而跳宽度。
  * -------------------------------------------------------------------------*/
-void lv_scrollbar_geometry(cui_logview_view *v, float height, float *top, float *thumb) {
+void lv_scrollbar_geometry(cui_logview_view *v, float height, bool *scrollable,
+                           float *top, float *thumb) {
     uint64_t visible = 0, start = v->anchor;
     lv_snapshot *s = v->shown;
     if (s && s->count) {
@@ -1545,6 +1563,7 @@ void lv_scrollbar_geometry(cui_logview_view *v, float height, float *top, float 
     double fraction = v->info.size ? fmin(1, (double)visible / (double)v->info.size) : 1;
     *thumb = fminf(height, fmaxf(20, (float)(height * fraction)));
     uint64_t span = v->info.size > visible ? v->info.size - visible : 0;
+    if (scrollable) *scrollable = span > 0;
     /* 拖动期间锁定 bar_extent：否则"拖动→锚点变→可见范围变→extent 变"会让
      * 滑块在指针下抖动。 */
     if (!v->bar_drag || v->bar_offset == UINT64_MAX) v->bar_extent = span;
@@ -1904,7 +1923,7 @@ static void lv_progress_paint(cui_ctx *ui, cui_rect rect, cui_logview_view *v) {
     float y = rect.y, h = rect.h;
     if (known) h *= (float)fraction;
     else { h *= .16f; y += (rect.h - h) * (float)fmod(cui_time(ui) * .35, 1.0); }
-    cui_draw_rect(ui, (cui_rect){ceilf((rect.x + rect.w - 10) * scale) / scale, y, 2 * pixel, h}, CUI_CORNERS(0), color);
+    cui_draw_rect(ui, (cui_rect){lv_scrollbar_box(ui, rect).x, y, 2 * pixel, h}, CUI_CORNERS(0), color);
     cui_request_wakeup(ui, .05f);
 }
 #endif
@@ -2112,21 +2131,25 @@ static void lv_paint(cui_ctx *ui, cui_rect rect, void *user) {
         /* 原文比例导航条：拖动与位置显示用同一套字节坐标，
          * 折行总高未知时不伪造精确高度（那会让滑块在滚动中抖动）。 */
         float top, thumb;
-        lv_scrollbar_geometry(v, rect.h, &top, &thumb);
-        cui_draw_rect(ui, (cui_rect){rect.x + rect.w - 10, rect.y, 10, rect.h}, CUI_CORNERS(0), v->appearance.theme.scrollbar);
+        bool scrollable;
+        lv_scrollbar_geometry(v, rect.h, &scrollable, &top, &thumb);
+        cui_rect bar = lv_scrollbar_box(ui, rect);
+        cui_draw_rect(ui, bar, CUI_CORNERS(0), v->appearance.theme.scrollbar);
 #if CUI_LOGVIEW_SCROLL_PROGRESS
         lv_progress_paint(ui, rect, v);
 #endif
         lv_overview_paint(ui, v, rect);
-        /* 滑块最后绘制：半透明覆盖所有标记，标记不会反过来挡住滑块。 */
-        cui_color slider = v->appearance.theme.thumb; slider.a = 160;
-        float pixel = 1 / cui_dpi_scale(ui);
-        float left = ceilf((rect.x + rect.w - 10) * cui_dpi_scale(ui)) * pixel + (CUI_LOGVIEW_SCROLL_PROGRESS ? 2 * pixel : 0);
-        cui_draw_rect(ui, (cui_rect){left, rect.y + top, rect.x + rect.w - pixel - left, thumb}, CUI_CORNERS(0), slider);
+        /* 滑块最后绘制：半透明覆盖所有标记，标记不会反过来挡住滑块。
+         * 一屏放得下时不画滑块：满高的滑块和轨道一样长，整条糊成一块。 */
+        if (scrollable) {
+            cui_color slider = v->appearance.theme.thumb; slider.a = 160;
+            float left = bar.x + (CUI_LOGVIEW_SCROLL_PROGRESS ? 2 / cui_dpi_scale(ui) : 0);
+            cui_draw_rect(ui, (cui_rect){left, rect.y + top, bar.x + bar.w - left, thumb}, CUI_CORNERS(0), slider);
+        }
     } else {
         /* 还没有任何快照：画一个占位提示。注意仍要画滚动条底色，
          * 否则窗口从"有内容"切到"加载中"时右侧会闪一下白。 */
-        cui_draw_rect(ui, (cui_rect){rect.x + rect.w - 10, rect.y, 10, rect.h}, CUI_CORNERS(0), v->appearance.theme.scrollbar);
+        cui_draw_rect(ui, lv_scrollbar_box(ui, rect), CUI_CORNERS(0), v->appearance.theme.scrollbar);
 #if CUI_LOGVIEW_SCROLL_PROGRESS
         lv_progress_paint(ui, rect, v);
 #endif
@@ -2238,7 +2261,7 @@ void cui_logview_view_draw(cui_ctx *ui, const char *id, cui_logview_view *v, cui
         if (!v->bar_drag) lv_word_cancel(v);
         if (v->bar_drag) {
             float top;
-            lv_scrollbar_geometry(v, hit.rect.h, &top, &v->bar_thumb);
+            lv_scrollbar_geometry(v, hit.rect.h, NULL, &top, &v->bar_thumb);
             /* 点在滑块上就"抓住"它（保留抓取偏移），点在外面就跳过去并居中。 */
             v->bar_grab = hit.mouse.y >= top && hit.mouse.y <= top + v->bar_thumb ? hit.mouse.y - top : v->bar_thumb * .5f;
             v->bar_offset = UINT64_MAX;   /* 拖动开始前不锁定 extent */

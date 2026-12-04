@@ -1828,7 +1828,10 @@ static void lf_result_paint(cui_ctx *ui, cui_rect rect, void *data) {
     if (s->eof && s->top + visible >= s->count) position = span;
     float y = span ? (rect.h - thumb) * (float)fmin(1, (double)position / span) : 0;
     cui_draw_rect(ui, (cui_rect){rect.x + rect.w - 10, rect.y, 10, rect.h}, CUI_CORNERS(0), v->appearance.theme.scrollbar);
-    cui_draw_rect(ui, (cui_rect){rect.x + rect.w - 9, rect.y + y, 8, thumb}, CUI_CORNERS(2), v->appearance.theme.thumb);
+    /* 结果一屏放得下（span 为 0）就不画滑块：满高的滑块等于整条轨道，
+     * 看不出"这里没有可滚的东西"。轨道照画，宽度不跳。 */
+    if (span)
+        cui_draw_rect(ui, (cui_rect){rect.x + rect.w - 9, rect.y + y, 8, thumb}, CUI_CORNERS(2), v->appearance.theme.thumb);
 }
 
 /* 面板左上角的小三角，指向"这个面板是从上面哪一行展开的"。

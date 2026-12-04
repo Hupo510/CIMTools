@@ -256,6 +256,12 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   不透明，会把压在下面的查找/同词标记全吃掉，看起来就像"选中就把结果删了"。
   补的那层只重描"与选区相交的那一段"，颜色是命中色 3:1 混进选区色（`lf_over`），
   两个信息同时可见；选区之外不受影响。
+- 右侧滚动条（10 DIP）两条规则：① 一屏放得下时**不画滑块**（`lv_scrollbar_geometry`
+  的 `scrollable` 为 false，结果面板看 `span`），只留轨道——满高的滑块和轨道一样
+  长，整条糊成一块，看不出"没有可滚的东西"；轨道照画，右侧宽度不会跳。② 轨道、
+  滑块、概览标记的右边界统一走 `lv_scrollbar_box()` **向下对齐到物理像素**，不要
+  再写 `rect.w - pixel`：那样滑块比轨道窄一列，右边露出一条轨道色的缝，看着像
+  "缺了一个像素"。
 - 页面级浮动（查找栏、Peek 层、悬停提示）的 z 从 `cui_internal.h` 的分带里取
   （`CUI__Z_CONTENT` / `_PEEK` / `_HOVER` / `_TIP` / `_FIND`），**不要写裸数字**：
   分带以 `CUI__Z_LAYER`（1000，弹出层与模态框的起点，按打开顺序递增）为界，

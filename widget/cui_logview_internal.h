@@ -373,7 +373,8 @@ typedef struct lv_overview lv_overview;
 /* 概览（view.c）：只消费已发布的快照，不读文件。 */
 unsigned lv_overview_bin(uint64_t size, uint64_t offset);
 void lv_overview_paint(cui_ctx *ui, cui_logview_view *v, cui_rect rect);
-void lv_scrollbar_geometry(cui_logview_view *v, float height, float *top, float *thumb);
+void lv_scrollbar_geometry(cui_logview_view *v, float height, bool *scrollable,
+                           float *top, float *thumb);
 void lv_annotations_overview(cui_logview_view *v, bool *bins);
 
 /* 排版（layout.c） */
