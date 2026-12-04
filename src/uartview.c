@@ -4,7 +4,7 @@
  *  页面结构：上（接收）/ 中（功能）/ 下（状态栏）三段，上中之间可拖。
  *
  *      ┌──────────────────────────────────────────────────────────────┐
- *      │ 主页 │ COM3 │ COM5 │   ← 每个已打开的串口一个面板（接收日志） │
+ *      │ 主页 │ COM3 │ COM5 │   ← 每打开一路串口就多一个标签（接收日志） │
  *      │ ┌──────────────────────────────────────────────────────────┐ │
  *      │ │ ⏻  串口连接  或  这一路的 cui_logview 正文                │ │
  *      │ └──────────────────────────────────────────────────────────┘ │
@@ -18,7 +18,7 @@
  *      ├──────────────────────────────────────────────────────────────┤
  *      │ 串口:COM3 ▾ 已打开 波特率:115200 ▾ 设置:8,1,无 ▾ │☑时间│      │
  *      │ ◉ASCII ○HEX │ 字节 12.4 KB  803 行                           │
- *      │               ← 串口面板时的状态栏：左边是这一路的配置，       │
+ *      │               ← 串口标签页时的状态栏：左边是这一路的配置，       │
  *      │                 分割线右边是这一路日志的状态                   │
  *      └──────────────────────────────────────────────────────────────┘
  *
@@ -35,9 +35,11 @@
  *
  *  三段的分工
  *  ----------
- *   · 上：停靠空间。一个串口一个面板，面板里只有它的接收日志；标签上的 x
- *     关掉这个串口。主页也在这里（选设备与参数、打开串口），永远关不掉——
- *     它是"再打开一路串口"的入口，关掉了就没有地方可去。
+ *   · 上：文档标签页（cui_doc_tabs）。一个串口一个标签，标签下面是它的接收
+ *     日志；标签上的 x 关掉这个串口。主页也是其中的一页（选设备与参数、打开
+ *     串口），永远关不掉——它是"再打开一路串口"的入口，关掉了就没有地方可去。
+ *     与日志页用同一套标签条：点击切换、拖动重排、Ctrl+Tab / Ctrl+W 快捷键，
+ *     外观和行为都一致。
  *   · 中：功能面板（`cui_tabs`：单条发送 / 多条发送）。**只属于一路具体的
  *     串口**：每个串口页面各有一套（页签、上下比例都存在 uv_port 里），互相
  *     独立；停在主页时它根本不存在——不画、不占高度、不留分隔条。首页没有
@@ -53,21 +55,21 @@
  *
  *  规则
  *  ----
- *   · 打开一个串口就新建一个面板，里面是它的接收日志（cui_logview）；
- *     面板标签上的 x 关掉这个串口。主页永远在，也永远关不掉——它是"再打开
+ *   · 打开一个串口就新建一个标签页，里面是它的接收日志（cui_logview）；
+ *     标签上的 x 关掉这个串口。主页永远在，也永远关不掉——它是"再打开
  *     一路串口"的入口，关掉了就没有地方可去。
- *   · 状态栏描述的是**当前激活的面板**：那一路串口的设备、波特率、数据位、
+ *   · 状态栏描述的是**当前选中的标签页**：那一路串口的设备、波特率、数据位、
  *     停止位、校验位，就地可改（改完立刻写回 DCB，不用关掉重开）；
- *     中间那个开关只是临时松开/接回句柄，面板和日志都留着；
+ *     中间那个开关只是临时松开/接回句柄，标签页和日志都留着；
  *     分隔线右边是这一路日志视图自己的状态（字节、行数、索引进度、丢弃）。
- *     消息（"已打开""已发送"）都带着所属串口，只在说的那个面板上显示。
+ *     消息（"已打开""已发送"）都带着所属串口，只在说的那一页上显示。
  *   · 接收数据既可以按文本看，也可以按十六进制看，行首还能带上到达时间——
  *     两种格式的做法都取自 NoteSerial 的 notelog.c（TIME_FORMAT 与 16 字节一行
  *     的 XX … | 字符 布局）。格式是每一路串口自己的，切换只影响之后收到的数据。
  *   · 每个串口一套后台读取线程 + 环形缓冲 + 日志视图：一个串口没有数据、
  *     或波特率很低，都不会拖住别的串口，也不会拖住主循环。
  *   · 日志正文的右键菜单与日志查看器一致（复制、查找、滚动到顶部/底部）：
- *     正文是自绘画布，命中判定用上一帧矩形自己做，菜单在停靠空间之外统一画。
+ *     正文是自绘画布，命中判定用上一帧矩形自己做，菜单在标签页正文之外统一画。
  * ==========================================================================*/
 
 #include <cui/cui.h>
@@ -102,7 +104,7 @@
 #  define UV_MAX(a, b) ((a) > (b) ? (a) : (b))
 #endif
 
-/* 同时可以打开几路串口（也是面板数上限，停靠空间本身最多 48 个）。 */
+/* 同时可以打开几路串口（也是标签页数上限：主页 + 每路一个标签）。 */
 #define UV_MAX_PORTS          8
 /* 每一路的环形缓冲：日志正文另外落在临时文件里，这里只放“还没交给视图”的数据。 */
 #define UV_RX_CAP             (1u * 1024u * 1024u)
@@ -155,7 +157,9 @@
 /* 两次接收之间超过这个间隔，十六进制视图就认为“这是新的一轮”，先空一行 */
 #define UV_RX_GAP_MS          200u
 
-#define UV_DOCK_ID            "uartview/dockspace"
+/* 上段那条标签条的 id：主页 + 每路一个标签，顺序由 uv_page::tab_order 决定
+ * （拖动重排只改这份顺序，标签本身的选中项交给控件自己维护）。 */
+#define UV_TABS_ID            "uartview/tabs"
 /* 三段布局（上接收 / 中功能 / 下状态）里的上下分栏：
  *   UV_STACK_ID   上半页那个竖向容器的 id：它上一帧的高度就是上下两段能用高度的
  *                 总和（见 uartview_page_draw）
@@ -184,11 +188,11 @@
  * 攒偏移：越界只是被夹在下限上，手一回界内立刻接着跟。 */
 #define UV_FOLD_SLACK         28.0f
 /* 主页：设备与参数、打开串口。它是这个页面的落脚点，任何时候都不可关闭
- * （cui_dock_panel 传 NULL 就是"没有 x"），一个面板都没有的页面没有意义。 */
+ * （标签的 no_close 就是"没有 x"），一个标签都没有的页面没有意义。 */
 #define UV_HOME_NAME          "home"
 #define UV_HOME_TITLE         "主页###" UV_HOME_NAME
-/* 日志正文右键菜单的浮层 id。菜单在停靠空间之外统一画（见 uv_context_menu），
- * 所以这个 id 不随面板标签变化，一个页面只有一份。 */
+/* 日志正文右键菜单的浮层 id。菜单在标签页正文之外统一画（见 uv_context_menu），
+ * 所以这个 id 不随标签变化，一个页面只有一份。 */
 #define UV_CTX_ID             "uartview/context"
 
 typedef enum uv_param {
@@ -215,7 +219,6 @@ struct uv_page;   /* 收包线程要回指所属页面，先声明 */
 
 typedef struct uv_port {
     bool used;
-    bool panel_open;                 /* 交给停靠空间的关闭开关：它为 false 就是标签上的 x 被点了 */
     int slot;
 
     char name[UV_PORT_NAME_CAP];     /* "COM3" */
@@ -310,8 +313,6 @@ typedef struct uv_port {
 
     unsigned char drain[UV_RX_CHUNK];
 
-    cui_id tab_id;                   /* 本帧这个面板的标签 id，用来判断焦点是不是在它上面 */
-
     struct uv_page *owner;           /* 所属页面：收包线程借它叫醒界面 */
     ULONGLONG last_wake;             /* 上次叫醒的时刻，用来节流 */
 } uv_port;
@@ -339,12 +340,12 @@ struct uv_page {
     int setup_data_bits, setup_stop_bits, setup_parity;
 
     uv_port slots[UV_MAX_PORTS];
-    int active_slot;                 /* 状态栏描述谁：-1 表示停在主页 */
-    int built_port;                  /* 本帧画出来的端口面板，-1 表示没有 */
-    bool built_setup;
+    int active_slot;                 /* 选中的那个标签页：-1 表示停在主页 */
 
-    bool layout_dirty;
-    char layout[512];
+    /* 标签条的顺序：主页与每路串口都在这张表里（-1 是主页，其余是槽位号）。
+     * 它只记身份，槽位被关掉时由 uv_tab_sync 摘掉；新开的串口追加在末尾。 */
+    int tab_order[UV_MAX_PORTS + 1];
+    int tab_count;
 
     /* 分隔条上一帧是否被指着（决定它亮不亮）。只有一条分隔条、且同一时刻
      * 只有一路串口的面板在画，所以它是页面级的瞬间状态，不像 split / fn_tab
@@ -707,7 +708,6 @@ static uv_port *uv_slot_alloc(uv_page *p) {
         a->slot = i;
         a->used = true;
         a->owner = p;
-        a->panel_open = true;
         a->name[0] = a->description[0] = a->title[0] = 0;
         uv_wait_cancel(a);              /* 槽位会被复用：别把上一路的等待状态带过来 */
         a->baud = p->setup_baud;
@@ -765,7 +765,6 @@ static uv_port *uv_slot_alloc(uv_page *p) {
         a->fn_fold = false;
         a->send_busy = false;
         a->send_busy_until = 0;
-        a->tab_id = 0;
         uv_send_restore(a);
         return a;
     }
@@ -1287,8 +1286,6 @@ static void uv_port_stop(uv_page *p, uv_port *a, bool announce) {
     else if (p->msg_slot == a->slot) p->msg_slot = -1;   /* 槽位会被下一路复用，别把旧消息带过去 */
     uv_wait_cancel(a);
     a->used = false;
-    a->panel_open = false;
-    a->tab_id = 0;
 }
 
 /* 状态栏里的设备下拉选了另一个口：用同样的参数换设备，失败就把原来的开回来。 */
@@ -2031,50 +2028,68 @@ static void uv_setup_baud_sync(cui_ctx *ui, uv_page *p) {
 }
 
 /* ------------------------------------------------------------------------ */
-/* 布局：面板的开关与选中                                                    */
+/* 标签条：顺序与选中                                                        */
 /* ------------------------------------------------------------------------ */
 
-/* 把当前的面板集合写成一份布局（全部放在一个叶子里，标签页排列），并在要
- * 选中的那个面板上打 *。只有在“打开新串口”这种结构性变化时才用：平时的
- * 开关标签交给停靠空间自己修选中项，用户拖出来的分栏不会被我们抹平。 */
-static void uv_layout_refresh(uv_page *p, int select_slot) {
-    size_t cap = sizeof p->layout, n = 0;
-    int w;
-
-    /* 格式是 "dock1 " + 一个节点：顶层就是叶子时直接写 [..]，括号只属于 h/v 分栏。
-     * 空格也是格式的一部分，少了它整串都解析失败。 */
-    w = snprintf(p->layout, cap, "dock1 [");
-    n = w > 0 ? (size_t)w : 0;
-
-    /* 主页永远排第一，也永远不会被写成 -（关闭）：它是这个页面的落脚点 */
-    w = snprintf(p->layout + n, cap - n, "%s" UV_HOME_NAME, select_slot < 0 ? "*" : "");
-    if (w > 0 && (size_t)w < cap - n) n += (size_t)w; else n = cap - 1;
-
-    for (int i = 0; i < UV_MAX_PORTS; i++) {
-        uv_port *a = &p->slots[i];
-        if (!a->used) continue;
-        /* 同一片叶子里出现两个 * 会让解析失败：只有 select_slot 那一个带星 */
-        w = snprintf(p->layout + n, cap - n, ",%suart_p%d", i == select_slot ? "*" : "", i);
-        if (w > 0 && (size_t)w < cap - n) n += (size_t)w; else { n = cap - 1; break; }
+/* 标签条的顺序（tab_order）里存的是"标签的身份"：
+ *      -1        主页（永远有，且只有一份）
+ *      0..7      某一路串口的槽位号
+ * 把主页也放进顺序表（而不是钉在第一个），是因为标签条允许拖动重排：用户把
+ * COM5 拖到主页前面是完全合理的，顺序表不支持的话，控件那边挪了位置、我们这
+ * 边没挪，下一帧就会弹回去，选中项还会跟着错一位。
+ *
+ * 对齐规则：
+ *   ① 摘掉已经关掉的槽位（标签上的 x、拔线、换设备都走 uv_port_stop）；
+ *   ② 主页缺失时补回第 0 位（首帧就是这个情况）；
+ *   ③ 新开的槽位按槽位号顺序补在末尾（打开一路串口就多一个标签，排在最后）。
+ * 重建而不只是改，是因为槽位号会被复用：关掉 COM3 再打开 COM5 可能拿到同一个
+ * 槽位，老顺序里那个位置必须先被摘掉，否则新标签会"插队"到原来那一位。
+ * 用户的拖动重排不动它：顺序在 uv_tab_move 里改，这里只做存在性对齐。 */
+static void uv_tab_sync(uv_page *p) {
+    int n = 0;
+    bool home = false;
+    for (int i = 0; i < p->tab_count; i++) {
+        int s = p->tab_order[i];
+        if (s == -1) {
+            if (home) continue;
+            home = true;
+            p->tab_order[n++] = -1;
+        } else if (s >= 0 && s < UV_MAX_PORTS && p->slots[s].used) {
+            p->tab_order[n++] = s;
+        }
     }
-    w = snprintf(p->layout + n, cap - n, "]");
-    (void)w;
-    p->layout_dirty = true;
+    if (!home) {
+        /* 首帧（或者主页被谁从表里弄丢了）：补回最前面 */
+        for (int i = n; i > 0; i--) p->tab_order[i] = p->tab_order[i - 1];
+        p->tab_order[0] = -1;
+        n++;
+    }
+    p->tab_count = n;
+    for (int s = 0; s < UV_MAX_PORTS; s++) {
+        if (!p->slots[s].used) continue;
+        bool have = false;
+        for (int i = 0; i < p->tab_count; i++) if (p->tab_order[i] == s) { have = true; break; }
+        if (!have && p->tab_count < UV_MAX_PORTS + 1) p->tab_order[p->tab_count++] = s;
+    }
 }
 
-/* 把停靠空间当下的布局回写进 p->layout（每帧画完存一份）。
- *
- * 这份文本是布局的**唯一真相**：停靠空间内部那张表挂在框架的状态表里，和悬停、
- * 滚动一样只是缓存，约 300 帧没画到就会被回收（切到别的页面几秒就够）。回收后
- * 框架拿 opts.layout 重建，而这里存的就是最新那份——标签顺序、分栏、关掉的面板、
- * 当前选中的标签都在里面，重建是无损的。以前那份是写死的常量，只写了主页，
- * 于是用户切回来发现选中的标签回退、别的串口标签像被收掉了。
- *
- * 截断了就不存——宁可留上一份完整的，也不要拿半截布局去喂解析器。 */
-static void uv_layout_save(cui_ctx *ui, uv_page *p) {
-    char text[sizeof p->layout];
-    size_t n = cui_dock_save(ui, UV_DOCK_ID, text, sizeof text);
-    if (n > 0 && n < sizeof text) memcpy(p->layout, text, n + 1);
+/* 槽位 / 主页（slot = -1）在标签条上的下标；不在条上返回 -1。 */
+static int uv_tab_index(const uv_page *p, int slot) {
+    for (int i = 0; i < p->tab_count; i++) if (p->tab_order[i] == slot) return i;
+    return -1;
+}
+
+/* 拖动重排：把 from 处的标签挪到 to 处。选中项不用管——cui_doc_tabs 已经
+ * 把"选中项跟随移动"算好写回来了，这里只挪自己的顺序表。 */
+static void uv_tab_move(uv_page *p, int from, int to) {
+    if (from < 0 || to < 0 || from >= p->tab_count || to >= p->tab_count || from == to) return;
+    int tmp = p->tab_order[from];
+    if (from < to) {
+        for (int i = from; i < to; i++) p->tab_order[i] = p->tab_order[i + 1];
+    } else {
+        for (int i = from; i > to; i--) p->tab_order[i] = p->tab_order[i - 1];
+    }
+    p->tab_order[to] = tmp;
 }
 
 /* 主页：设备与参数，外加“打开串口”。开出来的串口会成为新的标签页。 */
@@ -2151,7 +2166,6 @@ static bool uv_port_start(cui_ctx *ui, uv_page *p) {
     if (!uv_view_create(ui, a)) {
         uv_msg(p, "%s 的日志视图创建失败", a->name);
         a->used = false;
-        a->panel_open = false;
         return false;
     }
     uv_port_theme(a, p->light);
@@ -2168,13 +2182,13 @@ static bool uv_port_start(cui_ctx *ui, uv_page *p) {
     uv_msg_at(p, a->slot, "已打开 %s @ %s", a->name, line);
     cui_logview_view_reveal(a->view, UINT64_MAX, true);
 
-    uv_layout_refresh(p, a->slot);
+    /* 新标签排到条带末尾（uv_tab_sync 下一帧补进来），并停在新开的那一页上 */
     p->active_slot = a->slot;
     return true;
 }
 
 /* ------------------------------------------------------------------------ */
-/* 面板：主页                                                                */
+/* 标签页：主页                                                              */
 /* ------------------------------------------------------------------------ */
 
 static void uv_draw_setup(cui_ctx *ui, uv_page *p) {
@@ -2189,59 +2203,58 @@ static void uv_draw_setup(cui_ctx *ui, uv_page *p) {
     int free_slot = -1;
     for (int i = 0; i < UV_MAX_PORTS; i++) if (!p->slots[i].used) { free_slot = i; break; }
 
-    /* open 传 NULL：主页没有 x，任何时候都关不掉（Ctrl+W 也不会把它收起） */
-    cui_dock_panel(ui, UV_HOME_TITLE, NULL, .icon = CUI_CODICON_HOME) {
-        p->built_setup = true;
-        /* 卡片约 360 点高。上段被拖矮（或窗口只有最小高度）时它会放不下，
-         * 所以外面套一层滚动区：宁可滚一下也要让"打开串口"够得着——那是这
-         * 一页唯一的入口，被裁掉就等于没法用。 */
-        cui_scroll(ui, .width = CUI_FILL, .height = CUI_FILL) {
-            cui_column(ui, .width = CUI_FILL, .pad = 20, .align = CUI_ALIGN_CENTER) {
-                cui_card(ui, .width = CUI_FILL, .max_width = 380, .pad = 18, .gap = 12) {
-                    /* 标题行：图标 + 两行文字 + 右侧刷新 */
-                    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 12, .align = CUI_ALIGN_CENTER) {
-                        cui_column(ui, .width = CUI_PX(40), .height = CUI_PX(40),
-                                   .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER,
-                                   .bg = CUI_COLOR_ACCENT_SUBTLE, .radius = 10) {
-                            cui_icon(ui, CUI_CODICON_PLUG, 20, CUI_COLOR_ACCENT);
-                        }
-                        cui_column(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 2) {
-                            cui_text(ui, "串口连接", .size = 15, .color = CUI_COLOR_FOREGROUND);
-                            cui_text(ui, "选择设备与通信参数后打开", .size = 12,
-                                     .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
-                        }
-                        if (cui_icon_button(ui, CUI_ICON_REFRESH_CW, .size = CUI_SIZE_SM,
-                                            .tooltip = "重新枚举串口设备")) {
-                            uv_refresh_ports(p, true);
-                        }
+    /* 主页是标签条上的第一页，标签上没有 x（no_close）：任何时候都关不掉，
+     * Ctrl+W 也不会把它收起来——它是"再打开一路串口"的唯一入口。
+     *
+     * 卡片约 360 点高。上段被拖矮（或窗口只有最小高度）时它会放不下，
+     * 所以外面套一层滚动区：宁可滚一下也要让"打开串口"够得着——那是这
+     * 一页唯一的入口，被裁掉就等于没法用。 */
+    cui_scroll(ui, .width = CUI_FILL, .height = CUI_FILL) {
+        cui_column(ui, .width = CUI_FILL, .pad = 20, .align = CUI_ALIGN_CENTER) {
+            cui_card(ui, .width = CUI_FILL, .max_width = 380, .pad = 18, .gap = 12) {
+                /* 标题行：图标 + 两行文字 + 右侧刷新 */
+                cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 12, .align = CUI_ALIGN_CENTER) {
+                    cui_column(ui, .width = CUI_PX(40), .height = CUI_PX(40),
+                               .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER,
+                               .bg = CUI_COLOR_ACCENT_SUBTLE, .radius = 10) {
+                        cui_icon(ui, CUI_CODICON_PLUG, 20, CUI_COLOR_ACCENT);
                     }
-
-                    cui_separator(ui);
-
-                    if (no_port) {
-                        cui_text(ui, "未发现串口设备", .width = CUI_FILL, .size = 12,
-                                 .color = CUI_COLOR_TEXT_SECONDARY);
-                        cui_text(ui, "接上设备后会自动出现在这里；也可以点右上角的刷新重新枚举。",
-                                 .width = CUI_FILL, .size = 11, .color = CUI_COLOR_TEXT_MUTED);
-                    } else {
-                        uv_field(ui, "串口设备", "uart.setup.port", p->choices, n, &p->setup_port, false);
-                        /* 首页改波特率也算"用了一次这个速率"：下次打开（哪怕换了设备）就照它来，
-                         * 别的实例的主页也跟着变。只有真提交了才记，展开又收起不会写盘。 */
-                        if (uv_baud_field(ui, "波特率", UV_SETUP_BAUD_ID, &p->setup_baud, false))
-                            cim_config_set_baud_last(uv_baud_rate(&p->setup_baud));
-                        uv_field(ui, "数据位", "uart.setup.data_bits", k_data_bits,
-                                 (int)(sizeof k_data_bits / sizeof k_data_bits[0]), &p->setup_data_bits, false);
-                        uv_field(ui, "停止位", "uart.setup.stop_bits", k_stop_bits,
-                                 (int)(sizeof k_stop_bits / sizeof k_stop_bits[0]), &p->setup_stop_bits, false);
-                        uv_field(ui, "校验位", "uart.setup.parity", k_parities,
-                                 (int)(sizeof k_parities / sizeof k_parities[0]), &p->setup_parity, false);
+                    cui_column(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 2) {
+                        cui_text(ui, "串口连接", .size = 15, .color = CUI_COLOR_FOREGROUND);
+                        cui_text(ui, "选择设备与通信参数后打开", .size = 12,
+                                 .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
                     }
-
-                    if (cui_button(ui, "打开串口", .variant = CUI_BUTTON_PRIMARY,
-                                   .icon = CUI_CODICON_PLUG, .full_width = true,
-                                   .disabled = no_port || free_slot < 0)) {
-                        uv_port_start(ui, p);
+                    if (cui_icon_button(ui, CUI_ICON_REFRESH_CW, .size = CUI_SIZE_SM,
+                                        .tooltip = "重新枚举串口设备")) {
+                        uv_refresh_ports(p, true);
                     }
+                }
+
+                cui_separator(ui);
+
+                if (no_port) {
+                    cui_text(ui, "未发现串口设备", .width = CUI_FILL, .size = 12,
+                             .color = CUI_COLOR_TEXT_SECONDARY);
+                    cui_text(ui, "接上设备后会自动出现在这里；也可以点右上角的刷新重新枚举。",
+                             .width = CUI_FILL, .size = 11, .color = CUI_COLOR_TEXT_MUTED);
+                } else {
+                    uv_field(ui, "串口设备", "uart.setup.port", p->choices, n, &p->setup_port, false);
+                    /* 首页改波特率也算"用了一次这个速率"：下次打开（哪怕换了设备）就照它来，
+                     * 别的实例的主页也跟着变。只有真提交了才记，展开又收起不会写盘。 */
+                    if (uv_baud_field(ui, "波特率", UV_SETUP_BAUD_ID, &p->setup_baud, false))
+                        cim_config_set_baud_last(uv_baud_rate(&p->setup_baud));
+                    uv_field(ui, "数据位", "uart.setup.data_bits", k_data_bits,
+                             (int)(sizeof k_data_bits / sizeof k_data_bits[0]), &p->setup_data_bits, false);
+                    uv_field(ui, "停止位", "uart.setup.stop_bits", k_stop_bits,
+                             (int)(sizeof k_stop_bits / sizeof k_stop_bits[0]), &p->setup_stop_bits, false);
+                    uv_field(ui, "校验位", "uart.setup.parity", k_parities,
+                             (int)(sizeof k_parities / sizeof k_parities[0]), &p->setup_parity, false);
+                }
+
+                if (cui_button(ui, "打开串口", .variant = CUI_BUTTON_PRIMARY,
+                               .icon = CUI_CODICON_PLUG, .full_width = true,
+                               .disabled = no_port || free_slot < 0)) {
+                    uv_port_start(ui, p);
                 }
             }
         }
@@ -2249,7 +2262,7 @@ static void uv_draw_setup(cui_ctx *ui, uv_page *p) {
 }
 
 /* ------------------------------------------------------------------------ */
-/* 面板：一路串口的接收日志                                                   */
+/* 标签页：一路串口的接收日志                                                 */
 /* ------------------------------------------------------------------------ */
 
 /* ------------------------------------------------------------------------ */
@@ -2265,8 +2278,8 @@ static void uv_draw_setup(cui_ctx *ui, uv_page *p) {
  *      ③ 之后每帧 cui_context_menu_begin_at 填项（点外面、Esc、选完一项都
  *         由 CUI 自己收起菜单）。
  *
- *  菜单必须在停靠空间**之外**画：浮动层的 id 会带上当前 id 作用域，如果放在
- *  面板里，每个面板各有一份菜单，切走之后就收不掉了。所以这里在页面作用域
+ *  菜单必须在标签页正文**之外**画：浮动层的 id 会带上当前 id 作用域，如果放在
+ *  正文里，每换一页就各有一份菜单，切走之后就收不掉了。所以这里在页面作用域
  *  统一定位、填充、分派一次。
  *
  *  菜单项与日志页一致：复制（无选区时禁用）、查找、展开查找结果（无命中时禁用）、
@@ -2274,7 +2287,7 @@ static void uv_draw_setup(cui_ctx *ui, uv_page *p) {
  *  滚动两项固定放在最下面：它们属于"看"的收尾动作，夹在打开入口中间会把
  *  常用项推得更远。 */
 static void uv_context_menu(cui_ctx *ui, uv_page *p) {
-    /* 绑定的视图已经销毁（面板被 × 关掉）：菜单里的"复制/滚动"没有对象了 */
+    /* 绑定的视图已经销毁（标签页被 × 关掉）：菜单里的"复制/滚动"没有对象了 */
     if (p->ctx_view) {
         bool alive = false;
         for (int i = 0; i < UV_MAX_PORTS; i++)
@@ -2367,31 +2380,25 @@ static void uv_context_menu(cui_ctx *ui, uv_page *p) {
 }
 
 static void uv_draw_port(cui_ctx *ui, uv_page *p, uv_port *a) {
-    cui_dock_panel(ui, a->title, &a->panel_open, .icon = CUI_CODICON_PLUG) {
-        /* 面板建出来的这一帧，标签 id 就是刚提交的这个面板：焦点在它上面说明它被激活 */
-        a->tab_id = cui_last_id(ui);
-        p->built_port = a->slot;
-
-        /* 面板里只放接收日志：发送区已经搬到页面中段的功能面板（一路串口只有
-         * 一份发送选项，跟着标签跑比每个面板各带一条发送条更省地方，也不会出现
-         * "在 A 面板输入、点 B 面板的发送"这种错位）。 */
-        if (a->view) {
-            char lid[48];
-            snprintf(lid, sizeof lid, "uart.log.%d", a->slot);
-            /* 右键命中用**上一帧**矩形判定（与 CUI 内部命中测试同一套规则），
-             * 本帧矩形要等绘制提交之后才拿得到。菜单本身在停靠空间之外画，
-             * 这里只记下"落在哪一路"。 */
-            cui_rect body = cui_get_rect(ui, cui_make_id(ui, lid));
-            cui_vec2 m = cui_mouse_pos(ui);
-            if (cui_mouse_clicked(ui, CUI_MOUSE_RIGHT) &&
-                m.x >= body.x && m.x < body.x + body.w &&
-                m.y >= body.y && m.y < body.y + body.h)
-                p->ctx_hit_slot = a->slot;
-            cui_logview_view_draw(ui, lid, a->view, CUI_FILL, CUI_FILL);
-        } else {
-            cui_text(ui, "日志视图不可用", .width = CUI_FILL,
-                     .color = CUI_COLOR_TEXT_SECONDARY);
-        }
+    /* 标签页的正文里只放接收日志：发送区已经搬到页面中段的功能面板（一路串口
+     * 只有一份发送选项，跟着标签跑比每个标签各带一条发送条更省地方，也不会出现
+     * "在 A 标签输入、点 B 标签的发送"这种错位）。 */
+    if (a->view) {
+        char lid[48];
+        snprintf(lid, sizeof lid, "uart.log.%d", a->slot);
+        /* 右键命中用**上一帧**矩形判定（与 CUI 内部命中测试同一套规则），
+         * 本帧矩形要等绘制提交之后才拿得到。菜单本身在正文之外画，
+         * 这里只记下"落在哪一路"。 */
+        cui_rect body = cui_get_rect(ui, cui_make_id(ui, lid));
+        cui_vec2 m = cui_mouse_pos(ui);
+        if (cui_mouse_clicked(ui, CUI_MOUSE_RIGHT) &&
+            m.x >= body.x && m.x < body.x + body.w &&
+            m.y >= body.y && m.y < body.y + body.h)
+            p->ctx_hit_slot = a->slot;
+        cui_logview_view_draw(ui, lid, a->view, CUI_FILL, CUI_FILL);
+    } else {
+        cui_text(ui, "日志视图不可用", .width = CUI_FILL,
+                 .color = CUI_COLOR_TEXT_SECONDARY);
     }
 }
 
@@ -3209,26 +3216,6 @@ static void uv_status(cui_ctx *ui, uv_page *p) {
 /* 每帧                                                                      */
 /* ------------------------------------------------------------------------ */
 
-/* 收起被 x 关掉的面板、修活动面板。主页没有 x，不会被收掉。 */
-static void uv_settle(cui_ctx *ui, uv_page *p) {
-    for (int i = 0; i < UV_MAX_PORTS; i++) {
-        uv_port *a = &p->slots[i];
-        if (a->used && !a->panel_open) uv_port_stop(p, a, true);
-    }
-
-    if (p->built_port >= 0 && p->slots[p->built_port].used) p->active_slot = p->built_port;
-    else if (p->built_setup) p->active_slot = -1;
-    if (p->active_slot >= 0 && !p->slots[p->active_slot].used) p->active_slot = -1;
-
-    /* 用户把面板拖成了分栏、几个同时可见时，以键盘焦点所在的标签为准 */
-    cui_id focused = cui_focused_id(ui);
-    if (focused) {
-        for (int i = 0; i < UV_MAX_PORTS; i++)
-            if (p->slots[i].used && p->slots[i].tab_id && p->slots[i].tab_id == focused)
-                p->active_slot = i;
-    }
-}
-
 /* 收包线程 → 界面：数据到了就把帧循环叫醒一次（回调必须线程安全，内部自己节流）。 */
 void uartview_page_set_waker(uv_page *p, void (*wake)(void *user), void *user) {
     if (!p) return;
@@ -3250,11 +3237,9 @@ uv_page *uartview_page_create(cui_ctx *ui, bool light) {    if (!ui) return NULL
     p->setup_stop_bits = 0;     /* 1 */
     p->setup_parity = 0;        /* 无 */
     p->active_slot = -1;
-    p->built_port = -1;
     p->msg_slot = -1;
     p->ctx_hit_slot = -1;
 
-    uv_layout_refresh(p, -1);
     uv_refresh_ports(p, false);
     if (!p->ports || !p->ports->length)
         uv_msg(p, "未发现串口设备，可点刷新重试");
@@ -3291,7 +3276,6 @@ void uartview_page_tick(cui_ctx *ui, uv_page *p) {
     for (int i = 0; i < UV_MAX_PORTS; i++) {
         uv_port *a = &p->slots[i];
         if (!a->used) continue;
-        a->tab_id = 0;
         /* 后台标签也要推进视图的 IO 队列：它不绘制，append 的完成项就没人取，
          * 32 个写槽一满，后面收到的显示数据只能丢。原始流落盘不受影响，但界面
          * 会缺一段，用户看到的就是"后台串口丢了很多"。 */
@@ -3378,15 +3362,79 @@ void uartview_page_tick(cui_ctx *ui, uv_page *p) {
     }
 }
 
+/* 上段：标签条 + 选中的那一页。
+ *
+ * 标签条与正文共用一列：条带坐在 SURFACE_MUTED 上、正文是 SURFACE，选中的那一
+ * 页和下面的正文连成一片——和日志页、停靠面板的层次是同一套。
+ *
+ * 本帧的点击结果当场生效：点了哪一页，下面的正文这一帧就换成哪一页（引擎的
+ * 标签条自己晚一帧才把高亮挪过去，这一帧高亮还是旧页——与日志页一致）。 */
+static void uv_tabs_draw(cui_ctx *ui, uv_page *p) {
+    /* 先对齐顺序：关掉的槽位摘掉、缺的主页补回来、新开的补在末尾，然后才铺标签 */
+    uv_tab_sync(p);
+
+    cui_doc_tab tabs[UV_MAX_PORTS + 1];
+    memset(tabs, 0, sizeof tabs);
+    int n = 0;
+    for (int i = 0; i < p->tab_count; i++) {
+        int s = p->tab_order[i];
+        if (s < 0) {
+            tabs[n].title = UV_HOME_TITLE;
+            tabs[n].icon = CUI_CODICON_HOME;
+            tabs[n].tooltip = "设备与参数：选择串口并打开";
+            tabs[n].no_close = true;    /* 主页常驻：它是"再开一路"的唯一入口 */
+        } else {
+            uv_port *a = &p->slots[s];
+            tabs[n].title = a->title;
+            tabs[n].icon = CUI_CODICON_PLUG;
+            tabs[n].tooltip = a->description[0] ? a->description : a->name;
+        }
+        n++;
+    }
+
+    /* 选中项每帧从 active_slot 现算：页面状态只有这一份，标签条不另存一份，
+     * 免得两边对不上（例如串口是被状态栏/设备插拔关掉的）。 */
+    int sel = uv_tab_index(p, p->active_slot >= 0 ? p->active_slot : -1);
+    if (sel < 0) sel = 0;
+    /* shortcuts：Ctrl+Tab / Ctrl+Shift+Tab / Ctrl+W 在窗口任意位置生效，
+     * 与日志页保持一致 */
+    cui_doc_tabs_result r = cui_doc_tabs(ui, UV_TABS_ID, tabs, n, &sel,
+                                        .shortcuts = true);
+
+    /* 先移动再关闭：同一帧里两件事都发生时，关闭的下标才指在移动后的位置上
+     * （与日志页同一套次序）。 */
+    if (r.move_from >= 0 && r.move_to >= 0) uv_tab_move(p, r.move_from, r.move_to);
+    if (r.close >= 0 && r.close < n && p->tab_order[r.close] >= 0) {
+        /* 主页那张标签没有 x（no_close），走到这里的一定是某一路串口 */
+        uv_port *a = &p->slots[p->tab_order[r.close]];
+        uv_port_stop(p, a, true);       /* 关标签 = 关串口：线程、句柄、视图一起收 */
+        uv_tab_sync(p);
+        /* 关掉的是选中项：停在同一位置上（也就是原来的后一页）；关掉的是它
+         * 前面那一页：选中项跟着左移一位。 */
+        if (sel > r.close) sel--;
+        else if (sel == r.close) sel = UV_MIN(r.close, p->tab_count - 1);
+    }
+    if (sel < 0) sel = 0;
+    if (sel >= p->tab_count) sel = p->tab_count - 1;
+    p->active_slot = sel >= 0 ? p->tab_order[sel] : -1;
+}
+
+/* 上段整块：条带在上，正文在下。 */
+static void uv_tabs_and_body(cui_ctx *ui, uv_page *p) {
+    cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0,
+               .bg = CUI_COLOR_SURFACE_MUTED) {
+        uv_tabs_draw(ui, p);
+        cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .clip = true,
+                .bg = CUI_COLOR_SURFACE) {
+            if (p->active_slot < 0) uv_draw_setup(ui, p);
+            else uv_draw_port(ui, p, &p->slots[p->active_slot]);
+        }
+    }
+}
+
 void uartview_page_draw(cui_ctx *ui, uv_page *p) {
     if (!ui || !p) return;
 
-    if (p->layout_dirty) {
-        if (cui_dock_load(ui, UV_DOCK_ID, p->layout)) p->layout_dirty = false;
-    }
-
-    p->built_port = -1;
-    p->built_setup = false;
     p->ctx_hit_slot = -1;
 
     /* 中段只属于"某一路串口"：停在首页时它既不存在也不参与布局，上段直接吃满
@@ -3422,29 +3470,14 @@ void uartview_page_draw(cui_ctx *ui, uv_page *p) {
             top_px = want;
         }
 
-        /* 上：接收区（停靠空间；一个串口一个面板，面板里只有接收日志） */
+        /* 上：接收区（标签条 + 选中的那一页；页里只有这一路的接收日志） */
         cui_box(ui, .width = CUI_FILL,
                 .height = (act && !folded) ? CUI_PX(top_px) : CUI_FILL,
                 .min_height = UV_MIN_TOP) {
-            /* .layout 是重建用的那份（也是首次运行的初值）。停靠空间内部状态被回收后
-             * 就用这串重建；写死常量的话，切走几秒再回来只剩主页（见 uv_layout_save）。 */
-            cui_dockspace(ui, UV_DOCK_ID,
-                          .layout = p->layout,
-                          .width = CUI_FILL, .height = CUI_FILL,
-                          .min_panel_width = 240, .min_panel_height = 120,
-                          .shortcuts = true) {
-                uv_draw_setup(ui, p);
-                for (int i = 0; i < UV_MAX_PORTS; i++)
-                    if (p->slots[i].used) uv_draw_port(ui, p, &p->slots[i]);
-            }
-            /* 画完立刻把布局存一份：这一帧用户改过的东西（拖分栏、关标签、换选中）
-             * 只有存下来才算数，下一次重建才拿得回来。layout_dirty 期间不存：那一帧
-             * 手里还是"刚改完、还没加载"的意图（打开串口时把 * 标在新面板上），
-             * 存下去会把意图覆盖成旧状态。 */
-            if (!p->layout_dirty) uv_layout_save(ui, p);
-            /* 先收拾被 × 关掉的面板（视图在这一步销毁），再画右键菜单：
-             * 菜单的绑定对象如果已经没了，会在这里同帧收起 */
-            uv_settle(ui, p);
+            uv_tabs_and_body(ui, p);
+            /* 刚刚可能点了别的标签：中段与分隔条这一帧就跟着换到新选中的那一路
+             * （上段的像素高度还是按旧比例算的，下一帧自己会对齐）。 */
+            act = uv_active_port(p);
         }
 
         if (act) {

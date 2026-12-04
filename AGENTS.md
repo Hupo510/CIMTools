@@ -19,7 +19,7 @@
    `.agent/skills/cui-component-dev/SKILL.md`。
 5. 涉及 JSON 配置、设置持久化或 `jansson.h` 时，读
    `.agent/skills/jansson/SKILL.md`。
-6. 需要日志视图、串口线程、停靠布局的深入数据流时，读
+6. 需要日志视图、串口线程、标签页布局的深入数据流时，读
    `.agent/skills/cimtools-project/references/architecture-details.md`。
 7. 要构建、要截图、要用脚本点界面 → 直接看本文件「构建」和「调试」两节，
    脚本是 `tools/build_app.sh` 与 `tools/harness/inject.c`。
@@ -115,12 +115,18 @@ main()
   （本工程里是 `uartview_page_destroy`），否则回调可能在页面数据已经释放之后
   被触达。
 
-### 停靠面板
+### 文档标签页
 
-- 串口页使用 `cui_dockspace` 和 `cui_dock_panel`。
-- 面板标题中的 `###name` 是稳定身份；布局字符串使用 `name`。
-- 串口设备面板有竖排完整列表和横排单行工具栏两种停靠布局。
-- 动态切换使用 `cui_dock_load()`，不要直接修改 CUI 内部停靠树。
+- 串口页的上段用 `cui_doc_tabs`（与日志页同一个组件）：主页 + 每路串口一个标签，
+  正文只画选中的那一页。不要再改回 `cui_dockspace`——那里能分栏、能拖出去停靠，
+  但对"一个串口一页"来说是多余的复杂度，两页的标签条外观也会不一致。
+- 标签标题里的 `###name` 是稳定身份（`cui_doc_tab::title` 按整串算 id），改名不换标签。
+  主页那张带 `no_close`，没有 x，Ctrl+W 也关不掉。
+- 顺序存在 `uv_page::tab_order`（`-1` = 主页，其余是槽位号），`uv_tab_sync` 每帧对齐：
+  摘掉已关的槽位、补回主页、新开的追加在末尾。`cui_doc_tabs` 只报告 `move_from/to`，
+  顺序表得自己挪——**主页也要能被拖动**，否则控件挪了、我们没挪，下一帧会弹回去。
+- 关闭标签 = `uv_port_stop(p, a, true)`：线程、句柄、视图一起收，状态栏报"已关闭"。
+- 选中项不另存：每帧从 `active_slot` 现算下标，避免两份状态对不上。
 
 ### 主题（含窗口标题栏）
 
