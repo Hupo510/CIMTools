@@ -1,29 +1,37 @@
 /* ============================================================================
  *  uartview.c —— 串口调试器页面
  * ----------------------------------------------------------------------------
- *  页面结构：上面是停靠空间，下面是状态栏。
+ *  页面结构：上（接收）/ 中（功能）/ 下（状态栏）三段，上中之间可拖。
  *
  *      ┌──────────────────────────────────────────────────────────────┐
- *      │ 主页 │ COM3 │ COM5 │              ← 每个已打开的串口一个面板 │
+ *      │ 主页 │ COM3 │ COM5 │   ← 每个已打开的串口一个面板（接收日志） │
+ *      │ ┌──────────────────────────────────────────────────────────┐ │
+ *      │ │ ⏻  串口连接  或  这一路的 cui_logview 正文                │ │
+ *      │ └──────────────────────────────────────────────────────────┘ │
+ *      ╞══════════════════════════════════════════════════════════════╡ ← 拖这里
+ *      │ 单条发送 │ 多条发送      ← 功能面板：cui_tabs，一路串口一套    │
+ *      │ ┌──────────────────────────────────────────────────────────┐ │
+ *      │ │ 待发送文本（等宽多行输入框）                              │ │
+ *      │ └──────────────────────────────────────────────────────────┘ │
+ *      │ ☐Hex编码 ☐Esc转义 追加[CRLF▾] │ ☐定时发送 [1000]ms │ Tx:0 B │ │
+ *      │ │ ☐RTS ☐DTR │ [发送]                                        │ │
  *      ├──────────────────────────────────────────────────────────────┤
- *      │  ┌──────────────────────────────────────┐                    │
- *      │  │ ⏻  串口连接                    ⟳     │  ← 主页：一张卡片   │
- *      │  │    选择设备与通信参数                │                    │
- *      │  │    ─────────────────────────────     │                    │
- *      │  │    串口设备  [ COM3            ▾ ]   │                    │
- *      │  │    波特率    [ 115200          ▾ ]   │                    │
- *      │  │    数据位    [ 8               ▾ ]   │                    │
- *      │  │    停止位    [ 1               ▾ ]   │                    │
- *      │  │    校验位    [ 无              ▾ ]   │                    │
- *      │  │    [          打开串口            ]  │                    │
- *      │  └──────────────────────────────────────┘                    │
- *      ├──────────────────────────────────────────────────────────────┤
- *      │ ℹ 就绪  │            5 个串口可用      ← 停在主页时的状态栏        │
  *      │ 串口:COM3 ▾ 已打开 波特率:115200 ▾ 设置:8,1,无 ▾ │☑时间│      │
  *      │ ◉ASCII ○HEX │ 字节 12.4 KB  803 行                           │
  *      │               ← 串口面板时的状态栏：左边是这一路的配置，       │
  *      │                 分割线右边是这一路日志的状态                   │
  *      └──────────────────────────────────────────────────────────────┘
+ *
+ *  三段的分工
+ *  ----------
+ *   · 上：停靠空间。一个串口一个面板，面板里只有它的接收日志；标签上的 x
+ *     关掉这个串口。主页也在这里（选设备与参数、打开串口），永远关不掉——
+ *     它是"再打开一路串口"的入口，关掉了就没有地方可去。
+ *   · 中：功能面板（`cui_tabs`：单条发送 / 多条发送）。它描述的是**当前激活
+ *     的那一路串口**：停靠在主页标签上时没有对象，只画一句提示。
+ *   · 下：状态栏。不参与拖拽——它的高度由内容决定，拖它没有意义。
+ *  上中之间的比例存在 `uv_page::split` 里，拖动由 uv_draw_split 自绘的分隔条
+ *  处理（与侧栏拖宽度同一套做法：命中带 7 点、悬停点亮分割线、光标变上下箭头）。
  *
  *  规则
  *  ----
@@ -58,6 +66,7 @@
 #include "win_serial.h"
 #include "rawlog.h"      /* 原始字节落盘：数据面不依赖界面 */
 
+#include <math.h>      /* floorf：分割线对齐像素 */
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -95,6 +104,20 @@
 #define UV_PORT_CHOICE_CAP    64
 #define UV_SEND_CAP           2048
 
+/* 发送内容末尾追加的换行方式。顺序即下拉里的选项顺序，也是 uv_port::cr_index
+ * 的取值；UV_CR_NONE 之外都要补字节（"无"就一个也不补）。 */
+#define UV_CR_CRLF            0
+#define UV_CR_LF              1
+#define UV_CR_CR              2
+#define UV_CR_NONE            3
+#define UV_CR_COUNT           4
+/* 多条发送的指令区：一行一条，空行跳过 */
+#define UV_MULTI_CAP          4096
+/* 定时发送的周期（毫秒）。10 是 Windows 定时器分辨率的下限，再小只会空转 */
+#define UV_PERIOD_MIN         10
+#define UV_PERIOD_MAX         600000
+#define UV_PERIOD_DEFAULT     "1000"
+
 /* 接收数据的两套显示格式（顺序即状态栏那一格的选项顺序） */
 #define UV_FMT_HEX            0
 #define UV_FMT_ASCII          1
@@ -105,6 +128,16 @@
 #define UV_RX_GAP_MS          200u
 
 #define UV_DOCK_ID            "uartview/dockspace"
+/* 三段布局（上接收 / 中功能 / 下状态）里的上下分栏：
+ *   UV_STACK_ID  那个竖向容器的 id（要它的上一帧矩形来算可用高度）
+ *   UV_SEP_ID    分隔条的画布 id（命中带 7 点高，中间画 1 点线）
+ * 比例存在 uv_page::split 里，0..1 是上段占可用高度的比例。 */
+#define UV_STACK_ID           "uartview/stack"
+#define UV_SEP_ID             "uartview/split"
+#define UV_SEP_H              7.0f
+/* 拖到再小也不许小于：上段 180 还够看几行日志，下段 140 刚好放下输入框 + 选项行 */
+#define UV_MIN_TOP            180.0f
+#define UV_MIN_BOTTOM         140.0f
 /* 主页：设备与参数、打开串口。它是这个页面的落脚点，任何时候都不可关闭
  * （cui_dock_panel 传 NULL 就是"没有 x"），一个面板都没有的页面没有意义。 */
 #define UV_HOME_NAME          "home"
@@ -187,7 +220,26 @@ typedef struct uv_port {
     ULONGLONG last_rx_tick;          /* 上一块数据的到达时刻，用来判断“新一轮” */
 
     char send[UV_SEND_CAP];
-    bool newline;
+    /* 发送选项。全是这一路自己的：换个标签页、临时关掉再打开，选项都还在。
+     *   hex_send    把输入当十六进制字节解释（"AA BB" / "AABB" / "0xAA"）
+     *   esc_send    C 风格转义（"\r\n"、"\x41"）；与 hex_send 互斥，置灰的是它
+     *   cr_index    末尾追加哪种换行，见 UV_CR_*
+     *   timed_send  单条发送的定时开关；period 是两者共用的周期（毫秒文本）
+     *   tx_total    这一路累计写进串口的字节数（"Tx:" 那一格）
+     *   rts / dtr   输出电平，点一下立刻写 EscapeCommFunction
+     *   next_send_tick / next_multi_tick  定时器下一次到期时刻，0 表示没在跑 */
+    bool hex_send, esc_send;
+    int cr_index;
+    bool timed_send;
+    char period[16];
+    unsigned long long tx_total;
+    bool rts, dtr;
+    ULONGLONG next_send_tick;
+    char multi[UV_MULTI_CAP];        /* 多条发送：一行一条指令 */
+    bool multi_cycle;                /* 多条发送按周期轮流发 */
+    int multi_next;                  /* 轮到第几条（0 起） */
+    ULONGLONG next_multi_tick;
+
     unsigned char drain[UV_RX_CHUNK];
 
     cui_id tab_id;                   /* 本帧这个面板的标签 id，用来判断焦点是不是在它上面 */
@@ -226,6 +278,13 @@ struct uv_page {
     bool layout_dirty;
     char layout[512];
 
+    /* 三段布局：上面接收、下面功能，中间那条线可拖。比例 0..1 是上段占的高度，
+     * 拖动由 uv_draw_split 直接写回这里，所以存"用户调过的值"不需要再来一份
+     * 影子状态。 */
+    float split;
+    bool sep_hot;                    /* 分隔条上一帧是否被指着（决定它亮不亮） */
+    int fn_tab;                      /* 功能面板的页签：0 单条发送 / 1 多条发送 */
+
     /* 日志正文的右键菜单（照搬 src/logview 的做法）：
      *   ctx_hit_slot  本帧右键落在哪一路正文上，-1 = 没有；每帧开头重置
      *   ctx_view      菜单当前绑定的视图：面板关掉、或换了一路日志时收起来 */
@@ -260,6 +319,8 @@ static const char *const k_stop_bits[] = { "1", "1.5", "2" };
 static const char *const k_parities[] = { "无", "奇", "偶", "标记", "空格" };
 /* 接收显示的两种格式。顺序与 UV_FMT_HEX / UV_FMT_ASCII 一致 */
 static const char *const k_formats[] = { "HEX", "ASCII" };
+/* 发送内容末尾的换行。顺序与 UV_CR_* 一致 */
+static const char *const k_cr_items[] = { "CRLF", "LF", "CR", "无" };
 
 static const win_serial_byte_size k_data_bit_values[] = {
     WIN_SERIAL_FIVE_BITS, WIN_SERIAL_SIX_BITS, WIN_SERIAL_SEVEN_BITS, WIN_SERIAL_EIGHT_BITS
@@ -561,7 +622,21 @@ static uv_port *uv_slot_alloc(uv_page *p) {
         a->hex_fresh = true;
         a->last_rx_tick = 0;
         a->send[0] = 0;
-        a->newline = true;
+        /* 发送选项的初值：文本模式、末尾补 CRLF（改动前的行为）、不定时、
+         * 周期 1 秒、两个电平都低（与 win_serial_open 写进 DCB 的 DISABLE 一致，
+         * 界面上的勾选状态就等于线路的真实状态）。 */
+        a->hex_send = false;
+        a->esc_send = false;
+        a->cr_index = UV_CR_CRLF;
+        a->timed_send = false;
+        snprintf(a->period, sizeof a->period, "%s", UV_PERIOD_DEFAULT);
+        a->tx_total = 0;
+        a->rts = a->dtr = false;
+        a->next_send_tick = 0;
+        a->multi[0] = 0;
+        a->multi_cycle = false;
+        a->multi_next = 0;
+        a->next_multi_tick = 0;
         a->tab_id = 0;
         return a;
     }
@@ -984,6 +1059,12 @@ static bool uv_port_open_serial(cui_ctx *ui, uv_page *p, uv_port *a) {
     a->applied_stop_bits = a->stop_bits_index;
     a->applied_parity = a->parity_index;
 
+    /* 面板上记着的输出电平在打开后补写一次：DCB 是新配的，RTS/DTR 已经被
+     * configure 复位成"不置位"，和界面上的勾选状态对不上。用户可能是在串口
+     * 关着的时候勾的，这里补的就是那一下。失败不拦——有些转换器根本不接这两根线。 */
+    win_serial_write_rts(a->serial, a->rts ? TRUE : FALSE);
+    win_serial_write_dtr(a->serial, a->dtr ? TRUE : FALSE);
+
     /* 这一路现在真的能用了：设备与（自定义）速率都记进配置。下次启动时
      * 首页会默认选中这个设备，波特率候选表里也直接有这一档。 */
     cim_config_port_add(a->name);
@@ -1180,38 +1261,238 @@ static void uv_apply_param(uv_page *p, uv_port *a, uv_param which) {
     uv_msg_at(p, a->slot, "%s已调整为 %s", name, line);
 }
 
-static void uv_send(uv_page *p, uv_port *a) {
+/* ============================================================================
+ *  发送：编码 → 补换行 → 写串口
+ * ----------------------------------------------------------------------------
+ *  一段文本要经过三道才变成字节，每一道都是这一路串口自己的选项：
+ *
+ *      ① 编码    hex_send 按十六进制解析；否则 esc_send 解转义；都不是就原样
+ *      ② 换行    cr_index 决定末尾补 CRLF / LF / CR / 什么都不补
+ *      ③ 写口    win_serial_write，成功才累加 tx_total（"Tx:" 那一格）
+ *
+ *  为什么用栈上的缓冲而不是 malloc：最大也就 4 KB，而发送是点一下才发生一次，
+ *  为它维护一块堆内存只会多一个"谁释放"的问题。缓冲按 UV_MULTI_CAP + 2 定，
+ *  多条发送里最长的一行也放得下（多出来的 2 是 CRLF）。
+ *
+ *  编码失败（十六进制写错、内容超长）**一个字节都不发**：只把原因写到状态栏，
+ *  让用户改完再点。半条发出去比不发更糟——对面收到的是残帧。
+ * ==========================================================================*/
+
+static int uv_hex_val(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* 十六进制文本 → 字节。空格、制表、换行、逗号、分号、冒号、横线、下划线都算
+ * 分隔符，也可以带 0x / 0X 前缀：`AA BB`、`AABB`、`0xAA,0xBB`、`AA-BB` 等价。
+ * 位数必须是偶数——半个字节没法发，这里直接报错而不是悄悄补 0。 */
+static bool uv_parse_hex(const char *text, unsigned char *out, size_t cap,
+                         size_t *out_len, char *err, size_t err_cap) {
+    size_t n = 0, at = 0;
+    int hi = -1;
+    for (const char *s = text; *s; s++, at++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' ||
+            c == ',' || c == ';' || c == ':' || c == '-' || c == '_') {
+            if (hi >= 0) {
+                snprintf(err, err_cap, "第 %zu 个字符处只有一个十六进制位，字节不完整", at);
+                return false;
+            }
+            continue;
+        }
+        /* 0x 只在"还没攒到半个字节"时才当前缀：`A0x1` 里的 0 是数字 */
+        if (c == '0' && (s[1] == 'x' || s[1] == 'X') && hi < 0) { s++; at++; continue; }
+        int v = uv_hex_val((char)c);
+        if (v < 0) {
+            snprintf(err, err_cap, "第 %zu 个字符不是十六进制数字", at + 1);
+            return false;
+        }
+        if (hi < 0) {
+            hi = v;
+        } else {
+            if (n >= cap) { snprintf(err, err_cap, "编码后超过 %zu 字节上限", cap); return false; }
+            out[n++] = (unsigned char)(hi * 16 + v);
+            hi = -1;
+        }
+    }
+    if (hi >= 0) {
+        snprintf(err, err_cap, "十六进制位数为奇数，最后半个字节不完整");
+        return false;
+    }
+    *out_len = n;
+    return true;
+}
+
+/* C 风格转义 → 字节：`\r \n \t \0 \a \b \f \v \e \\ \' \" \xHH`。
+ * 不认识的转义按原字符发（`\q` → `q`），不报错：用户多半只是想发个反斜杠，
+ * 报错拦下来反而更烦。末尾孤零零一个 `\` 也原样发。 */
+static bool uv_parse_esc(const char *text, unsigned char *out, size_t cap,
+                         size_t *out_len, char *err, size_t err_cap) {
+    size_t n = 0;
+    for (const char *s = text; *s;) {
+        unsigned char b;
+        if (*s != '\\') {
+            if (n >= cap) { snprintf(err, err_cap, "编码后超过 %zu 字节上限", cap); return false; }
+            out[n++] = (unsigned char)*s++;
+            continue;
+        }
+        s++;
+        if (!*s) { b = '\\'; }
+        else {
+            char e = *s++;
+            switch (e) {
+                case 'r': b = '\r'; break;
+                case 'n': b = '\n'; break;
+                case 't': b = '\t'; break;
+                case '0': b = 0; break;
+                case 'a': b = 7; break;
+                case 'b': b = 8; break;
+                case 'f': b = 12; break;
+                case 'v': b = 11; break;
+                case 'e': b = 27; break;
+                case '\\': b = '\\'; break;
+                case '\'': b = '\''; break;
+                case '"': b = '"'; break;
+                case 'x': case 'X': {
+                    int h1 = uv_hex_val(s[0]);
+                    int h2 = h1 >= 0 ? uv_hex_val(s[1]) : -1;
+                    if (h2 < 0) { snprintf(err, err_cap, "\\x 后面要跟两位十六进制数"); return false; }
+                    b = (unsigned char)(h1 * 16 + h2);
+                    s += 2;
+                    break;
+                }
+                default: b = (unsigned char)e; break;
+            }
+        }
+        if (n >= cap) { snprintf(err, err_cap, "编码后超过 %zu 字节上限", cap); return false; }
+        out[n++] = b;
+    }
+    *out_len = n;
+    return true;
+}
+
+/* 末尾的换行。返回补了几个字节。 */
+static size_t uv_append_cr(unsigned char *out, int cr_index) {
+    switch (cr_index) {
+        case UV_CR_CRLF: out[0] = '\r'; out[1] = '\n'; return 2;
+        case UV_CR_LF:   out[0] = '\n'; return 1;
+        case UV_CR_CR:   out[0] = '\r'; return 1;
+        default:         return 0;
+    }
+}
+
+static bool uv_encode(const uv_port *a, const char *text, unsigned char *out, size_t cap,
+                      size_t *len, char *err, size_t err_cap) {
+    size_t n = 0;
+    size_t room = cap > 2 ? cap - 2 : 0;      /* 留出 CRLF 的位置 */
+    if (a->hex_send) {
+        if (!uv_parse_hex(text, out, room, &n, err, err_cap)) return false;
+    } else if (a->esc_send) {
+        if (!uv_parse_esc(text, out, room, &n, err, err_cap)) return false;
+    } else {
+        n = strlen(text);
+        if (n > room) { snprintf(err, err_cap, "内容超过 %zu 字节上限", room); return false; }
+        memcpy(out, text, n);
+    }
+    n += uv_append_cr(out + n, a->cr_index);
+    *len = n;
+    return true;
+}
+
+/* 发一段文本。返回是否真的写出去了；label 是状态栏里那句"为什么发"的注脚
+ * （多条发送用来标是第几条），传 NULL 就只说字节数。 */
+static bool uv_send_text(uv_page *p, uv_port *a, const char *text, const char *label) {
     if (!a->serial) {
         uv_msg_at(p, a->slot, "%s 已经关闭了", a->name);
-        return;
+        return false;
     }
-    size_t len = strlen(a->send);
-    bool add_newline = a->newline;
-    if (!len && !add_newline) {
+    unsigned char buf[UV_MULTI_CAP + 2];
+    size_t len = 0;
+    char err[128];
+    if (!uv_encode(a, text ? text : "", buf, sizeof buf, &len, err, sizeof err)) {
+        uv_msg_at(p, a->slot, "%s", err);
+        return false;
+    }
+    if (!len) {
         uv_msg_at(p, a->slot, "发送内容为空");
-        return;
+        return false;
     }
+    DWORD n = (DWORD)len;
+    if (!win_serial_write(a->serial, buf, &n)) {
+        uv_msg_at(p, a->slot, "发送失败（系统错误 %lu）",
+                  (unsigned long)win_serial_get_last_error(a->serial));
+        return false;
+    }
+    a->tx_total += n;
+    if (label) uv_msg_at(p, a->slot, "%s 已发送 %lu 字节（%s）", a->name, (unsigned long)n, label);
+    else       uv_msg_at(p, a->slot, "%s 已发送 %lu 字节", a->name, (unsigned long)n);
+    return true;
+}
 
-    size_t total = len + (add_newline ? 2 : 0);
-    unsigned char *data = (unsigned char *)malloc(total);
-    if (!data) {
-        uv_msg_at(p, a->slot, "内存不足，无法发送");
-        return;
-    }
-    memcpy(data, a->send, len);
-    if (add_newline) {
-        data[len] = '\r';
-        data[len + 1] = '\n';
-    }
+/* 单条发送：发输入框里那份文本。 */
+static void uv_send(uv_page *p, uv_port *a) { uv_send_text(p, a, a->send, NULL); }
 
-    DWORD n = (DWORD)total;
-    BOOL ok = win_serial_write(a->serial, data, &n);
-    free(data);
-    if (!ok) {
-        uv_msg_at(p, a->slot, "发送失败（系统错误 %lu）", (unsigned long)win_serial_get_last_error(a->serial));
+/* 多条发送的第 index 条非空行。out 传 NULL 只用来数条数（cap 忽略）。 */
+static bool uv_multi_line(const char *text, int index, char *out, size_t cap) {
+    int n = 0;
+    for (const char *s = text; s && *s;) {
+        const char *e = s;
+        while (*e && *e != '\n') e++;
+        const char *end = e;
+        if (end > s && end[-1] == '\r') end--;
+        bool blank = true;
+        for (const char *q = s; q < end; q++)
+            if (*q != ' ' && *q != '\t') { blank = false; break; }
+        if (!blank) {
+            if (n == index) {
+                if (out && cap) {
+                    size_t len = (size_t)(end - s);
+                    if (len >= cap) len = cap - 1;
+                    memcpy(out, s, len);
+                    out[len] = 0;
+                }
+                return true;
+            }
+            n++;
+        }
+        s = *e ? e + 1 : e;
+    }
+    return false;
+}
+
+static int uv_multi_count(const char *text) {
+    int n = 0;
+    while (uv_multi_line(text, n, NULL, 0)) n++;
+    return n;
+}
+
+/* 多条发送：按顺序把每一行都发一遍。 */
+static void uv_send_multi_all(uv_page *p, uv_port *a) {
+    int total = uv_multi_count(a->multi);
+    if (total <= 0) {
+        uv_msg_at(p, a->slot, "多条发送里还没有指令（一行一条）");
         return;
     }
-    uv_msg_at(p, a->slot, "%s 已发送 %lu 字节", a->name, (unsigned long)n);
+    char line[UV_MULTI_CAP];
+    int ok = 0;
+    for (int i = 0; i < total; i++) {
+        if (!uv_multi_line(a->multi, i, line, sizeof line)) continue;
+        if (uv_send_text(p, a, line, NULL)) ok++;
+    }
+    uv_msg_at(p, a->slot, "%s 已按顺序发送 %d/%d 条", a->name, ok, total);
+}
+
+/* 多条发送 · 循环：每次只发下一条，轮到谁由 multi_next 记着。 */
+static void uv_send_multi_next(uv_page *p, uv_port *a) {
+    int total = uv_multi_count(a->multi);
+    if (total <= 0) return;
+    if (a->multi_next < 0 || a->multi_next >= total) a->multi_next = 0;
+    char line[UV_MULTI_CAP];
+    if (uv_multi_line(a->multi, a->multi_next, line, sizeof line))
+        uv_send_text(p, a, line, NULL);
+    a->multi_next = (a->multi_next + 1) % total;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1704,54 +1985,56 @@ static void uv_draw_setup(cui_ctx *ui, uv_page *p) {
     /* open 传 NULL：主页没有 x，任何时候都关不掉（Ctrl+W 也不会把它收起） */
     cui_dock_panel(ui, UV_HOME_TITLE, NULL, .icon = CUI_CODICON_HOME) {
         p->built_setup = true;
-        /* 卡片约 420 点高，面板比它矮就会切掉“打开串口”：主程序的最小窗口高度
-         * 因此按这张卡片定（见 main.c 的 min_height） */
-        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .pad = 20,
-                   .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
-            cui_card(ui, .width = CUI_FILL, .max_width = 380, .pad = 18, .gap = 12) {
-                /* 标题行：图标 + 两行文字 + 右侧刷新 */
-                cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 12, .align = CUI_ALIGN_CENTER) {
-                    cui_column(ui, .width = CUI_PX(40), .height = CUI_PX(40),
-                               .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER,
-                               .bg = CUI_COLOR_ACCENT_SUBTLE, .radius = 10) {
-                        cui_icon(ui, CUI_CODICON_PLUG, 20, CUI_COLOR_ACCENT);
+        /* 卡片约 360 点高。上段被拖矮（或窗口只有最小高度）时它会放不下，
+         * 所以外面套一层滚动区：宁可滚一下也要让"打开串口"够得着——那是这
+         * 一页唯一的入口，被裁掉就等于没法用。 */
+        cui_scroll(ui, .width = CUI_FILL, .height = CUI_FILL) {
+            cui_column(ui, .width = CUI_FILL, .pad = 20, .align = CUI_ALIGN_CENTER) {
+                cui_card(ui, .width = CUI_FILL, .max_width = 380, .pad = 18, .gap = 12) {
+                    /* 标题行：图标 + 两行文字 + 右侧刷新 */
+                    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 12, .align = CUI_ALIGN_CENTER) {
+                        cui_column(ui, .width = CUI_PX(40), .height = CUI_PX(40),
+                                   .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER,
+                                   .bg = CUI_COLOR_ACCENT_SUBTLE, .radius = 10) {
+                            cui_icon(ui, CUI_CODICON_PLUG, 20, CUI_COLOR_ACCENT);
+                        }
+                        cui_column(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 2) {
+                            cui_text(ui, "串口连接", .size = 15, .color = CUI_COLOR_FOREGROUND);
+                            cui_text(ui, "选择设备与通信参数后打开", .size = 12,
+                                     .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
+                        }
+                        if (cui_icon_button(ui, CUI_ICON_REFRESH_CW, .size = CUI_SIZE_SM,
+                                            .tooltip = "重新枚举串口设备")) {
+                            uv_refresh_ports(p, true);
+                        }
                     }
-                    cui_column(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 2) {
-                        cui_text(ui, "串口连接", .size = 15, .color = CUI_COLOR_FOREGROUND);
-                        cui_text(ui, "选择设备与通信参数后打开", .size = 12,
-                                 .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
+
+                    cui_separator(ui);
+
+                    if (no_port) {
+                        cui_text(ui, "未发现串口设备", .width = CUI_FILL, .size = 12,
+                                 .color = CUI_COLOR_TEXT_SECONDARY);
+                        cui_text(ui, "接上设备后会自动出现在这里；也可以点右上角的刷新重新枚举。",
+                                 .width = CUI_FILL, .size = 11, .color = CUI_COLOR_TEXT_MUTED);
+                    } else {
+                        uv_field(ui, "串口设备", "uart.setup.port", p->choices, n, &p->setup_port, false);
+                        /* 首页改波特率也算"用了一次这个速率"：下次打开（哪怕换了设备）就照它来，
+                         * 别的实例的主页也跟着变。只有真提交了才记，展开又收起不会写盘。 */
+                        if (uv_baud_field(ui, "波特率", UV_SETUP_BAUD_ID, &p->setup_baud, false))
+                            cim_config_set_baud_last(uv_baud_rate(&p->setup_baud));
+                        uv_field(ui, "数据位", "uart.setup.data_bits", k_data_bits,
+                                 (int)(sizeof k_data_bits / sizeof k_data_bits[0]), &p->setup_data_bits, false);
+                        uv_field(ui, "停止位", "uart.setup.stop_bits", k_stop_bits,
+                                 (int)(sizeof k_stop_bits / sizeof k_stop_bits[0]), &p->setup_stop_bits, false);
+                        uv_field(ui, "校验位", "uart.setup.parity", k_parities,
+                                 (int)(sizeof k_parities / sizeof k_parities[0]), &p->setup_parity, false);
                     }
-                    if (cui_icon_button(ui, CUI_ICON_REFRESH_CW, .size = CUI_SIZE_SM,
-                                        .tooltip = "重新枚举串口设备")) {
-                        uv_refresh_ports(p, true);
+
+                    if (cui_button(ui, "打开串口", .variant = CUI_BUTTON_PRIMARY,
+                                   .icon = CUI_CODICON_PLUG, .full_width = true,
+                                   .disabled = no_port || free_slot < 0)) {
+                        uv_port_start(ui, p);
                     }
-                }
-
-                cui_separator(ui);
-
-                if (no_port) {
-                    cui_text(ui, "未发现串口设备", .width = CUI_FILL, .size = 12,
-                             .color = CUI_COLOR_TEXT_SECONDARY);
-                    cui_text(ui, "接上设备后会自动出现在这里；也可以点右上角的刷新重新枚举。",
-                             .width = CUI_FILL, .size = 11, .color = CUI_COLOR_TEXT_MUTED);
-                } else {
-                    uv_field(ui, "串口设备", "uart.setup.port", p->choices, n, &p->setup_port, false);
-                    /* 首页改波特率也算"用了一次这个速率"：下次打开（哪怕换了设备）就照它来，
-                     * 别的实例的主页也跟着变。只有真提交了才记，展开又收起不会写盘。 */
-                    if (uv_baud_field(ui, "波特率", UV_SETUP_BAUD_ID, &p->setup_baud, false))
-                        cim_config_set_baud_last(uv_baud_rate(&p->setup_baud));
-                    uv_field(ui, "数据位", "uart.setup.data_bits", k_data_bits,
-                             (int)(sizeof k_data_bits / sizeof k_data_bits[0]), &p->setup_data_bits, false);
-                    uv_field(ui, "停止位", "uart.setup.stop_bits", k_stop_bits,
-                             (int)(sizeof k_stop_bits / sizeof k_stop_bits[0]), &p->setup_stop_bits, false);
-                    uv_field(ui, "校验位", "uart.setup.parity", k_parities,
-                             (int)(sizeof k_parities / sizeof k_parities[0]), &p->setup_parity, false);
-                }
-
-                if (cui_button(ui, "打开串口", .variant = CUI_BUTTON_PRIMARY,
-                               .icon = CUI_CODICON_PLUG, .full_width = true,
-                               .disabled = no_port || free_slot < 0)) {
-                    uv_port_start(ui, p);
                 }
             }
         }
@@ -1761,31 +2044,6 @@ static void uv_draw_setup(cui_ctx *ui, uv_page *p) {
 /* ------------------------------------------------------------------------ */
 /* 面板：一路串口的接收日志                                                   */
 /* ------------------------------------------------------------------------ */
-
-static void uv_draw_send_bar(cui_ctx *ui, uv_page *p, uv_port *a) {
-    char id[48];
-    snprintf(id, sizeof id, "uart.send.%d", a->slot);
-
-    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .pad_x = 8, .pad_y = 5, .gap = 6,
-            .align = CUI_ALIGN_CENTER, .bg = CUI_COLOR_SURFACE_MUTED) {
-        int r = cui_input(ui, id, a->send, sizeof a->send,
-                          .placeholder = a->serial ? "输入要发送的数据，回车发送"
-                                                   : "串口已关闭",
-                          .size = CUI_SIZE_SM, .width = CUI_FILL,
-                          .disabled = !a->serial);
-        if (r & CUI_SUBMITTED) uv_send(p, a);
-        if (cui_button(ui, "CRLF",
-                       .variant = a->newline ? CUI_BUTTON_SECONDARY : CUI_BUTTON_GHOST,
-                       .size = CUI_SIZE_SM, .selected = a->newline,
-                       .tooltip = "发送时追加回车换行")) {
-            a->newline = !a->newline;
-        }
-        if (cui_button(ui, "发送", .variant = CUI_BUTTON_PRIMARY, .icon = CUI_CODICON_SEND,
-                       .size = CUI_SIZE_SM, .disabled = !a->serial)) {
-            uv_send(p, a);
-        }
-    }
-}
 
 /* ------------------------------------------------------------------------ */
 /* 日志正文的右键菜单                                                        */
@@ -1907,25 +2165,291 @@ static void uv_draw_port(cui_ctx *ui, uv_page *p, uv_port *a) {
         a->tab_id = cui_last_id(ui);
         p->built_port = a->slot;
 
-        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
-            if (a->view) {
-                char lid[48];
-                snprintf(lid, sizeof lid, "uart.log.%d", a->slot);
-                /* 右键命中用**上一帧**矩形判定（与 CUI 内部命中测试同一套规则），
-                 * 本帧矩形要等绘制提交之后才拿得到。菜单本身在停靠空间之外画，
-                 * 这里只记下"落在哪一路"。 */
-                cui_rect body = cui_get_rect(ui, cui_make_id(ui, lid));
-                cui_vec2 m = cui_mouse_pos(ui);
-                if (cui_mouse_clicked(ui, CUI_MOUSE_RIGHT) &&
-                    m.x >= body.x && m.x < body.x + body.w &&
-                    m.y >= body.y && m.y < body.y + body.h)
-                    p->ctx_hit_slot = a->slot;
-                cui_logview_view_draw(ui, lid, a->view, CUI_FILL, CUI_FILL);
-            } else {
-                cui_text(ui, "日志视图不可用", .width = CUI_FILL,
-                         .color = CUI_COLOR_TEXT_SECONDARY);
+        /* 面板里只放接收日志：发送区已经搬到页面中段的功能面板（一路串口只有
+         * 一份发送选项，跟着标签跑比每个面板各带一条发送条更省地方，也不会出现
+         * "在 A 面板输入、点 B 面板的发送"这种错位）。 */
+        if (a->view) {
+            char lid[48];
+            snprintf(lid, sizeof lid, "uart.log.%d", a->slot);
+            /* 右键命中用**上一帧**矩形判定（与 CUI 内部命中测试同一套规则），
+             * 本帧矩形要等绘制提交之后才拿得到。菜单本身在停靠空间之外画，
+             * 这里只记下"落在哪一路"。 */
+            cui_rect body = cui_get_rect(ui, cui_make_id(ui, lid));
+            cui_vec2 m = cui_mouse_pos(ui);
+            if (cui_mouse_clicked(ui, CUI_MOUSE_RIGHT) &&
+                m.x >= body.x && m.x < body.x + body.w &&
+                m.y >= body.y && m.y < body.y + body.h)
+                p->ctx_hit_slot = a->slot;
+            cui_logview_view_draw(ui, lid, a->view, CUI_FILL, CUI_FILL);
+        } else {
+            cui_text(ui, "日志视图不可用", .width = CUI_FILL,
+                     .color = CUI_COLOR_TEXT_SECONDARY);
+        }
+    }
+}
+
+/* ============================================================================
+ *  功能面板：单条发送 / 多条发送
+ * ----------------------------------------------------------------------------
+ *  这一段是页面中段那块（上下分栏的下半段）。它像"工具栏 + 编辑区"：
+ *
+ *      单条发送 │ 多条发送                    ← cui_tabs（页签 0 / 1）
+ *      ┌──────────────────────────────────┐
+ *      │ 待发送文本（等宽多行，Ctrl+Enter）│   ← 填满剩余高度
+ *      └──────────────────────────────────┘
+ *      ☐Hex编码 ☐Esc转义 追加[CRLF▾] │ ☐定时发送 [1000]ms │ Tx:0 B │
+ *      │ ☐RTS ☐DTR │ [➤]
+ *
+ *  为什么发送选项是**每一路串口一份**、而不是全局一份：同一个程序里 COM3 接的是
+ *  单片机（要 HEX + CRLF），COM5 接的是 GPS（要 ASCII + LF）。选项跟着面板走，
+ *  切换标签就是切换那一路的发送习惯，不需要每次重新勾。
+ *
+ *  选中哪一份由 uv_active_port() 决定：停在主页时为 NULL，这里只画一句"先打开
+ *  串口"。不做成"禁用但可见"的假控件——没有对象时勾选项代表谁的设置？
+ * ==========================================================================*/
+
+/* 周期的毫秒数：输入框是自由文本，只认 10..600000，写坏了按 1 秒算。
+ * 不在这里回写输入框——用户还在打字（"100" 后面还要补个 0）时改他的文本会把
+ * 光标顶走；真正生效的永远是夹过范围的值。 */
+static int uv_period_ms(const uv_port *a) {
+    char *end = NULL;
+    long v = strtol(a->period, &end, 10);
+    if (end == a->period || v <= 0) return 1000;
+    if (v < UV_PERIOD_MIN) v = UV_PERIOD_MIN;
+    if (v > UV_PERIOD_MAX) v = UV_PERIOD_MAX;
+    return (int)v;
+}
+
+/* RTS / DTR：点一下立刻写线路。写失败就不改 a->rts/a->dtr，下一帧那个勾自己
+ * 退回去——界面上的勾永远等于线路的真实电平，不会"看起来置了其实没置"。 */
+static void uv_set_line(uv_page *p, uv_port *a, bool rts, bool on) {
+    if (!a->serial) return;         /* 调用前已用 disabled 拦住，这里只兜底 */
+    BOOL ok = rts ? win_serial_write_rts(a->serial, on ? TRUE : FALSE)
+                  : win_serial_write_dtr(a->serial, on ? TRUE : FALSE);
+    if (!ok) {
+        uv_msg_at(p, a->slot, "设置 %s 失败（系统错误 %lu）", rts ? "RTS" : "DTR",
+                  (unsigned long)win_serial_get_last_error(a->serial));
+        return;
+    }
+    if (rts) a->rts = on; else a->dtr = on;
+    uv_msg_at(p, a->slot, "%s 已置 %d", rts ? "RTS" : "DTR", on ? 1 : 0);
+}
+
+/* 编码与追加：两个页签共用（它们描述的是"这段文本怎么变成字节"，与单条还是
+ * 多条无关）。Hex 与 Esc 是**互斥**的：勾一个就把另一个取消——同时勾上没法解释
+ * （十六进制串里再解 `\r`？），互斥比置灰更好懂，点一下就能换过去。 */
+static void uv_draw_encoding(cui_ctx *ui, uv_page *p, uv_port *a, bool live) {
+    (void)p;
+    bool hex = a->hex_send;
+    if (cui_checkbox(ui, "Hex编码", &hex, .disabled = !live,
+                     .description = NULL)) {
+        a->hex_send = hex;
+        if (hex) a->esc_send = false;
+    }
+    bool esc = a->esc_send;
+    if (cui_checkbox(ui, "Esc转义", &esc, .disabled = !live,
+                     .description = NULL)) {
+        a->esc_send = esc;
+        if (esc) a->hex_send = false;
+    }
+
+    cui_text(ui, "追加", .size = 12, .nowrap = true, .color = CUI_COLOR_TEXT_SECONDARY);
+    char sid[48];
+    snprintf(sid, sizeof sid, "uart.send.cr.%d", a->slot);
+    int cr = a->cr_index;
+    if (cui_select(ui, sid, k_cr_items, UV_CR_COUNT, &cr,
+                   .width = CUI_PX(88), .disabled = !live))
+        a->cr_index = cr;
+    cui_tooltip(ui, "发送内容末尾追加的换行方式");
+}
+
+/* 单条发送：上面一个大输入框，下面一行选项 + 发送按钮。 */
+static void uv_draw_single_send(cui_ctx *ui, uv_page *p, uv_port *a) {
+    bool live = a->serial != NULL;
+    char tid[48], pid[48], tx[64];
+    snprintf(tid, sizeof tid, "uart.send.single.%d", a->slot);
+    snprintf(pid, sizeof pid, "uart.send.period.%d", a->slot);
+
+    cui_textarea(ui, tid, a->send, sizeof a->send,
+                 .height = -1, .font = CUI_FONT_MONO,
+                 .placeholder = live ? "输入要发送的内容，Ctrl+Enter 发送"
+                                     : "串口已关闭，打开后可在这里输入",
+                 .disabled = !live);
+    /* 输入框里的回车是换行，所以发送单独占一个组合键：焦点在它身上才认，
+     * 免得在别处按 Ctrl+Enter 也发一条。 */
+    if (live && cui_focused_id(ui) == cui_make_id(ui, tid) &&
+        cui_shortcut(ui, CUI_MOD_CTRL, CUI_KEY_ENTER))
+        uv_send(p, a);
+
+    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 10,
+            .align = CUI_ALIGN_CENTER, .wrap = true) {
+        uv_draw_encoding(ui, p, a, live);
+        cui_separator(ui);
+
+        /* 定时发送：勾上就把第一次排到下一帧（立刻发一遍，用户马上看到结果），
+         * 之后按周期重复。真正的计时在 uartview_page_tick 里，与这一页画不画
+         * 无关——切到日志页照样在发。 */
+        bool timed = a->timed_send;
+        if (cui_checkbox(ui, "定时发送", &timed, .disabled = !live)) {
+            a->timed_send = timed;
+            a->next_send_tick = timed ? 1 : 0;
+            uv_msg_at(p, a->slot, timed ? "开始定时发送，周期 %d ms" : "已停止定时发送",
+                      uv_period_ms(a));
+        }
+        int pr = cui_input(ui, pid, a->period, sizeof a->period,
+                           .suffix = "ms", .size = CUI_SIZE_SM, .width = CUI_PX(84),
+                           .disabled = !live || !a->timed_send);
+        if ((pr & CUI_SUBMITTED) && a->timed_send) a->next_send_tick = 1;
+        cui_tooltip(ui, "定时发送的周期：10 – 600000 毫秒");
+
+        cui_separator(ui);
+        snprintf(tx, sizeof tx, "Tx:%llu B", a->tx_total);
+        cui_text(ui, tx, .size = 12, .nowrap = true, .color = CUI_COLOR_TEXT_SECONDARY);
+
+        cui_separator(ui);
+        bool rts = a->rts;
+        if (cui_checkbox(ui, "RTS", &rts, .disabled = !live,
+                         .description = NULL))
+            uv_set_line(p, a, true, rts);
+        bool dtr = a->dtr;
+        if (cui_checkbox(ui, "DTR", &dtr, .disabled = !live,
+                         .description = NULL))
+            uv_set_line(p, a, false, dtr);
+
+        cui_separator(ui);
+        if (cui_icon_button(ui, CUI_CODICON_SEND, .variant = CUI_BUTTON_PRIMARY,
+                            .size = CUI_SIZE_SM, .tooltip = "发送", .shortcut = "Ctrl+Enter",
+                            .disabled = !live))
+            uv_send(p, a);
+    }
+}
+
+/* 多条发送：一行一条指令，按顺序发或按周期轮流发。 */
+static void uv_draw_multi_send(cui_ctx *ui, uv_page *p, uv_port *a) {
+    bool live = a->serial != NULL;
+    char tid[48], pid[48], tx[64], pos[64];
+    snprintf(tid, sizeof tid, "uart.send.multi.%d", a->slot);
+    snprintf(pid, sizeof pid, "uart.send.period.%d", a->slot);
+
+    int total = uv_multi_count(a->multi);
+    int at = (total > 0 && a->multi_next >= 0) ? a->multi_next % total : 0;
+
+    cui_textarea(ui, tid, a->multi, sizeof a->multi,
+                 .height = -1, .font = CUI_FONT_MONO,
+                 .placeholder = live ? "一行一条指令；空行会被跳过"
+                                     : "串口已关闭，打开后可在这里输入",
+                 .disabled = !live);
+
+    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 10,
+            .align = CUI_ALIGN_CENTER, .wrap = true) {
+        if (cui_button(ui, "全部发送", .variant = CUI_BUTTON_SECONDARY,
+                       .size = CUI_SIZE_SM, .icon = CUI_CODICON_RUN_ALL,
+                       .disabled = !live))
+            uv_send_multi_all(p, a);
+
+        /* 循环发送：每个周期发下一条，走到末尾绕回第一条。 */
+        bool cyc = a->multi_cycle;
+        if (cui_checkbox(ui, "循环发送", &cyc, .disabled = !live,
+                         .description = NULL)) {
+            a->multi_cycle = cyc;
+            a->next_multi_tick = cyc ? 1 : 0;
+            if (cyc) a->multi_next = 0;
+            uv_msg_at(p, a->slot, cyc ? "开始循环发送，周期 %d ms" : "已停止循环发送",
+                      uv_period_ms(a));
+        }
+        int pr = cui_input(ui, pid, a->period, sizeof a->period,
+                           .suffix = "ms", .size = CUI_SIZE_SM, .width = CUI_PX(84),
+                           .disabled = !live || !a->multi_cycle);
+        if ((pr & CUI_SUBMITTED) && a->multi_cycle) a->next_multi_tick = 1;
+        cui_tooltip(ui, "循环发送的周期：10 – 600000 毫秒");
+
+        cui_separator(ui);
+        uv_draw_encoding(ui, p, a, live);
+
+        cui_separator(ui);
+        if (total > 0)
+            snprintf(pos, sizeof pos, "第 %d/%d 条", at + 1, total);
+        else
+            snprintf(pos, sizeof pos, "%s", "0 条");
+        cui_text(ui, pos, .size = 12, .nowrap = true, .color = CUI_COLOR_TEXT_SECONDARY);
+
+        cui_separator(ui);
+        snprintf(tx, sizeof tx, "Tx:%llu B", a->tx_total);
+        cui_text(ui, tx, .size = 12, .nowrap = true, .color = CUI_COLOR_TEXT_SECONDARY);
+    }
+}
+
+/* ============================================================================
+ *  上下分栏的分隔条
+ * ----------------------------------------------------------------------------
+ *  为什么不用 cui_split：它的拖拽条是 **绝对定位** 节点，而绝对节点在同一父节点
+ *  里先于普通子节点绘制，命中测试又是"后画的优先"。停靠空间的面板正文铺满整个
+ *  窗格、本身是可交互节点，正文下缘正好压住拖拽条的上半截（实测 9 点带子里
+ *  有 4 点被吃掉），鼠标放在分割线上根本抓不住。
+ *
+ *  这里改成自绘：分隔条是布局里一个真实的 7 点高子节点，排在上下两个窗格**中间**，
+ *  谁也盖不到它；命中与拖拽交给 cui_canvas 的 CUI_IF_DRAG（按住不放时 pressed
+ *  一直为真，鼠标移出那 7 点也照样跟手）。
+ *
+ *  样式照侧栏那根拖拽条：平时是 1 点宽的 BORDER 色分割线，指针压上来就转强调色、
+ *  加粗到 2 点，光标换成上下箭头——"这里能拖"不用猜。
+ * ==========================================================================*/
+
+static void uv_paint_separator(cui_ctx *ui, cui_rect r, void *user) {
+    float t = user ? *(const float *)user : 0.0f;
+    float h = 1.0f + t;                        /* 1 → 2 点 */
+    float y = floorf(r.y + (r.h - h) * 0.5f);  /* 对齐像素：1 点线落在半像素上会糊成两行 */
+    cui_color c = cui_mix(cui_color_of(ui, CUI_COLOR_BORDER),
+                          cui_color_of(ui, CUI_COLOR_ACCENT), t);
+    cui_draw_rect(ui, (cui_rect){ r.x, y, r.w, h }, CUI_CORNERS(0), c);
+}
+
+/* 画分隔条并处理拖拽。stack 是外层容器的上一帧矩形（把指针位置换算成高度用），
+ * lo / hi 是上段允许的范围。比例写回 p->split，下一帧的窗格按它分配。 */
+static void uv_draw_split(cui_ctx *ui, uv_page *p, cui_rect stack, float avail,
+                          float lo, float hi) {
+    /* 高亮用上一帧的悬停状态：canvas 的 hovered/pressed 是上一帧命中的结果，
+     * 拿它来配本帧的绘制正好是同一帧的一条线（先画后更新会闪一下）。 */
+    float t = p->sep_hot ? 1.0f : 0.0f;
+    cui_canvas_result r = cui_canvas(ui, UV_SEP_ID, CUI_FILL, CUI_PX(UV_SEP_H),
+                                     uv_paint_separator, &t, sizeof t);
+    p->sep_hot = r.hovered || r.pressed;
+    if (!p->sep_hot) return;                   /* 不指着也不拖着：光标交给别人 */
+    cui_set_cursor(ui, CUI_CURSOR_RESIZE_NS);
+    if (!r.pressed || avail <= 0) return;
+    /* 指针位置换成"上段该有多高"：分割条的中线跟着指针走 */
+    float want = cui_mouse_pos(ui).y - stack.y - UV_SEP_H * 0.5f;
+    if (want < lo) want = lo;
+    if (want > hi) want = hi;
+    p->split = want / avail;
+}
+
+/* 中段整体的骨架：页签 + 当前页的内容。停在主页时没有对象，只留一句提示。 */
+static void uv_draw_functions(cui_ctx *ui, uv_page *p) {
+    static const char *const tabs[2] = { "单条发送", "多条发送" };
+    static const char *const icons[2] = { CUI_CODICON_SEND, CUI_CODICON_LIST_UNORDERED };
+    if (p->fn_tab < 0 || p->fn_tab > 1) p->fn_tab = 0;
+
+    uv_port *a = uv_active_port(p);
+
+    cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
+        /* 页签条自己带下缘基线，所以不套内边距：基线才能从左到右铺满，
+         * 和下面内容区的 10 点内边距各管各的。 */
+        cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 0) {
+            cui_tabs(ui, "uart.fn.tabs", tabs, 2, &p->fn_tab, .icons = icons);
+        }
+        if (!a) {
+            cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .pad = 16, .gap = 6,
+                       .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
+                cui_text(ui, "还没有打开的串口", .size = 13, .color = CUI_COLOR_TEXT_SECONDARY);
+                cui_text(ui, "在上方主页选择设备并点「打开串口」，这里就是它的发送区",
+                         .size = 11, .color = CUI_COLOR_TEXT_MUTED);
             }
-            uv_draw_send_bar(ui, p, a);
+        } else {
+            cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .pad = 10, .gap = 8) {
+                if (p->fn_tab == 1) uv_draw_multi_send(ui, p, a);
+                else uv_draw_single_send(ui, p, a);
+            }
         }
     }
 }
@@ -2230,6 +2754,10 @@ uv_page *uartview_page_create(cui_ctx *ui, bool light) {    if (!ui) return NULL
     p->built_port = -1;
     p->msg_slot = -1;
     p->ctx_hit_slot = -1;
+    /* 上:下 = 0.62 : 0.38。800 高的窗口里接收区约 470、功能面板约 300，
+     * 两边都够用；用户拖动后就按他的比例来（存在 uv_page 里，切页不丢）。 */
+    p->split = 0.62f;
+    p->fn_tab = 0;
 
     uv_layout_refresh(p, -1);
     uv_refresh_ports(p, false);
@@ -2261,6 +2789,10 @@ void uartview_page_tick(cui_ctx *ui, uv_page *p) {
         uv_wait_resume_scan(ui, p);
     }
     unsigned pending = 0;
+    ULONGLONG now = GetTickCount64();
+    /* 定时/循环发送的下一次到期时间，0 表示没有在跑的定时器。取最小值去请求
+     * 唤醒：两个都开着时按先到的那个排，不会漏发也不会空转。 */
+    ULONGLONG next_due = 0;
     for (int i = 0; i < UV_MAX_PORTS; i++) {
         uv_port *a = &p->slots[i];
         if (!a->used) continue;
@@ -2272,8 +2804,47 @@ void uartview_page_tick(cui_ctx *ui, uv_page *p) {
         if (a->rx_used) pending = 1;
         if (a->pending_len) pending = 1;
         uv_port_drain(a);
+
+        /* ---- 定时发送 ----
+         * 放在 tick 里而不是画的时候：切到日志页、窗口最小化时这一页不画，
+         * 定时器却该照常走。这也是"数据通路不能挂在可见性上"的同一条规矩。
+         * 串口关着时不发，但也不清开关——面板还在，等它接回来继续走。 */
+        if (!a->serial) {
+            a->next_send_tick = 0;
+            a->next_multi_tick = 0;
+            continue;
+        }
+        int period = uv_period_ms(a);
+        if (a->timed_send) {
+            if (!a->next_send_tick) a->next_send_tick = now + (ULONGLONG)period;
+            else if (now >= a->next_send_tick) {
+                uv_send(p, a);
+                a->next_send_tick = now + (ULONGLONG)period;
+            }
+            if (!next_due || a->next_send_tick < next_due) next_due = a->next_send_tick;
+        } else {
+            a->next_send_tick = 0;
+        }
+        if (a->multi_cycle) {
+            if (!a->next_multi_tick) a->next_multi_tick = now + (ULONGLONG)period;
+            else if (now >= a->next_multi_tick) {
+                uv_send_multi_next(p, a);
+                a->next_multi_tick = now + (ULONGLONG)period;
+            }
+            if (!next_due || a->next_multi_tick < next_due) next_due = a->next_multi_tick;
+        } else {
+            a->next_multi_tick = 0;
+        }
     }
     if (pending && ui) cui_request_wakeup(ui, 0.02f);
+    /* 定时器要到点了：让帧循环别睡过头。上限 1 秒（配置/插拔那些兜底检查也就
+     * 这个粒度，顺带保持界面"活着"），下限 5 ms 免得空转。 */
+    if (next_due && ui) {
+        float wait = next_due > now ? (float)(next_due - now) / 1000.0f : 0.005f;
+        if (wait < 0.005f) wait = 0.005f;
+        if (wait > 1.0f) wait = 1.0f;
+        cui_request_wakeup(ui, wait);
+    }
 }
 
 void uartview_page_draw(cui_ctx *ui, uv_page *p) {
@@ -2287,28 +2858,52 @@ void uartview_page_draw(cui_ctx *ui, uv_page *p) {
     p->built_setup = false;
     p->ctx_hit_slot = -1;
 
-    cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
-        /* .layout 是重建用的那份（也是首次运行的初值）。停靠空间内部状态被回收后
-         * 就用这串重建；写死常量的话，切走几秒再回来只剩主页（见 uv_layout_save）。 */
-        cui_dockspace(ui, UV_DOCK_ID,
-                      .layout = p->layout,
-                      .width = CUI_FILL, .height = CUI_FILL,
-                      .min_panel_width = 260, .min_panel_height = 320,
-                      .shortcuts = true) {
-            uv_draw_setup(ui, p);
-            for (int i = 0; i < UV_MAX_PORTS; i++)
-                if (p->slots[i].used) uv_draw_port(ui, p, &p->slots[i]);
+    /* 容器带 id：下一帧要拿它的矩形算"可用高度"。立即模式里本帧的最终矩形要
+     * 等绘制提交之后才知道，而两段的高度必须在建树之前定下来。 */
+    cui_column(ui, .id = UV_STACK_ID, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
+        cui_rect stack = cui_get_rect(ui, cui_make_id(ui, UV_STACK_ID));
+        float avail = stack.h - UV_SEP_H;
+        /* 首帧还没有矩形：用视口高度减状态栏估一个。只影响第一帧，随后按真实值。 */
+        if (avail <= 0) avail = UV_MAX(UV_MIN_TOP + UV_MIN_BOTTOM,
+                                       cui_viewport_size(ui).y - 40.0f);
+        float lo = UV_MIN_TOP, hi = avail - UV_MIN_BOTTOM;
+        if (hi < lo) lo = hi = avail * 0.5f;   /* 空间真的不够：对半，别算出负高度 */
+        float top = p->split * avail;          /* p->split 只在这里被读，写的是拖拽 */
+        if (top < lo) top = lo;
+        if (top > hi) top = hi;
+
+        /* 上：接收区（停靠空间；一个串口一个面板，面板里只有接收日志） */
+        cui_box(ui, .width = CUI_FILL, .height = CUI_GROW(top), .min_height = UV_MIN_TOP) {
+            /* .layout 是重建用的那份（也是首次运行的初值）。停靠空间内部状态被回收后
+             * 就用这串重建；写死常量的话，切走几秒再回来只剩主页（见 uv_layout_save）。 */
+            cui_dockspace(ui, UV_DOCK_ID,
+                          .layout = p->layout,
+                          .width = CUI_FILL, .height = CUI_FILL,
+                          .min_panel_width = 240, .min_panel_height = 120,
+                          .shortcuts = true) {
+                uv_draw_setup(ui, p);
+                for (int i = 0; i < UV_MAX_PORTS; i++)
+                    if (p->slots[i].used) uv_draw_port(ui, p, &p->slots[i]);
+            }
+            /* 画完立刻把布局存一份：这一帧用户改过的东西（拖分栏、关标签、换选中）
+             * 只有存下来才算数，下一次重建才拿得回来。layout_dirty 期间不存：那一帧
+             * 手里还是"刚改完、还没加载"的意图（打开串口时把 * 标在新面板上），
+             * 存下去会把意图覆盖成旧状态。 */
+            if (!p->layout_dirty) uv_layout_save(ui, p);
+            /* 先收拾被 × 关掉的面板（视图在这一步销毁），再画右键菜单：
+             * 菜单的绑定对象如果已经没了，会在这里同帧收起 */
+            uv_settle(ui, p);
         }
-        /* 画完立刻把布局存一份：这一帧用户改过的东西（拖分栏、关标签、换选中）
-         * 只有存下来才算数，下一次重建才拿得回来。layout_dirty 期间不存：那一帧
-         * 手里还是"刚改完、还没加载"的意图（打开串口时把 * 标在新面板上），
-         * 存下去会把意图覆盖成旧状态。 */
-        if (!p->layout_dirty) uv_layout_save(ui, p);
-        /* 先收拾被 × 关掉的面板（视图在这一步销毁），再画右键菜单：
-         * 菜单的绑定对象如果已经没了，会在这里同帧收起 */
-        uv_settle(ui, p);
-        /* 右键菜单：位置由 uv_draw_port 记下的命中槽位决定，画在停靠空间外面，
-         * 浮动层与面板作用域脱钩，切标签/关面板时不会留下一份收不掉的菜单 */
+
+        uv_draw_split(ui, p, stack, avail, lo, hi);
+
+        /* 中：功能面板（单条发送 / 多条发送） */
+        cui_box(ui, .width = CUI_FILL, .height = CUI_GROW(avail - top),
+                .min_height = UV_MIN_BOTTOM) {
+            uv_draw_functions(ui, p);
+        }
+        /* 右键菜单与状态栏都在分栏之外：菜单是浮动层（进出不受窗格裁剪），
+         * 状态栏是固定高度的第三段，不该跟着上面的比例动。 */
         uv_context_menu(ui, p);
         uv_status(ui, p);
     }
