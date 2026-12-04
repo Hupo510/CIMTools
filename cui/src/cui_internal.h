@@ -929,7 +929,11 @@ typedef struct cui_edit_state {
     float hover, focus;
     /* 多行文本的覆盖式滚动条：不占排版宽度、浮在文字上层，滚动后 0.9 秒自己隐去。
      * bar_hot 是这一帧指针是否落在右侧命中带里（只用来换光标与加粗），
-     * bar_drag 是拇指被按住（1）；bar_t 是显隐补间。 */
+     * bar_drag 是拇指被按住（1）；bar_t 是显隐补间。
+     * bar_open 是"这次该不该在场"的开关：只有滚动/拖动才把它打开，指针挪上来
+     * 打不开；开着的时候指针停在条上就不关，离开才关。它同时决定这一条带子
+     * 要不要接管指针——不在场时右边缘那几点必须让给文字，否则末行的字选不中。 */
+    bool bar_open;
     bool bar_hot;
     int bar_drag;
     float bar_grab, bar_t;

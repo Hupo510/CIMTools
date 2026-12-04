@@ -375,11 +375,17 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   符按 `cui__line_of` 落到"再下一行"，看起来就是回车之后光标掉到下一行下面去了。
   补行的条件是 `lines[n-1].start < len`。
 - **多行输入框的滚动条是覆盖式的**（`cui_edit_state::bar_*`）：不占排版宽度、画在
-  文字上层，需要滚动时才出现，停手 0.9 秒淡出（`cui__paint_scrollable_edit` 里
-  画，`cui__text_field` 里补间与预约唤醒）。因此**它的命中带（右侧 12 点）要先于
-  `cui__edit_pointer` 处理**——否则点一下拇指，插入符就跳到那一行的末尾去了。
-  拖拽用"抓取偏移"（`bar_grab`），和分隔条那套一致：按在拇指哪一点就保住那一点。
-  别把宽度从文本区里扣出去：扣了就会在滚动条出现/消失时重新折行，文字整段跳。
+  文字上层（`cui__paint_scrollable_edit` 里画，`cui__text_field` 里补间与预约唤醒）。
+  **什么时候在场只由"滚动/拖动"决定**（`bar_open`）：滚过一次才开始显示，停手 0.9
+  秒淡出；指针挪到条上**不会**把它叫出来——它压在右边缘那一列字上，一 hover 就冒头
+  的话末行的字既点不着也选不中。已经在场时指针停在条上就一直留着（不因超时消失），
+  指针离开才关。因此**它的命中带（右侧 12 点）只在 `bar_open` 时才先于
+  `cui__edit_pointer` 处理**——不在场时这块区域必须还给文字，否则按下去是抓拇指而
+  不是定位插入符。拖拽用"抓取偏移"（`bar_grab`），和分隔条那套一致：按在拇指哪一点
+  就保住那一点。别把宽度从文本区里扣出去：扣了就会在滚动条出现/消失时重新折行，
+  文字整段跳。
+  另：`last_scroll` 只在 `scroll_y` **真的变了**时才记（滚轮、跟随插入符、拖拇指三
+  条路），已经到顶/到底还接着搓不该把条子叫出来。
 - **单条发送面板的状态存在配置里**（`config.json` 的 `send.single`：text / append /
   period_ms / hex / esc / rts / dtr），`uv_send_restore` 在分配槽位时铺回来，
   `uv_send_persist` 每帧推一次（`cim_config_set_send_single` 自己逐字节比对，
@@ -772,6 +778,7 @@ timeout 30 env \
 | `text:HELLO` | 投递字符（中文也可以） |
 | `key:enter` | 按键：enter / esc / backspace / delete / tab / left…down，修饰键写 `key:65,ctrl` |
 | `nodes:700` | 打印命中表里 `rect.y >= 700` 的项（**找控件坐标的第一步**） |
+| `scroll:-3` | 滚轮，以行为单位，`+` 向上。投的是一条真的 `WM_MOUSEWHEEL`（下一帧的消息泵里转成 `cui_input_scroll`），和手转滚轮同时机；指针要先 `move` 到可滚区域上 |
 | `log` | 打印一帧 `hot / active / focus / edit` 快照 |
 | `devchg:del,COM3` | 伪造设备拔除（`add` 为插回）：按系统格式造一条 `WM_DEVICECHANGE` 投给主窗口，走**真实的**窗口过程 → 登记回调链路。不写端口名就取枚举表第一台。验串口插拔、自动重连全靠它，不必真拔 USB |
 

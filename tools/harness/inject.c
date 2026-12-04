@@ -34,7 +34,8 @@
  *      dclick:X,Y      双击
  *      rclick:X,Y      右键单击（打开上下文菜单）；rdown / rup 是它的两步
  *      text:HELLO      投递一串字符（走 cui_input_text，中文也可以）
- *      scroll:-3       滚轮，以行为单位，+dy 向上滚（配合 move 指到可滚区域上）
+ *      scroll:-3       滚轮，以行为单位，+dy 向上滚（配合 move 指到可滚区域上；
+ *                      在帧末注入，滚动从下一帧生效——和真实 WM_MOUSEWHEEL 同时机）
  *      key:enter       按一下键。可选 enter / esc / backspace / delete / tab /
  *                      left / right / up / down，也可以写单个字母/数字或枚举值：
  *                      key:f,ctrl（Ctrl+F）、key:20,ctrl（同一个键）。
@@ -320,8 +321,11 @@ static void cim_run(cui_ctx *ui, int f, int post) {
             *sep = 0;               /* body 现在只剩动作名 */
         }
 
-        /* nodes 归 post 阶段，其余都归 pre 阶段 */
-        bool want_post = !strcmp(body, "nodes");
+        /* nodes 归 post 阶段；滚动也归 post：滚轮必须落在 end_frame 之后、下一帧
+         * begin_frame 之前，那一帧的 compute_hot 才能把它解析成滚动目标。放 pre
+         * 阶段会晚于本帧的 compute_hot（目标已是 0），滚动量在帧末被清掉，什么
+         * 都不会动——真实窗口里的 WM_MOUSEWHEEL 正是这个时机。 */
+        bool want_post = !strcmp(body, "nodes") || !strcmp(body, "scroll");
         if (frame == f && want_post == (post != 0)) {
             float x, y;
             if (!strcmp(body, "move") && cim_xy(arg, &x, &y)) {
@@ -354,9 +358,12 @@ static void cim_run(cui_ctx *ui, int f, int post) {
             } else if (!strcmp(body, "text")) {
                 cui_input_text(ui, arg);
             } else if (!strcmp(body, "scroll")) {
-                /* 以行为单位，+dy 向上滚。滚轮先落到鼠标所指的区域，所以先用
-                 * move 把指针移到列表上（同样要等两帧命中才生效）。 */
-                cui_input_scroll(ui, 0, (float)atof(arg));
+                /* 走真实链路：PostMessage 一条 WM_MOUSEWHEEL，由窗口过程在下一帧的
+                 * 消息泵里转成 cui_input_scroll——和手转滚轮完全同时机。直接调
+                 * cui_input_scroll 的话，滚动量会落在一帧中间，赶不上那一帧的
+                 * compute_hot（算出滚动目标），帧末就被清掉了。 */
+                int delta = (int)(atof(arg) * WHEEL_DELTA);
+                PostMessageW(cim_hwnd, WM_MOUSEWHEEL, (WPARAM)(((LPARAM)(short)delta << 16) & 0xffff0000), 0);
             } else if (!strcmp(body, "key")) {
                 int code = cim_key_code(arg);
                 int mods = cim_key_mods(arg);

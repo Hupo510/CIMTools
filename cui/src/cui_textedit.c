@@ -620,11 +620,14 @@ static cui__edit_result cui__edit_logic(cui_ctx *ui, cui_id id, cui_edit_state *
     if (multiline) c.nlines = cui__edit_lines(ui, font, size, buf, len, area.w, &c.lines);
 
     /* 覆盖式滚动条先于指针处理：点/拖右侧那条带子是滚文本，不是搬插入符——
-     * 交给 cui__edit_pointer 的话，按一下条子光标就跳到那一行的末尾去了。 */
+     * 交给 cui__edit_pointer 的话，按一下条子光标就跳到那一行的末尾去了。
+     * 但只在条子"在场"（刚滚过 / 正在拖）时才接管：隐着的时候右边缘那几列
+     * 必须还给文字，否则最后一行的字被这条看不见的带子挡着，点不着也选不中。 */
     bool bar_holds = false;
+    bool bar_live = e->bar_open || e->bar_drag != 0;
     if (multiline && area.w > 0 && area.h > 0) {
         float max_sy = (float)c.nlines * line_h - area.h;
-        if (max_sy > 0.5f) {
+        if (max_sy > 0.5f && bar_live) {
             float zone = CUI_MIN(CUI__EDIT_BAR, area.w * 0.5f);
             e->bar_hot = ui->mx >= area.x + area.w - zone && ui->my >= area.y &&
                          ui->my <= area.y + area.h;
@@ -746,8 +749,10 @@ int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_inp
     float line_h = CUI_MAX(size * (size > 18 ? 1.3f : 1.5f), cui__font_line_height(ui,font,size));
     cui_rect area = cui__prev_rect(ui, area_id);
     /* 没聚焦时 cui__edit_logic 会提前返回，滚动条的命中带要在这里自己判一遍：
-     * 否则"鼠标停到条上加点亮、直接拖"这条路只在拿到焦点之后才通。 */
-    if (multiline && area.w > 0 && e->bar_total > area.h + 0.5f) {
+     * 否则"条子已经在场、直接拖"这条路只在拿到焦点之后才通。条子不在场就不
+     * 认这块区域——光标保持文字形，点下去是定位文字。
+     */
+    if (multiline && e->bar_open && area.w > 0 && e->bar_total > area.h + 0.5f) {
         float zone = CUI_MIN(CUI__EDIT_BAR, area.w * 0.5f);
         e->bar_hot = ui->mx >= area.x + area.w - zone && ui->my >= area.y &&
                      ui->my <= area.y + area.h;
@@ -764,19 +769,27 @@ int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_inp
         cui_text_layout_line *wl = NULL;
         int wn = cui__edit_lines(ui, font, size, buf, (int)strlen(buf), area.w, &wl);
         float total = wn * line_h;
+        float before = e->scroll_y;
         e->scroll_y = cui__clampf(e->scroll_y - wheel * 40, 0, CUI_MAX(0, total - area.h));
-        e->last_scroll = ui->time;   /* 滚一下就把滚动条叫出来 */
+        /* 滚一下就把滚动条叫出来——但只在真滚动了的时候：已经在顶/底还接着
+         * 往那个方向搓，内容没动，条子也不该凭空冒出来。 */
+        if (e->scroll_y != before) e->last_scroll = ui->time;
     }
-    /* 覆盖式滚动条的显隐：最近滚过 0.9 秒内、指针压在上面、或正被按住时显示。
-     * 淡出期间要有人出帧，所以按剩余时间预约一次唤醒。 */
+    /* 覆盖式滚动条的显隐：**只有滚动/拖动才把它叫出来**，指针挪上来打不开——它
+     * 压在右边缘那一列字上，一 hover 就冒头会把末行的字挡住，点不着也选不中。
+     * 已经在场时指针停在条上就一直留着（不因超时消失），离开才淡出；淡出期间
+     * 要有人出帧，所以按剩余时间预约一次唤醒。 */
     if (multiline) {
         bool can = e->bar_total > area.h + 0.5f;
         bool recent = e->last_scroll > 0 && ui->time - e->last_scroll < 0.9;
-        bool show = can && (recent || e->bar_drag || (e->bar_hot && rf.hovered));
+        bool hovering = e->bar_hot && rf.hovered;
+        bool show = can && (recent || e->bar_drag != 0 || (e->bar_open && hovering));
+        e->bar_open = show;
         if (recent) cui__wakeup_after(ui, (float)(0.9 - (ui->time - e->last_scroll)) + 0.01f);
         cui__tween(ui, &e->bar_t, show ? 1.0f : 0.0f, show ? 0.12f : 0.3f);
     } else {
         e->bar_t = 0;
+        e->bar_open = false;
     }
     int flags = 0;
     if (er.changed) flags |= CUI_CHANGED;
