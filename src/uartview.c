@@ -135,13 +135,13 @@
 #define UV_PERIOD_MIN         10
 #define UV_PERIOD_MAX         600000
 #define UV_PERIOD_DEFAULT     "1000"
-/* 发送按钮：高度跟这一行其余的小控件对齐（26：紧凑下拉和压过的周期框都是这个
+/* 发送按钮：高度跟这一行其余的小控件对齐（24：紧凑下拉和压过的周期框都是这个
  * 高度）。UV_SEND_BUSY_MS 是"转一圈"的最短可见时长——写串口只要几毫秒，不兜
  * 底的话用户什么都看不到，还会以为没点上又点一次。 */
-#define UV_SEND_BTN_H         26.0f
-/* 选项行里小控件的统一高度：周期输入框、追加下拉、发送按钮都是 26 点，一行里
- * 三种控件顶边底边齐平，不会因为各按各的 size 而高低差两点。 */
-#define UV_ROW_CTRL_H         26.0f
+#define UV_SEND_BTN_H         24.0f
+/* 选项行里小控件的统一高度：周期输入框、追加下拉、发送按钮都是 24 点，一行里
+ * 三种控件顶边底边齐平，不会因为各按各的 size（SM 是 30）而高低差几点。 */
+#define UV_ROW_CTRL_H         24.0f
 /* 勾选框的图标与文字之间的距离：默认 10 在"比正文还轻"的一行里显得空，收到 3 */
 #define UV_CHECK_GAP          3.0f
 #define UV_SEND_BUSY_MS       260u
@@ -2421,18 +2421,21 @@ static bool uv_period_accept(uv_page *p, uv_port *a) {
 }
 
 /* RTS / DTR：点一下立刻写线路。写失败就不改 a->rts/a->dtr，下一帧那个勾自己
- * 退回去——界面上的勾永远等于线路的真实电平，不会"看起来置了其实没置"。 */
-static void uv_set_line(uv_page *p, uv_port *a, bool rts, bool on) {
+ * 退回去——界面上的勾永远等于线路的真实电平，不会"看起来置了其实没置"。
+ *
+ * 反馈走 uv_note（面板里 Tx 后面那一段），不上状态栏：它是这一路串口的操作，
+ * 与"已发送 N B"是同一类话，混进全窗口共用的状态栏就分不清是谁的了。 */
+static void uv_set_line(uv_port *a, bool rts, bool on) {
     if (!a->serial) return;         /* 调用前已用 disabled 拦住，这里只兜底 */
     BOOL ok = rts ? win_serial_write_rts(a->serial, on ? TRUE : FALSE)
                   : win_serial_write_dtr(a->serial, on ? TRUE : FALSE);
     if (!ok) {
-        uv_msg_at(p, a->slot, "设置 %s 失败（系统错误 %lu）", rts ? "RTS" : "DTR",
-                  (unsigned long)win_serial_get_last_error(a->serial));
+        uv_note(a, "设置 %s 失败（系统错误 %lu）", rts ? "RTS" : "DTR",
+                (unsigned long)win_serial_get_last_error(a->serial));
         return;
     }
     if (rts) a->rts = on; else a->dtr = on;
-    uv_msg_at(p, a->slot, "%s 已置 %d", rts ? "RTS" : "DTR", on ? 1 : 0);
+    uv_note(a, "%s 已置 %d", rts ? "RTS" : "DTR", on ? 1 : 0);
 }
 
 /* ── 文本 ⇄ 十六进制 ─────────────────────────────────────────────────────
@@ -2554,7 +2557,7 @@ static void uv_draw_encoding(cui_ctx *ui, uv_page *p, uv_port *a, bool live) {
     snprintf(sid, sizeof sid, "uart.send.cr.%d", a->slot);
     int cr = a->cr_index;
     if (cui_compact_select(ui, sid, k_cr_items, UV_CR_COUNT, &cr,
-                           .label = "追加", .disabled = !live,
+                           .label = "追加", .disabled = !live, .height = UV_ROW_CTRL_H,
                            .tooltip = "发送内容末尾追加的换行方式"))
         a->cr_index = cr;
 }
@@ -2638,11 +2641,11 @@ static void uv_draw_single_send(cui_ctx *ui, uv_page *p, uv_port *a) {
         bool rts = a->rts;
         if (cui_checkbox(ui, "RTS", &rts, .disabled = !live,
                          .description = NULL))
-            uv_set_line(p, a, true, rts);
+            uv_set_line(a, true, rts);
         bool dtr = a->dtr;
         if (cui_checkbox(ui, "DTR", &dtr, .disabled = !live,
                          .description = NULL))
-            uv_set_line(p, a, false, dtr);
+            uv_set_line(a, false, dtr);
 
         cui_separator(ui);
         /* 发送：带状态的按钮。写串口是同步的、几毫秒就完，所以按钮自己占住
@@ -3131,7 +3134,7 @@ static void uv_status(cui_ctx *ui, uv_page *p) {
     uv_port *a = uv_active_port(p);
     int open_count = uv_open_count(p);
 
-    cui_column(ui, .width = CUI_FILL, .height = CUI_FIT, .bg = CUI_COLOR_BACKGROUND) {
+    cui_column(ui, .width = CUI_FILL, .height = CUI_FIT, .bg = cui_surface_sidebar(ui)) {
         cui_status_bar(ui, "uartview/status", .no_border = false) {
             if (a) {
                 /* 有激活的串口面板：左边第一格就是它的设备，后面是参数 */

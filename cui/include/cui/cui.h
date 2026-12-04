@@ -423,6 +423,10 @@ CUI_API const char *cui_accent_name(cui_accent accent);
 CUI_API cui_color cui_oklch(float l, float c, float h_degrees, float alpha);
 CUI_API cui_color cui_mix(cui_color a, cui_color b, float t);
 CUI_API cui_color cui_alpha(cui_color c, float alpha_multiplier);
+/* 侧栏底色：背景向强调色偏 8%。`cui_sidenav` 的面板就是它；底部状态栏这类
+ * 贴着窗口边缘、和侧栏接成一整条的"框"也用它——两块相邻的面差哪怕一点色，
+ * 一眼就看得出是拼起来的。 */
+CUI_API cui_color cui_surface_sidebar(cui_ctx *ui);
 
 /* ------------------------------------------------------------------------ */
 /* 字体 */

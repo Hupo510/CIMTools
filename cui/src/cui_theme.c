@@ -592,6 +592,20 @@ cui_color cui_color_of(cui_ctx *ui, cui_color c) {
 }
 
 /**
+ * @brief 侧栏/底栏这类"框"的底色：背景向强调色偏 8%。
+ *
+ * 只此一处定义。`cui_sidenav` 的面板与宿主的底部状态栏都用它，两块在窗口左缘
+ * 与下缘接起来就是同一个颜色；各写各的 8% 迟早会漂（改主题、改强调色时只改了
+ * 一边），而它们本来就该是同一块底色。
+ *
+ * @param ui 上下文，用于取当前主题（含过渡中的中间色）
+ * @return 该底的实色
+ */
+cui_color cui_surface_sidebar(cui_ctx *ui) {
+    return cui_mix(CUI_C(ui, BACKGROUND), CUI_C(ui, ACCENT), 0.08f);
+}
+
+/**
  * @brief 把色调枚举映射为当前主题的具体颜色。
  *
  * 状态类色调走 `colors[]`（随明暗与强调色变化），标签类色调走

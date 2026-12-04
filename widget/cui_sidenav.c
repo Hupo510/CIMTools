@@ -837,8 +837,9 @@ bool cui_sidenav_ex(cui_ctx *ui, const cui_sidenav_entry *entries, int count,
     if (sel < 0 || sel >= count) sel = -1;
     bool changed = false;
 
-    /* 面板底色：背景向强调色偏 8%，做成「浅色侧栏」，随强调色与明暗主题走 */
-    cui_color panel_bg = cui_mix(CUI_C(ui, BACKGROUND), CUI_C(ui, ACCENT), 0.08f);
+    /* 面板底色：背景向强调色偏 8%，做成「浅色侧栏」，随强调色与明暗主题走。
+     * 底部状态栏用的是同一个函数，两块贴边的面必须一色（见 cui_surface_sidebar）。 */
+    cui_color panel_bg = cui_surface_sidebar(ui);
 
     /* 选中底色：深色主题要更亮一点才看得出来（12% / 30%） */
     bool dark = cui_get_theme_mode(ui) == CUI_THEME_DARK;

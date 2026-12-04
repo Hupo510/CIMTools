@@ -638,7 +638,7 @@ static void lv_shortcuts(cui_ctx *ui, lv_page *p) {
 static void lv_status(cui_ctx *ui, lv_page *p) {
     lv_tab *t = (p->selected >= 0 && p->selected < p->count) ? &p->tabs[p->selected] : NULL;
 
-    cui_column(ui, .width = CUI_FILL, .height = CUI_FIT, .bg = CUI_COLOR_BACKGROUND) {
+    cui_column(ui, .width = CUI_FILL, .height = CUI_FIT, .bg = cui_surface_sidebar(ui)) {
         cui_status_bar(ui, "logview/status", .no_border = false) {
             cui_status_bar_text(ui, p->message[0] ? p->message : "就绪", .icon = CUI_CODICON_INFO);
             cui_status_bar_spacer(ui);
