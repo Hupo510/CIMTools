@@ -29,9 +29,14 @@
  *
  *  三、颜色预览
  * ----------------------------------------------------------------------------
- *  规则色直接画进输入框的文字颜色里（cui_input 的 font/color/background 选项），
- *  并且用组件那套主题换算（cui_logview_foreground_for_theme）先算一遍——面板里
- *  看到的颜色就是日志正文里会出现的颜色，包括深色下压亮度、对比度兜底。
+ *  规则色直接画进输入框的颜色里（cui_input 的 font/color/background 选项），
+ *  并且用组件那套主题换算先算一遍——面板里看到的颜色就是日志正文里会出现的
+ *  颜色。两件事都要算，顺序也和正文一致：
+ *      背景 = cui_logview_background_for_theme（深色下压明度）
+ *           → 合成到日志画布上（半透明背景看到的也是合成后的实色）
+ *      前景 = cui_logview_foreground_for_theme（按最终底色做对比度兜底）
+ *  底色因此是"日志画布 + 换算后的规则底色"，而不是配置里那个原值：只换前景、
+ *  背景留原色的话，深色主题下输入框里会浮着一块浅色底，字完全看不清。
  *  字体用 cui_logview_mono_font：和正文同一套 Consolas + NSimSun 与编辑器行框。
  *
  *  四、草稿与落盘
@@ -204,13 +209,40 @@ static bool lp_apply(lexer_panel *p) {
  *  一行的构建
  * --------------------------------------------------------------------------*/
 
-/* 规则色 → 面板里真正画出来的颜色。走组件同一套换算，所见即正文所得。 */
-static void lp_ink(cui_ctx *ui, const cui_logview_rule *r, cui_color *ink, cui_color *back) {
-    cui_color canvas = cui_color_of(ui, CUI_COLOR_BACKGROUND);
+/* 日志画布。预览的底色必须取日志视图自己那套主题（深色 #151a22 / 浅色
+ * #ffffff），不能拿面板的 BACKGROUND/SURFACE 顶替——两套底色亮度差一截，
+ * 背景换算（深色压明度）和 4.5:1 兜底算出来的前景色都会跟着偏。
+ * CUI 不对外暴露明暗模式，只能看背景令牌的亮度：深色 0.18、浅色 1.0，
+ * 阈值取中间，以后再调主题也翻不过去。 */
+static cui_color lp_canvas(cui_ctx *ui) {
+    cui_color bg = cui_color_of(ui, CUI_COLOR_BACKGROUND);
+    float lum = (0.2126f * bg.r + 0.7152f * bg.g + 0.0722f * bg.b) / 255.0f;
+    cui_logview_theme t;
+    if (lum >= 0.5f) cui_logview_theme_light(&t);
+    else             cui_logview_theme_default(&t);
+    return t.background;
+}
+
+/* 与组件里 lv_style_over 相同的整数 alpha 合成，结果不透明。 */
+static cui_color lp_over(cui_color f, cui_color b) {
+    unsigned a = f.a;
+    return (cui_color){(uint8_t)((f.r * a + b.r * (255 - a) + 127) / 255),
+                       (uint8_t)((f.g * a + b.g * (255 - a) + 127) / 255),
+                       (uint8_t)((f.b * a + b.b * (255 - a) + 127) / 255), 255};
+}
+
+/* 规则色 → 面板里真正画出来的颜色。顺序与正文一致（见 widget/cui_logview_view.c
+ * 的 lv_resolve_style）：背景先按主题换算、再合成到日志画布上，前景最后按这个
+ * 最终底色做对比度修正。
+ * 两边颜色都必须是**已适配**的：以前输入框底色填的是配置里的原值，深色主题下
+ * 会露出一整块浅色底，而字又是按暗底算出来的亮色，压在浅底上几乎看不清。 */
+static void lp_ink(cui_color canvas, const cui_logview_rule *r, cui_color *ink, cui_color *back) {
     cui_color bg = r->background_set ? CUI_RGB(r->background) : CUI_TRANSPARENT;
-    cui_color bg_theme = bg.a ? cui_logview_background_for_theme(bg, canvas) : canvas;
-    *back = bg;                                        /* 输入框底色用"逻辑值"：透明就不填 */
-    *ink = cui_logview_foreground_for_theme(CUI_RGB(r->foreground), bg_theme, canvas);
+    /* fixed_background 表示"不要适配"，组件那边同样跳过 ADAPT_BACKGROUND。 */
+    if (bg.a && !r->fixed_background) bg = cui_logview_background_for_theme(bg, canvas);
+    cui_color layer = bg.a ? lp_over(bg, canvas) : canvas;
+    *back = layer;
+    *ink = cui_logview_foreground_for_theme(CUI_RGB(r->foreground), layer, canvas);
 }
 
 /* 三个互斥选项。返回是否变化。
@@ -327,6 +359,8 @@ bool lexer_panel_draw(cui_ctx *ui, lexer_panel *p, bool *open) {
          * 只是一次指针比较。 */
         if (p->font_owner != ui) { p->font_owner = ui; p->font = cui_logview_mono_font(ui); }
         cui_font mono = p->font;
+        /* 预览基准色：一帧一次就够（每条规则都要用，但它只跟明暗有关）。 */
+        cui_color canvas = lp_canvas(ui);
         /* ---- 工具行 ---- */
         cui_row(ui, .gap = 8) {
             if (cui_button(ui, "新增规则", .icon = CUI_ICON_PLUS, .size = CUI_SIZE_SM,
@@ -366,7 +400,7 @@ bool lexer_panel_draw(cui_ctx *ui, lexer_panel *p, bool *open) {
                  * 重编译一遍正则表、重扫整屏，既白烧 CPU，也会让正文反复失去高亮
                  * ——那正是"改规则时日志闪个不停"的来源。焦点离开或回车才提交。 */
                 cui_color ink, back;
-                lp_ink(ui, &s->rule, &ink, &back);
+                lp_ink(canvas, &s->rule, &ink, &back);
                 int flags = cui_input(ui, "pattern", s->text, sizeof s->text,
                                       .placeholder = "要着色的文本或正则",
                                       .size = CUI_SIZE_SM,
