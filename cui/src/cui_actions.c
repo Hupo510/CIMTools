@@ -332,7 +332,11 @@ bool cui_status_button_ex(cui_ctx *ui, const char *label, cui_status status, con
     if (!st->m.init) { st->shown = st->prev = status; st->t = 1; }
     if (status != st->shown) { st->prev = st->shown; st->shown = status; st->t = 0; }
     cui__tween(ui, &st->t, 1.0f, 0.22f);
+    /* disabled 只包住交互：绘制照常，靠末尾的透明度表达"不可用"，这样按钮的
+     * 位置、宽度、状态切换动画都不会因为禁用而跳一下。 */
+    cui_push_disabled(ui, o->disabled);
     cui_interact r = cui__interact(ui, id, CUI_IF_FOCUSABLE);
+    cui_pop_disabled(ui);
     cui_button_variant v = o->variant ? o->variant : CUI_BUTTON_PRIMARY;
     cui__morph_face faces[4];
     const char *busy = o->busy_label ? o->busy_label : cui__frame_printf(ui, "%.*s\xe2\x80\xa6", cui__display_len(label), label);
@@ -351,8 +355,13 @@ bool cui_status_button_ex(cui_ctx *ui, const char *label, cui_status status, con
     faces[CUI_STATUS_ERROR] = (cui__morph_face){ CUI_ICON_CIRCLE_ALERT, o->error_label ? o->error_label : "Failed", bad };
     int from = st->t >= 1 ? st->shown : st->prev;
     cui__morph_button(ui, id, &st->m, r, &faces[from], &faces[st->shown], st->t >= 1 ? 1.0f : st->t, true, o->size, -1);
+    /* 高度按调用方的要求压一下：morph_button 已经建好节点，这里改的值在这一帧
+     * 的排版里生效（子内容的居中也是按最终矩形算的）。宽度仍由内容决定。 */
+    if (o->height > 0) ui->nodes[ui->last_node].h = CUI_PX(o->height);
     if (status == CUI_STATUS_BUSY) ui->nodes[ui->last_node].opacity = 0.92f;
-    return r.clicked && status == CUI_STATUS_IDLE && !cui_is_disabled(ui);
+    else if (o->disabled) ui->nodes[ui->last_node].opacity = CUI__DISABLED;
+    /* 两种禁用都要认：自带的 disabled，以及外层 cui_disabled_scope 套下来的 */
+    return r.clicked && status == CUI_STATUS_IDLE && !o->disabled && !cui_is_disabled(ui);
 }
 
 /* ------------------------------------------------------------------------ */

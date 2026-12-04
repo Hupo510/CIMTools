@@ -1446,6 +1446,10 @@ typedef struct cui_status_button_opts {
     const char *icon;
     cui_button_variant variant;   /* 默认主要样式 */
     cui_control_size size;
+    /* 固定高度（点）。0 表示按 size 取主题值。工具条里常要和相邻的输入框、
+     * 紧凑下拉对齐，那几个不一定是同一种 size，所以允许单独压高度。 */
+    float height;
+    bool disabled;
 } cui_status_button_opts;
 CUI_API bool cui_status_button_ex(cui_ctx *ui, const char *label, cui_status status, const cui_status_button_opts *opts);
 
