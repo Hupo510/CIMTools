@@ -26,6 +26,17 @@ cui_popup *cui__popup_get(cui_ctx *ui, cui_id id, bool create) {
     return p;
 }
 
+/* 收起一个弹出层，连同它上面挂的嵌套层（子菜单、菜单里弹出来的气泡）。
+ * 嵌套层只在父层的构建过程里被绘制，父层一收就没人再调用它们的 begin，
+ * 留着 open 会在下次打开父层时"诈尸"——所以这里跟着一起关。 */
+static void cui__popup_shut(cui_ctx *ui, cui_popup *p) {
+    p->open = false;
+    for (int i = 0; i < ui->popup_count; i++) {
+        cui_popup *c = &ui->popups[i];
+        if (c != p && c->open && c->parent_layer == p->id) cui__popup_shut(ui, c);
+    }
+}
+
 void cui__popup_set(cui_ctx *ui, cui_id id, bool open) {
     cui_popup *p = cui__popup_get(ui, id, true);
     if (!p) return;
@@ -35,8 +46,10 @@ void cui__popup_set(cui_ctx *ui, cui_id id, bool open) {
         cui__menu_nav *nav = cui_state(ui, id ^ 0x4E4156u, sizeof *nav);
         nav->highlight = -1;
         nav->keyboard = false;
+        p->open = true;
+    } else if (!open) {
+        cui__popup_shut(ui, p);
     }
-    p->open = open;
 }
 
 void cui__close_all_popups(cui_ctx *ui) {
@@ -85,18 +98,21 @@ bool cui__popup_begin(cui_ctx *ui, cui_id id, cui_id anchor, int placement, floa
     return cui__popup_begin_ex(ui, id, anchor, placement, width, pad, gap, menu, false);
 }
 
-bool cui__popup_begin_ex(cui_ctx *ui, cui_id id, cui_id anchor, int placement, float width, float pad, float gap, bool menu, bool plain) {
+/* 与 cui__popup_begin_ex 相同，但贴着锚点的间距自己给：子菜单的锚点是一行，
+ * 而它该对齐的是父菜单面板的右缘（行的右缘还缩在面板内边距里）。 */
+static bool cui__popup_begin_gap(cui_ctx *ui, cui_id id, cui_id anchor, int placement, float width,
+                                 float pad, float gap, bool menu, bool plain, float offset) {
     cui_popup *p = cui__popup_get(ui, id, false);
     if (!p) return false;
     p->last_frame = ui->frame;
     p->parent_layer = ui->current_layer;
     if (p->open) {
         bool top = cui__popup_is_topmost(ui, p);
-        if (top && cui_key_pressed(ui, CUI_KEY_ESCAPE)) { p->open = false; ui->kpressed[CUI_KEY_ESCAPE] = 0; }
+        if (top && cui_key_pressed(ui, CUI_KEY_ESCAPE)) { cui__popup_shut(ui, p); ui->kpressed[CUI_KEY_ESCAPE] = 0; }
         if (ui->mpressed[0] || ui->mpressed[1]) {
             bool inside = ui->hot_layer == id || cui__layer_is_open_popup_after(ui, ui->hot_layer, p);
             bool on_anchor = anchor && ui->hot == anchor;
-            if (!inside && !on_anchor && ui->frame > p->opened_frame) p->open = false;
+            if (!inside && !on_anchor && ui->frame > p->opened_frame) cui__popup_shut(ui, p);
         }
     }
     float target = p->open ? 1.0f : 0.0f;
@@ -113,7 +129,7 @@ bool cui__popup_begin_ex(cui_ctx *ui, cui_id id, cui_id anchor, int placement, f
         ui->nodes[root].fx = p->mouse.x;
         ui->nodes[root].fy = p->mouse.y;
     } else {
-        root = cui__float_begin(ui, id, z, anchor, placement, 6);
+        root = cui__float_begin(ui, id, z, anchor, placement, offset);
     }
     cui_node *n = &ui->nodes[root];
     /* plain：内容自带边框（例如一个 cui_scrub）。再画面板就是两层框套在一起，
@@ -154,6 +170,10 @@ bool cui__popup_begin_ex(cui_ctx *ui, cui_id id, cui_id anchor, int placement, f
     return true;
 }
 
+bool cui__popup_begin_ex(cui_ctx *ui, cui_id id, cui_id anchor, int placement, float width, float pad, float gap, bool menu, bool plain) {
+    return cui__popup_begin_gap(ui, id, anchor, placement, width, pad, gap, menu, plain, 6.0f);
+}
+
 void cui__popup_end(cui_ctx *ui) {
     if (ui->pb_depth <= 0) return;
     cui__popup_build *b = &ui->pb_stack[--ui->pb_depth];
@@ -174,8 +194,14 @@ bool cui_popover_begin(cui_ctx *ui, const char *id, const cui_popover_opts *o) {
     if (!p->anchor || p->opened_frame + 1 >= ui->frame) p->anchor = ui->last_id;
     anchor = p->anchor;
     float pad = o->plain ? 0.0f : (o->pad > 0 ? o->pad : 16);
-    return cui__popup_begin_ex(ui, pid, anchor, o->placement, o->width, pad,
-                               o->gap > 0 ? o->gap : 10, false, o->plain);
+    /* 菜单的行间距由行自己的高度和分隔线决定，默认再叠 10 点会显得散 */
+    float gap = o->gap > 0 ? o->gap : (o->menu ? 0.0f : 10.0f);
+    bool shown = cui__popup_begin_ex(ui, pid, anchor, o->placement, o->width, pad, gap, o->menu, o->plain);
+    /* 自适应宽度（width = 0）时给一个下限：根节点刚建出来，还没参与布局，
+     * 这里改 min_w 本帧就生效。 */
+    if (shown && o->min_width > 0 && ui->last_node >= 0 && ui->nodes[ui->last_node].min_w < o->min_width)
+        ui->nodes[ui->last_node].min_w = o->min_width;
+    return shown;
 }
 
 void cui_popover_end(cui_ctx *ui) { cui__popup_end(ui); }
@@ -257,7 +283,51 @@ bool cui_context_menu_begin_at(cui_ctx *ui, const char *id) {
     return cui__popup_begin(ui, pid, 0, CUI_PLACE_BOTTOM_START, 0, 6, 0, true);
 }
 
-typedef struct { float hover; } cui__item_state;
+typedef struct {
+    float hover;
+    double leave_t;        /* 指针离开这行的时刻；给"跨过行与子菜单之间的间隙"留宽限 */
+    bool dismissed;        /* Esc 收过子菜单：指针离开这行之前不再自动弹 */
+    bool keyboard_hold;    /* 子菜单是键盘展开的：鼠标一动之前不吃"指针离开就收" */
+} cui__item_state;
+
+/* 菜单行的公共外观：左图标 + 标签 + 右侧附加物（对勾 / 快捷键 / 子菜单箭头）。
+ * 交互判定留给调用方——它必须在建行之前就拿到 hover，才能决定子菜单开还是关。 */
+static void cui__menu_row(cui_ctx *ui, cui_id id, const char *label,
+                          const char *icon, cui_font font, float text_size,
+                          bool danger, bool disabled, bool checked,
+                          const char *shortcut, const char *trailing_icon,
+                          bool highlight, bool hovered) {
+    cui__item_state *st = cui_state(ui, id, sizeof *st);
+    cui__tween(ui, &st->hover, highlight ? 1.0f : 0.0f, CUI__T_HIGHLIGHT);
+    int i = cui__node_new(ui, id);
+    cui_node *n = &ui->nodes[i];
+    n->dir = CUI_ROW; n->align = CUI_ALIGN_CENTER; n->gap = 10;
+    n->h = CUI_PX(32);
+    n->pad[1] = 10; n->pad[3] = 10;
+    n->w = CUI_FILL;
+    n->self_align = CUI_ALIGN_STRETCH;
+    n->radius = CUI_CORNERS(CUI_MAX(6.0f, ui->theme.radius_panel - 6.0f));
+    cui_color hover_bg = danger ? cui_alpha(CUI_C(ui, DANGER), 0.1f) : CUI_C(ui, ACTIVE);
+    n->bg = cui_alpha(hover_bg, st->hover);
+    n->opacity = disabled ? CUI__DISABLED : 1.0f;
+    cui__mark_interactive(ui, i, 0);
+    if (hovered && !disabled) cui__set_cursor(ui, CUI_CURSOR_HAND);
+    cui__open(ui, i);
+    cui_color fg = danger ? CUI_C(ui, DANGER) : CUI_C(ui, FOREGROUND);
+    if (icon) cui__icon_node(ui, icon, 16, danger ? fg : CUI_C(ui, TEXT_SECONDARY));
+    float ts = text_size > 0 ? text_size : ui->theme.text_body;
+    if (text_size > 0) ui->nodes[i].h = CUI_PX(CUI_MAX(32.0f, roundf(cui__fs(ui, ts)) + 20));
+    int t = cui__text_node(ui, label, cui__display_len(label), font, cui__fs(ui, ts), fg, false);
+    ui->nodes[t].line_height = 1.3f;
+    ui->nodes[t].w = CUI_FILL;
+    if (shortcut) {
+        int s = cui__text_node(ui, shortcut, -1, CUI_FONT_BODY, cui__fs(ui, ui->theme.text_sm), CUI_C(ui, TEXT_MUTED), false);
+        ui->nodes[s].line_height = 1.3f;
+    }
+    if (checked) cui__icon_node(ui, CUI_ICON_CHECK, 16, CUI_C(ui, FOREGROUND));
+    if (trailing_icon) cui__icon_node(ui, trailing_icon, 14, CUI_C(ui, TEXT_MUTED));
+    cui__close(ui);
+}
 
 bool cui_menu_item_ex(cui_ctx *ui, const char *label, const cui_menu_item_opts *o) {
     cui_menu_item_opts d;
@@ -274,35 +344,8 @@ bool cui_menu_item_ex(cui_ctx *ui, const char *label, const cui_menu_item_opts *
     cui_pop_disabled(ui);
     if (r.hovered && nav && (ui->mx != ui->pmx || ui->my != ui->pmy || !nav->keyboard)) { nav->highlight = index; nav->keyboard = false; }
     bool hl = nav && nav->highlight == index && !disabled;
-    cui__item_state *st = cui_state(ui, id, sizeof *st);
-    cui__tween(ui, &st->hover, hl ? 1.0f : 0.0f, CUI__T_HIGHLIGHT);
-    int i = cui__node_new(ui, id);
-    cui_node *n = &ui->nodes[i];
-    n->dir = CUI_ROW; n->align = CUI_ALIGN_CENTER; n->gap = 10;
-    n->h = CUI_PX(32);
-    n->pad[1] = 10; n->pad[3] = 10;
-    n->w = CUI_FILL;
-    n->self_align = CUI_ALIGN_STRETCH;
-    n->radius = CUI_CORNERS(CUI_MAX(6.0f, ui->theme.radius_panel - 6.0f));
-    cui_color hover_bg = o->danger ? cui_alpha(CUI_C(ui, DANGER), 0.1f) : CUI_C(ui, ACTIVE);
-    n->bg = cui_alpha(hover_bg, st->hover);
-    n->opacity = disabled ? CUI__DISABLED : 1.0f;
-    cui__mark_interactive(ui, i, 0);
-    if (r.hovered && !disabled) cui__set_cursor(ui, CUI_CURSOR_HAND);
-    cui__open(ui, i);
-    cui_color fg = o->danger ? CUI_C(ui, DANGER) : CUI_C(ui, FOREGROUND);
-    if (o->icon) cui__icon_node(ui, o->icon, 16, o->danger ? fg : CUI_C(ui, TEXT_SECONDARY));
-    float ts = o->text_size > 0 ? o->text_size : ui->theme.text_body;
-    if (o->text_size > 0) ui->nodes[i].h = CUI_PX(CUI_MAX(32.0f, roundf(cui__fs(ui, ts)) + 20));
-    int t = cui__text_node(ui, label, cui__display_len(label), o->font, cui__fs(ui, ts), fg, false);
-    ui->nodes[t].line_height = 1.3f;
-    ui->nodes[t].w = CUI_FILL;
-    if (o->shortcut) {
-        int s = cui__text_node(ui, o->shortcut, -1, CUI_FONT_BODY, cui__fs(ui, ui->theme.text_sm), CUI_C(ui, TEXT_MUTED), false);
-        ui->nodes[s].line_height = 1.3f;
-    }
-    if (o->checked) cui__icon_node(ui, CUI_ICON_CHECK, 16, CUI_C(ui, FOREGROUND));
-    cui__close(ui);
+    cui__menu_row(ui, id, label, o->icon, o->font, o->text_size, o->danger, disabled,
+                  o->checked, o->shortcut, NULL, hl, r.hovered);
     bool chosen = !disabled && (r.clicked || (hl && cui_key_pressed(ui, CUI_KEY_ENTER)));
     if (chosen) {
         cui__close_all_popups(ui);
@@ -310,6 +353,75 @@ bool cui_menu_item_ex(cui_ctx *ui, const char *label, const cui_menu_item_opts *
     }
     return chosen;
 }
+
+/* 子菜单的 id 派生盐：和同名的父项错开（父项 id 已经是 label 的哈希）。 */
+#define CUI__SUBMENU_SALT 0x5355424Du
+
+bool cui_menu_submenu_begin(cui_ctx *ui, const char *label, const cui_menu_submenu_opts *o) {
+    cui_menu_submenu_opts d;
+    memset(&d, 0, sizeof d);
+    if (!o) o = &d;
+    cui__popup_build *b = ui->pb_depth > 0 ? &ui->pb_stack[ui->pb_depth - 1] : NULL;
+    int index = b ? b->item_index++ : 0;
+    cui__menu_nav *nav = b ? cui_state(ui, b->id ^ 0x4E4156u, sizeof *nav) : NULL;
+    if (nav) nav->item_count++;
+    cui_id id = cui_make_id(ui, label);
+    cui_id cid = id ^ CUI__SUBMENU_SALT;
+    bool disabled = cui_is_disabled(ui);
+    cui_interact r = cui__interact(ui, id, 0);
+    if (r.hovered && nav && (ui->mx != ui->pmx || ui->my != ui->pmy || !nav->keyboard)) { nav->highlight = index; nav->keyboard = false; }
+    bool hl = nav && nav->highlight == index && !disabled;
+    cui__item_state *st = cui_state(ui, id, sizeof *st);
+    cui_popup *sub = cui__popup_get(ui, cid, true);
+
+    /* 键盘：右方向键展开（和主流菜单一致），Enter 只在还没展开时负责展开，
+     * 展开后 Enter 属于子菜单里的项。键盘展开的子菜单不吃"指针离开就收"那条
+     * 规则——指针本来就不在菜单上；等鼠标一动再交回给指针规则。 */
+    bool key_open = !disabled && !sub->open && hl &&
+                    (cui_key_pressed(ui, CUI_KEY_RIGHT) || cui_key_pressed(ui, CUI_KEY_ENTER));
+    if (key_open) {
+        st->keyboard_hold = true;
+        st->dismissed = false;
+        ui->kpressed[CUI_KEY_RIGHT] = 0;
+        ui->kpressed[CUI_KEY_ENTER] = 0;
+    }
+    /* Esc 只收子菜单：父菜单此时不是最上层，它那一层的 Esc 处理会让开。
+     * 记下"用户主动收过"，否则指针还停在这行上，下一帧就又弹出来了。 */
+    if (sub->open && cui_key_pressed(ui, CUI_KEY_ESCAPE)) st->dismissed = true;
+
+    bool on_row = r.hovered && !disabled;
+    bool inside = sub->open && cui__layer_is_open_popup_after(ui, ui->hot_layer, sub);
+    if (ui->mx != ui->pmx || ui->my != ui->pmy) st->keyboard_hold = false;
+    if (nav && nav->highlight != index) st->keyboard_hold = false;
+    if (st->dismissed) st->keyboard_hold = false;
+    if (on_row || inside) st->leave_t = 0;
+    else if (st->leave_t == 0) st->leave_t = ui->time;
+    if (!on_row) st->dismissed = false;   /* 指针离开过，Esc 的失效期结束 */
+
+    bool want = !disabled && !st->dismissed && (on_row || r.clicked ||
+                key_open || st->keyboard_hold);
+    if (want) {
+        cui__popup_set(ui, cid, true);
+    } else if (sub->open) {
+        /* 指针从这行挪到子菜单要穿过 6px 的间隙，那一两帧两头都不算"在里面"。
+         * 给一小段宽限：跨过去就继续开着，去了别处才收。 */
+        double gone = st->leave_t > 0 ? ui->time - st->leave_t : 0;
+        if (st->dismissed || gone > 0.15) cui__popup_set(ui, cid, false);
+        else if (!inside) cui__wakeup_after(ui, (float)(0.15 - gone) + 0.01f);
+    }
+    /* 子菜单开着时这行保持高亮，指针挪进子菜单后也能看出"它属于哪一项" */
+    cui__menu_row(ui, id, label, o->icon, CUI_FONT_BODY, 0, false, disabled,
+                  false, NULL, CUI_ICON_CHEVRON_RIGHT, hl || sub->open, r.hovered);
+    /* 锚点是这一行，但它该贴的是父菜单面板的外缘：行的右缘还缩在面板的内边距
+     * 里，直接用 6 点间距会让子面板压住父面板的边框。 */
+    float off = 6.0f;
+    cui_rect rr = cui__prev_rect(ui, id);
+    cui_rect pr = b ? cui__prev_rect(ui, b->id) : (cui_rect){ 0, 0, 0, 0 };
+    if (rr.w > 0 && pr.w > 0) off = CUI_MAX(6.0f, pr.x + pr.w + 6.0f - (rr.x + rr.w));
+    return cui__popup_begin_gap(ui, cid, id, CUI_PLACE_RIGHT_START, o->width, 6, 0, true, false, off);
+}
+
+void cui_menu_submenu_end(cui_ctx *ui) { cui__popup_end(ui); }
 
 void cui_menu_separator(cui_ctx *ui) {
     int box = cui__node_new(ui, 0);

@@ -825,6 +825,13 @@ typedef struct cui_popover_opts {
      * 用于"内容本身就是一个带边框的控件"（例如只放一个 cui_scrub）——
      * 否则面板的框会和控件的框叠成两层。 */
     bool plain;
+    /* 按菜单处理键盘：上下方向键在 cui_menu_item 之间移动高亮，回车激活。
+     * 用于自己拿 popover 拼的菜单（`cui_menu_begin` 要一个触发按钮，锚在
+     * 侧栏条目这类地方时用不上）。 */
+    bool menu;
+    /* 宽度下限：`width` 留 0 时浮层按内容自适应，这一项保证它不会窄到
+     * 贴住文字（菜单常见 180~220）。 */
+    float min_width;
 } cui_popover_opts;
 CUI_API bool cui_popover_begin(cui_ctx *ui, const char *id, const cui_popover_opts *opts);
 CUI_API void cui_popover_end(cui_ctx *ui);
@@ -901,6 +908,28 @@ typedef struct cui_menu_item_opts {
 CUI_API bool cui_menu_item_ex(cui_ctx *ui, const char *label, const cui_menu_item_opts *opts);
 CUI_API void cui_menu_separator(cui_ctx *ui);
 CUI_API void cui_menu_label(cui_ctx *ui, const char *text);
+
+/* 带二级菜单的菜单项：右侧一个箭头，指针悬停（或按右方向键）就在右边展开子
+ * 菜单，不必先点一下；指针离开子菜单后自动收起。子菜单本身是一个菜单，用常规
+ * 菜单项填充，也可以放任意控件（分段控件、色板等），点选后不会自动关掉上级：
+ *
+ *     cui_popover(ui, "settings", .placement = CUI_PLACE_RIGHT) {
+ *         if (cui_menu_submenu(ui, "主题", .width = 224)) {
+ *             if (cui_menu_item(ui, "浅色", .checked = light)) set_light(true);
+ *             if (cui_menu_item(ui, "深色", .checked = !light)) set_light(false);
+ *         }
+ *         cui_menu_separator(ui);
+ *         if (cui_menu_item(ui, "更多设置…")) open_settings();
+ *     }
+ *
+ * 父菜单一关，子菜单跟着关（不需要调用方再收一次）。 */
+typedef struct cui_menu_submenu_opts {
+    int _;
+    const char *icon;
+    float width;               /* 子菜单面板宽度，0 表示与父菜单同宽 */
+} cui_menu_submenu_opts;
+CUI_API bool cui_menu_submenu_begin(cui_ctx *ui, const char *label, const cui_menu_submenu_opts *opts);
+CUI_API void cui_menu_submenu_end(cui_ctx *ui);
 
 /* 上一个组件的提示气泡。首次悬停要等待延迟，延迟按实际经过时间计算，
  * 即使应用在帧之间休眠。 */
@@ -5258,6 +5287,7 @@ CUI_API const cui_draw_data *cui_get_draw_data(cui_ctx *ui);
 #define cui_context_menu(ui, id)            CUI__SCOPE_IF(cui_context_menu_begin((ui), (id)), cui_context_menu_end(ui))
 #define cui_tree_table_menu(ui, id, node)  CUI__SCOPE_IF(cui_tree_table_menu_begin((ui), (id), (node)), cui_tree_table_menu_end(ui))
 #define cui_menu_item(ui, label, ...)       cui_menu_item_ex((ui), (label), CUI__OPTS(cui_menu_item_opts, __VA_ARGS__))
+#define cui_menu_submenu(ui, label, ...)    CUI__SCOPE_IF(cui_menu_submenu_begin((ui), (label), CUI__OPTS(cui_menu_submenu_opts, __VA_ARGS__)), cui_menu_submenu_end(ui))
 #define cui_dialog(ui, title, open, ...)    CUI__SCOPE_IF(cui_dialog_begin((ui), (title), (open), CUI__OPTS(cui_dialog_opts, __VA_ARGS__)), cui_dialog_end(ui))
 #define cui_dialog_footer(ui)               CUI__SCOPE(cui_dialog_footer_begin(ui), cui_dialog_footer_end(ui))
 #define cui_sheet(ui, title, open, ...)     CUI__SCOPE_IF(cui_sheet_begin((ui), (title), (open), CUI__OPTS(cui_sheet_opts, __VA_ARGS__)), cui_sheet_end(ui))

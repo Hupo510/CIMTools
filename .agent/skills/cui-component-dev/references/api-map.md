@@ -291,6 +291,12 @@ void cui__icon_node(cui_ctx *ui, const char *icon, float size, cui_color color);
   等于该 size 的控件高）。组内取色器会自动收成贴边色块、不画自己的边框底色，所以
   "前景 + 背景"这类成对颜色能看起来是一个控件。按钮不进这个组，用 `cui_button_group`。
 
+- `cui_menu_submenu(ui, label, .width = …) { … }`：菜单里的二级项，右边自带箭头。
+  指针悬停（或右方向键）就展开，不用先点；子菜单面板本身是一个菜单，既能放
+  `cui_menu_item`，也能放分段控件、色板这类普通控件——点它们只会改状态，不会
+  把父菜单关掉。父菜单关了子菜单跟着关。Esc 只收子菜单；指针停在那一行上时
+  按过 Esc 就不再自动弹，直到指针离开。
+
 - `cui_reorder_begin(ui, id, order, n, .gap =, .row_gap =, .pad =, .pad_left =, .pad_right =)`：
   可重排列表的行外壳尺寸全在列表这层给，0 表示默认（10 / 6 / 10 / 14 / 8）。一行全是
   30 点高的表单控件时按默认会显得空，压成 `.gap = 6, .pad = 6, .pad_left = 10,
@@ -300,6 +306,12 @@ void cui__icon_node(cui_ctx *ui, const char *icon, float size, cui_color color);
   阴影/内边距全交给内容）。当浮层里**只放一个自带边框的控件**（`cui_scrub`、
   单个输入框之类）时用它：默认面板会给内容再套一层框，两层圆角对不齐，边上多一圈。
   需要 padding 的普通气泡不要开它。
+
+- `cui_popover_opts` 另外两个给"自制菜单"用的字段：`.menu = true` 让上下方向键在
+  `cui_menu_item` 之间移动高亮、回车激活（默认 10 点的行距也改成 0，和 `cui_menu`
+  一致，不然几行之间会显得散）；`.width` 留 0 时面板按内容自适应，`.min_width`
+  兜住下限。菜单行是 `CUI_FILL`，所以宽度实际由最宽的一项 + `min_width` 决定，
+  加更长的项不用改宽度。
 
 ## 9. 自定义绘制（cui.h:5002）
 

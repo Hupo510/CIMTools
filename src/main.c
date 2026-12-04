@@ -10,12 +10,13 @@
  *      │ 侧边栏   │                当前页面（由 sidenav 决定）           │
  *      │ (sidenav)│                                                     │
  *      │ ──────── │                                                     │
- *      │  ⚙ 设置  │  ← 钉在侧栏底部；点一下右边弹出主题菜单              │
+ *      │  ⚙ 设置  │  ← 钉在侧栏底部；右边弹出菜单，悬停「主题」再展开   │
  *      └──────────┴─────────────────────────────────────────────────────┘
  *
  *      ① 建窗口、设主题与中文字体（CUI 内置 Inter 不含 CJK，不换字体全是方框）
  *      ② 用 cui_sidenav 做导航：条目 → 页面下标，点谁画谁
- *      ③ 侧栏底部的"设置"弹出浮层菜单，用来切明暗主题
+ *      ③ 侧栏底部的"设置"弹出浮层菜单：一级「主题」悬停展开二级面板
+ *         （明暗 + 强调色），另有「词法渲染规则…」
  *      ④ 每帧把主题意图统一施加给 CUI 与页面（两侧必须一起切）
  *
  *  业务规则（11 条日志高亮正则）、标签页、状态栏都在页面里，main 不碰。
@@ -173,9 +174,15 @@ static void draw_page(app_state *s, cui_ctx *ui, int page) {
 /* ============================================================================
  *  四、设置菜单
  * ----------------------------------------------------------------------------
- *  侧栏"设置"条目点开后从右缘弹出的浮层：两个单选项，当前主题打勾。
- *  菜单项用 cui_menu_item —— 它自带悬停底、右侧对勾、选中后自动关掉浮层，
- *  自己用按钮拼一套只会漏掉键盘与焦点行为。
+ *  侧栏"设置"条目点开后从右缘弹出的浮层。一级只有"主题"一项，指针落上去就在
+ *  右边自动展开二级面板（cui_menu_submenu 管展开/收起、右方向键与 Esc），面板
+ *  里是明暗模式与强调色；"词法渲染规则…"仍然是一级项，点开抽屉。
+ *
+ *  二级面板照 gallery 侧栏的主题块做：一行分段控件（太阳/月亮）+ 一排色点。
+ *  都是普通控件，点选只改状态、不会把菜单关掉，可以连着试几种配色。
+ *
+ *  菜单项用 cui_menu_item / cui_menu_submenu —— 它们自带悬停底、右侧对勾与
+ *  选中后关浮层的行为，自己用按钮拼一套只会漏掉键盘与焦点。
  * ==========================================================================*/
 static void want_light(app_state *s, bool light) {
     if (s->light == light) return;      /* 点当前主题：什么都不做，菜单照样关 */
@@ -186,15 +193,64 @@ static void want_light(app_state *s, bool light) {
     cim_config_set_light(light);
 }
 
+/* 强调色：写配置（跨实例同步靠它）+ 当场推给 CUI，切换由组件自己做补间。 */
+static void want_accent(cui_ctx *ui, int accent) {
+    cim_config_set_accent(accent);
+    cui_set_accent(ui, (cui_accent)accent);
+}
+
+/* 色点：选中那个外面套一圈前景色描边，描边与色块之间留一圈底色再画色。 */
+typedef struct { cui_color color; bool selected; } swatch_data;
+
+static void paint_swatch(cui_ctx *ui, cui_rect r, void *user) {
+    swatch_data *d = user;
+    cui_vec2 c = { r.x + r.w / 2, r.y + r.h / 2 };
+    if (d->selected) cui_draw_circle(ui, c, r.w / 2, cui_color_of(ui, CUI_COLOR_FOREGROUND));
+    cui_draw_circle(ui, c, r.w / 2 - (d->selected ? 2.0f : 0.0f), cui_color_of(ui, CUI_COLOR_SURFACE_MUTED));
+    cui_draw_circle(ui, c, r.w / 2 - 4, d->color);
+}
+
+/* 强调色的本色（与 CUI 内置调色板一致；中性色取 #555 而不是近黑，浅色面板上
+ * 才看得见）。顺序必须与 cui_accent 一致。 */
+static const unsigned k_accent_hex[CUI_ACCENT_COUNT] = {
+    0x555555, 0x7747ff, 0x0562ef, 0x00864b, 0xf3ad20, 0xc25300, 0xd1403a, 0xd23286
+};
+
+/* 二级面板：明暗模式 + 强调色。由 cui_menu_submenu 在展开时才调用，收起的
+ * 那几帧也要画（它自己跑退场动画），所以这里不做可见性判断。 */
+static void draw_theme_submenu(app_state *s, cui_ctx *ui) {
+    cui_column(ui, .gap = 8) {
+        const char *modes[2] = { "浅色", "深色" };
+        const char *mode_icons[2] = { CUI_ICON_SUN, CUI_ICON_MOON };
+        int mode = s->light ? 0 : 1;
+        if (cui_segmented(ui, "settings/theme_mode", modes, 2, &mode,
+                          .full_width = true, .icons = mode_icons, .size = CUI_SIZE_SM))
+            want_light(s, mode == 0);
+
+        /* 色点之间的间距就是面板的自适应宽度：8 个 20 点色点 + 4 点间隔 = 188，
+         * 加上面板内边距刚好 200。以后改成 9 个色点，面板自己会变宽。 */
+        cui_row(ui, .gap = 4, .justify = CUI_JUSTIFY_BETWEEN) {
+            int cur = cim_config_accent();
+            for (int a = 0; a < CUI_ACCENT_COUNT; a++) {
+                swatch_data d = { CUI_RGB(k_accent_hex[a]), cur == a };
+                char id[32];
+                snprintf(id, sizeof id, "settings/accent-%d", a);
+                cui_canvas_result r = cui_canvas(ui, id, CUI_PX(20), CUI_PX(20), paint_swatch, &d, sizeof d);
+                cui_tooltip(ui, cui_accent_name((cui_accent)a));
+                if (r.clicked) want_accent(ui, a);
+            }
+        }
+    }
+}
+
 /* 画主题菜单。**无条件调用**：浮层关闭时要靠它跑完退场动画（begin 返回
  * false 就不进函数体，所以这里不需要 if (open)）。 */
 static void draw_settings_menu(app_state *s, cui_ctx *ui) {
-    cui_popover(ui, SETTINGS_MENU, .placement = CUI_PLACE_RIGHT, .width = 190) {
-        cui_menu_label(ui, "主题");
-        if (cui_menu_item(ui, "浅色", .icon = CUI_ICON_SUN, .checked = s->light))
-            want_light(s, true);
-        if (cui_menu_item(ui, "深色", .icon = CUI_ICON_MOON, .checked = !s->light))
-            want_light(s, false);
+    /* pad 6 与 cui_menu 一致：默认的 16 是给"内容型"气泡的，菜单用会把行缩得
+     * 又窄又散。宽度按内容自适应（不写 width），min_width 只保证不窄到贴字；
+     * 以后加更长的项，面板自己会长。 */
+    cui_popover(ui, SETTINGS_MENU, .placement = CUI_PLACE_RIGHT, .pad = 6, .menu = true, .min_width = 200) {
+        cui_menu_submenu(ui, "主题") { draw_theme_submenu(s, ui); }
         cui_menu_separator(ui);
         /* 规则是全局的：抽屉里改完，日志页与串口页同时换新规则（见 draw 末尾）。 */
         if (cui_menu_item(ui, "词法渲染规则…", .icon = CUI_CODICON_REGEX))
