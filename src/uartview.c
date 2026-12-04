@@ -135,10 +135,15 @@
 #define UV_PERIOD_MIN         10
 #define UV_PERIOD_MAX         600000
 #define UV_PERIOD_DEFAULT     "1000"
-/* 发送按钮：高度按工具条里的紧凑尺寸定（比 size=SM 的 30 再压 2 点，和那一行
- * 的小控件齐平）；UV_SEND_BUSY_MS 是"转一圈"的最短可见时长——写串口只要几
- * 毫秒，不兜底的话用户什么都看不到，还会以为没点上又点一次。 */
-#define UV_SEND_BTN_H         28.0f
+/* 发送按钮：高度跟这一行其余的小控件对齐（26：紧凑下拉和压过的周期框都是这个
+ * 高度）。UV_SEND_BUSY_MS 是"转一圈"的最短可见时长——写串口只要几毫秒，不兜
+ * 底的话用户什么都看不到，还会以为没点上又点一次。 */
+#define UV_SEND_BTN_H         26.0f
+/* 选项行里小控件的统一高度：周期输入框、追加下拉、发送按钮都是 26 点，一行里
+ * 三种控件顶边底边齐平，不会因为各按各的 size 而高低差两点。 */
+#define UV_ROW_CTRL_H         26.0f
+/* 勾选框的图标与文字之间的距离：默认 10 在"比正文还轻"的一行里显得空，收到 3 */
+#define UV_CHECK_GAP          3.0f
 #define UV_SEND_BUSY_MS       260u
 
 /* 接收数据的两套显示格式（顺序即状态栏那一格的选项顺序） */
@@ -2504,7 +2509,7 @@ static void uv_draw_encoding(cui_ctx *ui, uv_page *p, uv_port *a, bool live) {
     (void)p;
     bool hex = a->hex_send;
     if (cui_checkbox(ui, "Hex编码", &hex, .disabled = !live,
-                     .description = NULL)) {
+                     .description = NULL, .gap = UV_CHECK_GAP)) {
         char err[128];
         if (hex && !a->hex_send) {
             /* 勾上：文本 → 十六进制。已经是一串十六进制就不动它（见 uv_text_looks_hex） */
@@ -2536,7 +2541,7 @@ static void uv_draw_encoding(cui_ctx *ui, uv_page *p, uv_port *a, bool live) {
 
     bool esc = a->esc_send;
     if (cui_checkbox(ui, "Esc转义", &esc, .disabled = !live,
-                     .description = NULL)) {
+                     .description = NULL, .gap = UV_CHECK_GAP)) {
         a->esc_send = esc;
         if (esc) a->hex_send = false;
     }
@@ -2606,7 +2611,7 @@ static void uv_draw_single_send(cui_ctx *ui, uv_page *p, uv_port *a) {
          * 后已经在计时了；要换节奏先停、改、再开，跟参考实现一致。 */
         int pr = cui_input(ui, pid, a->period, sizeof a->period,
                            .suffix = "ms", .size = CUI_SIZE_SM, .width = CUI_PX(74),
-                           .digits_only = true, .pad_x = 6,
+                           .height = UV_ROW_CTRL_H, .digits_only = true, .pad_x = 6,
                            .read_only = a->timed_send,
                            .disabled = !live);
         if ((pr & CUI_SUBMITTED) && !a->timed_send) uv_period_accept(p, a);
@@ -2703,7 +2708,7 @@ static void uv_draw_multi_send(cui_ctx *ui, uv_page *p, uv_port *a) {
         }
         int pr = cui_input(ui, pid, a->period, sizeof a->period,
                            .suffix = "ms", .size = CUI_SIZE_SM, .width = CUI_PX(74),
-                           .digits_only = true, .pad_x = 6,
+                           .height = UV_ROW_CTRL_H, .digits_only = true, .pad_x = 6,
                            .read_only = a->multi_cycle,
                            .disabled = !live);
         if ((pr & CUI_SUBMITTED) && !a->multi_cycle) uv_period_accept(p, a);

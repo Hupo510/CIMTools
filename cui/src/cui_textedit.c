@@ -278,7 +278,10 @@ int cui__edit_lines(cui_ctx *ui, cui_font f, float size, const char *buf, int le
     cui__text_wrap(ui, f, size, buf, len, width, lines, n);
     /* 文本折行会去掉行尾空格；为插入符计算保持各行首尾相接 */
     for (int k = 0; k < n - 1; k++) if (lines[k].end < lines[k + 1].start && buf[lines[k].end] != '\n') lines[k].end = lines[k + 1].start;
-    if (len > 0 && buf[len - 1] == '\n') {
+    /* 文本以换行结尾时，末尾那个空行要能放下插入符（否则光标回到上一行行尾）。
+     * 折行本身已经给出了这一行（start == len），再补一行就多出一个空行——插入符
+     * 会被摆到"再下一行"的位置上，看起来就是回车之后光标掉得太低。 */
+    if (len > 0 && buf[len - 1] == '\n' && lines[n - 1].start < len) {
         lines[n].start = lines[n].end = len; lines[n].width = 0;
         n++;
     }

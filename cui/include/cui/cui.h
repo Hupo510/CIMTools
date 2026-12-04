@@ -652,7 +652,15 @@ CUI_API bool cui_segmented_ex(cui_ctx *ui, const char *id, const char *const *it
 /* 选择控件 */
 /* ------------------------------------------------------------------------ */
 
-typedef struct cui_check_opts { int _; const char *description; bool disabled; bool indeterminate; } cui_check_opts;
+typedef struct cui_check_opts {
+    int _;
+    const char *description;
+    bool disabled;
+    bool indeterminate;
+    /* 控件与标签之间的距离（点）。0 用默认（勾选框/单选 10、开关 12）。
+     * 一行里塞满了小控件时，勾选框旁边那段空白会显得比别处松——传 3 就贴着字了。 */
+    float gap;
+} cui_check_opts;
 CUI_API bool cui_checkbox_ex(cui_ctx *ui, const char *label, bool *value, const cui_check_opts *opts);
 CUI_API bool cui_switch_ex(cui_ctx *ui, const char *label, bool *value, const cui_check_opts *opts);
 CUI_API bool cui_radio_ex(cui_ctx *ui, const char *label, int *value, int option, const cui_check_opts *opts);

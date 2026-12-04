@@ -101,7 +101,7 @@ static cui_interact cui__toggle_row(cui_ctx *ui, cui_id id, int kind, bool check
     int row = cui__node_new(ui, id);
     cui_node *rn = &ui->nodes[row];
     rn->dir = CUI_ROW;
-    rn->gap = kind == 1 ? 12.f : 10.f;
+    rn->gap = (o && o->gap > 0) ? o->gap : (kind == 1 ? 12.f : 10.f);
     rn->align = has_desc ? CUI_ALIGN_START : CUI_ALIGN_CENTER;
     rn->self_align = CUI__ALIGN_NOSTRETCH;
     rn->opacity = disabled ? CUI__DISABLED : 1.0f;
