@@ -132,7 +132,8 @@ static const char *const k_accent_names[] = {
 #define CFG_DIRTY_PORTS   0x10u
 #define CFG_DIRTY_DEFBAUD 0x20u
 #define CFG_DIRTY_SEND    0x40u
-#define CFG_DIRTY_ALL     0x7Fu
+#define CFG_DIRTY_FAV     0x80u
+#define CFG_DIRTY_ALL     0xFFu
 
 /* FNV-1a 64：比 CRC32 少一层查表，用来判断"盘上这份内容是不是我自己写的"。 */
 static unsigned long long cfg_hash(const void *data, size_t len) {
@@ -169,6 +170,10 @@ typedef struct {
 
     char ports[CIM_CONFIG_PORT_MAX][CIM_CONFIG_PORT_CAP];  /* 最近打开的在前 */
     int port_count;
+
+    /* 串口参数收藏：0 号是卡片区最前面那张。整表由本模块持有，界面只读。 */
+    cim_favorite favorites[CIM_CONFIG_FAVORITE_MAX];
+    int favorite_count;
 
     cui_logview_history *history;
     unsigned long long history_rev;   /* 已经写进文件的历史版本 */
@@ -403,6 +408,40 @@ static void cfg_apply_uart(const json_t *root) {
     }
 }
 
+/* 收藏卡：整表按文件顺序铺开（0 号在最前）。缺字段、越界、描述为空的一律跳过——
+ * 卡片是"点一下就能用"的东西，宁可少一张，也不要放一张点了会写出非法 DCB 的卡。 */
+static void cfg_apply_favorites(const json_t *root) {
+    g.favorite_count = 0;
+    json_t *list = json_object_get(json_object_get(root, "uart"), "favorites");
+    if (!json_is_array(list)) return;
+    size_t n = json_array_size(list);
+    for (size_t i = 0; i < n && g.favorite_count < CIM_CONFIG_FAVORITE_MAX; i++) {
+        json_t *item = json_array_get(list, i);
+        if (!json_is_object(item)) continue;
+        json_t *desc = json_object_get(item, "desc");
+        json_t *baud = json_object_get(item, "baud");
+        if (!json_is_string(desc) || !json_string_length(desc)) continue;
+        if (!json_is_integer(baud)) continue;
+        json_int_t rate = json_integer_value(baud);
+        json_int_t db = json_integer_value(json_object_get(item, "data_bits"));
+        json_int_t sb = json_integer_value(json_object_get(item, "stop_bits"));
+        json_int_t par = json_integer_value(json_object_get(item, "parity"));
+        if (rate < 50 || rate > 4000000) continue;
+        if (db < 5 || db > 8) continue;
+        if (sb < 0 || sb > 2) continue;
+        if (par < 0 || par > 4) continue;
+
+        cim_favorite f;
+        memset(&f, 0, sizeof f);
+        snprintf(f.desc, sizeof f.desc, "%s", json_string_value(desc));
+        f.baud = (int)rate;
+        f.data_bits = (int)db;
+        f.stop_bits = (int)sb;
+        f.parity = (int)par;
+        g.favorites[g.favorite_count++] = f;
+    }
+}
+
 /* 单条发送面板的状态。字段都是"缺了就用默认"，范围越界也回默认：
  * 手改配置把 period 写成 0，界面不该因此每 0 毫秒发一次。 */
 #define CFG_SEND_PERIOD_MIN 10
@@ -463,6 +502,7 @@ static void cfg_apply(const json_t *root) {
     cfg_apply_rules(root);
     cfg_apply_history(root);
     cfg_apply_uart(root);
+    cfg_apply_favorites(root);
     cfg_apply_send(root);
 }
 
@@ -531,6 +571,20 @@ static unsigned long long cfg_sig_ports(void) {
     unsigned long long h = 1469598103934665603ULL ^ (unsigned long long)g.port_count;
     for (int i = 0; i < g.port_count; i++)
         for (const char *c = g.ports[i]; *c; c++) { h ^= (unsigned char)*c; h *= 1099511628211ULL; }
+    return h;
+}
+
+/* 收藏表：顺序也是内容的一部分（0 号是卡片区最前），所以按位置逐字段算，
+ * 不能排序后再比。 */
+static unsigned long long cfg_sig_favorites(void) {
+    unsigned long long h = 1469598103934665603ULL ^ (unsigned long long)g.favorite_count;
+    for (int i = 0; i < g.favorite_count; i++) {
+        const cim_favorite *f = &g.favorites[i];
+        for (const char *c = f->desc; *c; c++) { h ^= (unsigned char)*c; h *= 1099511628211ULL; }
+        unsigned v[4] = { (unsigned)f->baud, (unsigned)f->data_bits,
+                          (unsigned)f->stop_bits, (unsigned)f->parity };
+        for (int k = 0; k < 4; k++) { h ^= v[k]; h *= 1099511628211ULL; }
+    }
     return h;
 }
 
@@ -881,6 +935,28 @@ static void cfg_patch_send(json_t *root) {
     json_object_set_new(send, "single", single);
 }
 
+/* 收藏卡：整张表覆盖（顺序即语义，没有"并集"可言）。写在 uart 下面：
+ * 它和 bauds / ports 一样属于串口参数，放一起看顺。 */
+static void cfg_patch_favorites(json_t *root) {
+    json_t *out = json_array();
+    for (int i = 0; i < g.favorite_count; i++) {
+        const cim_favorite *f = &g.favorites[i];
+        json_t *item = json_object();
+        json_object_set_new(item, "desc", json_string(f->desc));
+        json_object_set_new(item, "baud", json_integer(f->baud));
+        json_object_set_new(item, "data_bits", json_integer(f->data_bits));
+        json_object_set_new(item, "stop_bits", json_integer(f->stop_bits));
+        json_object_set_new(item, "parity", json_integer(f->parity));
+        json_array_append_new(out, item);
+    }
+    json_t *uart = json_object_get(root, "uart");
+    if (!json_is_object(uart)) {
+        uart = json_object();
+        json_object_set_new(root, "uart", uart);
+    }
+    json_object_set_new(uart, "favorites", out);
+}
+
 /* 把本次 dirty 的那几块覆盖到盘上那份 JSON 上。没改的部分（包括别的实例刚写的、
  * 以及将来版本新增的字段）一个字节都不动。 */
 static void cfg_patch(json_t *root, unsigned dirty) {
@@ -903,6 +979,7 @@ static void cfg_patch(json_t *root, unsigned dirty) {
     if (dirty & CFG_DIRTY_DEFBAUD) cfg_patch_defbaud(root);
     if (dirty & CFG_DIRTY_PORTS) cfg_patch_ports(root);
     if (dirty & CFG_DIRTY_SEND) cfg_patch_send(root);
+    if (dirty & CFG_DIRTY_FAV) cfg_patch_favorites(root);
 }
 
 /* 拿锁 → 读盘 → 打补丁 → 原子落盘 → 放锁。
@@ -1070,6 +1147,7 @@ static cim_config_changes cfg_reload(void) {
 
     unsigned long long t0 = cfg_sig_theme(), l0 = cfg_sig_lexer(), h0 = cfg_sig_history();
     unsigned long long b0 = cfg_sig_bauds(), p0 = cfg_sig_ports(), d0 = cfg_sig_defbaud();
+    unsigned long long f0 = cfg_sig_favorites();
     cfg_apply(root);
     chg.theme   = cfg_sig_theme() != t0;
     chg.lexer   = cfg_sig_lexer() != l0;
@@ -1077,6 +1155,7 @@ static cim_config_changes cfg_reload(void) {
     chg.bauds   = cfg_sig_bauds() != b0;
     chg.baud_last = cfg_sig_defbaud() != d0;
     chg.ports   = cfg_sig_ports() != p0;
+    chg.favorites = cfg_sig_favorites() != f0;
     /* 吸收进来的历史就是盘上的历史，版本号对齐，免得下帧又被当成"新变化"写回去。 */
     g.history_rev = cui_logview_history_revision(g.history);
 
@@ -1373,4 +1452,89 @@ bool cim_config_set_send_single(const cim_send_state *s) {
     g.send_pending = true;
     g.send_at = GetTickCount64();
     return true;
+}
+
+/* ---- 串口参数收藏 ---- */
+int cim_config_favorite_count(void) {
+    cim_config_load();
+    return g.favorite_count;
+}
+
+const cim_favorite *cim_config_favorite_at(int index) {
+    cim_config_load();
+    return (index >= 0 && index < g.favorite_count) ? &g.favorites[index] : NULL;
+}
+
+/* 把一段范围外的参数归一化。不合法就整体拒绝——收藏是一组参数，缺一项都不该存。 */
+static bool cfg_fav_normalize(const cim_favorite *src, cim_favorite *out) {
+    memset(out, 0, sizeof *out);
+    if (!src || !src->desc[0]) return false;
+    if (src->baud < 50 || src->baud > 4000000) return false;
+    if (src->data_bits < 5 || src->data_bits > 8) return false;
+    if (src->stop_bits < 0 || src->stop_bits > 2) return false;
+    if (src->parity < 0 || src->parity > 4) return false;
+    snprintf(out->desc, sizeof out->desc, "%s", src->desc);
+    out->baud = src->baud;
+    out->data_bits = src->data_bits;
+    out->stop_bits = src->stop_bits;
+    out->parity = src->parity;
+    return true;
+}
+
+bool cim_config_favorite_add(const cim_favorite *f) {
+    cim_config_load();
+    cim_favorite v;
+    if (!cfg_fav_normalize(f, &v)) return false;
+
+    /* 同名就是同一张卡：先摘掉旧的，再插到最前（参数顺手更新）。 */
+    int at = -1;
+    for (int i = 0; i < g.favorite_count; i++)
+        if (!strcmp(g.favorites[i].desc, v.desc)) { at = i; break; }
+    if (at == 0) {
+        /* 已经在最前、内容也一样：不写盘，但对调用方来说是"存好了" */
+        if (!memcmp(&g.favorites[0], &v, sizeof v)) return true;
+    } else if (at > 0) {
+        /* 摘掉旧位置，后面的整体前移一格，再把新值插回 0 位 */
+        memmove(g.favorites + 1, g.favorites, sizeof g.favorites[0] * (size_t)at);
+    } else {
+        int keep = g.favorite_count < CIM_CONFIG_FAVORITE_MAX ? g.favorite_count : CIM_CONFIG_FAVORITE_MAX - 1;
+        memmove(g.favorites + 1, g.favorites, sizeof g.favorites[0] * (size_t)keep);
+        if (g.favorite_count < CIM_CONFIG_FAVORITE_MAX) g.favorite_count++;
+    }
+    g.favorites[0] = v;
+    g.dirty |= CFG_DIRTY_FAV;
+    cfg_commit();
+    return true;
+}
+
+bool cim_config_favorite_remove(int index) {
+    cim_config_load();
+    if (index < 0 || index >= g.favorite_count) return false;
+    memmove(g.favorites + index, g.favorites + index + 1,
+            sizeof g.favorites[0] * (size_t)(g.favorite_count - index - 1));
+    g.favorite_count--;
+    g.dirty |= CFG_DIRTY_FAV;
+    cfg_commit();
+    return true;
+}
+
+bool cim_config_favorite_promote(int index) {
+    cim_config_load();
+    if (index <= 0 || index >= g.favorite_count) return false;
+    cim_favorite v = g.favorites[index];
+    memmove(g.favorites + 1, g.favorites, sizeof g.favorites[0] * (size_t)index);
+    g.favorites[0] = v;
+    g.dirty |= CFG_DIRTY_FAV;
+    cfg_commit();
+    return true;
+}
+
+int cim_config_favorite_find(int baud, int data_bits, int stop_bits, int parity) {
+    cim_config_load();
+    for (int i = 0; i < g.favorite_count; i++) {
+        const cim_favorite *f = &g.favorites[i];
+        if (f->baud == baud && f->data_bits == data_bits &&
+            f->stop_bits == stop_bits && f->parity == parity) return i;
+    }
+    return -1;
 }

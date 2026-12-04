@@ -13,6 +13,7 @@
  *      自定义波特率      用户在波特率下拉里输入并成功生效的速率
  *      默认波特率        上次真正用过的速率：主页"打开串口"预填它
  *      最近串口设备      上次打开的那一路，下次启动默认选它
+ *      串口参数收藏      主页下面那排卡片：描述 + 波特率/数据位/停止位/校验位
  *      单条发送面板      输入框内容、编码、追加、周期、RTS/DTR（见 cim_send_state）
  *
  *  写盘策略
@@ -96,6 +97,7 @@ typedef struct {
     bool bauds;      /* 自定义波特率表：要补进候选表 */
     bool baud_last;  /* 默认波特率：主页预填值要跟着改 */
     bool ports;      /* 最近串口（只在下次选默认值时才用到） */
+    bool favorites;  /* 收藏卡：别的实例增删/重排了，卡片区要按新顺序铺 */
 } cim_config_changes;
 
 /* 每帧调用一次（放在 draw 的最前面，本帧后面用的就是最新值）：
@@ -169,6 +171,44 @@ const cim_send_state *cim_config_send_single(void);
 /* 覆盖保存。内容没变就什么都不做、返回 false。写盘有 ~0.6 秒的去抖：
  * 输入框每敲一个字都调它也不会把磁盘写爆（见 cim_config_tick）。 */
 bool cim_config_set_send_single(const cim_send_state *s);
+
+/* ---- 串口参数收藏 ----
+ * 主页"打开串口"左边的星标把当前的一组参数存成一张卡片，卡片排在卡片下面。
+ * 表本身就是显示顺序：0 号在最前。打开串口成功后，刚载入的那一组会被提到最前
+ * （cim_config_favorite_promote），于是常用的配置自然浮上来——和"最近打开的
+ * 串口"是同一套 MRU 直觉。
+ *
+ * 字段存的是**界面的下标**而不是枚举：stop_bits 与 uartview 的 k_stop_bits 同序
+ * （0=1 位、1=1.5 位、2=2 位），parity 与 k_parities 同序（无/奇/偶/标记/空格）。
+ * 这两张表的顺序是串口领域的固定习惯，不会重排；存下标比存"1.5"这种字符串省事，
+ * 读的时候也只要范围校验。 */
+#define CIM_CONFIG_FAVORITE_MAX 32
+#define CIM_CONFIG_FAVORITE_DESC_CAP 64   /* 描述的最长字节数：一行卡片放得下 30 来个汉字 */
+
+typedef struct {
+    char desc[CIM_CONFIG_FAVORITE_DESC_CAP];
+    int baud;          /* 实际速率，50..4000000 */
+    int data_bits;     /* 5..8 */
+    int stop_bits;     /* 0=1 位 / 1=1.5 位 / 2=2 位 */
+    int parity;        /* 0 无 / 1 奇 / 2 偶 / 3 标记 / 4 空格 */
+} cim_favorite;
+
+int cim_config_favorite_count(void);
+/* 越界返回 NULL（不是空结构体：调用方据此判断"这张卡没了"）。 */
+const cim_favorite *cim_config_favorite_at(int index);
+/* 加到 0 号位。同名（描述逐字节相同）的旧条目会被替换并一起提到最前，
+ * 于是"改个参数再存一次同一个名字"就是更新，而不是堆两张同名的卡。
+ * 返回 true 表示"这张卡现在就在最前"：内容与原来一致时也算成功（不写盘），
+ * 只有参数不合法（速率越界、描述为空）才返回 false。表满时挤掉最后一张。 */
+bool cim_config_favorite_add(const cim_favorite *f);
+/* 删掉一张。越界返回 false。 */
+bool cim_config_favorite_remove(int index);
+/* 提到 0 号位。已经在最前、下标越界都返回 false（避免无意义地写盘）。 */
+bool cim_config_favorite_promote(int index);
+/* 按参数找第一张匹配的卡（速率 + 三个参数完全一致），找不到返回 -1。
+ * 打开串口成功后用它把"刚载入的那张"认出来——用户中途手改过参数就认不出，
+ * 也就不该把它提到最前。 */
+int cim_config_favorite_find(int baud, int data_bits, int stop_bits, int parity);
 
 #ifdef __cplusplus
 }

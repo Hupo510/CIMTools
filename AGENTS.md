@@ -42,7 +42,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | 路径 | 职责 |
 |---|---|
 | `src/main.c` | 应用外壳、侧栏导航、页面路由、主题同步、页面生命周期 |
-| `src/appconfig.c/.h` | **全部程序配置**的读写与多实例同步：主题/强调色、词法规则、查找历史、自定义波特率、最近串口 |
+| `src/appconfig.c/.h` | **全部程序配置**的读写与多实例同步：主题/强调色、词法规则、查找历史、自定义波特率、最近串口、串口参数收藏 |
 | `src/logview.c/.h` | 日志查看器页面、多标签、文件操作、共享规则入口 |
 | `src/uartview.c/.h` | 串口调试器页面、串口状态、接收线程、发送、共享日志规则 |
 | `src/lexer_settings.c/.h` | 设置菜单里的「词法渲染规则」抽屉：草稿列表、拖动排序、试编译后才落盘 |
@@ -392,6 +392,21 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   文字整段跳。
   另：`last_scroll` 只在 `scroll_y` **真的变了**时才记（滚轮、跟随插入符、拖拇指三
   条路），已经到顶/到底还接着搓不该把条子叫出来。
+- **收藏卡**（`uart.favorites`）：主页设备卡片下面那层。星标把当前的一组参数
+  （波特率 + 数据位 / 停止位 / 校验位；后两项存的是界面下标）存成一张卡，描述在
+  以星标为锚点的气泡里填（`cui_popover`，回车即保存）。卡片版式照
+  `cui_ai.c` 的 `cui_prompt_suggestions_ex`：去掉左侧图标，两行文字（描述 /
+  `115200 · 8N1`），右上角 x（tip "删除"）。
+  - 高度：容器按上一帧矩形切两段（`UV_SETUP_PAGE_ID`），卡片区最多
+    `UV_SETUP_CARD_H`，剩下的全给收藏区（`UV_FAV_MIN_H` 是它的下限），两段各带
+    自己的滚动区。别用两个 `CUI_GROW` 分权重——引擎会先扣子项最小高度，实际像素
+    与权重对不上。
+  - 点卡片 = 载入参数（`uv_fav_apply`）并记下"载入的是哪一组"；打开串口**成功后**
+    按参数（不是按下标）找回那张卡并 `cim_config_favorite_promote`，于是常用配置
+    自然浮到最前。中间手改过参数就认不出、也不置顶——顺序不能骗人。
+  - 气泡里的"保存/取消"**不能在气泡内部 `cui_popover_close`**：`cui_popover` 把
+    自己的 id 压进了作用域，同一个字符串会算成另一个 id，气泡关不掉。做法是
+    `uv_fav_dialog` 返回动作码，由调用点（星标的同一层作用域）关闭并发轻提示。
 - **单条发送面板的状态存在配置里**（`config.json` 的 `send.single`：text / append /
   period_ms / hex / esc / rts / dtr），`uv_send_restore` 在分配槽位时铺回来，
   `uv_send_persist` 每帧推一次（`cim_config_set_send_single` 自己逐字节比对，
@@ -536,7 +551,8 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
 
 1. **写盘是"读-改-写"，不是"整份倒出去"**。`cfg_commit()` 的流程是：拿锁 →
    重新读盘上的 JSON → 只覆盖本次 dirty 的那几个子树（`theme`/`accent`、
-   `lexer`、`find.history`、`uart.bauds`、`uart.last_baud`、`uart.ports`）→
+   `lexer`、`find.history`、`uart.bauds`、`uart.last_baud`、`uart.ports`、
+   `uart.favorites`）→
    临时文件 + 原子替换 → 放锁。所以另一个实例（或用户手工）写的字段、以及将来
    版本新增的未知字段都不会被抹掉。**新增配置项时要同时加一个 `CFG_DIRTY_*` 位和
    对应的 `cfg_patch_*`**，不要图省事把整个 root 重新生成一遍。
@@ -548,6 +564,9 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
 3. **列表型配置写入时做并集**（`cfg_patch_history/bauds/ports`）：本地 MRU 顺序
    在前，盘上有而本地没有的接在后面。并发下顺序只能近似，但一条都不能丢。
    因此目前**没有删除操作**——真要支持"删掉某一档波特率"，得再加墓碑标记。
+   例外是**收藏**（`cfg_patch_favorites`，整表覆盖）：它有明确的删除动作，并集会让
+   删掉的卡从盘上"复活"；写入又只发生在用户显式增删/置顶那一下，冲突窗口极小。
+   别的实例改了收藏由 `cfg_reload` 整份吸收（`cim_config_changes::favorites`）。
 
 同步进来的一半：
 
