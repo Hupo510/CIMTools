@@ -1560,9 +1560,14 @@ void lv_scrollbar_geometry(cui_logview_view *v, float height, bool *scrollable,
         start = s->rows[s->top].start;
         visible = s->rows[end ? end - 1 : 0].next - start;
     }
-    double fraction = v->info.size ? fmin(1, (double)visible / (double)v->info.size) : 1;
+    /* 长度必须和 visible 取自同一份快照。v->info.size 是"已经落盘的字节数"，
+     * 排版快照要晚一两帧才跟上：追加时先用新长度配旧快照，会算出并不存在的
+     * 溢出（span 从 0 蹦到几十字节），滑块随之出现又消失——一屏放得下时就是
+     * 一条闪烁的滑块。快照自己带着它排到的长度，两边天然一致。 */
+    uint64_t total = s ? s->size : v->info.size;
+    double fraction = total ? fmin(1, (double)visible / (double)total) : 1;
     *thumb = fminf(height, fmaxf(20, (float)(height * fraction)));
-    uint64_t span = v->info.size > visible ? v->info.size - visible : 0;
+    uint64_t span = total > visible ? total - visible : 0;
     if (scrollable) *scrollable = span > 0;
     /* 拖动期间锁定 bar_extent：否则"拖动→锚点变→可见范围变→extent 变"会让
      * 滑块在指针下抖动。 */

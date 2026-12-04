@@ -261,7 +261,9 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   长，整条糊成一块，看不出"没有可滚的东西"；轨道照画，右侧宽度不会跳。② 轨道、
   滑块、概览标记的右边界统一走 `lv_scrollbar_box()` **向下对齐到物理像素**，不要
   再写 `rect.w - pixel`：那样滑块比轨道窄一列，右边露出一条轨道色的缝，看着像
-  "缺了一个像素"。
+  "缺了一个像素"。③ 滑块的总长度和可见长度必须取自**同一份排版快照**
+  （`s->size`，不是 `v->info.size`）：追加时 `info.size` 先涨、快照晚一两帧才
+  跟上，拿新长度配旧快照会算出并不存在的溢出，滑块就随着每次追加闪一下。
 - 页面级浮动（查找栏、Peek 层、悬停提示）的 z 从 `cui_internal.h` 的分带里取
   （`CUI__Z_CONTENT` / `_PEEK` / `_HOVER` / `_TIP` / `_FIND`），**不要写裸数字**：
   分带以 `CUI__Z_LAYER`（1000，弹出层与模态框的起点，按打开顺序递增）为界，
