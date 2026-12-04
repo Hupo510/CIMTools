@@ -9,7 +9,7 @@
  *      │ │ ⏻  串口连接  或  这一路的 cui_logview 正文                │ │
  *      │ └──────────────────────────────────────────────────────────┘ │
  *      ╞══════════════════════════════════════════════════════════════╡ ← 拖这里
- *      │ 单条发送 │ 多条发送      ← 功能面板：cui_tabs，一路串口一套    │
+ *      │ 单条发送 │ 多条发送                    [－]  ← 工具区，可继续挂组件│
  *      │ ┌──────────────────────────────────────────────────────────┐ │
  *      │ │ 待发送文本（等宽多行输入框）                              │ │
  *      │ └──────────────────────────────────────────────────────────┘ │
@@ -45,6 +45,9 @@
  *   · 下：状态栏。不参与拖拽——它的高度由内容决定，拖它没有意义。
  *  上中之间的比例存在 `uv_port::split` 里，拖动由 uv_draw_split 自绘的分隔条
  *  处理（与侧栏拖宽度同一套做法：命中带 7 点、悬停点亮分割线、光标变上下箭头）。
+ *  往下压到最小高度后**还继续拖**，整块功能面板会收起来（`uv_port::fn_fold`），
+ *  上段吃满；分隔条留在状态栏上方、画得粗一点亮一点，当把手用——往上拖 8 点就
+ *  从最小高度重新长出来。页签条右端的 `[－]` 是同一个动作的按钮版。
  *
  *  规则
  *  ----
@@ -147,16 +150,23 @@
 
 #define UV_DOCK_ID            "uartview/dockspace"
 /* 三段布局（上接收 / 中功能 / 下状态）里的上下分栏：
- *   UV_STACK_ID  那个竖向容器的 id（要它的上一帧矩形来算可用高度）
+ *   UV_STACK_ID  上半页那个竖向容器的 id：它上一帧的高度减掉分隔条，就是上下
+ *                两段真正能用的高度（见 uartview_page_draw）
  *   UV_SEP_ID    分隔条的画布 id（命中带 7 点高，中间画 1 点线）
  * 比例存在 uv_port::split 里，0..1 是上段占可用高度的比例（每路串口各记一份；
  * 首页没有中段，也就不需要比例）。 */
 #define UV_STACK_ID           "uartview/stack"
 #define UV_SEP_ID             "uartview/split"
 #define UV_SEP_H              7.0f
-/* 拖到再小也不许小于：上段 180 还够看几行日志，下段 140 刚好放下输入框 + 选项行 */
+/* 拖到再小也不许小于：上段 180 还够看几行日志；下段 180 = 页签行 + 输入框 +
+ * 选项行，再矮就得裁内容了（布局里中段故意允许被压扁，见 uartview_page_draw）。 */
 #define UV_MIN_TOP            180.0f
-#define UV_MIN_BOTTOM         140.0f
+#define UV_MIN_BOTTOM         180.0f
+/* 折叠：下段已经压到 UV_MIN_BOTTOM 还继续往下拖这么多点，就把整块功能面板收掉
+ * （0 高，上段吃满）。反过来在折叠态下往上拖 UV_FOLD_RESTORE 点才展开——留这
+ * 一点余量是为了"点一下分隔条"不会把面板弹开，要的是拖。 */
+#define UV_FOLD_SLACK         28.0f
+#define UV_FOLD_RESTORE       8.0f
 /* 主页：设备与参数、打开串口。它是这个页面的落脚点，任何时候都不可关闭
  * （cui_dock_panel 传 NULL 就是"没有 x"），一个面板都没有的页面没有意义。 */
 #define UV_HOME_NAME          "home"
@@ -264,6 +274,11 @@ typedef struct uv_port {
      * 布局带过来（首页根本没有中段，见 uartview_page_draw）。 */
     float split;
     int fn_tab;                      /* 功能面板的页签：0 单条发送 / 1 多条发送 */
+    /* 功能面板是否收起（0 高）。收起后上段吃满，页签与整块发送区都不建；但分隔条
+     * 还在原地，光标放上去仍是上下箭头、往上拖就从最小高度重新长出来。
+     * split 不被清除：再展开时先回到最小高度，接着拖才按新的比例来——从底部
+     * 一路弹回原比例会很跳。 */
+    bool fn_fold;
 
     /* 发送按钮的"转一圈"窗口：串口写是同步的、几毫秒就完，直接拿它当忙碌
      * 时长转不满两帧，用户看不到任何反馈。所以点下之后按钮自己占住一个最短
@@ -313,6 +328,13 @@ struct uv_page {
      * 只有一路串口的面板在画，所以它是页面级的瞬间状态，不像 split / fn_tab
      * 那样要跟着串口走。 */
     bool sep_hot;
+    /* 一次拖拽的起点。用"按下点 + 按下时的上段高度"做增量，而不是每帧拿指针
+     * 绝对位置换算：面板收起时分隔条会从原处跳到最底下，绝对位置对不上，
+     * 展开与收起就会来回打架（每帧切换一次）。 */
+    bool sep_drag;
+    bool sep_drag_fold;              /* 按下那一刻面板是不是收起的 */
+    float sep_drag_y;
+    float sep_drag_base;
 
     /* 日志正文的右键菜单（照搬 src/logview 的做法）：
      *   ctx_hit_slot  本帧右键落在哪一路正文上，-1 = 没有；每帧开头重置
@@ -670,6 +692,7 @@ static uv_port *uv_slot_alloc(uv_page *p) {
          * 功能面板约 300，两边都够用），面板停在「单条发送」。 */
         a->split = 0.62f;
         a->fn_tab = 0;
+        a->fn_fold = false;
         a->send_busy = false;
         a->send_busy_until = 0;
         a->tab_id = 0;
@@ -2471,47 +2494,112 @@ static void uv_draw_multi_send(cui_ctx *ui, uv_page *p, uv_port *a) {
  *  加粗到 2 点，光标换成上下箭头——"这里能拖"不用猜。
  * ==========================================================================*/
 
+/* user 指向 float[2]：{ 强调程度 0..1, 是否处于折叠态 0/1 }。折叠时线要更显眼
+ * 一点——它此时是"把面板拖回来"的唯一把手，混在状态栏的上边框里就没人找得到。 */
 static void uv_paint_separator(cui_ctx *ui, cui_rect r, void *user) {
-    float t = user ? *(const float *)user : 0.0f;
-    float h = 1.0f + t;                        /* 1 → 2 点 */
+    const float *v = user ? (const float *)user : NULL;
+    float t = v ? v[0] : 0.0f;
+    bool folded = v && v[1] > 0.5f;
+    float h = folded ? 2.0f : 1.0f + t;        /* 折叠 2 点，平时 1→2 点 */
     float y = floorf(r.y + (r.h - h) * 0.5f);  /* 对齐像素：1 点线落在半像素上会糊成两行 */
     cui_color c = cui_mix(cui_color_of(ui, CUI_COLOR_BORDER),
                           cui_color_of(ui, CUI_COLOR_ACCENT), t);
     cui_draw_rect(ui, (cui_rect){ r.x, y, r.w, h }, CUI_CORNERS(0), c);
 }
 
-/* 画分隔条并处理拖拽。stack 是外层容器的上一帧矩形（把指针位置换算成高度用），
- * lo / hi 是上段允许的范围。比例写回 a->split，下一帧的窗格按它分配。 */
-static void uv_draw_split(cui_ctx *ui, uv_page *p, uv_port *a, cui_rect stack,
-                          float avail, float lo, float hi) {
+/* 画分隔条并处理拖拽。avail 是上下两段能用的总高度；比例写回 a->split，
+ * 下一帧的窗格按它分配。压到下段最小高度之后还继续往下拖 UV_FOLD_SLACK 点，
+ * 整块收起（a->fn_fold），分隔条留在原处当把手。
+ *
+ * 上段的高度是**像素**（CUI_PX）而不是 GROW 权重：引擎分 GROW 时会先给每个
+ * 子项它的 min_height、剩下的才按比例分，于是"权重比"和"实际像素"差一个截距
+ * （实测 62% 的权重只画出 60% 的高度），拖动就会出现"手到了线还没到"。给固定
+ * 像素、让中段 CUI_FILL 吃剩下的，split 就是纯粹的"上段占可用高度的比例"。
+ * ==========================================================================*/
+static void uv_draw_split(cui_ctx *ui, uv_page *p, uv_port *a, float avail) {
     /* 高亮用上一帧的悬停状态：canvas 的 hovered/pressed 是上一帧命中的结果，
      * 拿它来配本帧的绘制正好是同一帧的一条线（先画后更新会闪一下）。 */
-    float t = p->sep_hot ? 1.0f : 0.0f;
+    float v[2] = { p->sep_hot ? 1.0f : (a->fn_fold ? 0.45f : 0.0f),
+                   a->fn_fold ? 1.0f : 0.0f };
     cui_canvas_result r = cui_canvas(ui, UV_SEP_ID, CUI_FILL, CUI_PX(UV_SEP_H),
-                                     uv_paint_separator, &t, sizeof t);
+                                     uv_paint_separator, v, sizeof v);
     p->sep_hot = r.hovered || r.pressed;
-    if (!p->sep_hot) return;                   /* 不指着也不拖着：光标交给别人 */
+    if (!p->sep_hot) { p->sep_drag = false; return; }  /* 不指着也不拖着：光标交给别人 */
     cui_set_cursor(ui, CUI_CURSOR_RESIZE_NS);
-    if (!r.pressed || avail <= 0) return;
-    /* 指针位置换成"上段该有多高"：分割条的中线跟着指针走 */
-    float want = cui_mouse_pos(ui).y - stack.y - UV_SEP_H * 0.5f;
-    if (want < lo) want = lo;
-    if (want > hi) want = hi;
+    if (!r.pressed) { p->sep_drag = false; return; }   /* 松开：这次拖拽结束 */
+    if (avail <= 0) return;
+
+    float max_top = avail - UV_MIN_BOTTOM;      /* 上段最大：下段压到最小高度 */
+    if (max_top < UV_MIN_TOP) max_top = UV_MIN_TOP;
+
+    float my = cui_mouse_pos(ui).y;
+    if (!p->sep_drag) {
+        p->sep_drag = true;
+        p->sep_drag_y = my;
+        /* 收起时上段就是满的，拿它当起点；否则按上一帧的比例还原成像素 */
+        p->sep_drag_base = a->fn_fold ? max_top : a->split * avail;
+        p->sep_drag_fold = a->fn_fold;
+    }
+    float dy = my - p->sep_drag_y;              /* 往下为正：上段变大、下段变矮 */
+
+    if (p->sep_drag_fold) {
+        /* 收起状态下得真的往上拖一段才展开（点一下不展开）；一旦确认要展开，
+         * 先给最小高度、之后继续往上拖才变大——从 0 开始跟手会让面板在手指
+         * 下方只露几条像素，什么也看不见。 */
+        if (-dy <= UV_FOLD_RESTORE) return;
+        a->fn_fold = false;
+        p->sep_drag_fold = false;
+        p->sep_drag_y = my;
+        p->sep_drag_base = max_top;
+        dy = 0.0f;
+    }
+
+    float want = p->sep_drag_base + dy;
+    /* 已经压到最小高度还继续往下拖：把超出的量攒够 UV_FOLD_SLACK 才收起。
+     * 这里不重设基准，否则每帧都把超出量清零，永远收不起来。 */
+    if (want > max_top + UV_FOLD_SLACK) {
+        a->fn_fold = true;
+        p->sep_drag_fold = true;
+        p->sep_drag_y = my;
+        p->sep_drag_base = max_top;
+        return;
+    }
+    if (want > max_top) want = max_top;         /* 还在缓冲带里：停在下限，等它攒够 */
+    if (want < UV_MIN_TOP) {                    /* 夹住后重设基准：回拖时立刻跟手 */
+        want = UV_MIN_TOP;
+        p->sep_drag_y = my;
+        p->sep_drag_base = UV_MIN_TOP;
+    }
     a->split = want / avail;
 }
 
-/* 中段整体的骨架：页签 + 当前页的内容。只在有激活串口时画——首页没有功能
- * 面板（见 uartview_page_draw），这里拿到的一定是具体的那一路。 */
+/* 中段整体的骨架：页签 + 右侧工具 + 当前页的内容。只在有激活串口时画——首页
+ * 没有功能面板（见 uartview_page_draw），这里拿到的一定是具体的那一路。 */
 static void uv_draw_functions(cui_ctx *ui, uv_page *p, uv_port *a) {
     static const char *const tabs[2] = { "单条发送", "多条发送" };
     static const char *const icons[2] = { CUI_CODICON_SEND, CUI_CODICON_LIST_UNORDERED };
     if (a->fn_tab < 0 || a->fn_tab > 1) a->fn_tab = 0;
 
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
-        /* 页签条自己带下缘基线，所以不套内边距：基线才能从左到右铺满，
-         * 和下面内容区的 10 点内边距各管各的。 */
-        cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 0) {
-            cui_tabs(ui, "uart.fn.tabs", tabs, 2, &a->fn_tab, .icons = icons);
+        /* 页签条这一行：左边页签、右边工具按钮。
+         * 不套内边距——页签自带下缘基线，得让它从左铺到右。 */
+        cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 0,
+                .align = CUI_ALIGN_CENTER) {
+            /* 页签吃掉剩余宽度，工具区才被挤到右端 */
+            cui_row(ui, .width = CUI_GROW(1), .height = CUI_FIT, .gap = 0) {
+                cui_tabs(ui, "uart.fn.tabs", tabs, 2, &a->fn_tab, .icons = icons);
+            }
+            /* 右侧工具区。以后要加的（清屏、复制、更多…）都往这个 row 里排，
+             * 靠右成组；别塞进页签条内部——那会把两个页签的宽度挤掉。 */
+            cui_row(ui, .width = CUI_FIT, .height = CUI_FIT, .gap = 2,
+                    .pad_x = 6, .align = CUI_ALIGN_CENTER) {
+                /* 收起：整块功能面板折到 0 高，页签也跟着走；恢复靠拖分隔条
+                 * （那条线在折叠态下会变粗变亮，当把手用）。 */
+                if (cui_icon_button(ui, CUI_CODICON_CHROME_MINIMIZE,
+                                    .size = CUI_SIZE_SM,
+                                    .tooltip = "收起功能区（拖回分隔条可展开）"))
+                    a->fn_fold = true;
+            }
         }
         cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .pad = 10, .gap = 8) {
             if (a->fn_tab == 1) uv_draw_multi_send(ui, p, a);
@@ -2933,25 +3021,37 @@ void uartview_page_draw(cui_ctx *ui, uv_page *p) {
      * 每路的比例与页签都记在 uv_port 里，所以切标签回来还是原来那份布局。 */
     uv_port *act = uv_active_port(p);
 
-    /* 容器带 id：下一帧要拿它的矩形算"可用高度"。立即模式里本帧的最终矩形要
-     * 等绘制提交之后才知道，而两段的高度必须在建树之前定下来。 */
-    cui_column(ui, .id = UV_STACK_ID, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
-        cui_rect stack = cui_get_rect(ui, cui_make_id(ui, UV_STACK_ID));
-        /* 分隔条只在有中段时占走那 7 点；首页没有它，可用高度就是整段 */
-        float avail = stack.h - (act ? UV_SEP_H : 0.0f);
-        /* 首帧还没有矩形：用视口高度减状态栏估一个。只影响第一帧，随后按真实值。 */
+    /* 上半页（两段 + 菜单）与状态栏是**兄弟**：这一块走 GROW(1) 吃掉状态栏以外
+     * 的全部高度。 */
+    cui_column(ui, .id = UV_STACK_ID, .width = CUI_FILL, .height = CUI_GROW(1),
+               .gap = 0) {
+        /* 上下两段能用的高度：容器上一帧的高度减掉分隔条那 7 点。容器的高度是
+         * 布局给的（状态栏由外层的兄弟节点占走），比"上段+中段相加"稳——后者
+         * 在展开/收起的那一帧会因为中段还没画出来而抖一下。首帧是 0，用视口
+         * 高度兜底一次即可。 */
+        bool folded = act && act->fn_fold;
+        cui_rect st = cui_get_rect(ui, cui_make_id(ui, UV_STACK_ID));
+        float avail = st.h - (act ? UV_SEP_H : 0.0f);
         if (avail <= 0) avail = UV_MAX(UV_MIN_TOP + UV_MIN_BOTTOM,
                                        cui_viewport_size(ui).y - 40.0f);
-        float lo = UV_MIN_TOP, hi = avail - UV_MIN_BOTTOM;
-        if (hi < lo) lo = hi = avail * 0.5f;   /* 空间真的不够：对半，别算出负高度 */
-        float top = act ? act->split * avail : avail;
-        if (act) {                             /* act->split 只在这里被读，写的是拖拽 */
-            if (top < lo) top = lo;
-            if (top > hi) top = hi;
+        /* 上段用**像素**定高，中段 CUI_FILL 吃剩下的。不用两个 GROW 分权重：
+         * 引擎会先给每个子项 min_height、剩下的才按权重分，权重比与实际像素
+         * 差一个截距（实测 62% 的权重只画出 60% 的高度），拖动就成了"手到了、
+         * 线还没到"。收起时上段直接 CUI_FILL，吃满状态栏以上的全部高度。 */
+        float top_px = 0.0f;
+        if (act && !folded) {
+            float want = act->split * avail;
+            float max_top = avail - UV_MIN_BOTTOM;
+            if (max_top < UV_MIN_TOP) max_top = UV_MIN_TOP;
+            if (want < UV_MIN_TOP) want = UV_MIN_TOP;
+            if (want > max_top) want = max_top;
+            top_px = want;
         }
 
         /* 上：接收区（停靠空间；一个串口一个面板，面板里只有接收日志） */
-        cui_box(ui, .width = CUI_FILL, .height = CUI_GROW(top), .min_height = UV_MIN_TOP) {
+        cui_box(ui, .width = CUI_FILL,
+                .height = (act && !folded) ? CUI_PX(top_px) : CUI_FILL,
+                .min_height = UV_MIN_TOP) {
             /* .layout 是重建用的那份（也是首次运行的初值）。停靠空间内部状态被回收后
              * 就用这串重建；写死常量的话，切走几秒再回来只剩主页（见 uv_layout_save）。 */
             cui_dockspace(ui, UV_DOCK_ID,
@@ -2974,19 +3074,21 @@ void uartview_page_draw(cui_ctx *ui, uv_page *p) {
         }
 
         if (act) {
-            uv_draw_split(ui, p, act, stack, avail, lo, hi);
+            uv_draw_split(ui, p, act, avail);
 
-            /* 中：这一路串口的功能面板（单条发送 / 多条发送） */
-            cui_box(ui, .width = CUI_FILL, .height = CUI_GROW(avail - top),
-                    .min_height = UV_MIN_BOTTOM) {
-                uv_draw_functions(ui, p, act);
+            /* 中：这一路串口的功能面板（单条发送 / 多条发送）。收起时整块不建，
+             * 那 7 点分隔条还在——它是把面板拖回来的把手。 */
+            if (!act->fn_fold) {
+                cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .clip = true) {
+                    uv_draw_functions(ui, p, act);
+                }
             }
         }
-        /* 右键菜单与状态栏都在分栏之外：菜单是浮动层（进出不受窗格裁剪），
-         * 状态栏是固定高度的第三段，不该跟着上面的比例动。 */
+        /* 右键菜单是浮动层（进出不受窗格裁剪），留在 stack 里与前半页一起画 */
         uv_context_menu(ui, p);
-        uv_status(ui, p);
     }
+    /* 状态栏：固定高度的第三段，不跟着上面的比例动，也不参与拖拽 */
+    uv_status(ui, p);
 }
 
 void uartview_page_set_light(uv_page *p, bool light) {
