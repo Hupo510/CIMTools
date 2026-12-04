@@ -1193,6 +1193,43 @@ cui_canvas_result cui_canvas_ex(cui_ctx *ui, const char *id_str, cui_size w, cui
     return res;
 }
 
+/* 覆盖层画布的绘制：与普通画布同一套回调约定，唯一区别是不把自己的矩形当裁剪框
+ * ——细线、抓取带的高亮要能画出 `rect` 一两点，否则"变粗"就被切回原样了。 */
+static void cui__paint_overlay_canvas(cui_ctx *ui, cui_node *n, void *data) {
+    cui__canvas_paint *p = data;
+    if (p->disabled) ui->disabled_depth++;
+    p->fn(ui, n->rect, p->user);
+    if (p->disabled) ui->disabled_depth--;
+}
+
+cui_canvas_result cui_overlay_canvas(cui_ctx *ui, const char *id_str, cui_rect rect, cui_paint_fn paint, const void *user, size_t user_size) {
+    cui_canvas_result res;
+    memset(&res, 0, sizeof res);
+    cui_id id = cui_make_id(ui, id_str ? id_str : "overlay");
+    /* 交互照旧走 id：命中表里那条更宽的带子由覆盖节点自己登记，所以指针压到
+     * 邻居身上（邻居后画、本应赢）时这里仍然是悬停态。 */
+    cui_interact r = cui__interact(ui, id, CUI_IF_DRAG);
+    res.rect = cui__prev_rect(ui, id);
+    res.hovered = r.hovered; res.pressed = r.pressed; res.clicked = r.clicked;
+    res.mouse.x = ui->mx - res.rect.x; res.mouse.y = ui->my - res.rect.y;
+    /* 绝对节点默认在流式子节点**之前**绘制与命中；OVERLAY 把它挪到最后一轮，
+     * 于是它压在两侧窗格之上——这正是拖拽带不再被正文吃掉的原因。 */
+    int i = cui__absolute(ui, id, rect.x, rect.y, rect.w, rect.h);
+    cui__mark_interactive(ui, i, CUI_IF_DRAG);
+    ui->nodes[i].flags |= CUI_NF_OVERLAY;
+    if (paint) {
+        cui__canvas_paint *p = cui__frame_alloc(ui, sizeof *p);
+        p->fn = paint;
+        p->disabled = cui_is_disabled(ui);
+        if (user && user_size) { p->user = cui__frame_alloc(ui, user_size); memcpy(p->user, user, user_size); }
+        else p->user = (void *)user;
+        ui->nodes[i].paint = cui__paint_overlay_canvas;
+        ui->nodes[i].paint_data = p;
+    }
+    ui->last_id = id;
+    return res;
+}
+
 /* ------------------------------------------------------------------------ */
 /* 滚动区域 */
 /* ------------------------------------------------------------------------ */

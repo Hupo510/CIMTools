@@ -5156,6 +5156,15 @@ typedef struct cui_canvas_opts {
     bool component_input; /* 需要 focusable；宿主转发按键而不触发按钮激活 */
 } cui_canvas_opts;
 CUI_API cui_canvas_result cui_canvas_ex(cui_ctx *ui, const char *id, cui_size width, cui_size height, cui_paint_fn paint, const void *user, size_t user_size, const cui_canvas_opts *opts);
+/* 覆盖层画布：按 `rect`（以父节点矩形左上角为原点）放一块脱离流式布局的画布。
+ * 它既不占兄弟节点的空间，又画在所有兄弟（含其子树）**之上**，命中同样优先，
+ * 拖拽时 `pressed` 在指针移出 `rect` 后仍为真。
+ *
+ * 用于分隔条这类"视觉只有 1 点细线、抓取带却要更宽"的部件：细线随悬停变粗、
+ * 折叠态换样式，都只是覆盖层的绘制变化，上下两段的位置与尺寸一动不动。
+ * 与 `cui_canvas` 不同，绘制回调**不被裁剪到 `rect`**（只受祖先裁剪约束），
+ * 所以线可以画出带外一两点。 */
+CUI_API cui_canvas_result cui_overlay_canvas(cui_ctx *ui, const char *id, cui_rect rect, cui_paint_fn paint, const void *user, size_t user_size);
 /* 为一个启用了 component_input 的已提交画布请求焦点。最后一次请求在 end_frame
  * 时生效并在此过期。目标不存在、被禁用或不参与时，当前焦点保持不变。移除会撤销
  * 参与焦点；内建的前向焦点行为不变。 */
