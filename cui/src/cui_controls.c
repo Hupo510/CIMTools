@@ -556,9 +556,12 @@ static void cui__paint_highlight(cui_ctx *ui, cui_node *n, void *data) {
     cui_draw_rect_border(ui, n->rect, rad, p->bg, p->ring, p->ring.a ? 0.5f : 0);
 }
 
-/* 分段控件与标签页的共用构建函数。kind：0 分段，1 下划线标签页，2 胶囊标签页 */
+/* 分段控件与标签页的共用构建函数。kind：0 分段，1 下划线标签页，2 胶囊标签页。
+ * pad / gap 是由 cui_tabs_opts 透下来的紧凑度旋钮：传 0 表示用该 kind 的默认值。
+ * （"不画下缘基线"是整条标签的属性，在 cui_tabs_ex 里处理，不落到这里。） */
 static bool cui__segments(cui_ctx *ui, const char *id_str, const char *const *items, const char *const *icons, int count,
-                          int *index, int kind, cui_control_size size, bool full_width) {
+                          int *index, int kind, cui_control_size size, bool full_width,
+                          float pad, float gap) {
     if (count <= 0) return false;
     if (count > 32) count = 32;
     cui_id id = cui_make_id(ui, id_str);
@@ -587,10 +590,16 @@ static bool cui__segments(cui_ctx *ui, const char *id_str, const char *const *it
     cui_rect cr = cui__prev_rect(ui, id);
     cui_rect sr = cui__prev_rect(ui, item_ids[*index]);
     bool have = cui__has_prev_rect(ui, item_ids[*index]) && cui__has_prev_rect(ui, id);
+    /* 受挤压时（手机）：分段先降至 8px 侧内边距，之后标签才截断。该行始终按自然
+     * 宽度请求空间，因此一旦空间充足便恢复宽松的内边距 */
+    float seg_pad = pad > 0 ? pad : (kind == 0 ? 14.f : 10.f);
+    float seg_gap = gap > 0 ? gap : (kind == 0 ? 0.f : 4.f);
     float tx = sr.x - cr.x, tw = sr.w;
     if (kind == 1) {
-        /* 下划线位于标签下方，而非内边距下方 */
-        tx += 10; tw -= 20;
+        /* 下划线位于标签下方，而非内边距下方；缩进跟着页签的内边距走，
+         * 紧凑布局下这条线才不会比页签本身还宽 */
+        tx += seg_pad; tw -= 2 * seg_pad;
+        if (tw < 4) tw = 4;
     }
     if (have) {
         if (!st->init) { st->l.x = tx; st->r.x = tx + tw; st->init = true; }
@@ -603,9 +612,7 @@ static bool cui__segments(cui_ctx *ui, const char *id_str, const char *const *it
         st->x.x = st->l.x; st->w.x = st->r.x - st->l.x;
     }
     float h = cui__control_height(ui, size);
-    /* 受挤压时（手机）：分段先降至 8px 侧内边距，之后标签才截断。该行始终按自然
-     * 宽度请求空间，因此一旦空间充足便恢复宽松的内边距 */
-    float seg_pad = kind == 0 ? 14.f : 10.f, natural = 0, lfs = cui__fs(ui, size == CUI_SIZE_SM ? ui->theme.text_sm : ui->theme.text_body);
+    float natural = 0, lfs = cui__fs(ui, size == CUI_SIZE_SM ? ui->theme.text_sm : ui->theme.text_body);
     bool tight = false;
     if (!full_width && kind != 1) {
         for (int k = 0; k < count; k++) {
@@ -613,7 +620,7 @@ static bool cui__segments(cui_ctx *ui, const char *id_str, const char *const *it
             float iw = ic ? ceilf(cui__text_width(ui, CUI_FONT_ICONS, 16, icons[k], -1, false) * 4) / 4 + 6 : 0;
             natural += lab ? 2 * seg_pad + iw + ceilf(cui__text_width(ui, CUI_FONT_MEDIUM, lfs, items[k], cui__display_len(items[k]), false) * 4) / 4 : (kind == 1 ? h : h - (kind == 0 ? 6 : 4));
         }
-        natural += kind == 0 ? 6 : 4 * (float)(count - 1);
+        natural += kind == 0 ? 6 : seg_gap * (float)(count - 1);
         tight = cr.w > 0 && cr.w < natural - 0.5f;
     }
     int row = cui__node_new(ui, id);
@@ -631,9 +638,9 @@ static bool cui__segments(cui_ctx *ui, const char *id_str, const char *const *it
         rn->gap = 0;
         inner_h = h - 6;
     } else if (kind == 1) {
-        rn->gap = 4;
+        rn->gap = seg_gap;
     } else {
-        rn->gap = 4;
+        rn->gap = seg_gap;
         inner_h = h - 4;
     }
     cui__open(ui, row);
@@ -709,7 +716,7 @@ bool cui_segmented_ex(cui_ctx *ui, const char *id, const char *const *items, int
     cui_segmented_opts d;
     memset(&d, 0, sizeof d);
     if (!o) o = &d;
-    return cui__segments(ui, id, items, o->icons, count, index, 0, o->size, o->full_width);
+    return cui__segments(ui, id, items, o->icons, count, index, 0, o->size, o->full_width, 0, 0);
 }
 
 bool cui_tabs_ex(cui_ctx *ui, const char *id, const char *const *items, int count, int *index, const cui_tabs_opts *o) {
@@ -717,7 +724,8 @@ bool cui_tabs_ex(cui_ctx *ui, const char *id, const char *const *items, int coun
     memset(&d, 0, sizeof d);
     if (!o) o = &d;
     bool pill = o->variant == CUI_TABS_PILL;
-    if (pill && o->full_width) return cui__segments(ui, id, items, o->icons, count, index, 2, CUI_SIZE_MD, true);
+    /* 胶囊标签页一律用 MD：它自带内缩轨道，塞进 SM 会糊成一团 */
+    if (pill && o->full_width) return cui__segments(ui, id, items, o->icons, count, index, 2, CUI_SIZE_MD, true, o->pad, o->gap);
     /* 标签页从不截断：当总宽超过容器时，整条标签横向滚动，在仍有更多内容的边缘
      * 渐隐，并将新选中的标签页带入视野。 */
     cui_id sid = cui_make_id(ui, id) ^ 0x7AB5u;
@@ -740,13 +748,16 @@ bool cui_tabs_ex(cui_ctx *ui, const char *id, const char *const *items, int coun
     ui->nodes[col].self_align = pill ? CUI__ALIGN_NOSTRETCH : CUI_ALIGN_STRETCH;
     if (pill) ui->nodes[col].w = CUI_FIT;
     ss->fade = cui__backdrop(ui);
-    if (!pill) {
+    /* no_rule 只对下划线页签有意义：整条标签的底边就是它和下方内容的分界。
+     * 嵌在自带分界的标题条里时，这条线会和标题条的下边框叠成一条更粗的灰线。 */
+    if (!pill && !o->no_rule) {
         cui_color *bc = cui__frame_alloc(ui, sizeof *bc);
         *bc = CUI_C(ui, BORDER);
         ui->nodes[col].paint = cui__paint_tab_baseline;
         ui->nodes[col].paint_data = bc;
     }
-    bool r = cui__segments(ui, id, items, o->icons, count, index, pill ? 2 : 1, CUI_SIZE_MD, o->full_width);
+    bool r = cui__segments(ui, id, items, o->icons, count, index, pill ? 2 : 1, o->size, o->full_width,
+                           o->pad, o->gap);
     cui__scroll_end_ex(ui);
     return r;
 }

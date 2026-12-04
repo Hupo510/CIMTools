@@ -170,8 +170,11 @@
 /* 折叠：下段已经压到 UV_MIN_BOTTOM 还继续往下拖这么多点，就把整块功能面板收掉
  * （0 高，上段吃满）。反过来在折叠态下往上拖，要攒够下段的最小高度才展开——只拖
  * 几个点就把面板拉成一条缝，既看不见内容又白白把日志压掉，不如等它能装下内容那
- * 一下再整块现身；之后继续上拖就与指针 1:1 跟随。 */
+ * 一下再整块现身；之后继续上拖就与指针 1:1 跟随。
+ * UV_FOLD_BACK 是"同一次拖拽里自己拖折的"往回走的阈值：手一直按着没松，往回一
+ * 动就该跟手恢复，不该再要求攒满一整屏——那是给"松开后重新抓把手"留的规矩。 */
 #define UV_FOLD_SLACK         28.0f
+#define UV_FOLD_BACK          3.0f
 /* 主页：设备与参数、打开串口。它是这个页面的落脚点，任何时候都不可关闭
  * （cui_dock_panel 传 NULL 就是"没有 x"），一个面板都没有的页面没有意义。 */
 #define UV_HOME_NAME          "home"
@@ -337,7 +340,10 @@ struct uv_page {
      * 绝对位置换算：面板收起时分隔条会从原处跳到最底下，绝对位置对不上，
      * 展开与收起就会来回打架（每帧切换一次）。 */
     bool sep_drag;
-    bool sep_drag_fold;              /* 按下那一刻面板是不是收起的 */
+    bool sep_drag_fold;              /* 当前这一刻面板是不是收起的（拖拽中途可能变） */
+    /* 这一次拖拽里自己把它拖折了（还没松手）：往回走一点点就恢复。与"按下时
+     * 就已经是收起的"区分开——后者要攒够一整屏才展开，前者要跟手。 */
+    bool sep_drag_self_fold;
     float sep_drag_y;
     float sep_drag_base;
 
@@ -349,7 +355,10 @@ struct uv_page {
 
     char message[256];
     int msg_slot;                    /* 这条消息属于哪一路串口：-1 表示与具体串口无关 */
-    char stat[10][192];
+    /* 消息的显示期限：到点就不在状态栏里占了。发送成功、编码报错这类事都是
+     * "刚才那一下"的反馈，留着不走会让状态栏永远停在一句旧话上。 */
+    ULONGLONG msg_until;
+    char stat[11][256];
     /* 下拉里显示的是 "COM3:设备描述"：描述有时很长，缓冲按名字 + 描述的最大长度定 */
     char choice_text[UV_PORT_CHOICE_CAP][UV_PORT_NAME_CAP + UV_PORT_DESC_CAP + 4];
     const char *choices[UV_PORT_CHOICE_CAP];
@@ -522,13 +531,17 @@ static void uv_format_line(const uv_baud *b, int data_bits_index, int stop_bits_
 }
 
 /* 状态栏第一格的那句话。slot 记下它说的是哪一路串口：切到别的面板时
- * 这条消息就不该再显示，否则会看着像面板配错了设备。 */
+ * 这条消息就不该再显示，否则会看着像面板配错了设备。
+ * msg_until 给出它的寿命：这类消息是"刚才那一下"的反馈，几秒后自己退场，
+ * 状态栏不会永远停在上一句旧话上。 */
+#define UV_MSG_MS 4000u
 static void uv_msg_at(uv_page *p, int slot, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(p->message, sizeof p->message, fmt, ap);
     va_end(ap);
     p->msg_slot = slot;
+    p->msg_until = GetTickCount64() + UV_MSG_MS;
 }
 
 static void uv_msg(uv_page *p, const char *fmt, ...) {
@@ -537,6 +550,7 @@ static void uv_msg(uv_page *p, const char *fmt, ...) {
     vsnprintf(p->message, sizeof p->message, fmt, ap);
     va_end(ap);
     p->msg_slot = -1;
+    p->msg_until = GetTickCount64() + UV_MSG_MS;
 }
 
 static void uv_fmt_bytes(unsigned long long v, char *out, size_t cap) {
@@ -1388,46 +1402,99 @@ static bool uv_parse_hex(const char *text, unsigned char *out, size_t cap,
     return true;
 }
 
-/* C 风格转义 → 字节：`\r \n \t \0 \a \b \f \v \e \\ \' \" \xHH`。
- * 不认识的转义按原字符发（`\q` → `q`），不报错：用户多半只是想发个反斜杠，
- * 报错拦下来反而更烦。末尾孤零零一个 `\` 也原样发。 */
+/* C 风格转义 → 字节，按参考实现（NoteSerial/coding/escape.c）那一套来：
+ *
+ *   \r \n \t \b \f \v \a \\ \' \"     单字符
+ *   \0 .. \377                        八进制（1~3 位，超过 \377 报错）
+ *   \xHH                              十六进制 1 字节
+ *   \uXXXX / \UXXXXXXXX               码位，按大端 UTF-16 / UTF-32 落字节
+ *   反斜杠 + 换行                      续行，什么都不发
+ *
+ * 与"把不认识的转义原样发出去"相比，这里选择**报错并指出位置**：`\q` 到底想发
+ * 什么，只有用户自己知道；悄悄发一个 `q` 出去，等到设备不响应才回头查，比当场
+ * 拦下来难查得多。末尾孤零零一个反斜杠不算错，原样发（用户可能就想发个 `\`）。
+ *
+ * 两个细节照参考实现：\u/\U 输出的是**大端**字节（\u4E2D → 4E 2D），不是 UTF-8；
+ * 报错的索引是转义序列起点（从 1 数）。 */
 static bool uv_parse_esc(const char *text, unsigned char *out, size_t cap,
                          size_t *out_len, char *err, size_t err_cap) {
     size_t n = 0;
+    size_t at = 0;                       /* 当前字符的序号（从 1 数，报错用） */
     for (const char *s = text; *s;) {
-        unsigned char b;
         if (*s != '\\') {
             if (n >= cap) { snprintf(err, err_cap, "编码后超过 %zu 字节上限", cap); return false; }
             out[n++] = (unsigned char)*s++;
+            at++;
             continue;
         }
-        s++;
-        if (!*s) { b = '\\'; }
-        else {
-            char e = *s++;
-            switch (e) {
-                case 'r': b = '\r'; break;
-                case 'n': b = '\n'; break;
-                case 't': b = '\t'; break;
-                case '0': b = 0; break;
-                case 'a': b = 7; break;
-                case 'b': b = 8; break;
-                case 'f': b = 12; break;
-                case 'v': b = 11; break;
-                case 'e': b = 27; break;
-                case '\\': b = '\\'; break;
-                case '\'': b = '\''; break;
-                case '"': b = '"'; break;
-                case 'x': case 'X': {
-                    int h1 = uv_hex_val(s[0]);
-                    int h2 = h1 >= 0 ? uv_hex_val(s[1]) : -1;
-                    if (h2 < 0) { snprintf(err, err_cap, "\\x 后面要跟两位十六进制数"); return false; }
-                    b = (unsigned char)(h1 * 16 + h2);
-                    s += 2;
-                    break;
+        size_t esc_at = at + 1;          /* 反斜杠本身的位置 */
+        s++; at++;
+        if (!*s) {                       /* 末尾只剩一个反斜杠：原样发 */
+            if (n >= cap) { snprintf(err, err_cap, "编码后超过 %zu 字节上限", cap); return false; }
+            out[n++] = '\\';
+            break;
+        }
+        unsigned char e = (unsigned char)*s++;
+        at++;
+
+        unsigned char b = 0;
+        switch (e) {
+            case '\r':                   /* 反斜杠 + CRLF：续行，不发 */
+                if (*s == '\n') { s++; at++; }
+                continue;
+            case '\n':
+                continue;
+            case '\\': b = '\\'; break;
+            case '\'': b = '\''; break;
+            case '"':  b = '"';  break;
+            case 'b':  b = 8;    break;
+            case 'f':  b = 12;   break;
+            case 't':  b = '\t'; break;
+            case 'n':  b = '\n'; break;
+            case 'r':  b = '\r'; break;
+            case 'v':  b = 11;   break;
+            case 'a':  b = 7;    break;
+            case 'e':  b = 27;   break;   /* 非标准，但串口发 ESC 太常见，留着 */
+            case '0': case '1': case '2': case '3':
+            case '4': case '5': case '6': case '7': {
+                unsigned v = (unsigned)(e - '0');
+                for (int k = 0; k < 2 && *s >= '0' && *s <= '7'; k++) { v = v * 8 + (unsigned)(*s++ - '0'); at++; }
+                if (v > 0377u) {
+                    snprintf(err, err_cap, "第 %zu 个字符：八进制转义 \\%o 超过 \\377", esc_at, v);
+                    return false;
                 }
-                default: b = (unsigned char)e; break;
+                b = (unsigned char)v;
+                break;
             }
+            case 'x': case 'X': case 'u': case 'U': {
+                int digits = (e == 'x' || e == 'X') ? 2 : e == 'u' ? 4 : 8;
+                unsigned long ch = 0;
+                for (int k = 0; k < digits; k++) {
+                    int hv = uv_hex_val(s[k]);
+                    if (hv < 0) {
+                        snprintf(err, err_cap, "第 %zu 个字符：\\%c 后面要跟 %d 位十六进制数",
+                                 esc_at, (char)e, digits);
+                        return false;
+                    }
+                    ch = (ch << 4) | (unsigned long)hv;
+                }
+                if (digits > 2 && ch > 0x10FFFFul) {
+                    snprintf(err, err_cap, "第 %zu 个字符：\\%c 的码位 %lu 超出 Unicode 范围",
+                             esc_at, (char)e, ch);
+                    return false;
+                }
+                /* 每两位一个字节，高位先写：\x 一个，\u 两个（大端 UTF-16），
+                 * \U 四个（大端 UTF-32）——顺序照参考实现 */
+                for (int k = digits / 2 - 1; k >= 0; k--) {
+                    if (n >= cap) { snprintf(err, err_cap, "编码后超过 %zu 字节上限", cap); return false; }
+                    out[n++] = (unsigned char)((ch >> (k * 8)) & 0xFFul);
+                }
+                for (int k = 0; k < digits; k++) { s++; at++; }
+                continue;                /* 字节已经落好了 */
+            }
+            default:
+                snprintf(err, err_cap, "第 %zu 个字符：不认识的转义 \\%c", esc_at, (char)e);
+                return false;
         }
         if (n >= cap) { snprintf(err, err_cap, "编码后超过 %zu 字节上限", cap); return false; }
         out[n++] = b;
@@ -1557,15 +1624,18 @@ static void uv_send_multi_all(uv_page *p, uv_port *a) {
     uv_msg_at(p, a->slot, "%s 已按顺序发送 %d/%d 条", a->name, ok, total);
 }
 
-/* 多条发送 · 循环：每次只发下一条，轮到谁由 multi_next 记着。 */
-static void uv_send_multi_next(uv_page *p, uv_port *a) {
+/* 多条发送 · 循环：每次只发下一条，轮到谁由 multi_next 记着。返回这一条是否
+ * 真的写出去了——没写出去（编码错、空行、写失败）就该把循环停掉。 */
+static bool uv_send_multi_next(uv_page *p, uv_port *a) {
     int total = uv_multi_count(a->multi);
-    if (total <= 0) return;
+    if (total <= 0) return false;
     if (a->multi_next < 0 || a->multi_next >= total) a->multi_next = 0;
     char line[UV_MULTI_CAP];
+    bool ok = false;
     if (uv_multi_line(a->multi, a->multi_next, line, sizeof line))
-        uv_send_text(p, a, line, NULL);
+        ok = uv_send_text(p, a, line, NULL);
     a->multi_next = (a->multi_next + 1) % total;
+    return ok;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -2295,6 +2365,25 @@ static int uv_period_ms(const uv_port *a) {
     return (int)v;
 }
 
+/* 用户刚勾上"定时发送"时把周期当回事地校验一次：空 / 0 落成默认 1 秒（并回写，
+ * 下一次打开看到的就是它）；越界直接拒绝——勾不上去，状态栏说明范围。与
+ * uv_period_ms 的"宽容夹取"不同：那里是计时器每帧读的，不能因为用户正打到一半
+ * 就停掉发送；这里是用户按下的那一下，该拦就拦。 */
+static bool uv_period_accept(uv_page *p, uv_port *a) {
+    char *end = NULL;
+    long v = strtol(a->period, &end, 10);
+    if (end == a->period || v <= 0) {
+        snprintf(a->period, sizeof a->period, "%s", UV_PERIOD_DEFAULT);
+        return true;
+    }
+    if (v < UV_PERIOD_MIN || v > UV_PERIOD_MAX) {
+        uv_msg_at(p, a->slot, "周期必须在 %d – %d ms 之间（现在是 %ld）",
+                  UV_PERIOD_MIN, UV_PERIOD_MAX, v);
+        return false;
+    }
+    return true;
+}
+
 /* RTS / DTR：点一下立刻写线路。写失败就不改 a->rts/a->dtr，下一帧那个勾自己
  * 退回去——界面上的勾永远等于线路的真实电平，不会"看起来置了其实没置"。 */
 static void uv_set_line(uv_page *p, uv_port *a, bool rts, bool on) {
@@ -2342,7 +2431,11 @@ static void uv_draw_encoding(cui_ctx *ui, uv_page *p, uv_port *a, bool live) {
         a->cr_index = cr;
 }
 
-/* 单条发送：上面一个大输入框，下面一行选项 + 发送按钮。 */
+/* 单条发送：上面一个大输入框，下面一行选项 + 发送按钮。
+ *
+ * 输入框是**无框**的：四周那道圆角边框在这里只会把它切成一张卡片，和上方的日志
+ * 区、下方的一排小控件都不搭；下限也只给一行字的高度，面板被拖矮时它跟着缩，不
+ * 会硬占着三行不动（min_height = -1，见 cui_input_opts）。 */
 static void uv_draw_single_send(cui_ctx *ui, uv_page *p, uv_port *a) {
     bool live = a->serial != NULL;
     char tid[48], pid[48], tx[64];
@@ -2351,6 +2444,7 @@ static void uv_draw_single_send(cui_ctx *ui, uv_page *p, uv_port *a) {
 
     cui_textarea(ui, tid, a->send, sizeof a->send,
                  .height = -1, .font = CUI_FONT_MONO,
+                 .borderless = true, .min_height = -1,
                  .placeholder = live ? "输入要发送的内容，Ctrl+Enter 发送"
                                      : "串口已关闭，打开后可在这里输入",
                  .disabled = !live);
@@ -2363,27 +2457,36 @@ static void uv_draw_single_send(cui_ctx *ui, uv_page *p, uv_port *a) {
     /* 一行的分工：左边是「怎么发」（编码、追加、定时），右边是「线怎么摆」和
      * 发送按钮，中间的 Tx 撑开并居中——它是这一路的读数，不属于任何一边。
      * 两边的东西各靠各的边，读数就落在中间那段空白里，也不会因为左右控件
-     * 长短不同而左右乱跳。 */
-    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 10,
+     * 长短不同而左右乱跳。间距收到 8：这一行控件多，10 点攒下来能省出半格。 */
+    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8,
             .align = CUI_ALIGN_CENTER) {
         uv_draw_encoding(ui, p, a, live);
         cui_separator(ui);
 
         /* 定时发送：勾上就把第一次排到下一帧（立刻发一遍，用户马上看到结果），
          * 之后按周期重复。真正的计时在 uartview_page_tick 里，与这一页画不画
-         * 无关——切到日志页照样在发。 */
+         * 无关——切到日志页照样在发。
+         * 勾不上去的只有一种：周期越界。那时 a->timed_send 不动，这个勾下一帧
+         * 自己退回去，状态栏说清范围——与"点了没反应"比起来，用户至少知道原因。 */
         bool timed = a->timed_send;
         if (cui_checkbox(ui, "定时发送", &timed, .disabled = !live)) {
-            a->timed_send = timed;
-            a->next_send_tick = timed ? 1 : 0;
-            uv_msg_at(p, a->slot, timed ? "开始定时发送，周期 %d ms" : "已停止定时发送",
-                      uv_period_ms(a));
+            if (timed && !uv_period_accept(p, a)) {
+                /* 周期不合法：保持停止 */
+            } else {
+                a->timed_send = timed;
+                a->next_send_tick = timed ? 1 : 0;
+                uv_msg_at(p, a->slot, timed ? "开始定时发送，周期 %d ms" : "已停止定时发送",
+                          uv_period_ms(a));
+            }
         }
+        /* 周期：跑起来就锁住。定时发送开着的时候改周期没有意义——下一次是几毫秒
+         * 后已经在计时了；要换节奏先停、改、再开，跟参考实现一致。 */
         int pr = cui_input(ui, pid, a->period, sizeof a->period,
                            .suffix = "ms", .size = CUI_SIZE_SM, .width = CUI_PX(84),
-                           .disabled = !live || !a->timed_send);
-        if ((pr & CUI_SUBMITTED) && a->timed_send) a->next_send_tick = 1;
-        cui_tooltip(ui, "定时发送的周期：10 – 600000 毫秒");
+                           .read_only = a->timed_send,
+                           .disabled = !live);
+        if ((pr & CUI_SUBMITTED) && !a->timed_send) uv_period_accept(p, a);
+        cui_tooltip(ui, "定时发送的周期：10 – 600000 毫秒（发送中不可改）");
 
         cui_separator(ui);
         snprintf(tx, sizeof tx, "Tx:%llu B", a->tx_total);
@@ -2405,7 +2508,9 @@ static void uv_draw_single_send(cui_ctx *ui, uv_page *p, uv_port *a) {
         cui_separator(ui);
         /* 发送：带状态的按钮。写串口是同步的、几毫秒就完，所以按钮自己占住
          * 一个最短可见时长转那一圈（见 uv_send_now）；转的时候点它无效——
-         * cui_status_button 只在 IDLE 状态下返回 true。 */
+         * cui_status_button 只在 IDLE 状态下返回 true。
+         * 忙碌期只换图标（转圈的环），文字仍是"发送"：换字会让按钮宽度变、
+         * 整行跟着跳，而且"发送中"四个字也不比一个转圈说得更清楚。 */
         cui_status st = CUI_STATUS_IDLE;
         ULONGLONG now = GetTickCount64();
         if (a->send_busy) {
@@ -2417,7 +2522,7 @@ static void uv_draw_single_send(cui_ctx *ui, uv_page *p, uv_port *a) {
                               .variant = CUI_BUTTON_PRIMARY,
                               .size = CUI_SIZE_SM,
                               .height = UV_SEND_BTN_H,
-                              .busy_label = "发送中",
+                              .busy_label = "发送",
                               .disabled = !live))
             uv_send_now(p, a);
     }
@@ -2435,32 +2540,39 @@ static void uv_draw_multi_send(cui_ctx *ui, uv_page *p, uv_port *a) {
 
     cui_textarea(ui, tid, a->multi, sizeof a->multi,
                  .height = -1, .font = CUI_FONT_MONO,
+                 .borderless = true, .min_height = -1,
                  .placeholder = live ? "一行一条指令；空行会被跳过"
                                      : "串口已关闭，打开后可在这里输入",
                  .disabled = !live);
 
-    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 10,
+    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8,
             .align = CUI_ALIGN_CENTER, .wrap = true) {
         if (cui_button(ui, "全部发送", .variant = CUI_BUTTON_SECONDARY,
                        .size = CUI_SIZE_SM, .icon = CUI_CODICON_RUN_ALL,
                        .disabled = !live))
             uv_send_multi_all(p, a);
 
-        /* 循环发送：每个周期发下一条，走到末尾绕回第一条。 */
+        /* 循环发送：每个周期发下一条，走到末尾绕回第一条。与单条那边的定时
+         * 发送同一套规矩：周期越界就勾不上去，跑起来之后周期锁住。 */
         bool cyc = a->multi_cycle;
         if (cui_checkbox(ui, "循环发送", &cyc, .disabled = !live,
                          .description = NULL)) {
-            a->multi_cycle = cyc;
-            a->next_multi_tick = cyc ? 1 : 0;
-            if (cyc) a->multi_next = 0;
-            uv_msg_at(p, a->slot, cyc ? "开始循环发送，周期 %d ms" : "已停止循环发送",
-                      uv_period_ms(a));
+            if (cyc && !uv_period_accept(p, a)) {
+                /* 周期不合法：保持停止 */
+            } else {
+                a->multi_cycle = cyc;
+                a->next_multi_tick = cyc ? 1 : 0;
+                if (cyc) a->multi_next = 0;
+                uv_msg_at(p, a->slot, cyc ? "开始循环发送，周期 %d ms" : "已停止循环发送",
+                          uv_period_ms(a));
+            }
         }
         int pr = cui_input(ui, pid, a->period, sizeof a->period,
                            .suffix = "ms", .size = CUI_SIZE_SM, .width = CUI_PX(84),
-                           .disabled = !live || !a->multi_cycle);
-        if ((pr & CUI_SUBMITTED) && a->multi_cycle) a->next_multi_tick = 1;
-        cui_tooltip(ui, "循环发送的周期：10 – 600000 毫秒");
+                           .read_only = a->multi_cycle,
+                           .disabled = !live);
+        if ((pr & CUI_SUBMITTED) && !a->multi_cycle) uv_period_accept(p, a);
+        cui_tooltip(ui, "循环发送的周期：10 – 600000 毫秒（循环中不可改）");
 
         cui_separator(ui);
         uv_draw_encoding(ui, p, a, live);
@@ -2566,17 +2678,27 @@ static void uv_draw_split(cui_ctx *ui, uv_page *p, uv_port *a, float avail,
         /* 收起时上段就是满的，拿它当起点；否则按上一帧的比例还原成像素 */
         p->sep_drag_base = a->fn_fold ? avail : a->split * avail;
         p->sep_drag_fold = a->fn_fold;
+        p->sep_drag_self_fold = false;
     }
     float dy = my - p->sep_drag_y;              /* 往下为正：上段变大、下段变矮 */
 
     if (p->sep_drag_fold) {
-        /* 收起状态下往上拖，得先攒够下段的最小高度才展开：只拖几个点就把面板拉成
-         * 一条缝，既看不见内容，又白白把日志压掉。攒够的那一帧 want 正好等于
-         * max_top（下段 = 最小高度），之后继续上拖就与指针 1:1 跟随——基准是收起
-         * 时的满高，不用重设，所以这一路是连续的、不会"跳"到某个高度再跟手。 */
-        if (-dy < UV_MIN_BOTTOM) return;
-        a->fn_fold = false;
-        p->sep_drag_fold = false;
+        if (p->sep_drag_self_fold) {
+            /* 手还没松：这次折叠是自己刚拖出来的，往回走一点点就恢复——"拖到
+             * 底再拖回来"是一段连续的手势，不该在中间加一道要攒满一整屏的门槛。 */
+            if (-dy < UV_FOLD_BACK) return;
+            a->fn_fold = false;
+            p->sep_drag_fold = false;
+            p->sep_drag_self_fold = false;
+        } else {
+            /* 按下时就已经是收起的（松手后重新来抓把手）：得先攒够下段的最小高度
+             * 才展开。只拖几个点就把面板拉成一条缝，既看不见内容，又白白把日志
+             * 压掉。攒够的那一帧 want 正好等于 max_top（下段 = 最小高度），之后
+             * 继续上拖就与指针 1:1 跟随——基准是收起时的满高，不用重设。 */
+            if (-dy < UV_MIN_BOTTOM) return;
+            a->fn_fold = false;
+            p->sep_drag_fold = false;
+        }
     }
 
     float want = p->sep_drag_base + dy;
@@ -2585,6 +2707,7 @@ static void uv_draw_split(cui_ctx *ui, uv_page *p, uv_port *a, float avail,
     if (want > max_top + UV_FOLD_SLACK) {
         a->fn_fold = true;
         p->sep_drag_fold = true;
+        p->sep_drag_self_fold = true;
         p->sep_drag_y = my;
         p->sep_drag_base = max_top;
         return;
@@ -2599,34 +2722,42 @@ static void uv_draw_split(cui_ctx *ui, uv_page *p, uv_port *a, float avail,
 }
 
 /* 中段整体的骨架：页签 + 右侧工具 + 当前页的内容。只在有激活串口时画——首页
- * 没有功能面板（见 uartview_page_draw），这里拿到的一定是具体的那一路。 */
+ * 没有功能面板（见 uartview_page_draw），这里拿到的一定是具体的那一路。
+ *
+ * 页签条走**紧凑**一档（CUI_SIZE_SM + 收窄的内边距与间距），也不画那条下缘基线：
+ * 它上不接日志区、下就是内容区，基线在这里只是凭空多一道灰线，还让标题条比正文
+ * 更"重"。分界交给面板自己的边框去说。 */
 static void uv_draw_functions(cui_ctx *ui, uv_page *p, uv_port *a) {
     static const char *const tabs[2] = { "单条发送", "多条发送" };
     static const char *const icons[2] = { CUI_CODICON_SEND, CUI_CODICON_LIST_UNORDERED };
     if (a->fn_tab < 0 || a->fn_tab > 1) a->fn_tab = 0;
 
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
-        /* 页签条这一行：左边页签、右边工具按钮。
-         * 不套内边距——页签自带下缘基线，得让它从左铺到右。 */
+        /* 页签条这一行：左边页签、右边工具按钮。 */
         cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 0,
                 .align = CUI_ALIGN_CENTER) {
             /* 页签吃掉剩余宽度，工具区才被挤到右端 */
             cui_row(ui, .width = CUI_GROW(1), .height = CUI_FIT, .gap = 0) {
-                cui_tabs(ui, "uart.fn.tabs", tabs, 2, &a->fn_tab, .icons = icons);
+                cui_tabs(ui, "uart.fn.tabs", tabs, 2, &a->fn_tab, .icons = icons,
+                         .size = CUI_SIZE_SM, .pad = 8, .gap = 2, .no_rule = true);
             }
             /* 右侧工具区。以后要加的（清屏、复制、更多…）都往这个 row 里排，
              * 靠右成组；别塞进页签条内部——那会把两个页签的宽度挤掉。 */
             cui_row(ui, .width = CUI_FIT, .height = CUI_FIT, .gap = 2,
-                    .pad_x = 6, .align = CUI_ALIGN_CENTER) {
+                    .pad_x = 4, .align = CUI_ALIGN_CENTER) {
                 /* 收起：整块功能面板折到 0 高，页签也跟着走；恢复靠拖分隔条
-                 * （那条线在折叠态下会变粗变亮，当把手用）。 */
-                if (cui_icon_button(ui, CUI_CODICON_CHROME_MINIMIZE,
+                 * （那条线在折叠态下会变粗变亮，当把手用）。图标用 x：它表达的
+                 * 是"关掉这块面板"，与窗口的关闭是同一个动作。 */
+                if (cui_icon_button(ui, CUI_CODICON_CHROME_CLOSE,
                                     .size = CUI_SIZE_SM,
-                                    .tooltip = "收起功能区（拖回分隔条可展开）"))
+                                    .tooltip = "关闭功能区（拖回分隔条可展开）"))
                     a->fn_fold = true;
             }
         }
-        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .pad = 10, .gap = 8) {
+        /* 内容区：上下左右各留 4 点、行间 2 点——功能面板本来就矮，边距再宽就
+         * 只剩框了。 */
+        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .pad_x = 4, .pad_y = 2,
+                   .gap = 2) {
             if (a->fn_tab == 1) uv_draw_multi_send(ui, p, a);
             else uv_draw_single_send(ui, p, a);
         }
@@ -2767,6 +2898,17 @@ static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
     cui_separator(ui);
     cui_status_bar_spacer(ui);
 
+    /* 这一路的最后一条消息：编码报错、写失败、开关切换……都是"刚才那一下"的
+     * 反馈，得让人看见——功能面板里没有地方放提示条，状态栏中段这块留白正好。
+     * 夹在两段弹性留白之间居中，出现与退场都不会把左边的配置、右边的读数推来
+     * 推去；点它一下可以提前收起。 */
+    if (p->message[0] && p->msg_slot == a->slot && GetTickCount64() < p->msg_until) {
+        snprintf(p->stat[10], sizeof p->stat[10], "%s###uart.bar.msg", p->message);
+        cui_status_bar_text(ui, p->stat[10], .icon = CUI_CODICON_INFO,
+                            .tooltip = p->message);
+        cui_status_bar_spacer(ui);
+    }
+
     if (!a->view) return;
     cui_logview_view_state st;
     memset(&st, 0, sizeof st);
@@ -2869,7 +3011,8 @@ static void uv_status(cui_ctx *ui, uv_page *p) {
             } else {
                 /* 主页：只显示与具体串口无关的那句话；打开失败时槽位已经
                  * 回收，消息也随之退回成通用提示，所以失败原因还看得见 */
-                const char *hint = (p->message[0] && p->msg_slot < 0) ? p->message : "就绪";
+                const char *hint = (p->message[0] && p->msg_slot < 0 &&
+                                    GetTickCount64() < p->msg_until) ? p->message : "就绪";
                 cui_status_bar_text(ui, hint, .icon = CUI_CODICON_INFO);
                 cui_status_bar_spacer(ui);
                 if (open_count > 0)
@@ -3001,20 +3144,36 @@ void uartview_page_tick(cui_ctx *ui, uv_page *p) {
         if (a->timed_send) {
             if (!a->next_send_tick) a->next_send_tick = now + (ULONGLONG)period;
             else if (now >= a->next_send_tick) {
-                uv_send(p, a);
-                a->next_send_tick = now + (ULONGLONG)period;
+                if (uv_send(p, a)) {
+                    a->next_send_tick = now + (ULONGLONG)period;
+                } else {
+                    /* 编码报错、内容为空、写失败：停掉定时，别让同一个错误每个
+                     * 周期都往状态栏刷一遍（与参考实现一致：定时器动作失败就
+                     * 关掉定时开关）。开关回到界面上是关的，用户改好再开。 */
+                    a->timed_send = false;
+                    a->next_send_tick = 0;
+                    uv_msg_at(p, a->slot, "定时发送已停止（发送失败）");
+                }
             }
-            if (!next_due || a->next_send_tick < next_due) next_due = a->next_send_tick;
+            if (a->next_send_tick && (!next_due || a->next_send_tick < next_due))
+                next_due = a->next_send_tick;
         } else {
             a->next_send_tick = 0;
         }
         if (a->multi_cycle) {
             if (!a->next_multi_tick) a->next_multi_tick = now + (ULONGLONG)period;
             else if (now >= a->next_multi_tick) {
-                uv_send_multi_next(p, a);
-                a->next_multi_tick = now + (ULONGLONG)period;
+                if (uv_send_multi_next(p, a)) {
+                    a->next_multi_tick = now + (ULONGLONG)period;
+                } else {
+                    /* 同上：发不出去就停，循环没有"下一条"可等 */
+                    a->multi_cycle = false;
+                    a->next_multi_tick = 0;
+                    uv_msg_at(p, a->slot, "循环发送已停止（发送失败）");
+                }
             }
-            if (!next_due || a->next_multi_tick < next_due) next_due = a->next_multi_tick;
+            if (a->next_multi_tick && (!next_due || a->next_multi_tick < next_due))
+                next_due = a->next_multi_tick;
         } else {
             a->next_multi_tick = 0;
         }

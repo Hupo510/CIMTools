@@ -702,6 +702,12 @@ typedef struct cui_input_opts {
     cui_color background;      /* 输入框底色；alpha 为 0 表示跟随主题 SURFACE */
     const char *prefix;        /* 值之前的弱化文本，例如 "$" 或 "https://" */
     const char *suffix;        /* 值之后的弱化文本，例如 "USD" 或 "kg" */
+    /* 不画边框与圆角：多行输入区铺在一个面板里时，四周那道圆角框会把它切成
+     * 一张"卡片"，和日志区、工具条的风格不搭。底色仍按 background/SURFACE 走。 */
+    bool borderless;
+    /* 多行输入区的最小高度（点）。0 用默认（填满布局时 80）；负数表示"一行字
+     * 加内边距"——功能面板被拖矮时，输入区不该硬占着三行的高度不放。 */
+    float min_height;
 } cui_input_opts;
 
 /* 单行文本字段。返回 CUI_CHANGED / CUI_SUBMITTED（Enter）标志。 */
@@ -783,7 +789,18 @@ CUI_API bool cui_color_picker(cui_ctx *ui, const char *id, cui_color *value);
 /* ------------------------------------------------------------------------ */
 
 typedef enum cui_tabs_variant { CUI_TABS_UNDERLINE = 0, CUI_TABS_PILL } cui_tabs_variant;
-typedef struct cui_tabs_opts { int _; cui_tabs_variant variant; const char *const *icons; bool full_width; } cui_tabs_opts;
+typedef struct cui_tabs_opts {
+    int _;
+    cui_tabs_variant variant;
+    const char *const *icons;
+    bool full_width;
+    /* 紧凑度：size 默认 MD；SM 会同时收短页签高度、字号与左右内边距，嵌在面板
+     * 标题条、工具条里时不至于比正文还重。 */
+    cui_control_size size;
+    float pad;                 /* 每个页签的左右内边距（点）；0 用默认值 */
+    float gap;                 /* 页签之间的间距（点）；0 用默认值 4 */
+    bool no_rule;              /* 下划线页签不画底部那条 1 点分割线 */
+} cui_tabs_opts;
 CUI_API bool cui_tabs_ex(cui_ctx *ui, const char *id, const char *const *items, int count, int *index, const cui_tabs_opts *opts);
 
 /* 侧边栏导航项，带滑动选中高亮，同一组内所有项共享该高亮。 */

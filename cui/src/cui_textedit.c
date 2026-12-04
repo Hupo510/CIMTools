@@ -703,27 +703,39 @@ int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_inp
     bn->gap = 8;
     bool fill_h = multiline && o->height < 0;
     bn->h = fill_h ? CUI_FILL : CUI_PX(h);
-    if (fill_h) bn->min_h = 80;
+    if (fill_h) {
+        /* 下限：默认 80（三行左右，读得出一段话）；调用方可以压到"一行字"，
+         * 面板被拖矮时才不会硬顶着一大片空白。 */
+        if (o->min_height < 0) bn->min_h = line_h + 2.0f * 8.0f;
+        else bn->min_h = o->min_height > 0 ? o->min_height : 80;
+    }
     bn->w = outer >= 0 ? CUI_FILL : (o->width.kind ? o->width : CUI_FILL);
     /* 带框的字段至少 80 点宽（要让占位文字读得出来）；裸编辑器是内联进别的
      * 控件用的，宽度由宿主决定，不该反过来把宿主撑开。 */
     bn->min_w = style == CUI__FIELD_BARE ? 40.0f : 80.0f;
     if (style == CUI__FIELD_BOXED) {
-        float rad = CUI_MIN(ui->theme.radius_control, h * 0.5f);
-        bn->radius = CUI_CORNERS(rad);
         bn->pad[1] = bn->pad[3] = CUI__FIELD_PAD;
         if (multiline) { bn->pad[0] = bn->pad[2] = 8; }
-        if (o->icon || search_icon) bn->pad[3] = CUI__FIELD_PAD_ICON;
         bn->bg = o->background.a ? o->background
                                  : (disabled ? CUI_C(ui, SURFACE_MUTED) : CUI_C(ui, SURFACE));
-        bn->border = 1;
-        cui_color border = cui__control_edge(ui, e->hover);
-        cui_color focus_c = cui__edge_on(ui);
-        border = cui_mix(border, focus_c, e->focus);
-        if (has_error) border = CUI_C(ui, DANGER);
-        bn->border_color = border;
-        if (e->focus > 0.01f) {
-            bn->elevation = CUI_ELEVATION_NONE;
+        if (o->borderless) {
+            /* 无框：不收边框、不收圆角，也不做 hover/focus 的边缘变色——它就是
+             * 一块能打字的区域，边界交给外面的面板去画。 */
+            bn->radius = CUI_CORNERS(0);
+            bn->border = 0;
+        } else {
+            float rad = CUI_MIN(ui->theme.radius_control, h * 0.5f);
+            bn->radius = CUI_CORNERS(rad);
+            if (o->icon || search_icon) bn->pad[3] = CUI__FIELD_PAD_ICON;
+            bn->border = 1;
+            cui_color border = cui__control_edge(ui, e->hover);
+            cui_color focus_c = cui__edge_on(ui);
+            border = cui_mix(border, focus_c, e->focus);
+            if (has_error) border = CUI_C(ui, DANGER);
+            bn->border_color = border;
+            if (e->focus > 0.01f) {
+                bn->elevation = CUI_ELEVATION_NONE;
+            }
         }
     }
     bn->opacity = disabled ? CUI__DISABLED : 1.0f;
