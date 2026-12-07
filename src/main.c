@@ -292,6 +292,9 @@ static void draw(app_state *s, cui_ctx *ui) {
         uartview_page_reload_rules(ui, s->uartview);
     }
     if (chg.bauds || chg.baud_last) uartview_page_sync_bauds();
+    /* 别的实例拖过（或收起了）串口页的功能区：已开的那几路跟着让位。
+     * 正在本窗口拖的时候不跟，免得手底下的线被别人的值拽走。 */
+    if (chg.fn_split) uartview_page_apply_fn_split(s->uartview);
 
     /* ---- ① 数据泵：先把收到的字节搬进日志，再看主题与绘制 ----
      * 放在这里而不是 uartview_page_draw 里：接收缓冲只有 1 MB，满了会丢数据，

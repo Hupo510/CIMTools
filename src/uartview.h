@@ -84,6 +84,11 @@ void uartview_page_reload_rules(cui_ctx *ui, uv_page *page);
  * （见 uv_draw_setup 开头的 uv_setup_baud_sync）。 */
 void uartview_page_sync_bauds(void);
 
+/* 功能区的分栏比例变了（别的实例拖过或收起了，配置里的 uart.fn_split 变了）：
+ * 把已打开的那几路调过去。本窗口正在拖时不跟，拖完松手会自己写回去。
+ * 主循环在 cim_config_tick() 报 fn_split 变化时调一次。 */
+void uartview_page_apply_fn_split(uv_page *page);
+
 #ifdef __cplusplus
 }
 #endif

@@ -133,7 +133,8 @@ static const char *const k_accent_names[] = {
 #define CFG_DIRTY_DEFBAUD 0x20u
 #define CFG_DIRTY_SEND    0x40u
 #define CFG_DIRTY_FAV     0x80u
-#define CFG_DIRTY_ALL     0xFFu
+#define CFG_DIRTY_FNSPLIT 0x100u
+#define CFG_DIRTY_ALL     0x1FFu
 
 /* FNV-1a 64：比 CRC32 少一层查表，用来判断"盘上这份内容是不是我自己写的"。 */
 static unsigned long long cfg_hash(const void *data, size_t len) {
@@ -174,6 +175,9 @@ typedef struct {
     /* 串口参数收藏：0 号是卡片区最前面那张。整表由本模块持有，界面只读。 */
     cim_favorite favorites[CIM_CONFIG_FAVORITE_MAX];
     int favorite_count;
+
+    /* 串口页功能区的分栏比例（千分比，0 = 收起）。见 appconfig.h 的说明。 */
+    int fn_split;
 
     cui_logview_history *history;
     unsigned long long history_rev;   /* 已经写进文件的历史版本 */
@@ -366,8 +370,17 @@ static void cfg_apply_uart(const json_t *root) {
     g.baud_count = 0;
     g.port_count = 0;
     g.baud_last = 0;
+    g.fn_split = CIM_CONFIG_FN_SPLIT_DEF;
     json_t *uart = json_object_get(root, "uart");
     if (!json_is_object(uart)) return;
+
+    /* 功能区分栏比例。0 是合法值（收起），所以这里不能用"0 = 没配过"的约定：
+     * 字段缺失或越界都回默认值，只有 0..1000 的整数才认。 */
+    json_t *fn = json_object_get(uart, "fn_split");
+    if (json_is_integer(fn)) {
+        json_int_t v = json_integer_value(fn);
+        if (v >= 0 && v <= CIM_CONFIG_FN_SPLIT_MAX) g.fn_split = (int)v;
+    }
 
     /* 默认波特率是个标量，独立于候选表存在：用户可能手删了 bauds 里的那一档，
      * 但"上次用的速率"仍然是有效信息。越界值一律当没记录。 */
@@ -586,6 +599,11 @@ static unsigned long long cfg_sig_favorites(void) {
         for (int k = 0; k < 4; k++) { h ^= v[k]; h *= 1099511628211ULL; }
     }
     return h;
+}
+
+/* 分栏比例：一个整数，直接比（同默认波特率）。 */
+static unsigned long long cfg_sig_fnsplit(void) {
+    return (unsigned long long)(unsigned)g.fn_split;
 }
 
 /* ============================================================================
@@ -871,6 +889,16 @@ static void cfg_patch_bauds(json_t *root) {
     json_object_set_new(uart, "bauds", out);
 }
 
+/* 功能区分栏比例：同样是标量，后写的就是最新的（谁刚拖过就是谁的）。 */
+static void cfg_patch_fnsplit(json_t *root) {
+    json_t *uart = json_object_get(root, "uart");
+    if (!json_is_object(uart)) {
+        uart = json_object();
+        json_object_set_new(root, "uart", uart);
+    }
+    json_object_set_new(uart, "fn_split", json_integer(g.fn_split));
+}
+
 /* 默认波特率：标量，没有"并集"可言——后写的就是最新的（这正是语义本身）。
  * 放在 uart 里而不是根部：它和 uart 的其它字段一起看更顺。 */
 static void cfg_patch_defbaud(json_t *root) {
@@ -882,8 +910,7 @@ static void cfg_patch_defbaud(json_t *root) {
     json_object_set_new(uart, "last_baud", json_integer(g.baud_last));
 }
 
-static void cfg_patch_ports(json_t *root) {
-    char merged[CIM_CONFIG_PORT_MAX][CIM_CONFIG_PORT_CAP];
+static void cfg_patch_ports(json_t *root) {    char merged[CIM_CONFIG_PORT_MAX][CIM_CONFIG_PORT_CAP];
     int n = g.port_count;
     if (n > CIM_CONFIG_PORT_MAX) n = CIM_CONFIG_PORT_MAX;
     memcpy(merged, g.ports, sizeof merged[0] * (size_t)n);
@@ -980,6 +1007,7 @@ static void cfg_patch(json_t *root, unsigned dirty) {
     if (dirty & CFG_DIRTY_PORTS) cfg_patch_ports(root);
     if (dirty & CFG_DIRTY_SEND) cfg_patch_send(root);
     if (dirty & CFG_DIRTY_FAV) cfg_patch_favorites(root);
+    if (dirty & CFG_DIRTY_FNSPLIT) cfg_patch_fnsplit(root);
 }
 
 /* 拿锁 → 读盘 → 打补丁 → 原子落盘 → 放锁。
@@ -1148,6 +1176,7 @@ static cim_config_changes cfg_reload(void) {
     unsigned long long t0 = cfg_sig_theme(), l0 = cfg_sig_lexer(), h0 = cfg_sig_history();
     unsigned long long b0 = cfg_sig_bauds(), p0 = cfg_sig_ports(), d0 = cfg_sig_defbaud();
     unsigned long long f0 = cfg_sig_favorites();
+    unsigned long long n0 = cfg_sig_fnsplit();
     cfg_apply(root);
     chg.theme   = cfg_sig_theme() != t0;
     chg.lexer   = cfg_sig_lexer() != l0;
@@ -1156,6 +1185,7 @@ static cim_config_changes cfg_reload(void) {
     chg.baud_last = cfg_sig_defbaud() != d0;
     chg.ports   = cfg_sig_ports() != p0;
     chg.favorites = cfg_sig_favorites() != f0;
+    chg.fn_split = cfg_sig_fnsplit() != n0;
     /* 吸收进来的历史就是盘上的历史，版本号对齐，免得下帧又被当成"新变化"写回去。 */
     g.history_rev = cui_logview_history_revision(g.history);
 
@@ -1537,4 +1567,21 @@ int cim_config_favorite_find(int baud, int data_bits, int stop_bits, int parity)
             f->stop_bits == stop_bits && f->parity == parity) return i;
     }
     return -1;
+}
+
+/* ---- 功能区分栏比例 ---- */
+int cim_config_fn_split(void) {
+    cim_config_load();
+    return g.fn_split;
+}
+
+bool cim_config_set_fn_split(int permille) {
+    cim_config_load();
+    if (permille < 0) permille = 0;
+    if (permille > CIM_CONFIG_FN_SPLIT_MAX) permille = CIM_CONFIG_FN_SPLIT_MAX;
+    if (!g.path_w[0] || g.fn_split == permille) return false;
+    g.fn_split = permille;
+    g.dirty |= CFG_DIRTY_FNSPLIT;
+    cfg_commit();
+    return true;
 }
