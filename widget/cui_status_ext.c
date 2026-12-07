@@ -65,6 +65,13 @@
 #define CUI__SBC_SELECT_H 18.0f
 #define CUI__SBC_MENU_H 24.0f
 #define CUI__SBC_MENU_PAD 8.0f
+/* 行距（浮层给列表的 gap，滚动框里沿用同一个值）。 */
+#define CUI__SBC_MENU_GAP 2.0f
+/* 列表最多露多高：超出的部分进滚动框。浮层只把面板夹到 420 点、不裁剪子节点，
+ * 项数一多（波特率 21 档 + 自定义…）多出来的行就直接画到状态栏上，所以这里
+ * 必须自己截一刀——顺便也就有滚动条了。取整行数（12 行 = 12×24 + 11×2 = 310），
+ * 免得底边挂半行。 */
+#define CUI__SBC_MENU_MAX_H (CUI__SBC_MENU_H * 12.0f + CUI__SBC_MENU_GAP * 11.0f)
 #define CUI__SBC_R 4.0f
 /* 分段开关组：整组一个底框，里面每段 14 点高。 */
 #define CUI__SBC_SEG_H 14.0f
@@ -521,8 +528,12 @@ static char *cui__sbc_trim(char *s) {
 }
 
 /* 列表里的一项：24 点高、text_sm、右缘一个对勾。走与 cui_menu_item 相同的键盘高亮
- * 机制（nav->highlight / Enter），只是尺寸更紧。 */
-static bool cui__sbc_menu_item(cui_ctx *ui, const char *label, const char *icon, bool checked, int index, cui__menu_nav *nav) {
+ * 机制（nav->highlight / Enter），只是尺寸更紧。
+ *
+ * list_id 是外层滚动框：列表被裁剪后，键盘选到框外那一行等于"看不见的选中"，
+ * 所以按键那几帧要把它带进视野。 */
+static bool cui__sbc_menu_item(cui_ctx *ui, const char *label, const char *icon, bool checked, int index,
+                               cui__menu_nav *nav, cui_id list_id) {
     cui__popup_build *b = ui->pb_depth > 0 ? &ui->pb_stack[ui->pb_depth - 1] : NULL;
     if (b) b->item_index++;
     if (nav) nav->item_count++;
@@ -561,6 +572,18 @@ static bool cui__sbc_menu_item(cui_ctx *ui, const char *label, const char *icon,
     if (checked) cui__icon_node(ui, CUI_ICON_CHECK, 12, CUI_C(ui, FOREGROUND));
     cui__close(ui);
 
+    /* 键盘上下移动时把高亮行带进视野。只在按键的那一帧调整：鼠标滚轮引起的高亮
+     * 跟随（指针没动、条目从底下滚过去）不该把列表又拽回来。 */
+    if (hl && list_id && (cui_key_pressed(ui, CUI_KEY_DOWN) || cui_key_pressed(ui, CUI_KEY_UP)) &&
+        cui__has_prev_rect(ui, id)) {
+        cui_scroll_state *ss = cui_state(ui, list_id, sizeof *ss);
+        cui_rect rr = cui__prev_rect(ui, id), vr = cui__prev_rect(ui, list_id);
+        if (rr.h > 0 && vr.h > 0) {
+            if (rr.y + rr.h > vr.y + vr.h) ss->ty += rr.y + rr.h - (vr.y + vr.h) + 2;
+            else if (rr.y < vr.y) ss->ty -= vr.y - rr.y + 2;
+        }
+    }
+
     bool chosen = !disabled && (r.clicked || (hl && cui_key_pressed(ui, CUI_KEY_ENTER)));
     if (chosen) {
         cui__close_all_popups(ui);
@@ -593,21 +616,53 @@ static bool cui__select_menu(cui_ctx *ui, cui_id pid, cui_id trigger_id,
     w = cui__clampf(CUI_MAX(w, min_w), 120.0f, max_w);
 
     bool picked = false;
-    bool building = cui__popup_begin(ui, pid, trigger_id, CUI_PLACE_TOP_START, w, 4, 2, true);
+    bool building = cui__popup_begin(ui, pid, trigger_id, CUI_PLACE_TOP_START, w, 4, CUI__SBC_MENU_GAP, true);
     if (building) {
         cui__menu_nav *nav = cui_state(ui, pid ^ 0x4E4156u, sizeof *nav);
+        /* 列表套一层滚动框：浮层只把面板夹到 420 点，子节点不裁剪，项数一多就
+         * 溢出到状态栏上。滚动框同时给出裁剪和右缘的滚动条。 */
+        cui_box sb;
+        memset(&sb, 0, sizeof sb);
+        sb.height = CUI_FIT;
+        sb.max_height = CUI__SBC_MENU_MAX_H;
+        sb.gap = CUI__SBC_MENU_GAP;
+        cui_id list_id = cui_make_id(ui, "#list");
+        cui_scroll_state *ss = cui_state(ui, list_id, sizeof *ss);
+        /* 打开后的第二帧才量得到可视高度：第一帧 content_h 还是 0，滚动框会把
+         * 偏移夹回顶部，所以选中项的位置要等这一帧才带得进去。 */
+        cui_popup *p = cui__popup_get(ui, pid, false);
+        if (p && p->opened_frame + 1 == ui->frame) {
+            /* 打开时先让滚动条淡入一次：滚动条只在"最近有活动"时露面，列表一展开
+             * 就悄悄藏着，等于没告诉用户这里还能滚。 */
+            ss->last_activity = ui->time;
+            if (*index > 0) {
+                float view = ss->view_h > 0 ? ss->view_h : CUI__SBC_MENU_MAX_H;
+                float need = (float)*index * (CUI__SBC_MENU_H + CUI__SBC_MENU_GAP) + CUI__SBC_MENU_H;
+                if (need > view) ss->ty = ss->y = need - view + 4;
+            }
+        }
+        cui__scroll_begin_ex(ui, list_id, &sb, false);
+        ui->nodes[cui__current(ui)].h = CUI_FIT;
+        ui->nodes[cui__current(ui)].min_h = 0;
         for (int j = 0; j < list_count; j++) {
             bool is_custom = j >= count;
             const char *text = is_custom ? clabel : items[j];
             cui_push_id_int(ui, j);
             /* 末尾那一项只负责把控件推进编辑态（见上） */
             if (cui__sbc_menu_item(ui, text, is_custom ? NULL : (icons ? icons[j] : NULL),
-                                   j == *index, j, nav)) {
+                                   j == *index, j, nav, list_id)) {
                 if (is_custom) { if (custom) *custom = true; }
                 else { *index = j; picked = true; }
             }
             cui_pop_id(ui);
         }
+        cui__scroll_end_ex(ui);
+        /* 指针停在列表里时把滚动条钉住：它按"最近有活动"淡出，光标明明在列表上
+         * 却看不到条，人就得靠试才知道还能滚。 */
+        cui_rect vr = cui__prev_rect(ui, list_id);
+        if (vr.h > 0 && ui->mx >= vr.x && ui->mx <= vr.x + vr.w &&
+            ui->my >= vr.y && ui->my <= vr.y + vr.h)
+            ss->last_activity = ui->time;
         cui__popup_end(ui);
     }
     return picked;
