@@ -220,6 +220,7 @@ cui_logview_status cui_logview_view_create(cui_ctx *ui, const cui_logview_view_d
     if (v->size > 24) v->size = 24;
     v->copy_limit = d->copy_limit ? d->copy_limit : 1024 * 1024;
     if (v->copy_limit > 4 * 1024 * 1024) v->copy_limit = 4 * 1024 * 1024;
+    v->no_probe = d->no_probe;
     v->dirty = true; v->pref_x = -1; v->status = CUI_LOGVIEW_PENDING;
     /* 搜索器先建：同词高亮、搜索栏、概览三处都要用它，且它借用 v->io，
      * 所以必须在 worker 之后、排版线程之前创建。 */
@@ -383,7 +384,7 @@ static void lv_poll_ex(cui_ctx *ui, cui_logview_view *v, bool render) {
         if (r.progress.status == CUI_LOGVIEW_STALE) v->refresh_stale = true;
         cui_logview_result_dispose(&r);
     }
-    if (v->opened && !v->refresh_stale) {
+    if (v->opened && !v->refresh_stale && !v->no_probe) {
         double now = cui_time(ui);
         /* 200 ms 一次刷新：串口工具里数据到达的节奏远慢于此；
          * 背压时缩短到 20 ms 重试，避免队列满时静默停止刷新。
@@ -2162,12 +2163,21 @@ static void lv_paint(cui_ctx *ui, cui_rect rect, void *user) {
         cui_draw_text(ui, v->draw_font, v->size, (cui_vec2){rect.x + 12, rect.y + 12}, v->appearance.theme.line_number, message, -1);
     }
     /* 唤醒节奏：正在加载就 1 ms（下一帧立刻消费结果，不引入 50 ms 的量化
-     * 延迟），有后台任务 50 ms，有焦点 100 ms（光标闪烁）。 */
+     * 延迟），有后台任务 50 ms。
+     *
+     * 有焦点时只为光标闪烁出帧：光标是 1 秒周期、亮 65% 的**硬闪**（见正文绘制
+     * 处），只有两次翻转需要重画。按 100 ms 轮询是 5 倍的多余重绘——日志上有
+     * 几万行时每一帧都不便宜，宿主就这样永远醒着。这里算到下一个翻转点，多给
+     * 20 ms 余量，免得提早醒来看到旧相位、白画一帧。 */
     cui_logview_view_state state; cui_logview_view_get_state(v, &state);
     if (state.loading) cui_request_wakeup(ui, .001f);
     else if (v->index_id || v->copy_id) cui_request_wakeup(ui, .05f);
     for (unsigned i = 0; i < 32; i++) if (v->writes[i]) { cui_request_wakeup(ui, .05f); break; }
-    if (cui_focused_id(ui) == data->id) cui_request_wakeup(ui, .1f);
+    if (cui_focused_id(ui) == data->id) {
+        double phase = fmod(cui_time(ui), 1.0);
+        double next = (phase < .65 ? .65 - phase : 1.0 - phase) + .02;
+        cui_request_wakeup(ui, (float)next);
+    }
 }
 
 /* ----------------------------------------------------------------------------

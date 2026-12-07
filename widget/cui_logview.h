@@ -710,6 +710,11 @@ typedef struct cui_logview_control_style {
 typedef struct cui_logview_view_desc {
     const char *path;      /* 日志 UTF-8 路径（必需） */
     bool create, writable; /* create=独占新建；writable=允许 append 写入 */
+    /* 文件只有本进程写（串口页的临时日志就是这种）：关掉"每 200 ms 探测外部追加"。
+     * 那条探测是给"别的程序在往这个文件里追加"的查看器准备的——文件由自己写时，
+     * 长度变化会随 append 的完成项带回来，探测只会白白占 worker、并让空闲宿主
+     * 以 20 ms 的节奏醒来重绘。 */
+    bool no_probe;
     float font_size;       /* 默认 14，范围 8..48 */
     size_t copy_limit;     /* 单次复制字节上限，默认 1 MiB，上限 4 MiB */
     cui_logview_control_style control_style;

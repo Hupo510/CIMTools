@@ -414,8 +414,13 @@ int main(void) {
 
 #ifdef CIM_HARNESS
     /* 注入脚本按帧号推进，而界面静止时 cui_app_frame 会阻塞等事件——不强制连续
-     * 出帧的话，脚本可能永远等不到第 N 帧，表现就是"命令卡死不动"。 */
-    desc.continuous = true;
+     * 出帧的话，脚本可能永远等不到第 N 帧，表现就是"命令卡死不动"。
+     * CIM_IDLE=1 关掉这一条：脚本仍按帧号推进（帧还会来，只是不再每 1/60 秒一帧），
+     * 用来量真实应用的**空闲**行为（正式版没有 continuous，见 hook_page_tick）。 */
+    {
+        const char *idle = getenv("CIM_IDLE");
+        desc.continuous = !(idle && idle[0] == '1');
+    }
     /* CIM_WINDOW=900x640 直接以指定客户区尺寸起窗：验收"窗口缩窄时状态栏怎么
      * 省条目"这类布局问题不必手动拖窗口，跑出来的截图还是可复现的。 */
     {

@@ -342,6 +342,7 @@ struct cui_logview_view {
     uint64_t refresh_id;
     double refresh_at;
     bool refresh_stale;
+    bool no_probe;               /* 文件由本进程独占写入：不排"外部追加"探测 */
     cui_logview_file_info info;
     cui_logview_progress index_progress;
 

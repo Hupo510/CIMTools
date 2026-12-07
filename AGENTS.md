@@ -200,6 +200,17 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
 
 - 串口读取必须在后台线程，不能阻塞 UI 主循环。**每一路串口一个独立接收线程**
   （`uv_reader_main`），互不牵连；不要为了省线程把多路合并成一路轮询。
+- **接收线程必须阻塞在驱动上，不能 Sleep 轮询**：`win_serial_wait_rx()` 等
+  `EV_RXCHAR`，数据一到由驱动唤醒；清理/关闭用每槽的 `wake_evt`（`SetEvent`）
+  叫醒它。两端都省，所以开着串口一个字节不收时收包线程一次都不醒。
+  *不要*改成 `Sleep(10)` + 查 `win_serial_in_waiting`：那是每秒 100 次唤醒，
+  静置也有 0.3% 单核（实测）。也*不要*只靠 `CancelIoEx` 叫醒：取消可能赶在
+  `WaitCommEvent` 真正挂起之前到达，赶上了线程就要睡满一个超时，表现是点了
+  "清理"半天没反应 —— 这正是 `wait_rx` 同时等两个句柄的原因。
+  唤醒之后按 `in_waiting` 的实际字节数读：不要为了凑满 4 KB 而放大 `size`，
+  `COMMTIMEOUTS` 的 `ReadTotalTimeout` 会给每批数据平白加 100 ms 延迟。
+- 接收线程的硬错误（拔线、句柄失效）必须退一步 `Sleep(10)` 再重试：等
+  `EV_RXCHAR` 会立刻失败，不退就是 100% CPU 的死循环（设备监视器随后收尾）。
 - **数据面与显示面必须分离（硬性要求）**：接收线程拿到字节后先写原始日志
   （`rawlog_write`，文件在 `%LOCALAPPDATA%\CIMTools\logs\`），再进 1 MB 环形
   缓冲给界面。落盘路径上不允许出现"面板可见吗""视图队列满吗""这一帧画了吗"
@@ -251,6 +262,11 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   栅格点（墨迹 14×10 个实心像素——codicon 的 clear-all 本身就是宽扁形，不填满
   方框，别拿"墨迹不是正方形"当尺寸没生效）。这两个字段是
   `cui_status_item_opts` 的通用项，传 0 时仍是 12 / 6，其它条目一点不变。
+- 串口页的日志视图建的时候带 `desc.no_probe = true`：这份临时日志只有本进程的
+  收包线程在写，**不要**再按 200 ms 去"探测外部追加"。那条探测是给"别的程序在
+  追加"的查看器（日志页）准备的；不关的话，开着串口一个字节都不收，界面也会每
+  200 ms 排一次文件探测、并在探测在飞时以 20 ms 的节奏醒来重绘（实测 0.47% 单核，
+  关掉后 0.03%）。文件长度照常随 append 的完成项更新，状态栏不会漏数。
 - 右键菜单的「展开查找结果」必须和正文 Ctrl+点击**走同一个组件入口**
   （`cui_logview_view_search_peek()`），锚点取最近匹配、不移动光标；可点与否
   用 `cui_logview_view_search_peek_ready()` 判断（栏没开/条件为空/没有命中都
@@ -271,6 +287,10 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   本来就不在范围里，多行选区中段的 CRLF 是真正的换行，照常计入。
   `cui_logview_view_copy` 用同一条规则剪贴板内容，状态栏的数字与复制出的字节数
   才对得上。
+- 正文有焦点时只为**光标闪烁**出帧：光标是 1 秒周期、亮 65% 的硬闪，`draw` 收尾
+  时算到下一个翻转点再预约唤醒（`fmod(cui_time, 1) < .65`，多给 20 ms 余量）。
+  **不要改回每 100 ms 醒一次**：那是 10 fps 的整窗重绘，日志有几万行时每一帧都
+  不便宜，宿主就永远醒着（实测 0.63% → 0.21% 单核）。
 - 选区的两个端点都是**字节坐标**，行尾那个不可见的 CR 会被顺手圈进来，所以
   "选区 → 查询词"不能直接拿原文：`lv_find_open_selection` 走 `lf_query_text()`
   去两端空白、只取第一行再右截空白。逐行引擎没有跨行匹配，带着 `\r`/`\n`
@@ -881,6 +901,9 @@ timeout 60 env CIM_WINDOW=900x640 CIM_SCRIPT="40:click:484,482" \
 
 1. `--harness` 构建里 `desc.continuous = true`（`src/main.c`，`#ifdef CIM_HARNESS`），
    强制每帧都真跑，脚本帧号一定到得了。
+   `CIM_IDLE=1` 关掉这一条：脚本仍按帧号推进，但界面静止时不再每 1/60 秒出一帧。
+   **量空闲 CPU 必须带它**，否则量到的是"60 fps 强行重绘"（实测 6% 单核），
+   与正式版完全不是一回事。
 2. 所有 GUI 运行**一律用 `timeout 30` 包一层**——万一脚本帧号写大了，进程会一直
    开着窗口不退出，`timeout` 兜住它。
 

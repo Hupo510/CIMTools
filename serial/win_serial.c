@@ -56,15 +56,17 @@ win_serial_handle win_serial_open(LPCSTR port_name, DWORD baud_rate, win_serial_
     serial->inter_byte_timeout = timeout == NULL ? SERIAL_DEFAULT_TIMEOUT : timeout->inter_byte_timeout;
     memset(&serial->read_overlapped, 0, sizeof(OVERLAPPED));
     memset(&serial->write_overlapped, 0, sizeof(OVERLAPPED));
+    memset(&serial->wait_overlapped, 0, sizeof(OVERLAPPED));
     serial->read_overlapped.hEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
     serial->write_overlapped.hEvent = CreateEventA(NULL, FALSE, FALSE, NULL);
+    serial->wait_overlapped.hEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
     if (!SetupComm(serial->port_handle, 4096, 4096)) // 设置4K的缓存
         goto error;
     if (!GetCommTimeouts(serial->port_handle, &serial->original_timeouts)) // 保持原始的超时配置
         goto error;
     if (!win_serial_configure_timeouts(serial)) // 设置超时参数
         goto error;
-    if (!SetCommMask(serial->port_handle, EV_ERR))
+    if (!SetCommMask(serial->port_handle, EV_RXCHAR | EV_ERR))
         goto error;
     if (!win_serial_configure(serial)) // 设置DCB
         goto error;
@@ -89,8 +91,10 @@ BOOL win_serial_close(win_serial_handle serial)
     SetCommTimeouts(serial->port_handle, &serial->original_timeouts);
     win_serial_cancel_read(serial);
     win_serial_cancel_write(serial);
+    win_serial_cancel_wait(serial);
     CloseHandle(serial->read_overlapped.hEvent);
     CloseHandle(serial->write_overlapped.hEvent);
+    CloseHandle(serial->wait_overlapped.hEvent);
     CloseHandle(serial->port_handle);
     serial->port_handle = INVALID_HANDLE_VALUE;
     return TRUE;
@@ -116,6 +120,56 @@ BOOL win_serial_cancel_read(win_serial_handle serial)
 BOOL win_serial_cancel_write(win_serial_handle serial)
 {
     return win_serial__cancel_overlapped_io(serial, &serial->write_overlapped);
+}
+
+// 取消"等数据"的等待，可能从其他线程调用（关闭、清理时用）
+BOOL win_serial_cancel_wait(win_serial_handle serial)
+{
+    return win_serial__cancel_overlapped_io(serial, &serial->wait_overlapped);
+}
+
+// 阻塞等到"输入缓冲里有数据"（EV_RXCHAR）。数据一到，驱动的完成例程就把它唤醒，
+// 所以没有数据时这个线程一个唤醒都不产生——收包循环因此可以完全不用 Sleep 轮询。
+//
+// 同时等一个宿主事件 kick：清理/关闭时 SetEvent 就能立刻叫醒它。**不要改成"只等
+// 数据 + 外部 CancelIoEx"**：CancelIoEx 可能赶在 WaitCommEvent 真正挂起之前到达，
+// 那一下就白取消了，线程要睡满一个超时才会回来看请求（表现为点了清理没反应）。
+BOOL win_serial_wait_rx(win_serial_handle serial, HANDLE kick, DWORD timeout)
+{
+    if ((serial == NULL) || (serial->port_handle == INVALID_HANDLE_VALUE))
+        return FALSE;
+    serial->last_error = ERROR_SUCCESS;
+    serial->wait_mask = 0;
+    ResetEvent(serial->wait_overlapped.hEvent);
+    if (!WaitCommEvent(serial->port_handle, &serial->wait_mask, &serial->wait_overlapped))
+    {
+        DWORD err = GetLastError();
+        if (err != ERROR_IO_PENDING)
+        {
+            serial->last_error = err;
+            return FALSE;
+        }
+    }
+    HANDLE wait_on[2] = { serial->wait_overlapped.hEvent, kick };
+    DWORD wait_result = WaitForMultipleObjects(kick != NULL ? 2 : 1, wait_on, FALSE,
+                                               timeout == 0 ? INFINITE : timeout);
+    if (wait_result != WAIT_OBJECT_0)
+    {
+        // 超时 / 被宿主叫醒 / 等待出错：撤销这次等待并等它真正结束，否则下一次
+        // WaitCommEvent 会复用同一个还没收尾的 OVERLAPPED。
+        CancelIoEx(serial->port_handle, &serial->wait_overlapped);
+        DWORD transferred = 0;
+        GetOverlappedResult(serial->port_handle, &serial->wait_overlapped, &transferred, TRUE);
+        serial->last_error = wait_result == WAIT_TIMEOUT ? WAIT_TIMEOUT : ERROR_OPERATION_ABORTED;
+        return FALSE;
+    }
+    DWORD transferred = 0;
+    if (!GetOverlappedResult(serial->port_handle, &serial->wait_overlapped, &transferred, FALSE))
+    {
+        serial->last_error = GetLastError();
+        return FALSE;
+    }
+    return TRUE;
 }
 
 // 返回当前输入缓冲区中的字节数

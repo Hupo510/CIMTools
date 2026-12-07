@@ -127,6 +127,12 @@
 #define UV_LOG_FLUSH_MS       80u
 #define UV_LOG_RETRY_MS       20u
 #define UV_LOG_FLUSH_BYTES    (128u * 1024u)
+/* 收包线程在 EV_RXCHAR 上等"下一批数据"，**无限等**：数据到达是驱动唤醒，与任何
+ * 超时都无关；清理/关闭用 wake_evt 直接把它叫醒，所以这里不需要兜底超时，开着
+ * 串口静置时收包线程一个唤醒都不产生，CPU 归零。
+ * 不要改回 Sleep 轮询，也不要只靠 CancelIoEx 叫醒（那有"取消赶在等待挂起之前"的
+ * 竞态，赶上了就要睡满一个超时，表现是点了清理没反应）。 */
+#define UV_READ_WAIT_MS       0u
 #define UV_PORT_NAME_CAP      64
 #define UV_PORT_DESC_CAP      192
 #define UV_TITLE_CAP          96
@@ -259,6 +265,10 @@ typedef struct uv_port {
     win_serial_handle serial;
     HANDLE reader;
     volatile LONG stop_reader;
+    /* 收包线程"叫醒"事件：线程平时阻塞在"等数据"（EV_RXCHAR）上，清理/关闭时
+     * 界面 SetEvent 一次就能把它叫回来，一个超时都不用等。自动复位事件，所以
+     * 叫醒只生效一次；没人等的时候置上也不会丢，下次等待立刻返回。 */
+    HANDLE wake_evt;
 
     /* 原始接收流：读线程收到字节后**直接**写这个文件，不经过 UI、不经过日志视图。
      * 硬性要求是串口数据一个字节都不能丢，所以落盘路径上不能有任何"界面画不画"
@@ -764,6 +774,7 @@ static uv_port *uv_slot_alloc(uv_page *p) {
         a->serial = NULL;
         a->reader = NULL;
         a->stop_reader = 0;
+        if (!a->wake_evt) a->wake_evt = CreateEventW(NULL, FALSE, FALSE, NULL);
         InterlockedExchange(&a->raw_reset, 0);
         InterlockedExchange(&a->raw_reset_ack, 0);
         a->clear_pending = false;
@@ -883,6 +894,10 @@ static bool uv_view_create(cui_ctx *ui, uv_port *a) {
     desc.path = a->log_path;
     desc.create = false;
     desc.writable = true;
+    /* 这份临时日志只有本进程的收包线程在写：关掉每 200 ms 的"外部追加"探测。
+     * 不关的话，开着串口、一个字节都没收到，宿主也会每 200 ms 排一次文件探测、
+     * 并在探测在飞期间以 20 ms 的节奏醒来重绘（实测静置 0.47% 单核）。 */
+    desc.no_probe = true;
     desc.font_size = 14;
     if (cui_logview_view_create(ui, &desc, &a->view) != CUI_LOGVIEW_OK || !a->view) return false;
     cui_logview_view_set_sgr(a->view, true);
@@ -1093,15 +1108,25 @@ static DWORD WINAPI uv_reader_main(LPVOID user) {
             InterlockedExchange(&a->raw_reset_ack, 1);
         }
 
-        DWORD available = win_serial_in_waiting(a->serial);
-        if (!available) {
-            Sleep(10);
+        /* 阻塞等"有数据可读"：驱动在收到首字节时唤醒这个线程，没有数据就一个
+         * 唤醒都不产生。**不要改成 Sleep(10) + 轮询 in_waiting**——那样开着串口
+         * 一个字节不收，收包线程也每秒醒 100 次（实测静置 0.31% 单核）。
+         * 唤醒后按实际排队的字节数读：读的时候不为了"凑满 4 KB"再等一个超时，
+         * 否则每批数据会多背 100 ms 的延迟（COMMTIMEOUTS 的 ReadTotalTimeout）。 */
+        if (!win_serial_wait_rx(a->serial, a->wake_evt, UV_READ_WAIT_MS)) {
+            DWORD err = win_serial_get_last_error(a->serial);
+            /* 超时 / 被取消是正常空返回，直接再来一轮。真正的硬错误（拔线、
+             * 句柄失效）下等待会立刻失败，不退一步这里就成了 100% CPU 的死循环
+             * ——退 10 ms，等设备监视器把这一路收掉。 */
+            if (err != WAIT_TIMEOUT && err != ERROR_OPERATION_ABORTED && err != ERROR_SUCCESS)
+                Sleep(10);
             continue;
         }
+        DWORD available = win_serial_in_waiting(a->serial);
+        if (!available) continue;
         DWORD want = UV_MIN(available, (DWORD)sizeof chunk);
         DWORD got = 0;
         if (!win_serial_read(a->serial, chunk, want, &got, 50) || !got) continue;
-
         /* 先落盘、再进显示环：哪怕后面环溢出、视图队列满、界面一帧都没画，
          * 这一块也已经进了文件。落盘的顺序是"读线程 -> 64 KB 缓冲 -> 文件"，
          * 全程不碰 UI 的任何锁。 */
@@ -1148,6 +1173,7 @@ static DWORD WINAPI uv_reader_main(LPVOID user) {
 static void uv_port_stop_serial(uv_port *a) {
     if (!a->serial && !a->reader) { rawlog_close(&a->raw, true); return; }
     InterlockedExchange(&a->stop_reader, 1);
+    if (a->wake_evt) SetEvent(a->wake_evt);   /* 线程可能正阻塞在"等数据"上 */
     if (a->serial) win_serial_cancel_read(a->serial);
     if (a->reader) {
         WaitForSingleObject(a->reader, 2000);
@@ -1225,6 +1251,10 @@ static void uv_clear_request(uv_port *a) {
     if (a->reader) {
         InterlockedExchange(&a->raw_reset_ack, 0);
         InterlockedExchange(&a->raw_reset, 1);
+        /* 收包线程正阻塞在"等数据"上：叫醒它。用事件而不是 CancelIoEx——取消
+         * 可能赶在 WaitCommEvent 挂起之前到达，那一下就白取消了，线程要睡满
+         * 一个超时才会回来看请求（见 win_serial_wait_rx 的说明）。 */
+        if (a->wake_evt) SetEvent(a->wake_evt);
     }
 }
 
@@ -4021,6 +4051,7 @@ void uartview_page_destroy(uv_page *p) {
         uv_port *a = &p->slots[i];
         if (a->used) uv_port_stop(p, a, false);
         if (a->rx_lock_ready) DeleteCriticalSection(&a->rx_lock);
+        if (a->wake_evt) CloseHandle(a->wake_evt);
         free(a->pending);
         free(a->rx);
         rawlog_free(&a->raw);

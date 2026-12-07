@@ -45,6 +45,10 @@ typedef struct win_serial
     HANDLE port_handle;
     COMMTIMEOUTS original_timeouts;
     OVERLAPPED read_overlapped, write_overlapped;
+    /* 等"有数据可读"用的重叠事件（WaitCommEvent(EV_RXCHAR)）。mask 由内核在完成
+     * 时写入，必须活到操作结束，所以放在对象里而不是栈上。 */
+    OVERLAPPED wait_overlapped;
+    DWORD wait_mask;
 } win_serial;
 
 /** @brief 串口默认超时配置。 */
@@ -93,6 +97,21 @@ BOOL win_serial_destroy(win_serial_handle serial);
  * @param serial 串口句柄。
  * @return 成功 TRUE，失败 FALSE。 */
 BOOL win_serial_cancel_read(win_serial_handle serial);
+
+/** @brief 阻塞等到"有数据可读"（EV_RXCHAR），数据到达才返回。
+ *
+ * 收包线程靠它睡在驱动上，而不是 Sleep() 轮询：没有数据时一个唤醒都不产生。
+ * 唤醒后仍要用 win_serial_in_waiting + win_serial_read 取数，不要在这里读。
+ * @param serial 串口句柄。
+ * @param kick 宿主用来提前叫醒的事件（清理/关闭时 SetEvent）；NULL 表示只等数据。
+ * @param timeout 毫秒；0 表示无限等（关闭/清理靠 kick 叫醒）。
+ * @return 有数据 TRUE；超时、被叫醒或设备出错返回 FALSE（错误码见 last_error）。 */
+BOOL win_serial_wait_rx(win_serial_handle serial, HANDLE kick, DWORD timeout);
+
+/** @brief 取消 win_serial_wait_rx 的等待（可在其它线程调用）。
+ * @param serial 串口句柄。
+ * @return 成功 TRUE，失败 FALSE。 */
+BOOL win_serial_cancel_wait(win_serial_handle serial);
 
 /** @brief 取消异步写入。
  * @param serial 串口句柄。
