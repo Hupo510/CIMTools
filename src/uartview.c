@@ -2375,7 +2375,7 @@ static void uv_fav_card(cui_ctx *ui, uv_page *p, int index, const cim_favorite *
     co.align = CUI_ALIGN_START;
     co.gap = 6;
     co.pad_x = 8;
-    co.pad_y = 6;
+    co.pad_y = 3;
     co.radius = 8;               /* 紧凑网格：比主题的 18 收一大圈，别让圆角吃掉内容 */
     co.hoverable = true;
     /* 卡片在滚动区里：上浮 2 点会被裁剪，看起来像上边框被切了一刀。
@@ -2393,10 +2393,12 @@ static void uv_fav_card(cui_ctx *ui, uv_page *p, int index, const cim_favorite *
         cui_tooltip(ui, tip);
     }
     {
-        cui_column(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 1) {
-            cui_text(ui, f->desc, .width = CUI_FILL, .size = 12,
+        /* 两行文字的行高默认 1.45，12/11 号在卡片里各占 22 点——上下留白全靠行框
+         * 撑着，卡片看上去很"松"。收到 1.15：字形本身约 1.0，还有一点呼吸。 */
+        cui_column(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 0) {
+            cui_text(ui, f->desc, .width = CUI_FILL, .size = 12, .line_height = 1.15,
                      .color = CUI_COLOR_FOREGROUND, .nowrap = true);
-            cui_text(ui, summary, .width = CUI_FILL, .size = 11,
+            cui_text(ui, summary, .width = CUI_FILL, .size = 11, .line_height = 1.15,
                      .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
         }
         if (cui_icon_button(ui, CUI_ICON_X, .size = CUI_SIZE_SM, .pad = 2,

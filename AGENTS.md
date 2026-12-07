@@ -396,8 +396,9 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   （波特率 + 数据位 / 停止位 / 校验位；后两项存的是界面下标）存成一张卡，描述在
   以星标为锚点的气泡里填（`cui_popover`，回车即保存）。卡片版式照
   `cui_ai.c` 的 `cui_prompt_suggestions_ex`：去掉左侧图标，两行文字（描述 /
-  `115200 · 8N1`），右上角 x（tip "删除"）。紧凑取值：卡片 `pad_x 8 / pad_y 6 /
-  radius 8`、网格 `gap 6 / min_column_width 180 / 最多 5 列`，x 用
+  `115200 · 8N1`），右上角 x（tip "删除"）。紧凑取值：卡片 `pad_x 8 / pad_y 3 /
+  radius 8`、两行 `line_height 1.15` 且 `gap 0`（默认 1.45 的行框会把卡片撑到 56
+  点高，纯留白比字还多）、网格 `gap 6 / min_column_width 180 / 最多 5 列`，x 用
   `cui_icon_button(..., .pad = 2)`（按「图标 + 2×pad」定成 18 见方，默认 24 太大）。
   - 卡片在滚动区里，**`no_lift = true`**：`cui_card` 悬停默认上浮 2 点，贴顶那张会
     被滚动区裁掉上边框（看起来像被切了一刀）。悬停反馈留给阴影与边框。
