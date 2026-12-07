@@ -400,6 +400,13 @@ bool cui_logview_view_search_next(cui_logview_view *v, uint32_t id, bool backwar
         lv_reveal_match(v, h.start);
         f->nav_valid = true; f->nav_index = index; f->nav_generation = marks.generation;
         f->nav_filter = id; f->nav_start = h.start; f->nav_end = h.end;
+        /* 面板开着就跟着走：F3 / 上一条下一条之后，列表首行必须是"当前这一条"，
+         * 否则正文跳到第 87 条命中、面板还停在 22，两处各说一套。 */
+        if (f->peek) {
+            f->near_byte = h.start;
+            f->result_center = f->result_visual_seek = f->result_tail = false;
+            f->rebuild = true;
+        }
     }
     cui_logview_search_release(snap);
     return ok;
@@ -423,6 +430,7 @@ void cui_logview_view_search_open(cui_logview_view *v, bool peek) {
         f->selection = false;
         f->result_center = f->result_focus = true;
         f->result_tail = f->result_visual_seek = false;
+        f->zone_user_offset = 0;
         f->rebuild = true;
     }
 }
@@ -514,9 +522,10 @@ void cui_logview_view_find_state_restore(cui_logview_view *v, const cui_logview_
         f->filter = 0;
         f->near_byte = f->zone_anchor = f->result_caret = v->caret;
         f->selection = false;
-        f->result_center = true;
+        f->result_center = false;   /* 与展开时一致：首行是锚点行 */
         f->result_focus = false;    /* 同上：不抢焦点 */
         f->result_tail = f->result_visual_seek = false;
+        f->zone_user_offset = 0;
         f->rebuild = true;
     }
 }
@@ -587,8 +596,11 @@ cui_logview_status cui_logview_view_search_peek(cui_logview_view *v) {
     f->selection = f->dragging = false;
     f->near_byte = f->zone_anchor = hit.start;
     f->result_caret = v->caret;
-    f->result_center = f->result_focus = true; f->rebuild = true;
+    /* 首行 = 当前命中那一行：不居中。居中的话第一行是命中上方半屏的上下文，
+     * 用户点开"展开查找结果"看到的却不是那一行本身。 */
+    f->result_center = false; f->result_focus = true; f->rebuild = true;
     f->result_tail = f->result_visual_seek = false;
+    f->zone_user_offset = 0;     /* 每次展开都从"贴着锚点行下沿"开始 */
     f->last_click = -1;
     lv_word_cancel(v);
     lv_reveal_match(v, hit.start);
@@ -1769,7 +1781,8 @@ bool lv_find_hover(cui_ctx *ui, cui_logview_view *v, cui_canvas_result hit, bool
                 f->peek = true; f->filter = 0;
                 f->selection = f->dragging = false;
                 f->near_byte = match.start;
-                f->result_center = f->result_focus = true; f->rebuild = true;
+                /* 首行就是刚点的那条命中（与菜单展开同一约定），不居中。 */
+                f->result_center = false; f->result_focus = true; f->rebuild = true;
                 lv_word_cancel(v);
                 uint64_t caret = lv_hit(v, hit.mouse.x - v->gutter, hit.mouse.y - 4, &v->caret_line);
                 cui_logview_view_select(v, caret, caret);
@@ -1779,6 +1792,7 @@ bool lv_find_hover(cui_ctx *ui, cui_logview_view *v, cui_canvas_result hit, bool
                 f->zone_arrow = f->hover_rect.x - v->rect.x;
                 f->zone_anchor = match.start;
                 f->zone_height = fminf(360, fmaxf(80, v->rect.h * .55f));
+                f->zone_user_offset = 0;   /* 新展开：贴着命中行下沿 */
                 /* 面板放在命中行下方后，如果剩余空间不足就先滚一下正文，
                  * 否则面板会顶到画布底部被压缩。 */
                 float space = v->rect.h - f->zone_height - 8;
@@ -1945,6 +1959,9 @@ static void lf_zone_arrow(cui_ctx *ui, cui_node *node, void *data) {
     (void)node;
     cui_logview_view *v = data;
     lv_find *f = &v->find;
+    /* 只有"面板贴着锚点行下沿"时这个尖才有指向意义：上沿被拖上去之后，
+     * 尖指向的是面板自己的边，反而让人以为面板没对齐文字。 */
+    if (fabsf(f->zone_user_offset) > .5f) return;
     float x = v->rect.x + fminf(v->rect.w - 8, fmaxf(8, f->zone_arrow + 4));
     float y = v->rect.y + f->zone_top;
     cui_color color = CUI_RGB(0x007acc);
@@ -1960,7 +1977,9 @@ static void lf_zone_arrow(cui_ctx *ui, cui_node *node, void *data) {
  *    · 为什么用全屏浮层：普通 popover 有 8px 的窗口边距，而这里要贴满文档宽度；
  *    · 为什么内部还要 cui__absolute：面板的 y 由正文排版算出来（插在第几行之
  *      后），只有绝对定位能表达"在正文流里挖一个洞"。
- *  交互：双击命中行跳回正文、拖动底部 5px 条调整高度、Esc 关闭。
+ *  交互：双击命中行跳回正文、拖上沿/下沿 5px 条调整高度、Esc 关闭。
+ *  "上沿也能拖"不是对称性洁癖：命中在结果列表开头附近时，用户唯一的诉求是
+ *  往上多看几条已经翻过去的上下文，而正文下方并没有富余空间。
  * -------------------------------------------------------------------------*/
 void lv_result_draw(cui_ctx *ui, cui_logview_view *v, cui_id canvas_id) {
     lv_find *f = &v->find;
@@ -1969,7 +1988,8 @@ void lv_result_draw(cui_ctx *ui, cui_logview_view *v, cui_id canvas_id) {
     cui_vec2 mouse = cui_mouse_pos(ui);
     float height = f->zone_user_height > 0 ? f->zone_user_height : fminf(360, fmaxf(80, v->rect.h * .55f));
     float bottom = v->rect.h - 4;
-    f->zone_top = fmaxf(0, fminf(f->zone_y, bottom - 80));
+    /* 面板 top 默认就在锚点行下沿；拖上沿后可以盖住锚点行及其上方。 */
+    f->zone_top = fmaxf(0, fminf(f->zone_y + f->zone_user_offset, bottom - 80));
     height = fmaxf(40, fminf(height, bottom - f->zone_top));
     f->zone_height = height;
     float y = v->rect.y + f->zone_top;
@@ -1984,6 +2004,17 @@ void lv_result_draw(cui_ctx *ui, cui_logview_view *v, cui_id canvas_id) {
     node->border_color = CUI_RGB(0x007acc); node->border = 1;
     node->flags |= CUI_NF_HIT_OPAQUE | CUI_NF_CLIP;
     cui__mark_interactive(ui, root, 0);
+    /* ---- 上沿 5px 拖拽条：下沿钉住，改 top 与高度 ----
+     * 与底部那条对称。命中落在结果列表开头附近时，用户想多看的是"已经翻过去"
+     * 的那几条，正文下方并没有富余空间，所以只能往上长。 */
+    cui_canvas_result top_handle = cui_canvas(ui, "result-resize-top", CUI_FILL, CUI_PX(5), NULL, NULL, 0);
+    if (top_handle.hovered || (f->zone_resizing && f->zone_resize_top))
+        cui__set_cursor(ui, CUI_CURSOR_RESIZE_NS);
+    if (top_handle.pressed && cui_mouse_clicked(ui, CUI_MOUSE_LEFT)) {
+        f->zone_resizing = true; f->zone_resize_top = true;
+        f->zone_resize_grab = mouse.y - (v->rect.y + f->zone_top);
+        f->zone_resize_bottom = v->rect.y + f->zone_top + f->zone_height;
+    }
     /* ---- 面板标题栏 ---- */
     cui_row(ui, .width = CUI_FILL, .height = CUI_PX(28), .align = CUI_ALIGN_CENTER, .gap = 6,
         .pad_top = 2, .pad_bottom = 2, .pad_left = 6, .pad_right = 6) {
@@ -2091,7 +2122,10 @@ void lv_result_draw(cui_ctx *ui, cui_logview_view *v, cui_id canvas_id) {
     cui_canvas_result resize = cui_canvas(ui, "result-resize", CUI_FILL, CUI_PX(5), NULL, NULL, 0);
     if (resize.hovered || f->zone_resizing) cui__set_cursor(ui, CUI_CURSOR_RESIZE_NS);
     if (resize.pressed && cui_mouse_clicked(ui, CUI_MOUSE_LEFT)) {
-        f->zone_resizing = true;
+        f->zone_resizing = true; f->zone_resize_top = false;
+        /* 下沿拖拽只改高度：把当前 top 记成偏移，上沿留在原处（包括用户之前
+         * 往上拖过的情况，那时高度从新的 top 往下算）。 */
+        f->zone_user_offset = f->zone_top - f->zone_y;
         f->zone_resize_grab = mouse.y - (v->rect.y + f->zone_top + f->zone_height);
         /* 拖高度会让行数变化，视觉行表作废；同时把锚点固定在当前 top。 */
         if (s && s->count) {
@@ -2100,9 +2134,25 @@ void lv_result_draw(cui_ctx *ui, cui_logview_view *v, cui_id canvas_id) {
         }
     }
     if (f->zone_resizing && cui_mouse_down(ui, CUI_MOUSE_LEFT)) {
-        float requested = fmaxf(80, fminf(bottom - f->zone_top, mouse.y - f->zone_resize_grab - v->rect.y - f->zone_top));
-        if (fabsf(requested - f->zone_user_height) > .5f) { f->zone_user_height = requested; f->selection = false; }
+        if (f->zone_resize_top) {
+            /* 拖上沿：下沿钉住。top 上界是锚点行下沿——再往下拖就是"把面板从
+             * 命中行上撕下来"，中间留一条空白，缩小该由下沿负责；下界是
+             * 下沿上方 40 点（最小高度）。 */
+            float fixed = f->zone_resize_bottom;
+            float ceiling = fminf(fixed - 40, v->rect.y + f->zone_y);
+            float top = fmaxf(0, fminf(mouse.y - f->zone_resize_grab, ceiling));
+            float offset = (top - v->rect.y) - f->zone_y;
+            float height_now = fmaxf(40, fixed - top);
+            if (fabsf(offset - f->zone_user_offset) > .5f || fabsf(height_now - f->zone_user_height) > .5f) {
+                f->zone_user_offset = offset;
+                f->zone_user_height = height_now;
+                f->selection = false;
+            }
+        } else {
+            float requested = fmaxf(80, fminf(bottom - f->zone_top, mouse.y - f->zone_resize_grab - v->rect.y - f->zone_top));
+            if (fabsf(requested - f->zone_user_height) > .5f) { f->zone_user_height = requested; f->selection = false; }
+        }
     }
-    if (!cui_mouse_down(ui, CUI_MOUSE_LEFT)) f->zone_resizing = false;
+    if (!cui_mouse_down(ui, CUI_MOUSE_LEFT)) { f->zone_resizing = false; f->zone_resize_top = false; }
     cui__close(ui); cui__float_end(ui); cui_pop_id(ui); cui_pop_id(ui);
 }

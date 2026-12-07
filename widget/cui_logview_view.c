@@ -2084,11 +2084,14 @@ void lv_rows_paint(cui_ctx *ui, cui_logview_view *v, lv_snapshot *s, cui_rect re
         cui_pop_clip(ui);
         v->appearance.snapshot = saved_styles;
         /* Peek 面板是"内嵌在正文里"的：找到 zone_anchor 所在行，把后续行的 y
-         * 整体下移一个面板高度，让面板插在正文中间而不是浮在上面。 */
+         * 整体下移，让面板插在正文中间而不是浮在上面。
+         * 空隙必须算到**面板下沿**为止，而不是"高度 + 面板相对锚点行的偏移"：
+         * 上沿往上拖之后面板整体高于锚点行，按高度的老公式会多留一条空带
+         * （面板底边和下一行正文之间的一段死白）。 */
         if (s == v->shown && v->find.peek && r->start <= v->find.zone_anchor &&
             (r->next > v->find.zone_anchor || (r->start == r->end && r->end == v->find.zone_anchor))) {
             v->find.zone_y = y + s->line_height - rect.y;
-            v->find.zone_gap = v->find.zone_height + fmaxf(0, v->find.zone_top - v->find.zone_y);
+            v->find.zone_gap = fmaxf(0, v->find.zone_top + v->find.zone_height - v->find.zone_y);
             y += v->find.zone_gap;
         }
     }

@@ -242,7 +242,12 @@ typedef struct {
     unsigned result_extent_count, result_extent_capacity;
     uint64_t result_extent_revision, result_visual_row, result_caret;
     bool result_visual_seek, result_tail, zone_resizing;
-    float zone_user_height, zone_top, zone_gap, zone_resize_grab, result_bar_grab, result_thumb;
+    /* 上沿拖拽：拖上沿时**下沿钉住**，改的是 panel 的 top 与高度。
+     * zone_user_offset 是 panel top 相对 zone_y（锚点行下沿）的偏移，默认 0
+     * （面板贴在锚点行下面）；向上拖成负值，面板就盖住锚点行及其上方。 */
+    bool zone_resize_top;
+    float zone_user_height, zone_user_offset, zone_top, zone_gap;
+    float zone_resize_grab, zone_resize_bottom, result_bar_grab, result_thumb;
 } lv_find;
 
 /* ============================================================================

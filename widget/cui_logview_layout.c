@@ -827,6 +827,12 @@ static lv_snapshot *lv_build_results(lv_reader *r, cui_logview_search_snapshot *
                            : (int)target + (job.center ? -(int)(visible / 2) : job.shift);
         if (top < 0) top = 0;
         if (top >= (int)out->count) top = (int)out->count - 1;
+        /* 已经排到结果末尾、末页又不足一屏：把最后一行贴到底边，不在面板下沿留
+         * 一条空带。拖高面板、F3 跳到末尾附近的命中都走这里，所以"拖多大都填满"。
+         * 上方的上下文排版阶段已经备了几屏（lv_build_results 的 first），够移。 */
+        if (!job.tail && out->eof && out->count > visible &&
+            top + (int)visible > (int)out->count)
+            top = (int)out->count - (int)visible;
         out->top = (unsigned)top; out->generation = job.generation; out->anchor = job.anchor;
     }
     return out;
