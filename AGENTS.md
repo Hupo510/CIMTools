@@ -396,7 +396,14 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   （波特率 + 数据位 / 停止位 / 校验位；后两项存的是界面下标）存成一张卡，描述在
   以星标为锚点的气泡里填（`cui_popover`，回车即保存）。卡片版式照
   `cui_ai.c` 的 `cui_prompt_suggestions_ex`：去掉左侧图标，两行文字（描述 /
-  `115200 · 8N1`），右上角 x（tip "删除"）。
+  `115200 · 8N1`），右上角 x（tip "删除"）。紧凑取值：卡片 `pad_x 8 / pad_y 6 /
+  radius 8`、网格 `gap 6 / min_column_width 180 / 最多 5 列`，x 用
+  `cui_icon_button(..., .pad = 2)`（按「图标 + 2×pad」定成 18 见方，默认 24 太大）。
+  - 卡片在滚动区里，**`no_lift = true`**：`cui_card` 悬停默认上浮 2 点，贴顶那张会
+    被滚动区裁掉上边框（看起来像被切了一刀）。悬停反馈留给阴影与边框。
+  - 每张卡在 `cui_card_begin` 之后 `cui_push_id(ui, cid)`、`cui_card_end` 之前
+    `cui_pop_id`：x 的 id 是「图标 + 提示」，不隔开的话所有卡的 x 是同一个控件
+    （实测点第一张的 x 会删掉最后一张）。
   - 高度：容器按上一帧矩形切两段（`UV_SETUP_PAGE_ID`），卡片区最多
     `UV_SETUP_CARD_H`，剩下的全给收藏区（`UV_FAV_MIN_H` 是它的下限），两段各带
     自己的滚动区。别用两个 `CUI_GROW` 分权重——引擎会先扣子项最小高度，实际像素
@@ -424,6 +431,10 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
 - 勾选框的图标与文字之间默认 10 点（`cui_check_opts::gap` 可改），在塞满小控件的
   一行里太松：Hex/Esc 传 `UV_CHECK_GAP = 3`。只改这两个，别全局改默认值——表单
   里的勾选框留 10 点才不像"文字贴着框"。
+- `cui_card_opts` 新增 `radius`（0 用主题的 `radius_surface`，紧凑网格传 8）与
+  `no_lift`（悬停时不上浮：贴住滚动区顶端时那 2 点会被裁成一条硬切口）。
+  `cui_button_opts` 新增 `pad`：纯图标按钮按「图标 + 2×pad」定宽高（不传仍是控件
+  高度，默认 24），`cui_icon_button(..., .pad = 2)` 就是 18 见方的 x。
 - **底部状态栏与左侧导航条同一个底色**（`cui_surface_sidebar(ui)`，背景向强调色
   偏 8%）：两块在窗口左缘/下缘接成一条，各写各的混合比例迟早会漂。侧栏面板与
   两个页面的状态栏都调这一个函数，别再出现第二份 `cui_mix(BACKGROUND, ACCENT,

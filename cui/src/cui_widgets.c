@@ -366,8 +366,9 @@ static bool cui__button_impl(cui_ctx *ui, cui_id id, const char *label, const ch
     float h = cui__control_height(ui, o->size);
     float fs = o->size == CUI_SIZE_SM ? ui->theme.text_sm : o->size == CUI_SIZE_LG ? ui->theme.text_lg - 1 : ui->theme.text_body;
     float icon_size = o->size == CUI_SIZE_SM ? 14.f : o->size == CUI_SIZE_LG ? 18.f : 16.f;
-    float pad = o->size == CUI_SIZE_SM ? 11.f : o->size == CUI_SIZE_LG ? 18.f : 14.f;
-    if (v == CUI_BUTTON_LINK) pad = 2;
+    float ipad = o->pad > 0 ? o->pad
+                            : (o->size == CUI_SIZE_SM ? 11.f : o->size == CUI_SIZE_LG ? 18.f : 14.f);
+    if (o->pad <= 0 && v == CUI_BUTTON_LINK) ipad = 2;
 
     int i = cui__node_new(ui, id);
     cui_node *n = &ui->nodes[i];
@@ -376,14 +377,24 @@ static bool cui__button_impl(cui_ctx *ui, cui_id id, const char *label, const ch
     n->justify = CUI_JUSTIFY_CENTER;
     n->gap = 6;
     n->h = CUI_PX(h);
-    if (icon_only) n->w = CUI_PX(h);
-    else {
-        n->pad[1] = n->pad[3] = pad;
+    float btn_h = h;
+    if (icon_only) {
+        /* 纯图标按钮本来是 h×h（图标四周各留 5 点）。显式传 pad 时按“图标 + 2×pad”
+         * 收紧：小而密的卡片里，x 用 24 见方会显得比卡片本身还抢地方。 */
+        if (o->pad > 0) {
+            btn_h = icon_size + 2 * ipad;
+            n->w = CUI_PX(btn_h);
+            n->h = CUI_PX(btn_h);
+        } else {
+            n->w = CUI_PX(h);
+        }
+    } else {
+        n->pad[1] = n->pad[3] = ipad;
     }
     if (o->full_width) { n->w = CUI_FILL; n->self_align = CUI_ALIGN_STRETCH; }
     else if (o->width.kind != CUI_SIZE_FIT) n->w = o->width;
     else n->self_align = CUI__ALIGN_NOSTRETCH;
-    float rad = CUI_MIN(ui->theme.radius_control, h * 0.5f);
+    float rad = CUI_MIN(ui->theme.radius_control, btn_h * 0.5f);
     n->radius = CUI_CORNERS(rad);
     cui_color bg = cui_mix(col.bg, col.bg_hover, st->hover);
     if (r.pressed) bg = col.bg_press;
@@ -633,7 +644,7 @@ bool cui_card_begin(cui_ctx *ui, const cui_card_opts *o) {
         r = cui__interact(ui, id, CUI_IF_FOCUSABLE);
         st = cui_state(ui, id, sizeof *st);
         cui__tween(ui, &st->hover, r.hovered ? 1.0f : 0.0f, CUI__T_HOVER);
-        cui__spring(ui, &st->lift, r.hovered ? -2.0f : 0.0f, CUI_SPRING_SMOOTH);
+        cui__spring(ui, &st->lift, r.hovered && !o->no_lift ? -2.0f : 0.0f, CUI_SPRING_SMOOTH);
         hover = st->hover;
         clicked = r.clicked;
     }
@@ -651,7 +662,7 @@ bool cui_card_begin(cui_ctx *ui, const cui_card_opts *o) {
     if (o->min_width > 0) n->min_w = o->min_width;
     if (o->max_width > 0) n->max_w = o->max_width;
     if (o->wrap && o->dir == CUI_ROW) n->flags |= CUI_NF_ROW_WRAP;
-    n->radius = CUI_CORNERS(ui->theme.radius_surface);
+    n->radius = CUI_CORNERS(o->radius > 0 ? o->radius : ui->theme.radius_surface);
     if (o->muted) n->bg = CUI_C(ui, SURFACE_MUTED);
     else {
         n->bg = CUI_C(ui, SURFACE);

@@ -526,8 +526,11 @@ typedef struct cui_card_opts {
     cui_align align;
     bool wrap;                 /* CUI_ROW 卡片：放不下的子项移到新行 */
     bool hoverable;            /* 悬停时轻微上浮，并返回点击 */
+    bool no_lift;              /* 悬停时只加阴影、不上浮：卡片贴在裁剪容器（滚动区）顶端时，
+                                * 上浮的那 2 点会被裁掉，边框线看上去像被切了一刀 */
     bool muted;                /* 弱化表面，无边框 */
     bool selected;             /* 强调色边框 */
+    float radius;              /* 圆角；0 用主题的 radius_surface。紧凑网格里要收小 */
 } cui_card_opts;
 CUI_API bool cui_card_begin(cui_ctx *ui, const cui_card_opts *opts);   /* 点击时返回 true（可悬停） */
 CUI_API void cui_card_end(cui_ctx *ui);
@@ -642,6 +645,8 @@ typedef struct cui_button_opts {
     const char *shortcut;      /* 作为提示显示在提示气泡中，例如 "Ctrl S" */
     cui_size width;
     cui_color color;           /* 文字与图标颜色，例如切换态图标使用 CUI_COLOR_ACCENT */
+    float pad;                 /* 内容留白；0 用默认。纯图标按钮会按 `图标 + 2×pad` 定宽高，
+                                * 想让 x 贴着小卡片边缘时传 2 */
 } cui_button_opts;
 
 CUI_API bool cui_button_ex(cui_ctx *ui, const char *label, const cui_button_opts *opts);

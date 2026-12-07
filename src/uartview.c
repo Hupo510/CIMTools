@@ -2373,11 +2373,18 @@ static void uv_fav_card(cui_ctx *ui, uv_page *p, int index, const cim_favorite *
     co.width = CUI_FILL;
     co.dir = CUI_ROW;
     co.align = CUI_ALIGN_START;
-    co.gap = 8;
-    co.pad_x = 12;
-    co.pad_y = 10;
+    co.gap = 6;
+    co.pad_x = 8;
+    co.pad_y = 6;
+    co.radius = 8;               /* 紧凑网格：比主题的 18 收一大圈，别让圆角吃掉内容 */
     co.hoverable = true;
+    /* 卡片在滚动区里：上浮 2 点会被裁剪，看起来像上边框被切了一刀。
+     * 悬停反馈改由阴影与边框承担（elevation_alpha 仍随 hover 走）。 */
+    co.no_lift = true;
     bool clicked = cui_card_begin(ui, &co);
+    /* 每张卡一个作用域：x 的 id 是「图标 + 提示」，不隔开的话五张卡的 x 算同一个
+     * 控件（实测点第一张的 x，删掉的是最后一张——点击被最后绘制的那个消费了）。 */
+    cui_push_id(ui, cid);
     /* 卡片宽度随窗口变，长描述会被省略号截掉——被截掉的可能正是区分两张卡的那半句。
      * 挂一条完整提示（短描述不挂，免得每次悬停都弹出与卡上一模一样的字）。 */
     if (uv_text_chars(f->desc) > 18) {
@@ -2386,16 +2393,17 @@ static void uv_fav_card(cui_ctx *ui, uv_page *p, int index, const cim_favorite *
         cui_tooltip(ui, tip);
     }
     {
-        cui_column(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 2) {
+        cui_column(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 1) {
             cui_text(ui, f->desc, .width = CUI_FILL, .size = 12,
                      .color = CUI_COLOR_FOREGROUND, .nowrap = true);
             cui_text(ui, summary, .width = CUI_FILL, .size = 11,
                      .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
         }
-        if (cui_icon_button(ui, CUI_ICON_X, .size = CUI_SIZE_SM,
+        if (cui_icon_button(ui, CUI_ICON_X, .size = CUI_SIZE_SM, .pad = 2,
                             .variant = CUI_BUTTON_GHOST, .tooltip = "删除"))
             p->fav_delete = index;
     }
+    cui_pop_id(ui);
     cui_card_end(ui);
 
     if (clicked && p->fav_delete != index) uv_fav_apply(ui, p, f);
@@ -2425,9 +2433,9 @@ static void uv_favorites(cui_ctx *ui, uv_page *p) {
             cui_text(ui, "还没有收藏。点「打开串口」左边的星标，可以把当前参数存成一张卡片。",
                      .width = CUI_FILL, .size = 11, .color = CUI_COLOR_TEXT_MUTED);
         } else {
-            /* min_column_width：窄窗口一列、宽窗口最多四列；卡片自己填满列宽 */
-            cui_box(ui, .width = CUI_FILL, .dir = CUI_GRID, .columns = 4,
-                    .min_column_width = 210, .gap = 10) {
+            /* min_column_width：窄窗口一列、宽窗口最多五列；卡片自己填满列宽 */
+            cui_box(ui, .width = CUI_FILL, .dir = CUI_GRID, .columns = 5,
+                    .min_column_width = 180, .gap = 6) {
                 for (int i = 0; i < n; i++) {
                     const cim_favorite *f = cim_config_favorite_at(i);
                     if (f) uv_fav_card(ui, p, i, f);
