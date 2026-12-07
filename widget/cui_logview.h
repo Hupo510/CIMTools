@@ -815,21 +815,33 @@ cui_logview_status cui_logview_view_search_history_save(cui_logview_view *view, 
  * 宿主换掉文档（清理日志、重建视图、换一份文件）时，查找不该跟着文档一起消失：
  * 用户正在找的东西在新内容里同样要接着找。把这一份状态取出来、装回新视图即可。
  * 与"关栏再打开"是同一条语义：条件、三个匹配开关、栏与结果面板的展开状态都带
- * 过去，命中在新文档上从头扫一遍（数据边到边长出来）。 */
-typedef struct cui_logview_find_state {
-    char text[CUI_LOGVIEW_SEARCH_QUERY];   /* 查询框里的原文 */
+ * 过去，命中在新文档上从头扫一遍（数据边到边长出来）。
+ *
+ * **一条条件都不许丢**：搜索栏里除了输入框那一条，还有从历史里勾出来的附加条件
+ * （tags）。只带输入框那条等于替用户把标签全删了——他勾的是"同时满足这几条"，
+ * 文档换了正是还要接着筛的时候。 */
+typedef struct cui_logview_find_cond {
+    char text[CUI_LOGVIEW_SEARCH_QUERY];
     bool case_sensitive, whole_word, regex;
+} cui_logview_find_cond;
+
+typedef struct cui_logview_find_state {
+    /* 所有有文本的条件，按槽位顺序（输入框那条也在其中，也可能一条都没有）。 */
+    cui_logview_find_cond conds[CUI_LOGVIEW_SEARCH_RULES];
+    int cond_count;
+    /* 哪一条在输入框里；-1 表示输入框是空的（用户把当前条件转成了 tag）。 */
+    int active;
     bool open;                             /* 搜索栏是否展开 */
     bool peek;                             /* 结果面板是否展开 */
 } cui_logview_find_state;
 
-/* 读出当前搜索栏状态。栏没开、条件为空时返回 false —— 没什么可带过去的。
+/* 读出当前搜索栏状态。栏没开、也没有任何条件时返回 false —— 没什么可带过去的。
  * UI 线程调用。 */
 bool cui_logview_view_find_state_capture(cui_logview_view *view, cui_logview_find_state *out);
 
-/* 把状态装回去：提交条件 → 从头查找 → 按需展开栏/结果面板。
+/* 把状态装回去：提交**全部**条件 → 从头查找 → 按需展开栏/结果面板。
  * **不抢焦点**：宿主多半是在点了某个按钮（清理）之后调它，焦点该留在那儿；
- * 装完用户按 Ctrl+F 或者点搜索框才编辑。文本为空时什么也不做。
+ * 装完用户按 Ctrl+F 或者点搜索框才编辑。
  * UI 线程调用，且视图当帧还没画过（与 create 之后的其它设置同一时机）。 */
 void cui_logview_view_find_state_restore(cui_logview_view *view, const cui_logview_find_state *state);
 

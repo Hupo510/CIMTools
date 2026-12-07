@@ -437,9 +437,10 @@ void cui_logview_view_search_open_selection(cui_logview_view *v) { lv_find_open_
  *  所有交互状态都会跟着视图一起销毁。查找条件不一样：用户要找的东西在新内容
  *  里同样要接着找，栏一关再重开、条件还得重新打一遍，等于把刚做的事作废。
  *
- *  capture 只认"栏开着且条件非空"这一种状态：关着的栏没有视觉在场，带过去
- *  反而会凭空冒出来一条搜索栏。restore 走与 Ctrl+F 相同的提交路径（lf_submit
- *  之外的 lv_find_resume），因此新文档上会从头扫一遍，数据边到边长出来。
+ *  capture 认"栏开着，或者还有条件留着"：关着但条件在槽位里的栏也要带过去
+ *  （与"关栏再打开"同语义），否则清理会悄悄把用户关栏时保留的条件抹掉。
+ *  restore 走与 Ctrl+F 相同的提交路径（lf_submit 之外的 lv_find_resume），因此
+ *  新文档上会从头扫一遍，数据边到边长出来。
  *
  *  焦点不跟：restore 多半发生在按下"清理"之后，那一帧焦点属于状态栏按钮；
  *  把焦点抢到查询框上会让人以为又开了个新查找。f->focus 只在搜索栏自己要
@@ -448,30 +449,63 @@ void cui_logview_view_search_open_selection(cui_logview_view *v) { lv_find_open_
 bool cui_logview_view_find_state_capture(cui_logview_view *v, cui_logview_find_state *out) {
     if (!v || !out) return false;
     lv_find *f = &v->find;
-    const lv_find_rule *r = &f->rules[f->active];
     memset(out, 0, sizeof *out);
-    if (!f->open || !r->text[0]) return false;
-    snprintf(out->text, sizeof out->text, "%s", r->text);
-    out->case_sensitive = r->sensitive;
-    out->whole_word = r->whole;
-    out->regex = r->regex;
-    out->open = true;
-    out->peek = f->peek;
+    out->active = -1;
+    /* 槽位里不只有输入框那一条：从历史里勾出来的附加条件（tags）各占一个槽位。
+     * 按槽位顺序整批带走——勾选顺序就是标签条的显示顺序，换文档后不该重排。
+     * 只分配了 id、还没输入过文本的槽位不算条件（空条件会让计数栏闪一下）。 */
+    for (unsigned i = 0; i < CUI_LOGVIEW_SEARCH_RULES; i++) {
+        const lv_find_rule *r = &f->rules[i];
+        if (!r->id || !r->text[0]) continue;
+        cui_logview_find_cond *c = &out->conds[out->cond_count];
+        snprintf(c->text, sizeof c->text, "%s", r->text);
+        c->case_sensitive = r->sensitive;
+        c->whole_word = r->whole;
+        c->regex = r->regex;
+        if (i == f->active) out->active = out->cond_count;
+        out->cond_count++;
+        if (out->cond_count >= CUI_LOGVIEW_SEARCH_RULES) break;
+    }
+    if (!f->open && out->cond_count == 0) return false;
+    out->open = f->open;
+    out->peek = f->open && f->peek;
     return true;
 }
 
 void cui_logview_view_find_state_restore(cui_logview_view *v, const cui_logview_find_state *st) {
-    if (!v || !st || !st->text[0]) return;
+    if (!v || !st) return;
     lv_find *f = &v->find;
-    lv_find_rule *r = &f->rules[f->active];
-    if (!r->id) r->id = lf_new_id(f);
-    snprintf(r->text, sizeof r->text, "%s", st->text);
-    r->sensitive = st->case_sensitive;
-    r->whole = st->whole_word;
-    r->regex = st->regex;
-    r->enabled = true;
+    /* 新视图的槽位是空的，条件按捕获时的顺序逐条装回去。不能只装输入框那条：
+     * tags 是这次查找的一部分，丢一条就等于替用户删掉一个标签，而"清理"只该
+     * 换掉正文。 */
+    for (unsigned i = 0; i < CUI_LOGVIEW_SEARCH_RULES; i++) memset(&f->rules[i], 0, sizeof f->rules[i]);
+    unsigned n = st->cond_count < 0 ? 0u : (unsigned)st->cond_count;
+    if (n > CUI_LOGVIEW_SEARCH_RULES) n = CUI_LOGVIEW_SEARCH_RULES;
+    for (unsigned i = 0; i < n; i++) {
+        lv_find_rule *r = &f->rules[i];
+        snprintf(r->text, sizeof r->text, "%s", st->conds[i].text);
+        r->sensitive = st->conds[i].case_sensitive;
+        r->whole = st->conds[i].whole_word;
+        r->regex = st->conds[i].regex;
+        r->enabled = true;
+        r->id = lf_new_id(f);
+    }
+    /* 输入框那一条：捕获时带着槽位就原位恢复。输入框原本是空的（用户把当前
+     * 条件转成了 tag，见 lf_history_toggle）就在末尾另开一个空槽位——绝不能
+     * 把某条 tag 顶进输入框，那等于改写了用户的查找条件。 */
+    if (st->active >= 0 && (unsigned)st->active < n) {
+        f->active = (unsigned)st->active;
+    } else if (n < CUI_LOGVIEW_SEARCH_RULES) {
+        f->active = n;
+        f->rules[n].id = lf_new_id(f);
+        f->rules[n].enabled = true;
+    } else {
+        f->active = 0;   /* 槽位全满：极端情况下只能复用第一条，至少不丢栏 */
+    }
     f->edited = false;
-    if (!st->open) return;      /* 关着的栏：条件留着，下次 Ctrl+F 原样回来 */
+    f->pending_nav = f->pending_history = false;
+    f->history_sort_pending = true;   /* 历史面板里"选中项在前"的排序按恢复的标签重算 */
+    if (!st->open) return;            /* 关着的栏：条件留着，下次 Ctrl+F 原样回来 */
     f->open = true;
     f->focus = false;
     lv_find_resume(v);

@@ -1263,8 +1263,8 @@ static void uv_clear_request(uv_port *a) {
  * 销毁要等这一帧结束之后。
  *
  * 查找栏要跨过这一次重建：清理的是日志内容，不是用户正在找的东西。栏开着就
- * 把条件（文本 + 三个匹配开关）与"栏/结果面板展开"一起带过去，新文档从 0 开始
- * 重扫，数据到了命中自然长出来。 */
+ * 把**全部条件**（输入框那条 + 历史标签 tags，各自的三个匹配开关）与"栏/结果
+ * 面板展开"一起带过去，新文档从 0 开始重扫，数据到了命中自然长出来。 */
 static bool uv_view_reset(cui_ctx *ui, uv_port *a, bool light) {
     cui_logview_find_state find;
     bool keep_find = a->view && cui_logview_view_find_state_capture(a->view, &find);
