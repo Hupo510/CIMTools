@@ -1274,7 +1274,7 @@ static void uv_clear_step(cui_ctx *ui, uv_page *p, uv_port *a) {
         return;
     }
     if (a->serial)
-        uv_msg_at(p, a->slot, "已清理日志，新的原始日志从 0 接收");
+        uv_msg_at(p, a->slot, "已清理接收日志");
     else
         uv_msg_at(p, a->slot, "已清理日志");
 }
@@ -3494,7 +3494,7 @@ static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
      * 图标用 codicon 的 clear-all（VS Code 终端里"清屏"就是它）。纯图标条目，
      * 文案靠悬停提示；id 里带稳定 key，提示换字也不会丢悬停态。 */
     if (cui_status_bar_item(ui, "###uart.bar.clear", .icon = CUI_CODICON_CLEAR_ALL,
-                            .tooltip = "清理日志\n清空当前显示，并新建一份原始日志文件从 0 开始接收"))
+                            .tooltip = "清空当前接收，并重新开始"))
         uv_clear_request(a);
 
     /* 用户要的两条线：HEX/ASCII 与清理图标之间一条，清理图标之后再来一条，
@@ -3606,8 +3606,8 @@ static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
 static void uv_status(cui_ctx *ui, uv_page *p) {
     uv_port *a = uv_active_port(p);
     int open_count = uv_open_count(p);
-
-    cui_column(ui, .width = CUI_FILL, .height = CUI_FIT, .bg = cui_surface_sidebar(ui)) {
+    cui_color bg_color = cui_get_theme_mode(ui) == CUI_THEME_LIGHT ? CUI_RGB(0xf5f7fa) : CUI_RGB(0x090c11);
+    cui_column(ui, .width = CUI_FILL, .height = CUI_FIT, .bg = bg_color) {
         cui_status_bar(ui, "uartview/status", .no_border = false) {
             if (a) {
                 /* 有激活的串口面板：左边第一格就是它的设备，后面是参数 */
