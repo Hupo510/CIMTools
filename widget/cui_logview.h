@@ -811,6 +811,28 @@ bool cui_logview_view_search_peek_ready(cui_logview_view *view);
 cui_logview_status cui_logview_view_search_history_load(cui_logview_view *view, const char *path);
 cui_logview_status cui_logview_view_search_history_save(cui_logview_view *view, const char *path);
 
+/* ---- 查找栏的"跨文档"状态 ----
+ * 宿主换掉文档（清理日志、重建视图、换一份文件）时，查找不该跟着文档一起消失：
+ * 用户正在找的东西在新内容里同样要接着找。把这一份状态取出来、装回新视图即可。
+ * 与"关栏再打开"是同一条语义：条件、三个匹配开关、栏与结果面板的展开状态都带
+ * 过去，命中在新文档上从头扫一遍（数据边到边长出来）。 */
+typedef struct cui_logview_find_state {
+    char text[CUI_LOGVIEW_SEARCH_QUERY];   /* 查询框里的原文 */
+    bool case_sensitive, whole_word, regex;
+    bool open;                             /* 搜索栏是否展开 */
+    bool peek;                             /* 结果面板是否展开 */
+} cui_logview_find_state;
+
+/* 读出当前搜索栏状态。栏没开、条件为空时返回 false —— 没什么可带过去的。
+ * UI 线程调用。 */
+bool cui_logview_view_find_state_capture(cui_logview_view *view, cui_logview_find_state *out);
+
+/* 把状态装回去：提交条件 → 从头查找 → 按需展开栏/结果面板。
+ * **不抢焦点**：宿主多半是在点了某个按钮（清理）之后调它，焦点该留在那儿；
+ * 装完用户按 Ctrl+F 或者点搜索框才编辑。文本为空时什么也不做。
+ * UI 线程调用，且视图当帧还没画过（与 create 之后的其它设置同一时机）。 */
+void cui_logview_view_find_state_restore(cui_logview_view *view, const cui_logview_find_state *state);
+
 /* ---- 共享查找历史（多个视图共用一套 MRU）----
  * 组件默认给每个视图一份私有历史；把同一个对象接到多个视图上，它们就共用
  * 一份：在标签页 A 里搜过的词，切到串口面板按 Ctrl+F 也看得到。

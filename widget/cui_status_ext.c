@@ -781,9 +781,23 @@ bool cui_status_bar_select_ex(cui_ctx *ui, const char *id_str, const char *const
             ui->edit = NULL;
             ui->focus = id;
         } else if (ef & CUI_BLURRED) {
-            /* Esc 或点了别处：静默取消，不动值 */
-            snprintf(o->custom_value, o->custom_value_cap, "%s", st->backup);
-            *index = st->backup_index;
+            /* 失焦 = 提交，Esc = 取消（与 cui_select 的约定一致）。
+             *
+             * 串口页最常见的输入收尾就是"填完速率直接去点打开/别的控件"：按
+             * 旧的"失焦即取消"处理，刚打的值会被悄悄还原，接着打开的是上一个
+             * 速率，而且这一档永远不进候选表 —— 下拉里自然也没有它。 */
+            char *text = cui__sbc_trim(st->draft);
+            bool esc = cui_key_pressed(ui, CUI_KEY_ESCAPE);
+            bool committed = !esc && text[0] != 0 &&
+                             (!o->custom_check || o->custom_check(text, o->custom_user));
+            if (committed) {
+                snprintf(o->custom_value, o->custom_value_cap, "%s", text);
+                *index = count;
+                changed = true;
+            } else {
+                snprintf(o->custom_value, o->custom_value_cap, "%s", st->backup);
+                *index = st->backup_index;
+            }
             st->editing = false;
             ui->edit = NULL;
             ui->focus = id;

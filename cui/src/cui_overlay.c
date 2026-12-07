@@ -607,9 +607,26 @@ bool cui_select_ex(cui_ctx *ui, const char *id_str, const char *const *items, in
             ui->edit = NULL;
             ui->focus = id;
         } else if (ef & CUI_BLURRED) {
-            /* Esc 或点了别处：静默取消，不动值 */
-            snprintf(o->custom_value, o->custom_value_cap, "%s", st->backup);
-            *index = st->backup_index;
+            /* 失焦 = 提交，Esc = 取消。
+             *
+             * "点了别处"才是最常见的一次输入收尾：用户填完速率，直接去点旁边的
+             * "打开串口"，没人会先按一次回车。如果这里一律按取消处理，刚打的值
+             * 会被悄悄还原，接下来打开的是**上一个**速率，而且这一档永远不会进
+             * 候选表（下拉里也就找不到它）。所以按浏览器输入框的语义办：合法就
+             * 收下、不合法才还原；真想放弃的人按 Esc —— 这一帧的 kpressed 里
+             * Esc 还在（cui__edit_logic 判定失焦时没有吃掉它）。 */
+            char *text = cui__select_trim(st->draft);
+            bool esc = cui_key_pressed(ui, CUI_KEY_ESCAPE);
+            bool committed = !esc && text[0] != 0 &&
+                             (!o->custom_check || o->custom_check(text, o->custom_user));
+            if (committed) {
+                snprintf(o->custom_value, o->custom_value_cap, "%s", text);
+                *index = count;
+                changed = true;
+            } else {
+                snprintf(o->custom_value, o->custom_value_cap, "%s", st->backup);
+                *index = st->backup_index;
+            }
             st->editing = false;
             ui->edit = NULL;
             ui->focus = id;

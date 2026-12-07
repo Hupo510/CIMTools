@@ -430,6 +430,63 @@ void cui_logview_view_search_open(cui_logview_view *v, bool peek) {
 /* 公开包装：与 Ctrl+F 完全同一条路径，供右键菜单的"查找"使用。 */
 void cui_logview_view_search_open_selection(cui_logview_view *v) { lv_find_open_selection(v); }
 
+/* ----------------------------------------------------------------------------
+ *  跨文档带查找
+ * --------------------------------------------------------------------------
+ *  宿主换掉整份文档（串口页的"清理"就是重建视图 + 换一份空文件）时，视图里
+ *  所有交互状态都会跟着视图一起销毁。查找条件不一样：用户要找的东西在新内容
+ *  里同样要接着找，栏一关再重开、条件还得重新打一遍，等于把刚做的事作废。
+ *
+ *  capture 只认"栏开着且条件非空"这一种状态：关着的栏没有视觉在场，带过去
+ *  反而会凭空冒出来一条搜索栏。restore 走与 Ctrl+F 相同的提交路径（lf_submit
+ *  之外的 lv_find_resume），因此新文档上会从头扫一遍，数据边到边长出来。
+ *
+ *  焦点不跟：restore 多半发生在按下"清理"之后，那一帧焦点属于状态栏按钮；
+ *  把焦点抢到查询框上会让人以为又开了个新查找。f->focus 只在搜索栏自己要
+ *  编辑时才置位（见 lv_paint 的 ui->focus_next_request）。
+ * -------------------------------------------------------------------------*/
+bool cui_logview_view_find_state_capture(cui_logview_view *v, cui_logview_find_state *out) {
+    if (!v || !out) return false;
+    lv_find *f = &v->find;
+    const lv_find_rule *r = &f->rules[f->active];
+    memset(out, 0, sizeof *out);
+    if (!f->open || !r->text[0]) return false;
+    snprintf(out->text, sizeof out->text, "%s", r->text);
+    out->case_sensitive = r->sensitive;
+    out->whole_word = r->whole;
+    out->regex = r->regex;
+    out->open = true;
+    out->peek = f->peek;
+    return true;
+}
+
+void cui_logview_view_find_state_restore(cui_logview_view *v, const cui_logview_find_state *st) {
+    if (!v || !st || !st->text[0]) return;
+    lv_find *f = &v->find;
+    lv_find_rule *r = &f->rules[f->active];
+    if (!r->id) r->id = lf_new_id(f);
+    snprintf(r->text, sizeof r->text, "%s", st->text);
+    r->sensitive = st->case_sensitive;
+    r->whole = st->whole_word;
+    r->regex = st->regex;
+    r->enabled = true;
+    f->edited = false;
+    if (!st->open) return;      /* 关着的栏：条件留着，下次 Ctrl+F 原样回来 */
+    f->open = true;
+    f->focus = false;
+    lv_find_resume(v);
+    if (st->peek) {
+        f->peek = true;
+        f->filter = 0;
+        f->near_byte = f->zone_anchor = f->result_caret = v->caret;
+        f->selection = false;
+        f->result_center = true;
+        f->result_focus = false;    /* 同上：不抢焦点 */
+        f->result_tail = f->result_visual_seek = false;
+        f->rebuild = true;
+    }
+}
+
 /* 当前条件是否"有结果可看"。菜单置灰用：只判断，不改任何状态。
  * 快照可能比引擎旧（本轮扫描还没发布），那种情况下也按"还没有结果"处理，
  * 点开一个必然是空的面板没有意义。 */

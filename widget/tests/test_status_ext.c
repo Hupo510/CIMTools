@@ -218,6 +218,18 @@ static void selftest_frame(cui_ctx *ui, run *t) {
     if (t->f == 120) cui_input_key(ui, CUI_KEY_ENTER, true, 0);
     if (t->f == 122) cui_input_key(ui, CUI_KEY_ENTER, false, 0);
 
+    /* 第三次：合法值但**不按回车**，直接点别的控件让它失焦。
+     * 失焦必须等于"提交"——用户填完就去点旁边的控件是常态，把输入悄悄丢掉
+     * 会让人接着用了旧值（缓存里也永远没有这一档）。Esc 才是取消。
+     * 失焦的目标要挑一个**可聚焦**的控件：点空白不会把焦点从输入框上拿走。 */
+    if (rsel.w > 0) {
+        if (t->f >= 130 && t->f < 142) click_at(ui, t, 130, rsel.x + rsel.w * 0.5f, rsel.y + rsel.h * 0.5f);
+        if (t->f >= 136 && t->f < 142) click_at(ui, t, 136, rsel.x + rsel.w * 0.5f, rsel.y + rsel.h * 0.5f);
+    }
+    if (t->f == 144) cui_input_text(ui, "1234");
+    if (rsw.w > 0 && t->f >= 149 && t->f < 156)
+        click_at(ui, t, 149, rsw.x + rsw.w * 0.5f, rsw.y + rsw.h * 0.5f);   /* 开关：可聚焦，点它带走焦点 */
+
     /* ---- 画 ---- */
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .bg = CUI_COLOR_BACKGROUND) {
         cui_spacer(ui);
@@ -310,6 +322,13 @@ static void selftest_frame(cui_ctx *ui, run *t) {
         check(t, t->enc == 3, "合法输入被接受 → *index = count（实际 %d）", t->enc);
         check(t, !strcmp(t->custom, "2500"), "自定义缓冲 = \"%s\"", t->custom);
         check(t, !node_exists(ui, sel_edit_id(ui)), "提交后退出编辑态");
+    }
+
+    if (t->f == 160) {
+        printf("[失焦提交]\n");
+        check(t, t->enc == 3, "点了别处 → *index 仍是 count（实际 %d）", t->enc);
+        check(t, !strcmp(t->custom, "1234"), "失焦把新值收下了：\"%s\"", t->custom);
+        check(t, !node_exists(ui, sel_edit_id(ui)), "失焦后退出编辑态");
         t->f = 1000;   /* 结束 */
     }
 }

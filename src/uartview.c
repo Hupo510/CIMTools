@@ -1260,8 +1260,14 @@ static void uv_clear_request(uv_port *a) {
 
 /* 换一份空的日志视图：正文落在临时文件里，重建视图就是换一份空文件。
  * 调用点必须在**本帧绘制之前**（tick 在帧首）：view 的约定是同一帧只能画一次、
- * 销毁要等这一帧结束之后。 */
+ * 销毁要等这一帧结束之后。
+ *
+ * 查找栏要跨过这一次重建：清理的是日志内容，不是用户正在找的东西。栏开着就
+ * 把条件（文本 + 三个匹配开关）与"栏/结果面板展开"一起带过去，新文档从 0 开始
+ * 重扫，数据到了命中自然长出来。 */
 static bool uv_view_reset(cui_ctx *ui, uv_port *a, bool light) {
+    cui_logview_find_state find;
+    bool keep_find = a->view && cui_logview_view_find_state_capture(a->view, &find);
     if (a->view) cui_logview_view_destroy(a->view);
     a->view = NULL;
     if (a->rules) {
@@ -1275,6 +1281,7 @@ static bool uv_view_reset(cui_ctx *ui, uv_port *a, bool light) {
     a->log_path[0] = 0;
     if (!uv_view_create(ui, a)) return false;
     uv_port_theme(a, light);
+    if (keep_find) cui_logview_view_find_state_restore(a->view, &find);
     cui_logview_view_reveal(a->view, UINT64_MAX, true);
     return true;
 }
@@ -3692,6 +3699,22 @@ static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
             if (cui_status_bar_item(ui, p->stat[6], .tone = CUI_TONE_DANGER,
                                     .tooltip = "原始日志文件创建失败，这路数据只存在于界面缓冲中"))
                 uv_reveal_path(a->raw.path_w);
+        } else if (a->raw.path[0]) {
+            /* 串口临时关掉了：rawlog 已经收尾（句柄关了，字节数定格在关闭那一刻），
+             * 但这一格是"这一路数据去哪儿了"的交代，不能跟着串口一起消失 ——
+             * 日志、面板都还在，读数凭什么没了。文件还在盘上，点开照样能定位。 */
+            snprintf(p->stat[1], sizeof p->stat[1],
+                     "%s\n串口已关闭，文件已收尾保存\n点击在资源管理器中显示", a->raw.path);
+            if (cui_status_bar_item(ui, p->stat[6], .tooltip = p->stat[1]))
+                uv_reveal_path(a->raw.path_w);
+        } else {
+            /* 关着、而且从来没有文件（一个字节都没收到，空文件按约定删掉了）：
+             * 仍然留着这一格，用 0 和说明交代清楚。整条消失会让人以为界面漏了
+             * 东西，也不知道这一路到底有没有落盘。 */
+            uv_fmt_bytes_pair(0, (unsigned long long)st.size, pair, sizeof pair);
+            snprintf(p->stat[6], sizeof p->stat[6], "文件: %s###uart.bar.file", pair);
+            cui_status_bar_item(ui, p->stat[6],
+                                .tooltip = "本次没有收到数据，未生成原始日志文件");
         }
     }
 }
