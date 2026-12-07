@@ -288,6 +288,10 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   （`cui_logview_view_search_peek()`），锚点取最近匹配、不移动光标；可点与否
   用 `cui_logview_view_search_peek_ready()` 判断（栏没开/条件为空/没有命中都
   置灰）。不要在宿主里自己判定"有没有结果"，那会和组件内部的快照世代不一致。
+  **"条件为空"要逐槽位看**（`lf_find_has_condition()`），不能只看
+  `rules[active]`：输入框那一条之外，从历史勾出来的 tag 各占一个槽位，把当前
+  条件勾成 tag 之后输入框本来就是空的——此时栏里挂着 `0/126`，展开/导航正该
+  可用。只认 active 会让这一项在用户唯一想用它的时候置灰。
   它在菜单里的快捷键列写 `Ctrl+单击`：这个手势组合的是鼠标，不进 `cui_shortcut`，
   只在菜单里说明，别写成 `Ctrl+Click` 之类的英文或干脆留空。**日志页与串口页
   必须有这一项，且文案/图标/置灰条件一致**——两个页面的正文是同一个组件，

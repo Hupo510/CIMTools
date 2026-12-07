@@ -521,14 +521,29 @@ void cui_logview_view_find_state_restore(cui_logview_view *v, const cui_logview_
     }
 }
 
+/* 当前是否有"有效条件"。
+ *
+ * 判据必须逐条看槽位，而不是只看 `rules[active]`：搜索栏里的条件不止输入框那一条，
+ * 从历史里勾出来的附加条件（tags）各占一个槽位。用户把当前条件勾成 tag 之后输入框
+ * 就是空的（见 lf_history_toggle），此时"有没有在查东西"的答案仍然是"有"——栏里
+ * 明明挂着 0/126。只认 active 会让"展开查找结果"跟着置灰，但那正是用户唯一想让
+ * 它可用的时候。判据与 lv_find_resume 提交给引擎的条件严格一致：有 id、有文本、
+ * enabled。 */
+static bool lf_find_has_condition(const lv_find *f) {
+    for (unsigned i = 0; i < CUI_LOGVIEW_SEARCH_RULES; i++) {
+        const lv_find_rule *r = &f->rules[i];
+        if (r->id && r->text[0] && r->enabled) return true;
+    }
+    return false;
+}
+
 /* 当前条件是否"有结果可看"。菜单置灰用：只判断，不改任何状态。
  * 快照可能比引擎旧（本轮扫描还没发布），那种情况下也按"还没有结果"处理，
  * 点开一个必然是空的面板没有意义。 */
 bool cui_logview_view_search_peek_ready(cui_logview_view *v) {
     if (!v) return false;
     lv_find *f = &v->find;
-    lv_find_rule *r = &f->rules[f->active];
-    if (!f->open || !r->id || !r->text[0] || !r->enabled) return false;
+    if (!f->open || !lf_find_has_condition(f)) return false;
     cui_logview_search_snapshot *snap = cui_logview_search_retain(f->snapshot);
     bool ready = snap && cui_logview_search_snapshot_matches(f->engine, snap) &&
                  cui_logview_search_count(snap, 0) > 0;
@@ -544,8 +559,9 @@ bool cui_logview_view_search_peek_ready(cui_logview_view *v) {
 cui_logview_status cui_logview_view_search_peek(cui_logview_view *v) {
     if (!v) return CUI_LOGVIEW_INVALID;
     lv_find *f = &v->find;
-    lv_find_rule *r = &f->rules[f->active];
-    if (!f->open || !r->id || !r->text[0] || !r->enabled) return CUI_LOGVIEW_NOT_FOUND;
+    /* 与 peek_ready 同一判据：勾成 tag 之后输入框是空的，条件仍在（合并索引里
+     * 有命中），这里也要认。锚点按合并顺序取，所以标签命中的那一条同样能展开。 */
+    if (!f->open || !lf_find_has_condition(f)) return CUI_LOGVIEW_NOT_FOUND;
     cui_logview_search_snapshot *snap = cui_logview_search_retain(f->snapshot);
     if (!snap || !cui_logview_search_snapshot_matches(f->engine, snap)) {
         cui_logview_search_release(snap);
@@ -1445,9 +1461,7 @@ void lv_find_draw(cui_ctx *ui, cui_logview_view *v, cui_id canvas_id) {
                 cui_color field_border = ui->nodes[ui->last_node].border_color;
                 /* 扫描进度条在子控件之后绘制（CUI_NF_PAINT_AFTER），
                  * 这样不会被输入框自己的背景盖住，也不参与布局与命中。 */
-                bool searching = false;
-                for (unsigned t = 0; t < CUI_LOGVIEW_SEARCH_RULES; t++)
-                    if (f->rules[t].id && f->rules[t].enabled && f->rules[t].text[0]) searching = true;
+                bool searching = lf_find_has_condition(f);
                 if (searching) {
                     cui_node *field = &ui->nodes[ui->last_node];
                     field->paint = lf_progress_paint; field->paint_data = f;
