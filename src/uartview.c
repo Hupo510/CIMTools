@@ -17,9 +17,10 @@
  *      │ Tx:0 B（撑开、居中）   ┃ ☐RTS ☐DTR ┃ [➤ 发送]            │
  *      ├──────────────────────────────────────────────────────────────┤
  *      │ 串口:COM3 ▾ 已打开 波特率:115200 ▾ 设置:8,1,无 ▾ │☑时间│      │
- *      │ ◉ASCII ○HEX │ 字节 12.4 KB  803 行                           │
+ *      │ ◉ASCII ○HEX │ ⌫ │ 字节 12.4 KB  803 行                      │
  *      │               ← 串口标签页时的状态栏：左边是这一路的配置，       │
- *      │                 分割线右边是这一路日志的状态                   │
+ *      │                 分隔线右边是这一路日志的状态；HEX/ASCII 与      │
+ *      │                 ⌫（清理）两侧各一条分隔线                        │
  *      └──────────────────────────────────────────────────────────────┘
  *
  *  停在**主页**标签上时没有中段：
@@ -258,6 +259,13 @@ typedef struct uv_port {
      * 硬性要求是串口数据一个字节都不能丢，所以落盘路径上不能有任何"界面画不画"
      * "视图队列满没满"的条件。文件保留到用户自己清理，关串口不删。 */
     rawlog raw;
+    /* 状态栏的"清理"：清空界面日志，并换一份新的原始日志文件从 0 接收。
+     * rawlog 的线程约定是"open/write 同一个线程"，所以换文件只能由收包线程做。
+     * 界面置 raw_reset，收包线程换完置 raw_reset_ack；界面见到 ack 才清视图，
+     * 两边共用同一条分界线——既不会漏掉旧数据，也不会把旧字节搬进空日志。 */
+    volatile LONG raw_reset;         /* 1 = 收包线程请换新文件 */
+    volatile LONG raw_reset_ack;     /* 1 = 换好了 */
+    bool clear_pending;              /* UI 线程：清理请求还没落地 */
 
     CRITICAL_SECTION rx_lock;
     bool rx_lock_ready;
@@ -746,6 +754,9 @@ static uv_port *uv_slot_alloc(uv_page *p) {
         a->serial = NULL;
         a->reader = NULL;
         a->stop_reader = 0;
+        InterlockedExchange(&a->raw_reset, 0);
+        InterlockedExchange(&a->raw_reset_ack, 0);
+        a->clear_pending = false;
         rawlog_close(&a->raw, false);   /* 槽位上次用过的文件先收干净（buf 保留复用） */
         a->raw.len = 0;
         a->raw.bytes = 0;
@@ -1047,11 +1058,28 @@ static void uv_logf(uv_port *a, const char *fmt, ...) {
 /* 串口：打开 / 关闭 / 实时改参数                                             */
 /* ------------------------------------------------------------------------ */
 
+static bool uv_raw_open(uv_port *a);
+
 static DWORD WINAPI uv_reader_main(LPVOID user) {
     uv_port *a = (uv_port *)user;
     unsigned char chunk[4096];
 
     while (!InterlockedCompareExchange(&a->stop_reader, 0, 0)) {
+        /* 状态栏点了"清理"：换一份新的原始日志文件。这里是文件唯一的写者，
+         * 也只有在这里换才不用和 rawlog_write 抢（rawlog.h 的线程约定）。
+         * 一字节都没收到的话，旧文件顺手删掉，不留 0 字节垃圾。 */
+        if (InterlockedExchange(&a->raw_reset, 0)) {
+            rawlog_close(&a->raw, true);
+            /* 环形缓冲里还躺着的都是"旧文件"的字节：在这里丢掉，界面才不需要
+             * 在换完文件后再去清一次缓冲——那样会把已经写进**新文件**的头几
+             * 个字节也一起清掉，界面就比文件少一段（少则一行，高速时几十 KB）。 */
+            EnterCriticalSection(&a->rx_lock);
+            a->rx_head = a->rx_tail = a->rx_used = 0;
+            LeaveCriticalSection(&a->rx_lock);
+            uv_raw_open(a);            /* 失败时 error 里有码，状态栏会红着报"无文件" */
+            InterlockedExchange(&a->raw_reset_ack, 1);
+        }
+
         DWORD available = win_serial_in_waiting(a->serial);
         if (!available) {
             Sleep(10);
@@ -1119,6 +1147,10 @@ static void uv_port_stop_serial(uv_port *a) {
     }
     /* 读线程已经退出，这里收尾是安全的。文件保留（收到过数据的话）。 */
     rawlog_close(&a->raw, true);
+    /* 收尾途中退出的话，那条"换文件"的请求没人接：这里摘掉，别让它留给
+     * 下一次打开的收包线程——新的打开本来就会建一份新文件。 */
+    InterlockedExchange(&a->raw_reset, 0);
+    InterlockedExchange(&a->raw_reset_ack, 0);
     InterlockedExchange(&a->stop_reader, 0);
 }
 
@@ -1165,6 +1197,86 @@ static bool uv_raw_open(uv_port *a) {
         return false;
     }
     return rawlog_open(&a->raw, dir, a->name[0] ? a->name : "port", a->slot);
+}
+
+/* ------------------------------------------------------------------------ */
+/* 清理：清空界面日志，并从 0 起换一份新的原始日志文件                         */
+/* ------------------------------------------------------------------------ */
+
+/* 状态栏点了清理图标：只挂请求，真正的换文件在收包线程里做（见 uv_reader_main）。
+ * 视图要等文件换完再清——那条 ack 是两边共同的"从这一刻起算 0"的分界线。
+ * 串口关着（没有写者）就不必绕这一圈，下一帧 tick 直接清视图。 */
+static void uv_clear_request(uv_port *a) {
+    if (a->clear_pending) return;
+    a->clear_pending = true;
+    if (a->reader) {
+        InterlockedExchange(&a->raw_reset_ack, 0);
+        InterlockedExchange(&a->raw_reset, 1);
+    }
+}
+
+/* 换一份空的日志视图：正文落在临时文件里，重建视图就是换一份空文件。
+ * 调用点必须在**本帧绘制之前**（tick 在帧首）：view 的约定是同一帧只能画一次、
+ * 销毁要等这一帧结束之后。 */
+static bool uv_view_reset(cui_ctx *ui, uv_port *a, bool light) {
+    if (a->view) cui_logview_view_destroy(a->view);
+    a->view = NULL;
+    if (a->rules) {
+        cui_logview_rules_destroy(a->rules);
+        a->rules = NULL;
+    }
+    if (a->log_path_w[0]) {
+        DeleteFileW(a->log_path_w);
+        a->log_path_w[0] = 0;
+    }
+    a->log_path[0] = 0;
+    if (!uv_view_create(ui, a)) return false;
+    uv_port_theme(a, light);
+    cui_logview_view_reveal(a->view, UINT64_MAX, true);
+    return true;
+}
+
+/* 每帧（绘制前）推进一次清理请求。收包线程最多卡在一次读超时（50 ms）里，
+ * 所以正常情况下一两帧就等到 ack；没等到就放着，下一帧再看，不阻塞界面。 */
+static void uv_clear_step(cui_ctx *ui, uv_page *p, uv_port *a) {
+    if (!a->clear_pending) return;
+    bool reader_flushed = false;
+    if (a->serial && a->reader) {
+        if (!InterlockedCompareExchange(&a->raw_reset_ack, 0, 0)) return;   /* 还没换完 */
+        InterlockedExchange(&a->raw_reset_ack, 0);
+        /* 收包线程在换文件的那一刻已经把环形缓冲清干净了（见 uv_reader_main），
+         * 所以这里不能再清一次：那会把新文件的头几个字节从界面这一侧吃掉。 */
+        reader_flushed = true;
+    }
+    /* 到这里新文件已经就绪（或本来就没在接收）：把界面这份也归零。
+     * 顺序是先丢缓冲、再换视图，中间不跑 drain，旧字节不会搬进新日志。 */
+    EnterCriticalSection(&a->rx_lock);
+    if (!reader_flushed) a->rx_head = a->rx_tail = a->rx_used = 0;
+    a->rx_total = a->rx_dropped = 0;
+    LeaveCriticalSection(&a->rx_lock);
+    a->log_dropped = 0;
+    a->pending_len = 0;
+    a->hex_len = 0;
+    a->line_start = true;
+    a->hex_fresh = true;
+    a->last_rx_tick = 0;
+    a->clear_pending = false;
+
+    /* 右键菜单记的是"上一帧那份正文"：视图马上要换掉，先把它收起来并摘掉指针，
+     * 别让菜单下一帧拿它去找一个已经销毁的视图。 */
+    if (p->ctx_view == a->view) {
+        cui_popover_close(ui, UV_CTX_ID);
+        p->ctx_view = NULL;
+        p->ctx_hit_slot = -1;
+    }
+    if (!uv_view_reset(ui, a, p->light)) {
+        uv_msg_at(p, a->slot, "日志视图重建失败，接收与落盘未受影响");
+        return;
+    }
+    if (a->serial)
+        uv_msg_at(p, a->slot, "已清理日志，新的原始日志从 0 接收");
+    else
+        uv_msg_at(p, a->slot, "已清理日志");
 }
 
 static bool uv_port_open_serial(cui_ctx *ui, uv_page *p, uv_port *a) {
@@ -2374,7 +2486,7 @@ static void uv_fav_card(cui_ctx *ui, uv_page *p, int index, const cim_favorite *
     co.dir = CUI_ROW;
     co.align = CUI_ALIGN_START;
     co.gap = 6;
-    co.pad_x = 8;
+    co.pad_x = 6;
     co.pad_y = 3;
     co.radius = 8;               /* 紧凑网格：比主题的 18 收一大圈，别让圆角吃掉内容 */
     co.hoverable = true;
@@ -2396,9 +2508,9 @@ static void uv_fav_card(cui_ctx *ui, uv_page *p, int index, const cim_favorite *
         /* 两行文字的行高默认 1.45，12/11 号在卡片里各占 22 点——上下留白全靠行框
          * 撑着，卡片看上去很"松"。收到 1.15：字形本身约 1.0，还有一点呼吸。 */
         cui_column(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 0) {
-            cui_text(ui, f->desc, .width = CUI_FILL, .size = 12, .line_height = 1.15,
+            cui_text(ui, f->desc, .width = CUI_FILL, .size = 12, .line_height = 1.15f,
                      .color = CUI_COLOR_FOREGROUND, .nowrap = true);
-            cui_text(ui, summary, .width = CUI_FILL, .size = 11, .line_height = 1.15,
+            cui_text(ui, summary, .width = CUI_FILL, .size = 11, .line_height = 1.15f,
                      .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
         }
         if (cui_icon_button(ui, CUI_ICON_X, .size = CUI_SIZE_SM, .pad = 2,
@@ -3377,6 +3489,17 @@ static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
     }
 
     cui_separator(ui);
+
+    /* 清理：清空当前这一路的日志内容，并新建一份原始日志文件从 0 接收。
+     * 图标用 codicon 的 clear-all（VS Code 终端里"清屏"就是它）。纯图标条目，
+     * 文案靠悬停提示；id 里带稳定 key，提示换字也不会丢悬停态。 */
+    if (cui_status_bar_item(ui, "###uart.bar.clear", .icon = CUI_CODICON_CLEAR_ALL,
+                            .tooltip = "清理日志\n清空当前显示，并新建一份原始日志文件从 0 开始接收"))
+        uv_clear_request(a);
+
+    /* 用户要的两条线：HEX/ASCII 与清理图标之间一条，清理图标之后再来一条，
+     * 把它和右侧的光标/文件这些"读数"分开 */
+    cui_separator(ui);
     cui_status_bar_spacer(ui);
 
     /* 这一路的最后一条消息：编码报错、写失败、开关切换……都是"刚才那一下"的
@@ -3573,6 +3696,8 @@ void uartview_page_tick(cui_ctx *ui, uv_page *p) {
     for (int i = 0; i < UV_MAX_PORTS; i++) {
         uv_port *a = &p->slots[i];
         if (!a->used) continue;
+        /* 清理请求：换文件/清视图都要在这里做（帧首、绘制之前），不阻塞界面 */
+        uv_clear_step(ui, p, a);
         /* 后台标签也要推进视图的 IO 队列：它不绘制，append 的完成项就没人取，
          * 32 个写槽一满，后面收到的显示数据只能丢。原始流落盘不受影响，但界面
          * 会缺一段，用户看到的就是"后台串口丢了很多"。 */

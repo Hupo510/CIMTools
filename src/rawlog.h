@@ -49,7 +49,8 @@ typedef struct rawlog {
 
 /* 在 dir 下新建一份日志：`<tag>_YYYYMMDD_HHMMSS_<pid>_<index>.log`。
  * 目录不存在会创建。失败返回 false，error 里有系统错误码。
- * 已经打开的先按 discard_empty=false 关掉，避免句柄泄漏。 */
+ * 已经打开的先按 discard_empty=false 关掉，避免句柄泄漏。
+ * 同名文件已存在（同一秒内重开/清理）时依次加 `_2`、`_3`…，不覆盖已有日志。 */
 bool rawlog_open(rawlog *r, const wchar_t *dir, const char *tag, int index);
 
 /* 追加原始字节。可在收包循环里每块调用一次，内部按 64 KB 聚合。 */
