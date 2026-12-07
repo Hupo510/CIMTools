@@ -3551,8 +3551,12 @@ static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
 
     /* 清理：清空当前这一路的日志内容，并新建一份原始日志文件从 0 接收。
      * 图标用 codicon 的 clear-all（VS Code 终端里"清屏"就是它）。纯图标条目，
-     * 文案靠悬停提示；id 里带稳定 key，提示换字也不会丢悬停态。 */
+     * 文案靠悬停提示；id 里带稳定 key，提示换字也不会丢悬停态。
+     * 图标按 16×16 画、左右 pad 收到 3：条目行高固定 22 点（状态栏高度由它定，
+     * 不会因为图标变大而变高），16 + 上下各 3 正好顶满，整块是 22×22 的方形；
+     * 12 号字形的笔画落在半个像素上会发虚，16 是这套图标字体的整数栅格点。 */
     if (cui_status_bar_item(ui, "###uart.bar.clear", .icon = CUI_CODICON_CLEAR_ALL,
+                            .icon_size = 16, .pad = 3,
                             .tooltip = "清空当前接收，并重新开始"))
         uv_clear_request(a);
 

@@ -245,6 +245,12 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   （界面第一行会比文件第一行晚）。同理，视图的销毁/重建必须在帧首
   （`uartview_page_tick` 里），不能在状态栏的绘制回调里做（同一帧只能画一次、
   销毁要等这一帧结束）。视图换了要把 `p->ctx_view` 摘掉并收起右键菜单。
+  图标按 `icon_size = 16`、`pad = 3` 画：条目行高固定 22 点，**状态栏高度由行高
+  定，图标放大不会把栏撑高**；16 + 上下各 3 正好顶满，左右收到 3 之后整块是
+  22×22 的方形。12 号的字形笔画会落在半个像素上发虚，16 才是这套图标字体的整数
+  栅格点（墨迹 14×10 个实心像素——codicon 的 clear-all 本身就是宽扁形，不填满
+  方框，别拿"墨迹不是正方形"当尺寸没生效）。这两个字段是
+  `cui_status_item_opts` 的通用项，传 0 时仍是 12 / 6，其它条目一点不变。
 - 右键菜单的「展开查找结果」必须和正文 Ctrl+点击**走同一个组件入口**
   （`cui_logview_view_search_peek()`），锚点取最近匹配、不移动光标；可点与否
   用 `cui_logview_view_search_peek_ready()` 判断（栏没开/条件为空/没有命中都

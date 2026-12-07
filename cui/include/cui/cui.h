@@ -3436,7 +3436,19 @@ typedef struct cui_status_bar_opts { int _; bool no_border; } cui_status_bar_opt
 CUI_API void cui_status_bar_begin(cui_ctx *ui, const char *id, const cui_status_bar_opts *opts);
 CUI_API void cui_status_bar_end(cui_ctx *ui);
 CUI_API void cui_status_bar_spacer(cui_ctx *ui);
-typedef struct cui_status_item_opts { int _; const char *icon; cui_tone tone; const char *tooltip; bool disabled; } cui_status_item_opts;
+/* 条目的图标边长与左右内边距。默认 12 / 6（条目行高 22，图标最多 16——上下各
+ * 留 3 点就顶满了：状态栏高度由行高定，不会因为图标变大而变高）。
+ * 纯图标条目想要更清晰的字形时传 `icon_size = 16, pad = 3`：整块正好 22×22，
+ * 与其它条目的高一样，横向还省下 2 点。 */
+typedef struct cui_status_item_opts {
+    int _;
+    const char *icon;
+    cui_tone tone;
+    const char *tooltip;
+    bool disabled;
+    float icon_size;           /* <= 0 时取 12 */
+    float pad;                 /* <= 0 时取 6（左右各一边） */
+} cui_status_item_opts;
 /* 一条消息；`tone` 决定其图标颜色。 */
 CUI_API void cui_status_bar_text_ex(cui_ctx *ui, const char *text, const cui_status_item_opts *opts);
 /* 可点击的小项（"Ln 12, Col 4"、"UTF-8"）。点击时返回 true。 */

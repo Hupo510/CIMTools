@@ -905,16 +905,38 @@ static void cui__status_label(cui_ctx *ui, const char *text, int len, cui_color 
     ui->nodes[t].flags |= CUI_NF_TABULAR;   /* “Ln 12, Col 4” 在数字变化时保持宽度 */
 }
 
+/* 条目的图标边长与左右内边距：0 表示"没传，用标准值"。 */
+static void cui__status_metrics(const cui_status_item_opts *o, float *isz, float *pad) {
+    *isz = o->icon_size > 0 ? o->icon_size : 12.0f;
+    *pad = o->pad > 0 ? o->pad : 6.0f;
+}
+
+/* 按条目自己报的尺寸记账。两项都没传时仍走 cui__status_fits 那条老路径，预算
+ * 一个点都不动；显式传了才按真实排版算——大图标 + 小 pad 的组合用老公式会多算
+ * 8 点，窄窗口里就会把"明明还放得下"的条目提前省掉。 */
+static bool cui__status_fits_item(cui_ctx *ui, float label_w, const cui_status_item_opts *o,
+                                  float isz, float pad, bool *icon_only) {
+    *icon_only = false;
+    if (o->icon_size > 0 || o->pad > 0) {
+        float nw = pad * 2 + (o->icon ? isz : 0) + (o->icon && label_w > 0 ? CUI__STATUS_GAP : 0) + label_w;
+        return cui__status_fits_node(ui, nw);
+    }
+    return cui__status_fits(ui, label_w, o->icon != NULL, 0, icon_only);
+}
+
 void cui_status_bar_text_ex(cui_ctx *ui, const char *text, const cui_status_item_opts *o) {
     cui_status_item_opts d;
     memset(&d, 0, sizeof d);
     if (!o) o = &d;
     bool icon_only;
+    float isz, pad;
+    cui__status_metrics(o, &isz, &pad);
     float tw = text ? cui__text_width(ui, CUI_FONT_BODY, cui__fs(ui, ui->theme.text_sm), text, cui__display_len(text), true) : 0;
-    if (!cui__status_fits(ui, tw, o->icon != NULL, 0, &icon_only)) return;
+    if (!cui__status_fits_item(ui, tw, o, isz, pad, &icon_only)) return;
     int i = cui__status_row(ui, 0);
+    if (pad != 6.0f) ui->nodes[i].pad[1] = ui->nodes[i].pad[3] = pad;
     cui__open(ui, i);
-    if (o->icon) cui__icon_node(ui, o->icon, 12, o->tone ? cui__tone_color(ui, o->tone) : CUI_C(ui, TEXT_SECONDARY));
+    if (o->icon) cui__icon_node(ui, o->icon, isz, o->tone ? cui__tone_color(ui, o->tone) : CUI_C(ui, TEXT_SECONDARY));
     if (text && !icon_only) cui__status_label(ui, text, cui__display_len(text), CUI_C(ui, TEXT_SECONDARY));
     cui__close(ui);
 }
@@ -927,8 +949,10 @@ bool cui_status_bar_item_ex(cui_ctx *ui, const char *label, const cui_status_ite
     if (!o) o = &d;
     if (!label) label = "";
     bool icon_only;
+    float isz, pad;
+    cui__status_metrics(o, &isz, &pad);
     float lw = label[0] ? cui__text_width(ui, CUI_FONT_BODY, cui__fs(ui, ui->theme.text_sm), label, cui__display_len(label), true) : 0;
-    if (!cui__status_fits(ui, lw, o->icon != NULL, 0, &icon_only)) return false;
+    if (!cui__status_fits_item(ui, lw, o, isz, pad, &icon_only)) return false;
     cui_id id = cui_make_id(ui, label[0] ? label : (o->tooltip ? o->tooltip : "#status-item"));
     bool disabled = o->disabled || cui_is_disabled(ui);
     cui_push_disabled(ui, disabled);
@@ -939,13 +963,14 @@ bool cui_status_bar_item_ex(cui_ctx *ui, const char *label, const cui_status_ite
     cui__tween(ui, &st->focus, r.focus_visible ? 1.0f : 0.0f, CUI__T_FOCUS);
     int i = cui__status_row(ui, id);
     cui_node *n = &ui->nodes[i];
+    if (pad != 6.0f) n->pad[1] = n->pad[3] = pad;
     n->bg = r.pressed ? CUI_C(ui, ACTIVE) : cui_alpha(CUI_C(ui, HOVER), st->hover);
     n->opacity = disabled ? CUI__DISABLED : 1.0f;
     cui__mark_interactive(ui, i, CUI_IF_FOCUSABLE);
     if (r.hovered) cui__set_cursor(ui, CUI_CURSOR_HAND);
     cui__open(ui, i);
     cui_color fg = cui_mix(CUI_C(ui, TEXT_SECONDARY), CUI_C(ui, FOREGROUND), st->hover);
-    if (o->icon) cui__icon_node(ui, o->icon, 12, o->tone ? cui__tone_color(ui, o->tone) : fg);
+    if (o->icon) cui__icon_node(ui, o->icon, isz, o->tone ? cui__tone_color(ui, o->tone) : fg);
     if (label[0] && cui__display_len(label) > 0 && !icon_only) cui__status_label(ui, label, cui__display_len(label), fg);
     cui__close(ui);
     cui__focus_ring(ui, i, st->focus);
