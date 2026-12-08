@@ -217,6 +217,9 @@ static void cim_print_hits(cui_ctx *ui, float min_y) {
 
 /* 本进程主窗口：伪造插拔时把消息投给它（cim_inject 每次刷新） */
 static HWND cim_hwnd;
+/* 改窗口尺寸用：cim_after_draw 只拿得到 ui，拿不到 app，所以在 cim_inject 里
+ * 留一份。size 动作是 pre 阶段的（改完尺寸当帧就按新视口布局）。 */
+static cui_app *cim_app;
 
 /* 不真拔 USB 也能走一遍设备通知链路：把枚举表里某台设备当成"刚到了 / 刚走了"，
  * 按系统同样的格式造一条 WM_DEVICECHANGE 发给本进程的主窗口。走的是窗口过程
@@ -376,6 +379,15 @@ static void cim_run(cui_ctx *ui, int f, int post) {
                      * 判断拦掉（cui_textedit.c），后面的 text 步骤就什么也打不进去。 */
                     if (mods) cim_push_key(frame + 3, CIM_EV_KEYDOWN, CUI_KEY_NONE, 0);
                 }
+            } else if (!strcmp(body, "size")) {
+                /* size:1200x800 —— 改客户区尺寸，验收"窗口放大后再缩小"这类布局
+                 * 问题（CIM_WINDOW 只能定开机尺寸）。走 cui_app_set_size，和用户拖
+                 * 窗口边是同一个入口，WM_SIZE → 视口 → 下一帧布局一条链。 */
+                int w = 0, h = 0;
+                if (cim_app && sscanf(arg, "%dx%d", &w, &h) == 2 && w > 0 && h > 0)
+                    cui_app_set_size(cim_app, w, h);
+                else
+                    fprintf(stderr, "cim: size 参数看不懂：%s\n", arg);
             } else if (!strcmp(body, "devchg")) {
                 cim_fake_devchg(cim_hwnd, arg);
             } else if (!strcmp(body, "nodes")) {
@@ -399,6 +411,7 @@ static void cim_run(cui_ctx *ui, int f, int post) {
 
 /* src/main.c 里的两个钩子（都在 CIM_HARNESS 下才编译） */
 void cim_inject(cui_app *app, cui_ctx *ui, int f) {
+    cim_app = app;
     if (!cim_hwnd) cim_hwnd = (HWND)cui_app_native_window(app);
     cim_run(ui, f, 0);
 }

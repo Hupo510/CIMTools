@@ -409,12 +409,18 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
 - 别的实例拖过（`cim_config_changes::fn_split`）由
   `uartview_page_apply_fn_split()` 推给已开的那几路；**本窗口正在拖时不跟**
   （`uv_page::sep_drag`），手底下的线突然跳走是最难解释的一种抖动。
-- `avail` 取**上半页容器（`UV_STACK_ID`，`CUI_GROW(1)` 的 column）上一帧的高度**
-  （`cui_get_rect`：立即模式本帧矩形要等绘制提交后才可得，只能晚一帧）。分隔条是
-  覆盖层、不占高度，所以不再从 `avail` 里减任何东西。
-  别用"上段 + 中段矩形相加"——展开/收起的那一帧中段还没画出来，会抖一下；也别用
-  页面外层容器减状态栏——页面顶上还有一条文档标签条，那样会多算 36 点。
-  首帧是 0，用视口高度兜底一次即可。
+- `avail` 从**视口**算：`cui_viewport_size().y - stack.y - 状态栏高`（`stack.y` 是
+  上半页容器 `UV_STACK_ID` 上一帧的 y，页面顶上若还有标签条已经被它扣掉；状态栏高
+  取 `UV_STATUS_ID` 上一帧的 h，没有就按 28 兜底）。**不要拿 stack 自己的上一帧
+  高度当 `avail`**：两段是像素定高，而像素高度在测量里就是子项的 `minc`
+  （`CUI_SIZE_FIXED` 的 pref = minc = 值），于是 stack 的 `minc` 恰好等于上一帧
+  两段之和。窗口缩小的那一帧，父列按 GROW 只肯给新高度，GROW 子项却被自己的
+  `minc`（旧的大值）顶住 —— 这一列比页面高出一截，后面的状态栏整条被挤出窗口；
+  下一帧再从被顶大的 stack 矩形算 `avail`，值又回到旧的大小，**永远退不回来**
+  （实测缩到 900×560 后 stack 仍是 922 高、状态栏 y=922，面板与状态栏全在窗口外）。
+  改成从视口算之后 `avail` 只取决于窗口本身，缩放当帧就收敛。
+  也别用"上段 + 中段矩形相加"——展开/收起的那一帧中段还没画出来，会抖一下。
+  首帧视口还没量到时用 `UV_MIN_TOP + UV_MIN_BOTTOM` 兜底一次。
 - **两段都用像素定高，中段别用 `CUI_FILL`**（`.height = CUI_PX(fn_px)` + `.clip = true`）。
   中段不设 `min_height` 是对的，但只做到这一步不够：`CUI_FILL` 的子项收缩的**下限是
   它自己的最小内容高度**，而功能面板的最小内容高度比 `UV_MIN_BOTTOM` 大（输出日志那页
@@ -927,6 +933,7 @@ timeout 30 env \
 | `scroll:-3` | 滚轮，以行为单位，`+` 向上。投的是一条真的 `WM_MOUSEWHEEL`（下一帧的消息泵里转成 `cui_input_scroll`），和手转滚轮同时机；指针要先 `move` 到可滚区域上 |
 | `log` | 打印一帧 `hot / active / focus / edit` 快照 |
 | `devchg:del,COM3` | 伪造设备拔除（`add` 为插回）：按系统格式造一条 `WM_DEVICECHANGE` 投给主窗口，走**真实的**窗口过程 → 登记回调链路。不写端口名就取枚举表第一台。验串口插拔、自动重连全靠它，不必真拔 USB |
+| `size:900x560` | 改客户区尺寸（`cui_app_set_size`，与拖窗口边同一入口）。验"放大后再缩小"这类**缩放**问题必须用它——`CIM_WINDOW` 只能定开机尺寸，缩放导致的布局回归它测不出来 |
 
 找坐标的固定套路：先空跑一次把底部控件的矩形打出来，再照着填 `click`。
 

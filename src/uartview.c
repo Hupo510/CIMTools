@@ -4657,23 +4657,30 @@ void uartview_page_draw(cui_ctx *ui, uv_page *p) {
      * 的全部高度。 */
     cui_column(ui, .id = UV_STACK_ID, .width = CUI_FILL, .height = CUI_GROW(1),
                .gap = 0) {
-        /* 上下两段能用的总高度就是容器上一帧的高度：分隔条是覆盖层，一点高度都
-         * 不占，两段直接相接。容器的高度是布局给的（状态栏由外层的兄弟节点占
-         * 走），比"上段+中段相加"稳——后者在展开/收起的那一帧会因为中段还没画
-         * 出来而抖一下。首帧是 0，用视口高度兜底一次即可。 */
+        /* 上下两段能用的总高度、分隔条要横跨的宽度，都从**视口**算（见下）。 */
         bool folded = act && act->fn_fold;
         cui_rect st = cui_get_rect(ui, cui_make_id(ui, UV_STACK_ID));
-        float avail = st.h;
-        if (avail <= 0) avail = UV_MAX(UV_MIN_TOP + UV_MIN_BOTTOM,
-                                       cui_viewport_size(ui).y - 40.0f);
+        cui_rect sr = cui_get_rect(ui, cui_make_id(ui, UV_STATUS_ID));
+        /* 可用高度**不能**从 stack 自己上一帧的矩形拿。两段都是像素定高，而像素
+         * 高度在测量里就是子项的 minc（`CUI_SIZE_FIXED` 的 pref = minc = 值），
+         * 于是 stack 的 minc 恰好等于上一帧两段之和。窗口缩小那一帧，父列按 GROW
+         * 只肯给新高度，但 GROW 子项被自己的 minc（旧的大值）顶住——这一列比
+         * 页面高出一截，后面的状态栏整条被挤出窗口；下一帧再从被顶大的 stack
+         * 矩形算 avail，值又回到旧的大小，永远退不回来（实测缩到 900x560 后
+         * stack 仍是 922 高，状态栏 y=922）。
+         *
+         * 改成从视口算：视口高 - stack 的 y（页面列在导航右边，y 恒 0，留着这个
+         * 减项是给以后可能加在页头上方的东西）- 状态栏高。avail 每帧只取决于
+         * 窗口本身，与上一帧画成什么样无关，缩放当帧就收敛。 */
+        float status_h = sr.h > 0 ? sr.h : 28.0f;
+        cui_vec2 vp = cui_viewport_size(ui);
+        float avail = vp.y - st.y - status_h;
+        if (avail <= 0) avail = UV_MAX(UV_MIN_TOP + UV_MIN_BOTTOM, vp.y - 40.0f);
+        /* 分隔条横跨整列：宽度同样从视口算，缩放那一帧才不会用上一帧的旧宽度。 */
+        float stack_w = vp.x - st.x;
         /* 串口页总高度 = 上半页 + 状态栏：两者是同一层的兄弟、直接相接（外层列
-         * gap 为 0），加起来就是这一页的高度，也是千分比的分母。状态栏高度同样
-         * 取上一帧的矩形——比例只要分子分母来自同一帧就是自洽的。 */
-        float page_h = avail;
-        {
-            cui_rect sr = cui_get_rect(ui, cui_make_id(ui, UV_STATUS_ID));
-            if (sr.h > 0) page_h = avail + sr.h;
-        }
+         * gap 为 0），加起来就是这一页的高度，也是千分比的分母。 */
+        float page_h = avail + status_h;
         /* 两段都用**像素**定高，谁也别用 CUI_FILL。两个理由：
          *
          *  1. 引擎分 GROW 时会先给每个子项 min_height、剩下的才按权重分，权重比
@@ -4718,7 +4725,7 @@ void uartview_page_draw(cui_ctx *ui, uv_page *p) {
             }
             /* 分隔条最后画：它是覆盖层，不占高度也不需要跟谁抢位置，但要压在两侧
              * 窗格之上（命中优先），详见 uv_draw_split 上面的说明。 */
-            uv_draw_split(ui, p, act, avail, page_h, top_px, st.w);
+            uv_draw_split(ui, p, act, avail, page_h, top_px, stack_w);
         }
         /* 右键菜单是浮动层（进出不受窗格裁剪），留在 stack 里与前半页一起画 */
         uv_context_menu(ui, p);
