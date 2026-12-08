@@ -198,6 +198,10 @@
  * 比例存在 uv_port::fn_permille 里（功能区占整页高度的千分比，随配置落盘；
  * 每路串口各记一份，首页没有中段也就不需要比例）。 */
 #define UV_STACK_ID           "uartview/stack"
+/* 两段的 id 只为调试/量尺寸（cui_get_rect）：它们不是可交互节点，不登记命中，
+ * 也不参与样式状态，去掉也不会影响布局。 */
+#define UV_TOP_ID             "uartview/top"
+#define UV_MID_ID             "uartview/mid"
 #define UV_SEP_ID             "uartview/split"
 /* 状态栏那个外层列（只为量高度）：串口页总高度 = 上半页 + 状态栏，算千分比
  * 时要用到这个分母，见 uv_split_from_px。 */
@@ -210,11 +214,13 @@
  *
  * 下段按"内容真的装得下"来定，而不是拍一个整数：页签行 30 + 内容区上下内边距 6 +
  * 两个间距 6 + 选项行 30 + 输入框一行（约 45，见 cui_input_opts::min_height = -1）
- * ≈ 117，取 120 留一点余量。以前这里写 180，是因为输入框的旧下限是 96、三行多，
- * 面板压到 180 时输入框还剩 114——看起来像"面板到底了、输入框却还占着三行空"，
- * 想再收一点也收不动。现在输入框自己只保一行，面板就跟着收到一行的高度。 */
+ * ≈ 117；「输出日志」那页要的是页签行 + 日志组件的工具条 + 列表的 80 点下限 ≈ 152，
+ * 比发送页还高，所以下限取 156——两个页签都还装得下工具条和一行内容。
+ *
+ * 这个数只是"拖到这里刚好不裁"的经验值，不是硬保证：字体、缩放变了它就会漂。
+ * 真正保证状态栏不被顶出去的是 uartview_page_draw 里的像素定高 + clip。 */
 #define UV_MIN_TOP            180.0f
-#define UV_MIN_BOTTOM         120.0f
+#define UV_MIN_BOTTOM         156.0f
 /* 折叠：下段已经压到 UV_MIN_BOTTOM 还继续往下拖这么多点，就把整块功能面板收掉
  * （0 高，上段吃满）。反过来在折叠态下往上拖，线要回到"下段正好是最大高度"那一点
  * 才展开——也就是真的超过最小高度，之后与指针 1:1 跟随。两个阈值都作用在
@@ -4668,19 +4674,34 @@ void uartview_page_draw(cui_ctx *ui, uv_page *p) {
             cui_rect sr = cui_get_rect(ui, cui_make_id(ui, UV_STATUS_ID));
             if (sr.h > 0) page_h = avail + sr.h;
         }
-        /* 上段用**像素**定高，中段 CUI_FILL 吃剩下的。不用两个 GROW 分权重：
-         * 引擎会先给每个子项 min_height、剩下的才按权重分，权重比与实际像素
-         * 差一个截距（实测 62% 的权重只画出 60% 的高度），拖动就成了"手到了、
-         * 线还没到"。收起时上段直接 CUI_FILL，吃满状态栏以上的全部高度，分界线
-         * 也就落在底边——那正是折叠态把手的落点。 */
-        float top_px = avail;
-        if (act && !folded)
-            top_px = avail - uv_fn_px_from_split(act->fn_permille, page_h, avail);
+        /* 两段都用**像素**定高，谁也别用 CUI_FILL。两个理由：
+         *
+         *  1. 引擎分 GROW 时会先给每个子项 min_height、剩下的才按权重分，权重比
+         *     与实际像素差一个截距（实测 62% 的权重只画出 60% 的高度），拖动就成
+         *     了"手到了、线还没到"。给像素，比例就是纯粹的"功能区占整页的几成"。
+         *  2. CUI_FILL 的子项收缩的下限是它自己的**最小内容高度**。功能面板最小
+         *     内容高度比 UV_MIN_BOTTOM 大（输出日志那页 = 工具条 + 列表的 80 点
+         *     下限 ≈ 152 点），拖到下限时中段缩不到 120，这一列于是比容器高出一
+         *     截——被顶出去的是同一列后面的状态栏，它整条掉到窗口外面。中段改成
+         *     像素高度、加 clip：分给它多少就占多少，装不下的内容裁掉，状态栏
+         *     永远在窗口里。
+         *
+         * 收起时上段直接 CUI_FILL，吃满状态栏以上的全部高度，分界线也就落在
+         * 底边——那正是折叠态把手的落点。 */
+        float top_min = UV_MIN(UV_MIN_TOP, avail);   /* 窗口矮到放不下 180 时以窗口为准 */
+        float fn_px = 0;
+        if (act && !folded) fn_px = uv_fn_px_from_split(act->fn_permille, page_h, avail);
+        float top_px = avail - fn_px;
+        if (top_px < top_min) top_px = top_min;
+        if (top_px > avail) top_px = avail;
+        /* 中段拿到的不是"想要多少"而是"剩下多少"：上段被 min_height 顶回去时，
+         * 中段必须跟着让，否则又是同一列溢出。 */
+        fn_px = avail - top_px;
 
         /* 上：接收区（标签条 + 选中的那一页；页里只有这一路的接收日志） */
-        cui_box(ui, .width = CUI_FILL,
+        cui_box(ui, .id = UV_TOP_ID, .width = CUI_FILL,
                 .height = (act && !folded) ? CUI_PX(top_px) : CUI_FILL,
-                .min_height = UV_MIN_TOP) {
+                .min_height = top_min) {
             uv_tabs_and_body(ui, p);
             /* 刚刚可能点了别的标签：中段与分隔条这一帧就跟着换到新选中的那一路
              * （上段的像素高度还是按旧比例算的，下一帧自己会对齐）。 */
@@ -4688,10 +4709,10 @@ void uartview_page_draw(cui_ctx *ui, uv_page *p) {
         }
 
         if (act) {
-            /* 中：这一路串口的功能面板（单条发送 / 多条发送）。收起时整块不建，
-             * 分界线上那条把手还在——它是把面板拖回来的唯一入口。 */
+            /* 中：这一路串口的功能面板（单条发送 / 多条发送 / 输出日志）。收起时整块
+             * 不建，分界线上那条把手还在——它是把面板拖回来的唯一入口。 */
             if (!act->fn_fold) {
-                cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .clip = true) {
+                cui_box(ui, .id = UV_MID_ID, .width = CUI_FILL, .height = CUI_PX(fn_px), .clip = true) {
                     uv_draw_functions(ui, p, act);
                 }
             }
