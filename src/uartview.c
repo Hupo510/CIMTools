@@ -3314,20 +3314,15 @@ static void uv_draw_single_send(cui_ctx *ui, uv_page *p, uv_port *a) {
  * 到这儿都能整句显示；再长就省略号（那已经不是备注，是段落了）。 */
 #define UV_MULTI_NOTE_MIN_W  72.0f
 #define UV_MULTI_NOTE_MAX_W  300.0f
-/* 指令文本与备注之间的额外空隙。其余列之间是 4，这两格中间再垫 4——加上垫片
- * 两侧的列间距共 12：左边是撑开的输入框、右边是会自动变宽的备注框，两个带框的
- * 控件挨在一起时 4 点看着就是"粘住了"。 */
-#define UV_MULTI_NOTE_GAP    4.0f
+/* 指令文本与备注之间只留**一个**空列，不再额外垫宽：间距 = 行内列间距 4 +
+ * 这一格 item 自身的 gap 4 = 8 点，比左边其他列（4 点）略松、但不像原先那样
+ * 宽出一截。曾经为了"两个带框控件别粘住"在这里垫过一块 4 点（合计 12），
+ * 而备注框自己还带着 6 点内边距——视觉上那段空白成了 18 点，比右边几个下拉
+ * 之间的缝宽三倍，整行看着是断开的。现在靠 boxed 的边框区分两个框就够了。 */
+#define UV_MULTI_NOTE_GAP    0.0f
 /* 这一行控件的圆角：和同排的紧凑下拉（6）齐平。默认的 10 在 24 点高的控件上
  * 就是半个胶囊，一排里几个胶囊连着看很像一整条。 */
 #define UV_MULTI_RADIUS      6.0f
-/* 两个下拉的宽度：编码最长 "ASCII"，换行最长 "CRLF"，按当前值自己量会在几项之间
- * 跳，固定宽度反而更稳（一行里控件多，跳一下整行都在动）。
- * 用的是面板里的紧凑下拉（cui_compact_select），不是通用 cui_select：后者按
- * CUI_SIZE_MD 固定 30 点高，一行里会把这排 24 点的小控件顶得高低不齐，而单条
- * 发送那一行的"追加"用的也是这一个——两页看起来才是一套。 */
-#define UV_MULTI_ENC_W    72.0f
-#define UV_MULTI_CR_W     78.0f
 
 static const char *const k_enc_items[] = { "ASCII", "HEX", "ESC" };
 
@@ -3401,7 +3396,7 @@ static void uv_multi_row(cui_ctx *ui, uv_page *p, uv_port *a, int pos, bool live
         snprintf(id, sizeof id, "uart.multi.enc.%d.%d", a->slot, idx);
         int enc = it->enc;
         if (cui_compact_select(ui, id, k_enc_items, UV_ENC_COUNT, &enc,
-                               .width = UV_MULTI_ENC_W, .height = UV_ROW_CTRL_H,
+                               .height = UV_ROW_CTRL_H,
                                .tooltip = "这条指令的编码：ASCII 原样发、HEX 按十六进制字节、ESC 解转义")) {
             it->enc = enc;
             uv_multi_persist(a);
@@ -3411,7 +3406,7 @@ static void uv_multi_row(cui_ctx *ui, uv_page *p, uv_port *a, int pos, bool live
         snprintf(id, sizeof id, "uart.multi.cr.%d.%d", a->slot, idx);
         int cr = it->cr;
         if (cui_compact_select(ui, id, k_cr_items, UV_CR_COUNT, &cr,
-                               .width = UV_MULTI_CR_W, .height = UV_ROW_CTRL_H,
+                               .height = UV_ROW_CTRL_H,
                                .tooltip = "发送内容末尾追加的换行方式")) {
             it->cr = cr;
             uv_multi_persist(a);
