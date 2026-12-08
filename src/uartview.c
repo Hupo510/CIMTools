@@ -3404,9 +3404,9 @@ static void uv_multi_row(cui_ctx *ui, uv_page *p, uv_port *a, int pos, bool live
          * 读到底，看不出"发什么"到"为什么发"的分界。
          * 颜色跟指令条自己的边框一个色（CUI_COLOR_BORDER，`cui_reorder` 的行壳
          * 用的也是它）：这条线属于"这一行的结构"，不该比行框更显眼。
-         * 3 实 3 虚：24 点高的行正好 4 段，段够长才看得出是虚线（2/2 在缩放屏上
-         * 糊成一串点）。 */
-        cui_separator_dashed(ui, CUI_COLOR_BORDER, 3.0f, 3.0f);
+         * 3 实 3 虚、两端各内缩 4 点：24 点高的行缩完剩 16 点，正好 3 段；线宽在
+         * 组件里按物理像素算（1 像素，不随 DPI 变粗），不会糊成两列。 */
+        cui_separator_dashed(ui, CUI_COLOR_BORDER, 3.0f, 3.0f, 4.0f);
         snprintf(id, sizeof id, "uart.multi.note.%d.%d", a->slot, idx);
         if (cui_inline_edit(ui, id, it->note, sizeof it->note,
                             .size = UV_MULTI_NOTE_SIZE,

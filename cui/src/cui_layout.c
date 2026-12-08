@@ -485,14 +485,21 @@ void cui_separator(cui_ctx *ui) { cui_separator_ex(ui, CUI_TRANSPARENT); }
 typedef struct {
     cui_color color;
     float dash, gap;
+    float inset;      /* 两端内缩（点），0 = 贯穿 */
 } cui__sep_dash;
 
 /**
  * @brief 把一条虚线分隔画到节点矩形里。
  *
- * 节点本身没有底色（`bg` 为 0），线全在这里画：竖线取节点宽度当线宽、从上往下
- * 按 dash/gap 交替画小段，横线反之。用 `cui_draw_line` 而不是一串 1 点小矩形，
- * 是因为线的抗锯齿按走向处理，1 点宽的短竖段才不会被糊成两列半透明像素。
+ * 节点本身没有底色（`bg` 为 0），线全在这里画：竖线按 `inset` 上下各收一点、
+ * 从中间往两端按 dash/gap 交替画小段，横线反之。三处细节都是为了让它在屏幕上
+ * 是一条**干净的 1 像素线**而不是两列半透明的糊影：
+ *
+ * - 线宽取 `1 / dpi`，换算到物理像素正好 1；
+ * - 中心对齐到像素中心（`floor(x*dpi) + 0.5`）。落在整数坐标上时，1 像素宽的
+ *   线会被像素边界劈成两半，两边各 50% 透明度，看着既粗又虚；
+ * - 段数按可用长度算整，余量两端均分——首末都落在实段上，不会一头顶着边框、
+ *   另一头空一截。
  *
  * @param ui   上下文
  * @param n    分隔线节点（`rect` 已由布局算好）
@@ -502,24 +509,36 @@ static void cui__paint_dashed_sep(cui_ctx *ui, cui_node *n, void *data) {
     cui__sep_dash *p = data;
     cui_color c = cui_color_of(ui, p->color);
     cui_rect r = n->rect;
+    float sc = ui->scale > 0 ? ui->scale : 1.0f;
+    float th = 1.0f / sc;                 /* 物理 1 像素 */
     float period = p->dash + p->gap;
     if (period <= 0.01f || r.w <= 0 || r.h <= 0) return;
-    if (r.w <= r.h) {
-        float x = r.x + r.w * 0.5f, th = CUI_MAX(1.0f, r.w);
-        for (float y = r.y; y < r.y + r.h - 0.01f; y += period) {
-            float y1 = CUI_MIN(y + p->dash, r.y + r.h);
-            cui_draw_line(ui, (cui_vec2){ x, y }, (cui_vec2){ x, y1 }, th, c);
+    bool vertical = r.w <= r.h;
+    float len = (vertical ? r.h : r.w) - 2 * p->inset;
+    if (len < p->dash) return;
+    /* 能放几段完整的实段；余量（含两端的半个间隙）均分给两头 */
+    int segs = (int)((len + p->gap) / period);
+    if (segs < 1) segs = 1;
+    float used = segs * p->dash + (segs - 1) * p->gap;
+    float start = (vertical ? r.y : r.x) + p->inset + (len - used) * 0.5f;
+    if (vertical) {
+        float x = (floorf((r.x + r.w * 0.5f) * sc) + 0.5f) / sc;
+        for (int k = 0; k < segs; k++) {
+            float y = start + k * period;
+            float y1 = (floorf((y + p->dash) * sc) + 0.5f) / sc;
+            cui_draw_line(ui, (cui_vec2){ x, (floorf(y * sc) + 0.5f) / sc }, (cui_vec2){ x, y1 }, th, c);
         }
     } else {
-        float y = r.y + r.h * 0.5f, th = CUI_MAX(1.0f, r.h);
-        for (float x = r.x; x < r.x + r.w - 0.01f; x += period) {
-            float x1 = CUI_MIN(x + p->dash, r.x + r.w);
-            cui_draw_line(ui, (cui_vec2){ x, y }, (cui_vec2){ x1, y }, th, c);
+        float y = (floorf((r.y + r.h * 0.5f) * sc) + 0.5f) / sc;
+        for (int k = 0; k < segs; k++) {
+            float x = start + k * period;
+            float x1 = (floorf((x + p->dash) * sc) + 0.5f) / sc;
+            cui_draw_line(ui, (cui_vec2){ (floorf(x * sc) + 0.5f) / sc, y }, (cui_vec2){ x1, y }, th, c);
         }
     }
 }
 
-void cui_separator_dashed(cui_ctx *ui, cui_color color, float dash, float gap) {
+void cui_separator_dashed(cui_ctx *ui, cui_color color, float dash, float gap, float inset) {
     int cur = cui__current(ui);
     bool row = cur >= 0 && ui->nodes[cur].dir == CUI_ROW;
     if (row && !cui__status_fits_sep(ui, cur)) return;
@@ -529,6 +548,7 @@ void cui_separator_dashed(cui_ctx *ui, cui_color color, float dash, float gap) {
     p->color = cui__color_set(color) ? color : CUI_COLOR_BORDER;
     p->dash = dash > 0 ? dash : 2.0f;
     p->gap = gap > 0 ? gap : 2.0f;
+    p->inset = inset > 0 ? inset : 0.0f;
     n->paint = cui__paint_dashed_sep;
     n->paint_data = p;
     n->self_align = CUI_ALIGN_STRETCH;

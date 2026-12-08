@@ -518,9 +518,11 @@ CUI_API void cui_separator_ex(cui_ctx *ui, cui_color color);
 /* 虚线分隔。尺寸、方向与 cui_separator 一致（行里 1 点宽、高填满），但线身按
  * `dash` 实 / `gap` 虚交替画——同样的颜色，虚线的平均亮度只有实线的 dash/(dash+gap)，
  * 所以它比实线更"退后"，适合一行文字中间那种"划一下表示分界、又不抢内容"的场合。
- * dash、gap 传 0 时用 2 / 2：24 点高的行正好 6 段，不多不少。颜色同样吃语义令牌，
- * 每帧解析，换主题自动跟随。 */
-CUI_API void cui_separator_dashed(cui_ctx *ui, cui_color color, float dash, float gap);
+ * dash、gap 传 0 时用 2 / 2。`inset` 是两端各内缩的点数（0 = 贯穿整行）：贴着
+ * 上下边框的竖线像表格框线，缩进 3–4 点就只是一道分隔。线宽固定为**物理 1 像素**
+ * （不是 1 逻辑点），并对齐到像素中心，高分屏上不会被劈成两列半透明。颜色同样吃
+ * 语义令牌，每帧解析，换主题自动跟随。 */
+CUI_API void cui_separator_dashed(cui_ctx *ui, cui_color color, float dash, float gap, float inset);
 
 /* 卡片：带边框、内边距宽裕的表面。 */
 typedef struct cui_card_opts {
