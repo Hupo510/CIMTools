@@ -948,12 +948,25 @@ bool cui_compact_select_ex(cui_ctx *ui, const char *id_str, const char *const *i
     n->gap = 5;
     n->h = CUI_PX(h);
     n->w = o->width > 0 ? CUI_PX(o->width) : CUI_FIT;
-    n->pad[1] = 9; n->pad[3] = 6;
-    n->radius = CUI_CORNERS(CUI_MIN(6.0f, h * 0.5f));
-    n->bg = CUI_C(ui, SURFACE);
-    n->border = 1;
-    n->border_color = cui_mix(cui__control_edge(ui, st->hover), cui__edge_on(ui),
-                              open ? 1.0f : 0.0f);
+    if (o->borderless) {
+        /* 无框：值就是一段带箭头的文字。内边距收到 4——原来那 9 点是给边框留的
+         * 呼吸，框没了以后字会飘在离左边老远的地方。展开时把浅底加满，触发器与
+         * 下面的列表才连成一块。 */
+        n->pad[1] = 4; n->pad[3] = 4;
+        n->radius = CUI_CORNERS(CUI_MIN(6.0f, h * 0.5f));
+        /* 只有展开时才有底：触发器要跟下面那张列表连成一块，不然箭头和菜单
+         * 之间悬着。静息、hover 都是纯文字（主题的 HOVER 只有 5% 白，乘出来
+         * 根本看不见，不如不给）。 */
+        n->bg = cui_alpha(CUI_C(ui, FOREGROUND), 0.10f * st->open);
+        n->border = 0;
+    } else {
+        n->pad[1] = 9; n->pad[3] = 6;
+        n->radius = CUI_CORNERS(CUI_MIN(6.0f, h * 0.5f));
+        n->bg = CUI_C(ui, SURFACE);
+        n->border = 1;
+        n->border_color = cui_mix(cui__control_edge(ui, st->hover), cui__edge_on(ui),
+                                  open ? 1.0f : 0.0f);
+    }
     n->opacity = disabled ? CUI__DISABLED : 1.0f;
     cui__mark_interactive(ui, i, CUI_IF_FOCUSABLE);
     if (r.hovered && !disabled) cui__set_cursor(ui, CUI_CURSOR_HAND);

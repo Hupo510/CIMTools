@@ -861,7 +861,10 @@ int cui_inline_edit_ex(cui_ctx *ui, const char *id_str, char *buf, size_t cap, c
         cui_interact r = cui__interact(ui, id, CUI_IF_FOCUSABLE);
         cui__tween(ui, &st->hover, r.hovered ? 1.0f : 0.0f, CUI__T_HOVER);
         bool start = r.clicked || (ui->focus == id && ui->focus_visible && cui_key_pressed(ui, CUI_KEY_ENTER));
-        on->bg = cui_alpha(CUI_C(ui, HOVER), st->hover);
+        /* plain：静息态就是一段文字，连 hover 的浅色底都不铺。它常驻在一行七八个
+         * 控件中间，一块常亮的灰底会被当成"又一个按钮"；要不要可编辑，点一下就
+         * 知道（光标是 text 形，聚焦后立刻长出边框）。 */
+        if (!o->plain) on->bg = cui_alpha(CUI_C(ui, HOVER), st->hover);
         on->border = 1;
         on->border_color = cui__rgba(0, 0, 0, 0);
         cui__mark_interactive(ui, outer, CUI_IF_FOCUSABLE);
@@ -872,8 +875,13 @@ int cui_inline_edit_ex(cui_ctx *ui, const char *id_str, char *buf, size_t cap, c
                                empty ? CUI_C(ui, TEXT_MUTED) : CUI_C(ui, FOREGROUND), false);
         ui->nodes[t].line_height = lh / size;
         if (o->width.kind) ui->nodes[t].w = CUI_FILL;
-        cui__icon_node(ui, CUI_ICON_PENCIL, CUI_MAX(12.0f, size * 0.62f), CUI_C(ui, TEXT_MUTED));
-        ui->nodes[ui->node_count - 1].opacity = CUI_MAX(0.001f, st->hover);
+        /* 铅笔是"这里能改"的提示，只对长在正文里的内联编辑有意义；plain 的备注
+         * 不需要（一排小控件里，图标比字还抢眼，而且它只在 hover 时淡入，等于每次
+         * 都要先找一下才知道点哪）。 */
+        if (!o->plain) {
+            cui__icon_node(ui, CUI_ICON_PENCIL, CUI_MAX(12.0f, size * 0.62f), CUI_C(ui, TEXT_MUTED));
+            ui->nodes[ui->node_count - 1].opacity = CUI_MAX(0.001f, st->hover);
+        }
         cui__close(ui);
         cui__focus_ring(ui, outer, r.focus_visible ? 1.0f : 0.0f);
         if (start) {
@@ -908,14 +916,20 @@ int cui_inline_edit_ex(cui_ctx *ui, const char *id_str, char *buf, size_t cap, c
     int fn = cui__find_node(ui, fid);
     if (fn >= 0) {
         ui->nodes[fn].h = CUI_PX(lh);
-        float tw = cui__text_width(ui, font, size, buf, -1, false);
+        /* field 自己的 80 点下限必须去掉：外层宽度是调用方按文字量算好的，72 点的
+         * 备注框若被 field 撑到 80+14，会把 outer 顶破、多出来的部分裁在框外。 */
+        ui->nodes[fn].min_w = 0;
+        /* boxed 的字段，文字起点要和静息态对齐：静息态只吃 outer 的 6 点内边距，
+         * 编辑态若再叠 field 自己的 12 点，一进编辑整段字就右跳一格（宽度没变、
+         * 字却挪了位置，看着像框在动）。 */
+        if (o->boxed) ui->nodes[fn].pad[1] = ui->nodes[fn].pad[3] = 0;
         if (!o->width.kind) {
+            float tw = cui__text_width(ui, font, size, buf, -1, false);
             float w = CUI_MAX(o->min_width > 0 ? o->min_width : 80.0f, tw + 24);
             /* 上限要扣掉外框自己的左右内边距与边框（6+6+1+1），不然输入框会把
              * outer 撑过 max_width，多出来的两点被裁在框外 */
             if (o->max_width > 0) w = CUI_MIN(w, CUI_MAX(60.0f, o->max_width - 14.0f));
             ui->nodes[fn].w = CUI_PX(w);
-            ui->nodes[fn].min_w = 0;
         }
     }
     cui__close(ui);

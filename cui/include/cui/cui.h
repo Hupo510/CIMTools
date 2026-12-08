@@ -737,6 +737,11 @@ typedef struct cui_input_opts {
     /* 圆角（点）。0 用主题的 radius_control（10）；矮控件上它会被 h/2 再夹一次，
      * 24 点高的字段就是半个胶囊。和同排的紧凑下拉（圆角 6）并排时传 6 才齐。 */
     float radius;
+    /* 静息态**像一段文字**：不铺 SURFACE 底色、边框透明，聚焦时才长成输入框。
+     * 用在"一行里挤了七八个控件"的列表行上——每个字段都挂一块常亮的方框，整行
+     * 看着像表格；而它又确实是可编辑的，所以聚焦时那圈边得回来。边框始终留 1 点
+     * 占位（只是透明），收掉会让控件在聚焦那一刻宽出 2 点、整行跟着挪。 */
+    bool quiet;
 } cui_input_opts;
 
 /* 单行文本字段。返回 CUI_CHANGED / CUI_SUBMITTED（Enter）标志。 */
@@ -3250,6 +3255,11 @@ typedef struct cui_inline_edit_opts {
     /* 高度（点）。0 由行高推出来（正文 27 左右）。和同一排 24 点的输入框、下拉
      * 并排时传 24，几个框的上沿下沿才齐。 */
     float height;
+    /* 静息态**就是一段文字**：不画 hover 底色、不画铅笔图标，只在聚焦时才变成
+     * 带边框的输入框。列表行里的备注用它——平时一行里已经挤了七个控件，再给备注
+     * 挂一块常驻的灰底，看着像第八个按钮；而编辑时又确实需要边框告诉用户"光标在
+     * 这里"。配合显式的 `width` 用：宽度由调用方按文字量算好，进出编辑态都不跳。 */
+    bool plain;
 } cui_inline_edit_opts;
 CUI_API int cui_inline_edit_ex(cui_ctx *ui, const char *id, char *buf, size_t cap, const cui_inline_edit_opts *opts);
 

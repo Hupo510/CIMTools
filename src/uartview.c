@@ -3308,23 +3308,38 @@ static void uv_draw_single_send(cui_ctx *ui, uv_page *p, uv_port *a) {
 #define UV_MULTI_PAD_Y    2.0f
 #define UV_MULTI_PAD_L    6.0f
 #define UV_MULTI_PAD_R    4.0f
-/* 备注列宽：**最小值**，不是固定值。空的时候要有一块能点的地方面（"备注"两个字
- * 加上内边距），有字之后按文字自己长——104 点固定宽会把"读到版本号后复位"这类
- * 说明截掉一半。上限 300 点：备注字段本身只有 64 字节，21 个汉字约 280 点，
- * 到这儿都能整句显示；再长就省略号（那已经不是备注，是段落了）。 */
-#define UV_MULTI_NOTE_MIN_W  72.0f
+/* 备注列宽：**按文字量算**，不是固定值。空的时候只留"备注"两个字加内边距那么宽
+ * （40 点）——它现在是一段灰字、没有底色，撑到 72 会在右边空出一大截，看着像
+ * 和后面的下拉断开了。有字之后按文字自己长，上限 300 点：备注字段本身只有 64
+ * 字节，21 个汉字约 280 点，到这儿都能整句显示；再长就省略号（那已经是段落了）。 */
+#define UV_MULTI_NOTE_MIN_W  40.0f
 #define UV_MULTI_NOTE_MAX_W  300.0f
-/* 指令文本与备注之间只留**一个**空列，不再额外垫宽：间距 = 行内列间距 4 +
- * 这一格 item 自身的 gap 4 = 8 点，比左边其他列（4 点）略松、但不像原先那样
- * 宽出一截。曾经为了"两个带框控件别粘住"在这里垫过一块 4 点（合计 12），
- * 而备注框自己还带着 6 点内边距——视觉上那段空白成了 18 点，比右边几个下拉
- * 之间的缝宽三倍，整行看着是断开的。现在靠 boxed 的边框区分两个框就够了。 */
-#define UV_MULTI_NOTE_GAP    0.0f
+/* 备注的字号与左右内边距。字号要和行内其它控件一致（12），内边距比输入框的 6
+ * 略窄——它是一段说明文字，不该像字段那样缩进。 */
+#define UV_MULTI_NOTE_SIZE   12.0f
+#define UV_MULTI_NOTE_PAD    5.0f
+/* 量出来的宽度多留 4 点：光标停在末尾时那一竖要有地方站，不然最后一笔会被框沿
+ * 压住；字体 hinting 也可能让实测宽度比排版宽度差一点点。 */
+#define UV_MULTI_NOTE_EXTRA  4.0f
 /* 这一行控件的圆角：和同排的紧凑下拉（6）齐平。默认的 10 在 24 点高的控件上
  * 就是半个胶囊，一排里几个胶囊连着看很像一整条。 */
 #define UV_MULTI_RADIUS      6.0f
 
 static const char *const k_enc_items[] = { "ASCII", "HEX", "ESC" };
+
+/* 备注的宽度：静息态与编辑态用**同一个**公式算——文字宽 + 左右内边距 + 光标位，
+ * 夹在 72..300 之间。两态宽度必须一样，否则点进编辑的那一帧整行都会挪一下
+ * （备注变宽 → 撑开的指令输入框被压窄 → 后面的下拉全跟着动）。空的时候按占位
+ * 文字"备注"量，保证还有一块能点的地方面。 */
+static float uv_multi_note_width(cui_ctx *ui, const char *note) {
+    const char *t = (note && note[0]) ? note : "备注";
+    cui_text_metrics m = cui_measure_text(ui, CUI_FONT_MEDIUM,
+                                          UV_MULTI_NOTE_SIZE * cui_dpi_scale(ui), t, -1);
+    float w = m.width + UV_MULTI_NOTE_PAD * 2.0f + UV_MULTI_NOTE_EXTRA;
+    if (w < UV_MULTI_NOTE_MIN_W) w = UV_MULTI_NOTE_MIN_W;
+    if (w > UV_MULTI_NOTE_MAX_W) w = UV_MULTI_NOTE_MAX_W;
+    return w;
+}
 
 /* 一条指令条。pos 是**显示位置**，条目下标从 multi_order 里取——拖动过程中两者
  * 不同；按 pos 建行、按 order 取内容，cui_reorder 才认得出被拖的是哪一条。 */
@@ -3344,13 +3359,15 @@ static void uv_multi_row(cui_ctx *ui, uv_page *p, uv_port *a, int pos, bool live
         }
         cui_tooltip(ui, "勾选：自动循环发送时发这一条");
 
-        /* ② 指令文本。撑开吃剩下的宽度，等宽字体——十六进制串按列对齐才好核对。 */
+        /* ② 指令文本。撑开吃剩下的宽度，等宽字体——十六进制串按列对齐才好核对。
+         * quiet：静息态就是一行字，聚焦时才长出边框。一行里还有备注、两个下拉、
+         * 两个按钮，每个都挂一块常亮的方框，整行会变成一张表格。 */
         snprintf(id, sizeof id, "uart.multi.text.%d.%d", a->slot, idx);
         cui_id fid = cui_make_id(ui, id);
         int r = cui_input(ui, id, it->text, sizeof it->text,
                           .size = CUI_SIZE_SM, .height = UV_ROW_CTRL_H,
                           .width = CUI_GROW(1), .font = CUI_FONT_MONO,
-                          .pad_x = 6, .radius = UV_MULTI_RADIUS,
+                          .pad_x = 6, .radius = UV_MULTI_RADIUS, .quiet = true,
                           .placeholder = "待发送的指令");
         bool focused = cui_focused_id(ui) == fid;
         if (r & CUI_SUBMITTED) {
@@ -3376,17 +3393,15 @@ static void uv_multi_row(cui_ctx *ui, uv_page *p, uv_port *a, int pos, bool live
             uv_multi_persist(a);
             a->multi_dirty = false;
         }
-        /* ③ 备注：就地编辑，回车或点别处保存（组件自己就是这个语义）。
-         * 宽度不固定：空的时候 72 点，有字之后按文字自己长到 300 点为止，说明
-         * 写得全才看得出这条是干什么的。boxed = 边框画在框里，不与左右相邻的
-         * 输入框、下拉重叠（默认那个外扩 7 点的画法会让两个框粘在一起）。 */
-        cui_gap(ui, UV_MULTI_NOTE_GAP);
+        /* ③ 备注：一个自绘的"文本 ↔ 输入框"。静息态就是一段灰字（没有底色、
+         * 没有边框、没有铅笔图标），点一下才变成带边框的字段，回车或点别处保存。
+         * 宽度按文字量算好、显式传给组件：进出编辑态都不变，整行不会因为"点进去
+         * 了"而抖一下。boxed 让内边距画在框里，不与左右相邻的控件重叠。 */
         snprintf(id, sizeof id, "uart.multi.note.%d.%d", a->slot, idx);
         if (cui_inline_edit(ui, id, it->note, sizeof it->note,
-                            .size = 12,
-                            .min_width = UV_MULTI_NOTE_MIN_W,
-                            .max_width = UV_MULTI_NOTE_MAX_W,
-                            .radius = UV_MULTI_RADIUS, .boxed = true,
+                            .size = UV_MULTI_NOTE_SIZE,
+                            .width = CUI_PX(uv_multi_note_width(ui, it->note)),
+                            .radius = UV_MULTI_RADIUS, .boxed = true, .plain = true,
                             .height = UV_ROW_CTRL_H,
                             .placeholder = "备注") & CUI_CHANGED)
             uv_multi_persist(a);
@@ -3396,7 +3411,7 @@ static void uv_multi_row(cui_ctx *ui, uv_page *p, uv_port *a, int pos, bool live
         snprintf(id, sizeof id, "uart.multi.enc.%d.%d", a->slot, idx);
         int enc = it->enc;
         if (cui_compact_select(ui, id, k_enc_items, UV_ENC_COUNT, &enc,
-                               .height = UV_ROW_CTRL_H,
+                               .height = UV_ROW_CTRL_H, .borderless = true,
                                .tooltip = "这条指令的编码：ASCII 原样发、HEX 按十六进制字节、ESC 解转义")) {
             it->enc = enc;
             uv_multi_persist(a);
@@ -3406,7 +3421,7 @@ static void uv_multi_row(cui_ctx *ui, uv_page *p, uv_port *a, int pos, bool live
         snprintf(id, sizeof id, "uart.multi.cr.%d.%d", a->slot, idx);
         int cr = it->cr;
         if (cui_compact_select(ui, id, k_cr_items, UV_CR_COUNT, &cr,
-                               .height = UV_ROW_CTRL_H,
+                               .height = UV_ROW_CTRL_H, .borderless = true,
                                .tooltip = "发送内容末尾追加的换行方式")) {
             it->cr = cr;
             uv_multi_persist(a);

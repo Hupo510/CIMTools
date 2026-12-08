@@ -845,6 +845,21 @@ int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_inp
              * 一块能打字的区域，边界交给外面的面板去画。 */
             bn->radius = CUI_CORNERS(0);
             bn->border = 0;
+        } else if (o->quiet) {
+            /* 静息态当**文本**看：不铺 SURFACE 底色、边框全透明，只有聚焦时才
+             * 长成输入框。边框仍留 1 点（透明）而不是 0——它在布局里占位，收掉
+             * 会让控件在聚焦那一刻宽出 2 点，整行跟着挪一下。 */
+            float rad = o->radius > 0 ? o->radius : CUI_MIN(ui->theme.radius_control, h * 0.5f);
+            bn->radius = CUI_CORNERS(rad);
+            bn->border = 1;
+            /* 静息态一点底色都不铺（连 hover 的那 5% 也不给）：这一行本来就该读成
+             * "几段文字 + 两个值"，鼠标扫过去整片泛白反而像在划选。要确认能不能改，
+             * 光标变 I 形就够。 */
+            bn->bg = disabled ? CUI_C(ui, SURFACE_MUTED)
+                              : cui_mix(cui__rgba(0, 0, 0, 0), CUI_C(ui, SURFACE), e->focus);
+            cui_color edge = has_error ? CUI_C(ui, DANGER) : cui__edge_on(ui);
+            bn->border_color = cui_mix(cui__rgba(0, 0, 0, 0), edge, e->focus);
+            if (e->focus > 0.01f) bn->elevation = CUI_ELEVATION_NONE;
         } else {
             /* 圆角：调用方给了就照给的来，否则跟主题走，再被高度夹一次——矮字段
              * 上不夹就成了半个胶囊。 */

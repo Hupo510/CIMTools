@@ -135,6 +135,10 @@ typedef struct cui_compact_select_opts {
     float width;               /* 触发器宽度（点）；0 表示按内容 */
     float height;              /* 高度（点）；0 表示 26 */
     const char *label;         /* 触发器内部的说明文字（"追加"），可为 NULL */
+    /* 去掉底色与边框：静息态就是"值 + 箭头"两个词，hover 时才浮起一层浅底，
+     * 展开时才是完整的下拉触发器。一行里控件多、每个都带框时整行像表格，用它
+     * 把"可点的值"和"要填的字段"区分开。 */
+    bool borderless;
 } cui_compact_select_opts;
 
 CUI_API bool cui_compact_select_ex(cui_ctx *ui, const char *id, const char *const *items, int count, int *index, const cui_compact_select_opts *opts);
