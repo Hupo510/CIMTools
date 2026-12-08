@@ -1139,6 +1139,13 @@ git -c user.name="DeepSeek-V4.1-Flash" \
   挂在布局框外面（左右各 7 点，为了和段落文字对齐），和相邻控件并排时会压进对方
   的间距，看上去两个框粘连；boxed 时 `cui_inline_edit` 还会把内部字段的左右内边距
   归零，编辑时文字起点才和静息态对齐（不归零会右跳 12 点）。
+- 备注的文字色传 `CUI_COLOR_TEXT_SECONDARY`（`cui_inline_edit` 为此加了 `color`
+  选项，吃语义令牌、每帧解析）：它是说明，比指令正文轻一档、比 placeholder 重，
+  深浅主题都由主题表决定。**别写死色值**，也不要在编辑态换回前景色——点进去变黑
+  像换了一段内容。
+- 指令与备注之间是 `cui_separator_ex(ui, CUI_COLOR_BORDER_STRONG)`：两段都是无框
+  灰字，不划线就是一句话读到底；而主题默认的 `BORDER` 在深色底上只比背景亮一点点，
+  1 点宽的线基本看不见（`cui_separator` 保持原样，用 BORDER）。
 - 设置栏的"自动循环发送"用 `UV_CHECK_GAP`（3），与单条发送那一行的勾选框同一个
   间距；"追加条目"压到 `UV_SEND_BTN_H`（24），和单条发送的"发送"按钮等高——
   `cui_button` 为此加了 `height` 选项（`CUI_SIZE_SM` 默认 30）。
