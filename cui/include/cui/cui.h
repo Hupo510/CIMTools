@@ -647,6 +647,9 @@ typedef struct cui_button_opts {
     cui_color color;           /* 文字与图标颜色，例如切换态图标使用 CUI_COLOR_ACCENT */
     float pad;                 /* 内容留白；0 用默认。纯图标按钮会按 `图标 + 2×pad` 定宽高，
                                 * 想让 x 贴着小卡片边缘时传 2 */
+    /* 高度（点）。0 用 size 对应的 control_sm/md/lg。把按钮压到和旁边输入框
+     * 一样高时用它——CUI_SIZE_SM 是 30，而面板里那排控件是 24。 */
+    float height;
 } cui_button_opts;
 
 CUI_API bool cui_button_ex(cui_ctx *ui, const char *label, const cui_button_opts *opts);
@@ -731,6 +734,9 @@ typedef struct cui_input_opts {
     /* 左右内边距（点）。0 用默认 12。塞进一排小控件的窄字段（"1000 ms"）
      * 用默认值会显得中间空一大截，传 6 就贴着字了。 */
     float pad_x;
+    /* 圆角（点）。0 用主题的 radius_control（10）；矮控件上它会被 h/2 再夹一次，
+     * 24 点高的字段就是半个胶囊。和同排的紧凑下拉（圆角 6）并排时传 6 才齐。 */
+    float radius;
 } cui_input_opts;
 
 /* 单行文本字段。返回 CUI_CHANGED / CUI_SUBMITTED（Enter）标志。 */
@@ -3230,6 +3236,20 @@ typedef struct cui_inline_edit_opts {
     float size;
     const char *placeholder;
     cui_size width;
+    /* 宽度自适应时（不传 width）的下限与上限，单位点。下限保证空的时候还有
+     * 一块能点的地方面，上限挡住"一段长备注把整行挤扁"。0 = 不限。 */
+    float min_width;
+    float max_width;
+    /* 圆角（点）。0 用主题的 radius_item；和同排的输入框、下拉对齐时传同一个数。 */
+    float radius;
+    /* 画成**独立控件**：内边距与边框画在布局框里，宽度 = 文字 + 内边距。
+     * 默认（false）是把内边距和边框挂在布局框外面（左右各 7 点），这样原地编辑
+     * 时文字能和周围段落文字对齐——但它与相邻控件并排时会压进对方的间距里，
+     * 看上去两个框粘在一起。列表行里用 true。 */
+    bool boxed;
+    /* 高度（点）。0 由行高推出来（正文 27 左右）。和同一排 24 点的输入框、下拉
+     * 并排时传 24，几个框的上沿下沿才齐。 */
+    float height;
 } cui_inline_edit_opts;
 CUI_API int cui_inline_edit_ex(cui_ctx *ui, const char *id, char *buf, size_t cap, const cui_inline_edit_opts *opts);
 

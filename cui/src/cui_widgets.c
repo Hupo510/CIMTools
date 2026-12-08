@@ -363,7 +363,10 @@ static bool cui__button_impl(cui_ctx *ui, cui_id id, const char *label, const ch
     cui__tween(ui, &st->focus, r.focus_visible ? 1.0f : 0.0f, CUI__T_FOCUS);
     cui__spring(ui, &st->press, r.pressed ? CUI__PRESS : 1.0f, CUI_SPRING_SNAPPY);
 
-    float h = cui__control_height(ui, o->size);
+    /* 高度：调用方可以压到和旁边那排输入框齐平（面板里的控件行是 24，而
+     * CUI_SIZE_SM 是 30）。压下来之后圆角、内容居中、纯图标按钮的方框都按
+     * 这个高度重算。 */
+    float h = o->height > 0 ? o->height : cui__control_height(ui, o->size);
     float fs = o->size == CUI_SIZE_SM ? ui->theme.text_sm : o->size == CUI_SIZE_LG ? ui->theme.text_lg - 1 : ui->theme.text_body;
     float icon_size = o->size == CUI_SIZE_SM ? 14.f : o->size == CUI_SIZE_LG ? 18.f : 16.f;
     float ipad = o->pad > 0 ? o->pad

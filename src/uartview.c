@@ -169,7 +169,8 @@
 /* 选项行里小控件的统一高度：周期输入框、追加下拉、发送按钮都是 24 点，一行里
  * 三种控件顶边底边齐平，不会因为各按各的 size（SM 是 30）而高低差几点。 */
 #define UV_ROW_CTRL_H         24.0f
-/* 勾选框的图标与文字之间的距离：默认 10 在"比正文还轻"的一行里显得空，收到 3 */
+/* 勾选框的图标与文字之间的距离：默认 10 在"比正文还轻"的一行里显得空，收到 3。
+ * 两条发送设置栏里的勾选框都用它——同一个面板的两行，间距不该一行松一行紧。 */
 #define UV_CHECK_GAP          3.0f
 #define UV_SEND_BUSY_MS       260u
 
@@ -3226,7 +3227,8 @@ static void uv_draw_single_send(cui_ctx *ui, uv_page *p, uv_port *a) {
          * 勾不上去的只有一种：周期越界。那时 a->timed_send 不动，这个勾下一帧
          * 自己退回去，状态栏说清范围——与"点了没反应"比起来，用户至少知道原因。 */
         bool timed = a->timed_send;
-        if (cui_checkbox(ui, "定时发送", &timed, .disabled = !live)) {
+        if (cui_checkbox(ui, "定时发送", &timed, .disabled = !live,
+                         .gap = UV_CHECK_GAP)) {
             if (timed && !uv_period_accept(p, a)) {
                 /* 周期不合法：保持停止 */
             } else {
@@ -3306,8 +3308,19 @@ static void uv_draw_single_send(cui_ctx *ui, uv_page *p, uv_port *a) {
 #define UV_MULTI_PAD_Y    2.0f
 #define UV_MULTI_PAD_L    6.0f
 #define UV_MULTI_PAD_R    4.0f
-/* 备注列宽：够写"复位""读版本"这种两三个字的说明，再宽就要挤指令文本了 */
-#define UV_MULTI_NOTE_W   104.0f
+/* 备注列宽：**最小值**，不是固定值。空的时候要有一块能点的地方面（"备注"两个字
+ * 加上内边距），有字之后按文字自己长——104 点固定宽会把"读到版本号后复位"这类
+ * 说明截掉一半。上限 300 点：备注字段本身只有 64 字节，21 个汉字约 280 点，
+ * 到这儿都能整句显示；再长就省略号（那已经不是备注，是段落了）。 */
+#define UV_MULTI_NOTE_MIN_W  72.0f
+#define UV_MULTI_NOTE_MAX_W  300.0f
+/* 指令文本与备注之间的额外空隙。其余列之间是 4，这两格中间再垫 4——加上垫片
+ * 两侧的列间距共 12：左边是撑开的输入框、右边是会自动变宽的备注框，两个带框的
+ * 控件挨在一起时 4 点看着就是"粘住了"。 */
+#define UV_MULTI_NOTE_GAP    4.0f
+/* 这一行控件的圆角：和同排的紧凑下拉（6）齐平。默认的 10 在 24 点高的控件上
+ * 就是半个胶囊，一排里几个胶囊连着看很像一整条。 */
+#define UV_MULTI_RADIUS      6.0f
 /* 两个下拉的宽度：编码最长 "ASCII"，换行最长 "CRLF"，按当前值自己量会在几项之间
  * 跳，固定宽度反而更稳（一行里控件多，跳一下整行都在动）。
  * 用的是面板里的紧凑下拉（cui_compact_select），不是通用 cui_select：后者按
@@ -3342,7 +3355,8 @@ static void uv_multi_row(cui_ctx *ui, uv_page *p, uv_port *a, int pos, bool live
         int r = cui_input(ui, id, it->text, sizeof it->text,
                           .size = CUI_SIZE_SM, .height = UV_ROW_CTRL_H,
                           .width = CUI_GROW(1), .font = CUI_FONT_MONO,
-                          .pad_x = 6, .placeholder = "待发送的指令");
+                          .pad_x = 6, .radius = UV_MULTI_RADIUS,
+                          .placeholder = "待发送的指令");
         bool focused = cui_focused_id(ui) == fid;
         if (r & CUI_SUBMITTED) {
             /* 回车 = 确认这一条：立刻落盘，光标留在原地可以接着改 */
@@ -3367,10 +3381,18 @@ static void uv_multi_row(cui_ctx *ui, uv_page *p, uv_port *a, int pos, bool live
             uv_multi_persist(a);
             a->multi_dirty = false;
         }
-        /* ③ 备注：就地编辑，回车或点别处保存（组件自己就是这个语义） */
+        /* ③ 备注：就地编辑，回车或点别处保存（组件自己就是这个语义）。
+         * 宽度不固定：空的时候 72 点，有字之后按文字自己长到 300 点为止，说明
+         * 写得全才看得出这条是干什么的。boxed = 边框画在框里，不与左右相邻的
+         * 输入框、下拉重叠（默认那个外扩 7 点的画法会让两个框粘在一起）。 */
+        cui_gap(ui, UV_MULTI_NOTE_GAP);
         snprintf(id, sizeof id, "uart.multi.note.%d.%d", a->slot, idx);
         if (cui_inline_edit(ui, id, it->note, sizeof it->note,
-                            .size = 12, .width = CUI_PX(UV_MULTI_NOTE_W),
+                            .size = 12,
+                            .min_width = UV_MULTI_NOTE_MIN_W,
+                            .max_width = UV_MULTI_NOTE_MAX_W,
+                            .radius = UV_MULTI_RADIUS, .boxed = true,
+                            .height = UV_ROW_CTRL_H,
                             .placeholder = "备注") & CUI_CHANGED)
             uv_multi_persist(a);
 
@@ -3456,7 +3478,7 @@ static void uv_multi_settings(cui_ctx *ui, uv_page *p, uv_port *a, bool live) {
          * 锁住。一条勾选的都没有也勾不上去——开了也只是每个周期报一次错。 */
         bool cyc = a->multi_cycle;
         if (cui_checkbox(ui, "自动循环发送", &cyc, .disabled = !live,
-                         .description = NULL)) {
+                         .gap = UV_CHECK_GAP, .description = NULL)) {
             int n = uv_multi_checked_count(a);
             if (cyc && n <= 0) {
                 uv_note(a, "没有勾选可发的指令");
@@ -3510,9 +3532,12 @@ static void uv_multi_settings(cui_ctx *ui, uv_page *p, uv_port *a, bool live) {
             }
         }
 
-        /* 追加条目：加到最上面（刚加的这条通常就是要马上填的），见 uv_multi_add */
+        /* 追加条目：加到最上面（刚加的这条通常就是要马上填的），见 uv_multi_add。
+         * 高度压到 24，和单条发送那颗"发送"按钮一样高——同一块面板的两条设置栏，
+         * 按钮不该一个 30 一个 24。 */
         if (cui_button(ui, "追加条目", .variant = CUI_BUTTON_SECONDARY,
                        .size = CUI_SIZE_SM, .icon = CUI_ICON_PLUS,
+                       .height = UV_SEND_BTN_H,
                        .tooltip = "在最上面加一条指令"))
             uv_multi_add(a);
     }

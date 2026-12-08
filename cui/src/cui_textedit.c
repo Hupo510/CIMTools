@@ -846,7 +846,9 @@ int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_inp
             bn->radius = CUI_CORNERS(0);
             bn->border = 0;
         } else {
-            float rad = CUI_MIN(ui->theme.radius_control, h * 0.5f);
+            /* 圆角：调用方给了就照给的来，否则跟主题走，再被高度夹一次——矮字段
+             * 上不夹就成了半个胶囊。 */
+            float rad = o->radius > 0 ? o->radius : CUI_MIN(ui->theme.radius_control, h * 0.5f);
             bn->radius = CUI_CORNERS(rad);
             if (o->icon || search_icon) bn->pad[3] = CUI__FIELD_PAD_ICON;
             bn->border = 1;

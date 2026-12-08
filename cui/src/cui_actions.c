@@ -841,10 +841,22 @@ int cui_inline_edit_ex(cui_ctx *ui, const char *id_str, char *buf, size_t cap, c
     cui_node *on = &ui->nodes[outer];
     on->dir = CUI_ROW; on->align = CUI_ALIGN_CENTER; on->gap = 8;
     on->pad[0] = on->pad[2] = 2; on->pad[1] = 6; on->pad[3] = 6;
-    on->radius = CUI_CORNERS(CUI__R_ITEM(ui));
-    on->tx = -7;   /* hang the padding and border outside, so the text lines up with the text around it */
+    on->radius = CUI_CORNERS(o->radius > 0 ? o->radius : CUI__R_ITEM(ui));
+    /* 默认把内边距与边框挂在布局框**外面**（左右各 7 点），原地编辑的文字才和
+     * 周围的段落文字对齐；boxed 时画在框里，当成一个普通控件参与这一行的排布
+     * ——否则它会压进相邻控件的间距，两个框看着粘在一起。 */
+    if (!o->boxed) on->tx = -7;
+    /* 高度：不传就由内容推（2 点上下内边距 + 一行字），传了就照传的来——和同一
+     * 排 24 点的输入框并排时，差这三点就看得出来两个框不齐。 */
+    if (o->height > 0) on->h = CUI_PX(o->height);
     if (o->width.kind) on->w = o->width;
-    else on->self_align = CUI__ALIGN_NOSTRETCH;
+    else {
+        on->self_align = CUI__ALIGN_NOSTRETCH;
+        /* 不传 width 就是按文字自己量：下限保证空的时候还有一块能点的地方，
+         * 上限挡住一段长备注把整行挤扁。两个都作用在 measure 的夹取上。 */
+        if (o->min_width > 0) on->min_w = o->min_width;
+        if (o->max_width > 0) on->max_w = o->max_width;
+    }
     if (!st->editing) {
         cui_interact r = cui__interact(ui, id, CUI_IF_FOCUSABLE);
         cui__tween(ui, &st->hover, r.hovered ? 1.0f : 0.0f, CUI__T_HOVER);
@@ -897,7 +909,14 @@ int cui_inline_edit_ex(cui_ctx *ui, const char *id_str, char *buf, size_t cap, c
     if (fn >= 0) {
         ui->nodes[fn].h = CUI_PX(lh);
         float tw = cui__text_width(ui, font, size, buf, -1, false);
-        if (!o->width.kind) { ui->nodes[fn].w = CUI_PX(CUI_MAX(80.0f, tw + 24)); ui->nodes[fn].min_w = 0; }
+        if (!o->width.kind) {
+            float w = CUI_MAX(o->min_width > 0 ? o->min_width : 80.0f, tw + 24);
+            /* 上限要扣掉外框自己的左右内边距与边框（6+6+1+1），不然输入框会把
+             * outer 撑过 max_width，多出来的两点被裁在框外 */
+            if (o->max_width > 0) w = CUI_MIN(w, CUI_MAX(60.0f, o->max_width - 14.0f));
+            ui->nodes[fn].w = CUI_PX(w);
+            ui->nodes[fn].min_w = 0;
+        }
     }
     cui__close(ui);
     if (!cancel && ((f & CUI_SUBMITTED) || (ui->focus != fid && st->editing))) {
