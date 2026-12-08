@@ -511,6 +511,10 @@ CUI_API cui_id cui_column_begin(cui_ctx *ui, const cui_box *opts);
 CUI_API void cui_spacer(cui_ctx *ui);                         /* 弹性空间 */
 CUI_API void cui_gap(cui_ctx *ui, float size);                /* 固定空间 */
 CUI_API void cui_separator(cui_ctx *ui);                      /* 细线，跟随父级方向 */
+/* 带颜色的细线。color 传 0/未设置时用主题 BORDER——深色主题下那条线只比背景亮
+ * 一点点，夹在两段灰字中间基本看不见；要它当分隔用得传 BORDER_STRONG 这类更实的
+ * 颜色。尺寸、方向与 cui_separator 完全一致（行里 1 点宽、高填满）。 */
+CUI_API void cui_separator_ex(cui_ctx *ui, cui_color color);
 
 /* 卡片：带边框、内边距宽裕的表面。 */
 typedef struct cui_card_opts {
@@ -3260,6 +3264,9 @@ typedef struct cui_inline_edit_opts {
      * 挂一块常驻的灰底，看着像第八个按钮；而编辑时又确实需要边框告诉用户"光标在
      * 这里"。配合显式的 `width` 用：宽度由调用方按文字量算好，进出编辑态都不跳。 */
     bool plain;
+    /* 文字颜色。不传（或传全透明）跟随主题前景色；也可以直接传语义令牌
+     * （`CUI_COLOR_TEXT_SECONDARY` 这类），每帧解析，换主题时自动跟着变。 */
+    cui_color color;
 } cui_inline_edit_opts;
 CUI_API int cui_inline_edit_ex(cui_ctx *ui, const char *id, char *buf, size_t cap, const cui_inline_edit_opts *opts);
 

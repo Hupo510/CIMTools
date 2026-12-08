@@ -466,7 +466,7 @@ void cui_gap(cui_ctx *ui, float size) {
  * @param ui 上下文，不可为 NULL
  * @note 线宽固定 1 逻辑点，不随 DPI 加粗，避免细线发虚
  */
-void cui_separator(cui_ctx *ui) {
+void cui_separator_ex(cui_ctx *ui, cui_color color) {
     int cur = cui__current(ui);
     bool row = cur >= 0 && ui->nodes[cur].dir == CUI_ROW;
     /* 状态栏里的分隔线也占宽度（1 点线 + 两边的间距）。不记这笔账，栏就会在
@@ -474,9 +474,11 @@ void cui_separator(cui_ctx *ui) {
     if (row && !cui__status_fits_sep(ui, cur)) return;
     int i = cui__leaf(ui, 0, row ? CUI_PX(1) : CUI_FILL, row ? CUI_FILL : CUI_PX(1));
     cui_node *n = &ui->nodes[i];
-    n->bg = CUI_C(ui, BORDER);
+    n->bg = cui__color_set(color) ? cui_color_of(ui, color) : CUI_C(ui, BORDER);
     n->self_align = CUI_ALIGN_STRETCH;
 }
+
+void cui_separator(cui_ctx *ui) { cui_separator_ex(ui, CUI_TRANSPARENT); }
 
 /* ------------------------------------------------------------------------ */
 /* 布局 */

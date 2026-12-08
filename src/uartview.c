@@ -3396,13 +3396,19 @@ static void uv_multi_row(cui_ctx *ui, uv_page *p, uv_port *a, int pos, bool live
         /* ③ 备注：一个自绘的"文本 ↔ 输入框"。静息态就是一段灰字（没有底色、
          * 没有边框、没有铅笔图标），点一下才变成带边框的字段，回车或点别处保存。
          * 宽度按文字量算好、显式传给组件：进出编辑态都不变，整行不会因为"点进去
-         * 了"而抖一下。boxed 让内边距画在框里，不与左右相邻的控件重叠。 */
+         * 了"而抖一下。boxed 让内边距画在框里，不与左右相邻的控件重叠。
+         * 颜色用 TEXT_SECONDARY：它是"说明"，比指令正文轻一档，又比 placeholder
+         * 重；传令牌而不是实色，换主题时自己会跟着变。 */
+        /* 指令与备注之间一条竖线。两段都是没有框的灰字，中间不划线就是一句话
+         * 读到底，看不出"发什么"到"为什么发"的分界。用 BORDER_STRONG：主题默认
+         * 的 BORDER 在深色底上只比背景亮一点点，1 点宽的线基本看不见。 */
+        cui_separator_ex(ui, CUI_COLOR_BORDER_STRONG);
         snprintf(id, sizeof id, "uart.multi.note.%d.%d", a->slot, idx);
         if (cui_inline_edit(ui, id, it->note, sizeof it->note,
                             .size = UV_MULTI_NOTE_SIZE,
                             .width = CUI_PX(uv_multi_note_width(ui, it->note)),
                             .radius = UV_MULTI_RADIUS, .boxed = true, .plain = true,
-                            .height = UV_ROW_CTRL_H,
+                            .height = UV_ROW_CTRL_H, .color = CUI_COLOR_TEXT_SECONDARY,
                             .placeholder = "备注") & CUI_CHANGED)
             uv_multi_persist(a);
 
@@ -3430,7 +3436,7 @@ static void uv_multi_row(cui_ctx *ui, uv_page *p, uv_port *a, int pos, bool live
         /* ⑥ 单独发这一条 */
         if (cui_status_button(ui, "发送", CUI_STATUS_IDLE,
                               .icon = CUI_CODICON_SEND,
-                              .variant = CUI_BUTTON_PRIMARY,
+                              .variant = CUI_BUTTON_GHOST,
                               .size = CUI_SIZE_SM,
                               .height = UV_ROW_CTRL_H,
                               .busy_label = "发送",

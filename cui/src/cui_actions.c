@@ -871,8 +871,13 @@ int cui_inline_edit_ex(cui_ctx *ui, const char *id_str, char *buf, size_t cap, c
         if (r.hovered) cui__set_cursor(ui, CUI_CURSOR_TEXT);
         cui__open(ui, outer);
         bool empty = !buf[0];
+        /* 颜色：调用方给了就用（令牌在这里解析成实色，主题换了下一帧自然跟着变），
+         * 没给跟随主题前景色。空的时候一律用弱化的占位色——"备注"两个字是提示，
+         * 不该和真填了内容一样重。 */
+        cui_color fg = cui__color_set(o->color) ? cui_color_of(ui, o->color)
+                                                : CUI_C(ui, FOREGROUND);
         int t = cui__text_node(ui, empty ? (o->placeholder ? o->placeholder : "Untitled") : buf, -1, font, size,
-                               empty ? CUI_C(ui, TEXT_MUTED) : CUI_C(ui, FOREGROUND), false);
+                               empty ? CUI_C(ui, TEXT_MUTED) : fg, false);
         ui->nodes[t].line_height = lh / size;
         if (o->width.kind) ui->nodes[t].w = CUI_FILL;
         /* 铅笔是"这里能改"的提示，只对长在正文里的内联编辑有意义；plain 的备注
@@ -909,6 +914,10 @@ int cui_inline_edit_ex(cui_ctx *ui, const char *id_str, char *buf, size_t cap, c
     cui_input_opts io;
     memset(&io, 0, sizeof io);
     io.placeholder = o->placeholder;
+    /* 编辑态的文字颜色跟着静息态走：备注是灰字，点进去变成黑字会像换了一段内容。
+     * 这里必须给实色——`cui_input` 的 color 用 alpha 判断"有没有设置"，令牌的
+     * alpha 是 0，直接传进去会被当成没设置。 */
+    if (cui__color_set(o->color)) io.color = cui_color_of(ui, o->color);
     ui->tf_override = true;
     ui->tf_font = font;
     ui->tf_size = size;
