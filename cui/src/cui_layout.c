@@ -480,6 +480,60 @@ void cui_separator_ex(cui_ctx *ui, cui_color color) {
 
 void cui_separator(cui_ctx *ui) { cui_separator_ex(ui, CUI_TRANSPARENT); }
 
+/* 虚线的参数与颜色。颜色存令牌、绘制时再解析：主题切了不用重建节点，下一帧
+ * 自己就是新颜色。 */
+typedef struct {
+    cui_color color;
+    float dash, gap;
+} cui__sep_dash;
+
+/**
+ * @brief 把一条虚线分隔画到节点矩形里。
+ *
+ * 节点本身没有底色（`bg` 为 0），线全在这里画：竖线取节点宽度当线宽、从上往下
+ * 按 dash/gap 交替画小段，横线反之。用 `cui_draw_line` 而不是一串 1 点小矩形，
+ * 是因为线的抗锯齿按走向处理，1 点宽的短竖段才不会被糊成两列半透明像素。
+ *
+ * @param ui   上下文
+ * @param n    分隔线节点（`rect` 已由布局算好）
+ * @param data `cui__sep_dash *`，帧内有效
+ */
+static void cui__paint_dashed_sep(cui_ctx *ui, cui_node *n, void *data) {
+    cui__sep_dash *p = data;
+    cui_color c = cui_color_of(ui, p->color);
+    cui_rect r = n->rect;
+    float period = p->dash + p->gap;
+    if (period <= 0.01f || r.w <= 0 || r.h <= 0) return;
+    if (r.w <= r.h) {
+        float x = r.x + r.w * 0.5f, th = CUI_MAX(1.0f, r.w);
+        for (float y = r.y; y < r.y + r.h - 0.01f; y += period) {
+            float y1 = CUI_MIN(y + p->dash, r.y + r.h);
+            cui_draw_line(ui, (cui_vec2){ x, y }, (cui_vec2){ x, y1 }, th, c);
+        }
+    } else {
+        float y = r.y + r.h * 0.5f, th = CUI_MAX(1.0f, r.h);
+        for (float x = r.x; x < r.x + r.w - 0.01f; x += period) {
+            float x1 = CUI_MIN(x + p->dash, r.x + r.w);
+            cui_draw_line(ui, (cui_vec2){ x, y }, (cui_vec2){ x1, y }, th, c);
+        }
+    }
+}
+
+void cui_separator_dashed(cui_ctx *ui, cui_color color, float dash, float gap) {
+    int cur = cui__current(ui);
+    bool row = cur >= 0 && ui->nodes[cur].dir == CUI_ROW;
+    if (row && !cui__status_fits_sep(ui, cur)) return;
+    int i = cui__leaf(ui, 0, row ? CUI_PX(1) : CUI_FILL, row ? CUI_FILL : CUI_PX(1));
+    cui_node *n = &ui->nodes[i];
+    cui__sep_dash *p = cui__frame_alloc(ui, sizeof *p);
+    p->color = cui__color_set(color) ? color : CUI_COLOR_BORDER;
+    p->dash = dash > 0 ? dash : 2.0f;
+    p->gap = gap > 0 ? gap : 2.0f;
+    n->paint = cui__paint_dashed_sep;
+    n->paint_data = p;
+    n->self_align = CUI_ALIGN_STRETCH;
+}
+
 /* ------------------------------------------------------------------------ */
 /* 布局 */
 /* ------------------------------------------------------------------------ */

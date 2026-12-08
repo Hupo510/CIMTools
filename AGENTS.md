@@ -1143,9 +1143,13 @@ git -c user.name="DeepSeek-V4.1-Flash" \
   选项，吃语义令牌、每帧解析）：它是说明，比指令正文轻一档、比 placeholder 重，
   深浅主题都由主题表决定。**别写死色值**，也不要在编辑态换回前景色——点进去变黑
   像换了一段内容。
-- 指令与备注之间是 `cui_separator_ex(ui, CUI_COLOR_BORDER_STRONG)`：两段都是无框
-  灰字，不划线就是一句话读到底；而主题默认的 `BORDER` 在深色底上只比背景亮一点点，
-  1 点宽的线基本看不见（`cui_separator` 保持原样，用 BORDER）。
+- 指令与备注之间是 `cui_separator_dashed(ui, CUI_COLOR_BORDER, 3, 3)`：两段都是无框
+  灰字，不划线就是一句话读到底。**颜色取 `CUI_COLOR_BORDER`**——和指令条自己的行框
+  （`cui_reorder` 的行壳用 `CUI_C(ui, BORDER)`）同一个色，这条线属于"行的结构"，不该
+  比行框更显眼。它很淡，实线（尤其 1 点宽的竖线）在深色底上几乎看不见；做成虚线后
+  2 实 2 虚的段落在 24 点高上正好 6 段、3 实 3 虚 4 段，能看出"这里有个分界"又不抢
+  文字。虚线走节点的 `paint` 回调（`cui__paint_dashed_sep`），颜色存令牌、绘制时解析，
+  换主题自动跟随；`cui_separator` / `cui_separator_ex` 保持原样（实线，默认 BORDER）。
 - 设置栏的"自动循环发送"用 `UV_CHECK_GAP`（3），与单条发送那一行的勾选框同一个
   间距；"追加条目"压到 `UV_SEND_BTN_H`（24），和单条发送的"发送"按钮等高——
   `cui_button` 为此加了 `height` 选项（`CUI_SIZE_SM` 默认 30）。

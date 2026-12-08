@@ -3399,10 +3399,14 @@ static void uv_multi_row(cui_ctx *ui, uv_page *p, uv_port *a, int pos, bool live
          * 了"而抖一下。boxed 让内边距画在框里，不与左右相邻的控件重叠。
          * 颜色用 TEXT_SECONDARY：它是"说明"，比指令正文轻一档，又比 placeholder
          * 重；传令牌而不是实色，换主题时自己会跟着变。 */
-        /* 指令与备注之间一条竖线。两段都是没有框的灰字，中间不划线就是一句话
-         * 读到底，看不出"发什么"到"为什么发"的分界。用 BORDER_STRONG：主题默认
-         * 的 BORDER 在深色底上只比背景亮一点点，1 点宽的线基本看不见。 */
-        cui_separator_ex(ui, CUI_COLOR_BORDER_STRONG);
+
+        /* 指令与备注之间一条竖虚线。两段都是没有框的字，中间不划线就是一句话
+         * 读到底，看不出"发什么"到"为什么发"的分界。
+         * 颜色跟指令条自己的边框一个色（CUI_COLOR_BORDER，`cui_reorder` 的行壳
+         * 用的也是它）：这条线属于"这一行的结构"，不该比行框更显眼。
+         * 3 实 3 虚：24 点高的行正好 4 段，段够长才看得出是虚线（2/2 在缩放屏上
+         * 糊成一串点）。 */
+        cui_separator_dashed(ui, CUI_COLOR_BORDER, 3.0f, 3.0f);
         snprintf(id, sizeof id, "uart.multi.note.%d.%d", a->slot, idx);
         if (cui_inline_edit(ui, id, it->note, sizeof it->note,
                             .size = UV_MULTI_NOTE_SIZE,
