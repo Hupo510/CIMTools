@@ -186,6 +186,8 @@ typedef struct {
      * 变了才置 pending，去抖 0.6 秒再落盘——文本框每敲一个字都要写盘的话
      * 磁盘和锁都受不了。 */
     cim_send_state send;
+    /* 多条发送的指令条：与单条共用 period_ms，条目各自带编码/追加/勾选。 */
+    cim_send_multi multi;
     bool send_pending;
     unsigned long long send_at;
 
@@ -469,29 +471,83 @@ static void cfg_apply_send(const json_t *root) {
     memset(&g.send, 0, sizeof g.send);
     g.send.cr_index = 0;                       /* CRLF */
     g.send.period_ms = CFG_SEND_PERIOD_DEF;
+    memset(&g.multi, 0, sizeof g.multi);
+    g.multi.period_ms = CFG_SEND_PERIOD_DEF;
 
-    json_t *single = json_object_get(json_object_get(root, "send"), "single");
-    if (!json_is_object(single)) return;
+    json_t *send = json_object_get(root, "send");
+    json_t *single = json_object_get(send, "single");
+    if (json_is_object(single)) {
+        json_t *text = json_object_get(single, "text");
+        if (json_is_string(text)) {
+            const char *v = json_string_value(text);
+            snprintf(g.send.text, sizeof g.send.text, "%s", v ? v : "");
+        }
+        json_t *cr = json_object_get(single, "append");
+        if (json_is_integer(cr)) {
+            json_int_t v = json_integer_value(cr);
+            if (v >= 0 && v <= 3) g.send.cr_index = (int)v;
+        }
+        json_t *period = json_object_get(single, "period_ms");
+        if (json_is_integer(period)) {
+            json_int_t v = json_integer_value(period);
+            if (v >= CFG_SEND_PERIOD_MIN && v <= CFG_SEND_PERIOD_MAX) g.send.period_ms = (int)v;
+        }
+        g.send.hex = json_is_true(json_object_get(single, "hex"));
+        g.send.esc = json_is_true(json_object_get(single, "esc"));
+        g.send.rts = json_is_true(json_object_get(single, "rts"));
+        g.send.dtr = json_is_true(json_object_get(single, "dtr"));
+    }
 
-    json_t *text = json_object_get(single, "text");
-    if (json_is_string(text)) {
-        const char *v = json_string_value(text);
-        snprintf(g.send.text, sizeof g.send.text, "%s", v ? v : "");
+    /* 多条发送：{"period_ms": n, "items": [{text,note,enc,append,on}, ...]} */
+    bool have_multi_period = false;
+    json_t *multi = json_object_get(send, "multi");
+    if (json_is_object(multi)) {
+        json_t *period = json_object_get(multi, "period_ms");
+        if (json_is_integer(period)) {
+            json_int_t v = json_integer_value(period);
+            if (v >= CFG_SEND_PERIOD_MIN && v <= CFG_SEND_PERIOD_MAX) {
+                g.multi.period_ms = (int)v;
+                have_multi_period = true;
+            }
+        }
+        json_t *items = json_object_get(multi, "items");
+        if (json_is_array(items)) {
+            size_t n = json_array_size(items);
+            if (n > CIM_CONFIG_SEND_ITEM_MAX) n = CIM_CONFIG_SEND_ITEM_MAX;
+            for (size_t i = 0; i < n; i++) {
+                json_t *it = json_array_get(items, i);
+                if (!json_is_object(it)) continue;
+                cim_send_item *d = &g.multi.items[g.multi.count];
+                memset(d, 0, sizeof *d);
+                json_t *text = json_object_get(it, "text");
+                if (json_is_string(text)) {
+                    const char *v = json_string_value(text);
+                    snprintf(d->text, sizeof d->text, "%s", v ? v : "");
+                }
+                json_t *note = json_object_get(it, "note");
+                if (json_is_string(note)) {
+                    const char *v = json_string_value(note);
+                    snprintf(d->note, sizeof d->note, "%s", v ? v : "");
+                }
+                json_t *enc = json_object_get(it, "enc");
+                if (json_is_integer(enc)) {
+                    json_int_t v = json_integer_value(enc);
+                    if (v >= 0 && v <= 2) d->enc = (int)v;
+                }
+                json_t *cr = json_object_get(it, "append");
+                if (json_is_integer(cr)) {
+                    json_int_t v = json_integer_value(cr);
+                    if (v >= 0 && v <= 3) d->cr = (int)v;
+                }
+                d->on = json_is_true(json_object_get(it, "on"));
+                g.multi.count++;
+            }
+        }
     }
-    json_t *cr = json_object_get(single, "append");
-    if (json_is_integer(cr)) {
-        json_int_t v = json_integer_value(cr);
-        if (v >= 0 && v <= 3) g.send.cr_index = (int)v;
-    }
-    json_t *period = json_object_get(single, "period_ms");
-    if (json_is_integer(period)) {
-        json_int_t v = json_integer_value(period);
-        if (v >= CFG_SEND_PERIOD_MIN && v <= CFG_SEND_PERIOD_MAX) g.send.period_ms = (int)v;
-    }
-    g.send.hex = json_is_true(json_object_get(single, "hex"));
-    g.send.esc = json_is_true(json_object_get(single, "esc"));
-    g.send.rts = json_is_true(json_object_get(single, "rts"));
-    g.send.dtr = json_is_true(json_object_get(single, "dtr"));
+    /* 周期是**一份**：两个页签说的是同一个"每隔多久发一次"，分开存只会让用户
+     * 在两个页签里看到两个数字。谁在盘上有值就以谁为准，另一个跟着它走。 */
+    if (have_multi_period) g.send.period_ms = g.multi.period_ms;
+    else g.multi.period_ms = g.send.period_ms;
 }
 
 /* 整份应用（root 为 NULL 就是"全用默认值"）。文件是权威的：缺什么就回什么默认，
@@ -943,8 +999,8 @@ static void cfg_patch_ports(json_t *root) {    char merged[CIM_CONFIG_PORT_MAX][
     json_object_set_new(uart, "ports", out);
 }
 
-/* 单条发送面板。整棵 "send.single" 覆盖（这是"最后一次用过的样子"，没有并集
- * 可言）；"send" 下将来别的子对象（比如多条发送）不动。 */
+/* 发送面板。整棵 "send.single" / "send.multi" 覆盖（这是"最后一次用过的样子"，
+ * 没有并集可言）。 */
 static void cfg_patch_send(json_t *root) {
     json_t *send = json_object_get(root, "send");
     if (!json_is_object(send)) {
@@ -960,6 +1016,22 @@ static void cfg_patch_send(json_t *root) {
     json_object_set_new(single, "rts", json_boolean(g.send.rts));
     json_object_set_new(single, "dtr", json_boolean(g.send.dtr));
     json_object_set_new(send, "single", single);
+
+    json_t *multi = json_object();
+    json_object_set_new(multi, "period_ms", json_integer(g.multi.period_ms));
+    json_t *items = json_array();
+    for (int i = 0; i < g.multi.count; i++) {
+        const cim_send_item *it = &g.multi.items[i];
+        json_t *o = json_object();
+        json_object_set_new(o, "text", json_string(it->text));
+        json_object_set_new(o, "note", json_string(it->note));
+        json_object_set_new(o, "enc", json_integer(it->enc));
+        json_object_set_new(o, "append", json_integer(it->cr));
+        json_object_set_new(o, "on", json_boolean(it->on));
+        json_array_append_new(items, o);
+    }
+    json_object_set_new(multi, "items", items);
+    json_object_set_new(send, "multi", multi);
 }
 
 /* 收藏卡：整张表覆盖（顺序即语义，没有"并集"可言）。写在 uart 下面：
@@ -1479,6 +1551,53 @@ bool cim_config_set_send_single(const cim_send_state *s) {
 
     if (!memcmp(&g.send, &v, sizeof v)) return false;   /* 逐字节比：全是 POD */
     g.send = v;
+    g.multi.period_ms = v.period_ms;    /* 周期是一份，见 cfg_apply_send 末尾 */
+    g.send_pending = true;
+    g.send_at = GetTickCount64();
+    return true;
+}
+
+/* ---- 多条发送的指令条 ---- */
+const cim_send_multi *cim_config_send_multi(void) {
+    cim_config_load();
+    return &g.multi;
+}
+
+bool cim_config_set_send_multi(const cim_send_multi *m) {
+    cim_config_load();
+    if (!m) return false;
+    cim_send_multi v;
+    memset(&v, 0, sizeof v);
+    v.period_ms = (m->period_ms >= CFG_SEND_PERIOD_MIN && m->period_ms <= CFG_SEND_PERIOD_MAX)
+                      ? m->period_ms : CFG_SEND_PERIOD_DEF;
+    int n = m->count;
+    if (n < 0) n = 0;
+    if (n > CIM_CONFIG_SEND_ITEM_MAX) n = CIM_CONFIG_SEND_ITEM_MAX;
+    v.count = n;
+    for (int i = 0; i < n; i++) {
+        const cim_send_item *s = &m->items[i];
+        cim_send_item *d = &v.items[i];
+        snprintf(d->text, sizeof d->text, "%s", s->text);
+        snprintf(d->note, sizeof d->note, "%s", s->note);
+        d->enc = (s->enc >= 0 && s->enc <= 2) ? s->enc : 0;
+        d->cr = (s->cr >= 0 && s->cr <= 3) ? s->cr : 0;
+        d->on = s->on;
+    }
+    if (!memcmp(&g.multi, &v, sizeof v)) return false;   /* 逐字节比：全是 POD */
+    g.multi = v;
+    g.send.period_ms = v.period_ms;     /* 周期是一份，见 cfg_apply_send 末尾 */
+    g.send_pending = true;
+    g.send_at = GetTickCount64();
+    return true;
+}
+
+bool cim_config_set_send_period(int period_ms) {
+    cim_config_load();
+    int v = (period_ms >= CFG_SEND_PERIOD_MIN && period_ms <= CFG_SEND_PERIOD_MAX)
+                ? period_ms : CFG_SEND_PERIOD_DEF;
+    if (g.send.period_ms == v && g.multi.period_ms == v) return false;
+    g.send.period_ms = v;
+    g.multi.period_ms = v;
     g.send_pending = true;
     g.send_at = GetTickCount64();
     return true;

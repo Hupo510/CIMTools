@@ -174,6 +174,42 @@ const cim_send_state *cim_config_send_single(void);
  * 输入框每敲一个字都调它也不会把磁盘写爆（见 cim_config_tick）。 */
 bool cim_config_set_send_single(const cim_send_state *s);
 
+/* ---- 多条发送的指令条 ----
+ * 面板上每一行是一条可单独配置的指令：待发送文本、备注、编码格式、末尾追加的
+ * 换行、以及"参与自动循环发送"的勾选。顺序即数组顺序（0 号在最上面），拖动重排
+ * 之后界面把整表推回来，所以这张表本身就是显示顺序。
+ *
+ * 与单条发送共用同一个周期字段（period_ms）：两个页签说的都是"每隔多久发一次"，
+ * 分开存只会让用户在两个页签之间看到两个不一样的数字。
+ *
+ * 循环/定时的**开关**同样不存（见上面那段说明），勾选是条目自身的属性，存。 */
+#define CIM_CONFIG_SEND_ITEM_MAX 32
+#define CIM_CONFIG_SEND_ITEM_TEXT_CAP 1024
+#define CIM_CONFIG_SEND_ITEM_NOTE_CAP 64
+
+typedef struct {
+    char text[CIM_CONFIG_SEND_ITEM_TEXT_CAP];
+    char note[CIM_CONFIG_SEND_ITEM_NOTE_CAP];
+    int enc;                 /* 0=ASCII 1=HEX 2=ESC */
+    int cr;                  /* 0=CRLF 1=LF 2=CR 3=无（与 uartview 的 UV_CR_* 同序） */
+    bool on;                 /* 勾选：自动循环发送时发这一条 */
+} cim_send_item;
+
+typedef struct {
+    int period_ms;           /* 与单条发送共用，见上 */
+    int count;               /* 0..CIM_CONFIG_SEND_ITEM_MAX */
+    cim_send_item items[CIM_CONFIG_SEND_ITEM_MAX];
+} cim_send_multi;
+
+/* 当前那一份（进程内有效，别改它）。没配置过时是空表。 */
+const cim_send_multi *cim_config_send_multi(void);
+/* 覆盖保存（越界字段会被归一化，多余条目被丢弃）。没变返回 false。 */
+bool cim_config_set_send_multi(const cim_send_multi *m);
+/* 只改周期。两个页签共用一个数（见 cim_send_multi.period_ms），所以单独给一个
+ * 入口：设置栏里的周期是逐帧读的，不该顺带把整张指令表（含正在编辑的文本）
+ * 每帧写一遍。越界按默认值处理，没变返回 false。 */
+bool cim_config_set_send_period(int period_ms);
+
 /* ---- 串口参数收藏 ----
  * 主页"打开串口"左边的星标把当前的一组参数存成一张卡片，卡片排在卡片下面。
  * 表本身就是显示顺序：0 号在最前。打开串口成功后，刚载入的那一组会被提到最前

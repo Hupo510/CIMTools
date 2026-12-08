@@ -150,8 +150,14 @@
 #define UV_CR_CR              2
 #define UV_CR_NONE            3
 #define UV_CR_COUNT           4
-/* 多条发送的指令区：一行一条，空行跳过 */
-#define UV_MULTI_CAP          4096
+/* 多条发送里每条指令自己的编码格式（单条发送用两个互斥勾选框，条目里换成下拉：
+ * 一行要放的东西太多，两个勾选框加两个词太占地方）。顺序即下拉顺序。 */
+#define UV_ENC_ASCII          0
+#define UV_ENC_HEX            1
+#define UV_ENC_ESC            2
+#define UV_ENC_COUNT          3
+/* 多条发送的指令条数上限（与配置里的表一致） */
+#define UV_MULTI_ITEM_MAX     CIM_CONFIG_SEND_ITEM_MAX
 /* 定时发送的周期（毫秒）。10 是 Windows 定时器分辨率的下限，再小只会空转 */
 #define UV_PERIOD_MIN         10
 #define UV_PERIOD_MAX         600000
@@ -321,11 +327,21 @@ typedef struct uv_port {
     unsigned long long tx_total;
     bool rts, dtr;
     ULONGLONG next_send_tick;
-    char multi[UV_MULTI_CAP];        /* 多条发送：一行一条指令 */
+    /* 多条发送：一行的样子由条目自己带（文本、备注、编码、追加、勾选），
+     * 表本身就是显示顺序——拖动重排之后整表推回配置，下次启动照着铺。
+     * multi_order 是这一帧给 cui_reorder 的显示顺序，正常是恒等置换；松手那一帧
+     * 由它把条目真正搬一遍，搬完立刻恢复恒等（见 uv_multi_apply_order）。 */
+    cim_send_item multi_items[UV_MULTI_ITEM_MAX];
+    int multi_order[UV_MULTI_ITEM_MAX];
+    int multi_count;
     bool multi_cycle;                /* 多条发送按周期轮流发 */
     int multi_next;                  /* 轮到第几条（0 起） */
     ULONGLONG next_multi_tick;
-
+    /* 指令文本是"回车或失焦才落盘"的：输入框边打边改缓冲，但只有提交/离开才写
+     * 配置。multi_edit 记着"焦点在哪一条的输入框上"（-1 = 不在任何一条上），
+     * multi_dirty 表示缓冲里还有没落盘的改动：焦点一离开那一条就把整表写一次。 */
+    int multi_edit;
+    bool multi_dirty;
     /* 这一路最近一次发送的反馈（"已发送 7 B（CRLF）"、"发送失败（错误 5）"…），
      * 显示在 Tx 后面、几秒后退场。发送是这一路的动作，反馈就贴着它的读数，
      * 不该跑到窗口底部那条公共状态栏上去——那里说的是"设备怎么了"，不是"我刚发了什么"。 */
@@ -391,6 +407,11 @@ struct uv_page {
     bool fav_loaded;
     cim_favorite fav_loaded_cfg;
     int fav_delete;                  /* 本帧被点了 x 的卡片，-1 = 没有 */
+    /* 多条发送的"删除这一条？"确认框。它在页这一层画（模态浮层，不该被功能区
+     * 那个裁剪盒切掉），所以状态也放在页上：哪一路的哪一条、开没开。 */
+    bool multi_del_open;
+    int multi_del_slot;
+    int multi_del_at;
 
     uv_port slots[UV_MAX_PORTS];
     int active_slot;                 /* 选中的那个标签页：-1 表示停在主页 */
@@ -743,6 +764,31 @@ static void uv_send_restore(uv_port *a) {
     a->dtr = s->dtr;
 }
 
+/* 多条发送的指令条从配置里铺回来。一条都没有时给一条空行：空列表加上一个
+ * "追加条目"按钮，第一眼看不出这块是干什么的，也点不准。 */
+static void uv_multi_restore(uv_port *a) {
+    const cim_send_multi *m = cim_config_send_multi();
+    a->multi_count = 0;
+    if (m) {
+        int n = m->count;
+        if (n < 0) n = 0;
+        if (n > UV_MULTI_ITEM_MAX) n = UV_MULTI_ITEM_MAX;
+        memcpy(a->multi_items, m->items, sizeof(cim_send_item) * (size_t)n);
+        a->multi_count = n;
+        if (m->period_ms >= UV_PERIOD_MIN && m->period_ms <= UV_PERIOD_MAX)
+            snprintf(a->period, sizeof a->period, "%d", m->period_ms);
+    }
+    if (a->multi_count == 0) {
+        memset(&a->multi_items[0], 0, sizeof a->multi_items[0]);
+        a->multi_items[0].enc = UV_ENC_ASCII;
+        a->multi_items[0].cr = UV_CR_CRLF;
+        a->multi_items[0].on = true;
+        a->multi_count = 1;
+    }
+    for (int i = 0; i < UV_MULTI_ITEM_MAX; i++) a->multi_order[i] = i;
+    a->multi_next = 0;
+}
+
 /* 找一个空槽位并把要复用的缓冲接上。缓冲和临界区在页面存续期间一直留着，
  * 所以反复开关串口不会反复申请/初始化。 */
 static uv_port *uv_slot_alloc(uv_page *p) {
@@ -811,10 +857,14 @@ static uv_port *uv_slot_alloc(uv_page *p) {
         a->tx_total = 0;
         a->rts = a->dtr = false;
         a->next_send_tick = 0;
-        a->multi[0] = 0;
+        a->multi_count = 0;
         a->multi_cycle = false;
         a->multi_next = 0;
         a->next_multi_tick = 0;
+        a->multi_edit = -1;
+        a->multi_dirty = false;
+        for (int k = 0; k < UV_MULTI_ITEM_MAX; k++) a->multi_order[k] = k;
+        memset(a->multi_items, 0, sizeof a->multi_items);
         /* 布局与页签的初值：功能区高度沿用上次退出时的那一份（配置里是千分比，
          * 0 表示当时是收起的，那新开的这一路也先收着），面板停在「单条发送」。
          * 收起时 fn_permille 仍要留一个默认值：往回拖到底展开的那一刻计算要用它
@@ -826,6 +876,7 @@ static uv_port *uv_slot_alloc(uv_page *p) {
         a->send_busy = false;
         a->send_busy_until = 0;
         uv_send_restore(a);
+        uv_multi_restore(a);
         return a;
     }
     return NULL;
@@ -1586,9 +1637,9 @@ static void uv_apply_param(uv_page *p, uv_port *a, uv_param which) {
  *      ② 换行    cr_index 决定末尾补 CRLF / LF / CR / 什么都不补
  *      ③ 写口    win_serial_write，成功才累加 tx_total（"Tx:" 那一格）
  *
- *  为什么用栈上的缓冲而不是 malloc：最大也就 4 KB，而发送是点一下才发生一次，
- *  为它维护一块堆内存只会多一个"谁释放"的问题。缓冲按 UV_MULTI_CAP + 2 定，
- *  多条发送里最长的一行也放得下（多出来的 2 是 CRLF）。
+ *  为什么用栈上的缓冲而不是 malloc：最大也就 1 KB 出头，而发送是点一下才发生一次，
+ *  为它维护一块堆内存只会多一个"谁释放"的问题。缓冲按一条指令的文本上限
+ *  （CIM_CONFIG_SEND_ITEM_TEXT_CAP）+ 2 定，多出来的 2 是 CRLF。
  *
  *  编码失败（十六进制写错、内容超长）**一个字节都不发**：只把原因写到状态栏，
  *  让用户改完再点。半条发出去比不发更糟——对面收到的是残帧。
@@ -1752,37 +1803,46 @@ static size_t uv_append_cr(unsigned char *out, int cr_index) {
     }
 }
 
-static bool uv_encode(const uv_port *a, const char *text, unsigned char *out, size_t cap,
-                      size_t *len, char *err, size_t err_cap) {
+/* 编码 + 追加换行。enc / cr 显式给：多条发送里每条指令各带一套，不能读
+ * uv_port 上那两个全局勾选（那是单条发送面板的状态）。 */
+static bool uv_encode_ex(const char *text, int enc, int cr, unsigned char *out, size_t cap,
+                         size_t *len, char *err, size_t err_cap) {
     size_t n = 0;
     size_t room = cap > 2 ? cap - 2 : 0;      /* 留出 CRLF 的位置 */
-    if (a->hex_send) {
+    if (enc == UV_ENC_HEX) {
         if (!uv_parse_hex(text, out, room, &n, err, err_cap)) return false;
-    } else if (a->esc_send) {
+    } else if (enc == UV_ENC_ESC) {
         if (!uv_parse_esc(text, out, room, &n, err, err_cap)) return false;
     } else {
         n = strlen(text);
         if (n > room) { snprintf(err, err_cap, "内容超过 %zu 字节上限", room); return false; }
         memcpy(out, text, n);
     }
-    n += uv_append_cr(out + n, a->cr_index);
+    n += uv_append_cr(out + n, cr);
     *len = n;
     return true;
+}
+
+static bool uv_encode(const uv_port *a, const char *text, unsigned char *out, size_t cap,
+                      size_t *len, char *err, size_t err_cap) {
+    int enc = a->hex_send ? UV_ENC_HEX : a->esc_send ? UV_ENC_ESC : UV_ENC_ASCII;
+    return uv_encode_ex(text, enc, a->cr_index, out, cap, len, err, err_cap);
 }
 
 /* 发一段文本。返回是否真的写出去了；label 是反馈里那句"为什么发"的注脚
  * （多条发送用来标是第几条），传 NULL 就只说字节数。
  * 反馈一律写进这一路的 io_note（显示在 Tx 后面），不上公共状态栏。 */
-static bool uv_send_text(uv_page *p, uv_port *a, const char *text, const char *label) {
+static bool uv_send_ex(uv_page *p, uv_port *a, const char *text, int enc, int cr,
+                       const char *label) {
     (void)p;
     if (!a->serial) {
         uv_note(a, "串口已关闭，没有发出");
         return false;
     }
-    unsigned char buf[UV_MULTI_CAP + 2];
+    unsigned char buf[CIM_CONFIG_SEND_ITEM_TEXT_CAP + 2];
     size_t len = 0;
     char err[128];
-    if (!uv_encode(a, text ? text : "", buf, sizeof buf, &len, err, sizeof err)) {
+    if (!uv_encode_ex(text ? text : "", enc, cr, buf, sizeof buf, &len, err, sizeof err)) {
         uv_note(a, "%s", err);
         return false;
     }
@@ -1797,14 +1857,17 @@ static bool uv_send_text(uv_page *p, uv_port *a, const char *text, const char *l
         return false;
     }
     a->tx_total += n;
-    if (label) uv_note(a, "已发送 %lu B（%s）", (unsigned long)n, label);
-    else       uv_note(a, "已发送 %lu B", (unsigned long)n);
+    if (label && label[0]) uv_note(a, "已发送 %lu B（%s）", (unsigned long)n, label);
+    else                   uv_note(a, "已发送 %lu B", (unsigned long)n);
     return true;
 }
 
 /* 单条发送：发输入框里那份文本。返回是否真的写出去了——发送按钮拿它决定
  * 要不要转那一圈（编码报错、内容为空、写失败都不转）。 */
-static bool uv_send(uv_page *p, uv_port *a) { return uv_send_text(p, a, a->send, NULL); }
+static bool uv_send(uv_page *p, uv_port *a) {
+    int enc = a->hex_send ? UV_ENC_HEX : a->esc_send ? UV_ENC_ESC : UV_ENC_ASCII;
+    return uv_send_ex(p, a, a->send, enc, a->cr_index, NULL);
+}
 
 /* 用户点了一次发送（按钮或 Ctrl+Enter）：发出去了才开始"转一圈"。
  * 串口写是同步的、几毫秒就返回，直接把命中当忙碌时长的话，按钮根本来不及被
@@ -1815,68 +1878,121 @@ static void uv_send_now(uv_page *p, uv_port *a) {
     a->send_busy_until = GetTickCount64() + UV_SEND_BUSY_MS;
 }
 
-/* 多条发送的第 index 条非空行。out 传 NULL 只用来数条数（cap 忽略）。 */
-static bool uv_multi_line(const char *text, int index, char *out, size_t cap) {
-    int n = 0;
-    for (const char *s = text; s && *s;) {
-        const char *e = s;
-        while (*e && *e != '\n') e++;
-        const char *end = e;
-        if (end > s && end[-1] == '\r') end--;
-        bool blank = true;
-        for (const char *q = s; q < end; q++)
-            if (*q != ' ' && *q != '\t') { blank = false; break; }
-        if (!blank) {
-            if (n == index) {
-                if (out && cap) {
-                    size_t len = (size_t)(end - s);
-                    if (len >= cap) len = cap - 1;
-                    memcpy(out, s, len);
-                    out[len] = 0;
-                }
-                return true;
-            }
-            n++;
-        }
-        s = *e ? e + 1 : e;
-    }
-    return false;
-}
+/* ── 多条发送的指令表 ────────────────────────────────────────────────────
+ * 一条指令 = 一行：文本 + 备注 + 编码 + 追加 + "参与循环"的勾选。表本身就是
+ * 显示顺序（0 号在最上面），拖动重排之后整表推回配置。 */
 
-static int uv_multi_count(const char *text) {
+/* 参与循环的条数：勾上了、而且真有内容。空条目勾着也不该占一个发送周期。 */
+static int uv_multi_checked_count(const uv_port *a) {
     int n = 0;
-    while (uv_multi_line(text, n, NULL, 0)) n++;
+    for (int i = 0; i < a->multi_count; i++)
+        if (a->multi_items[i].on && a->multi_items[i].text[0]) n++;
     return n;
 }
 
-/* 多条发送：按顺序把每一行都发一遍。 */
-static void uv_send_multi_all(uv_page *p, uv_port *a) {
-    int total = uv_multi_count(a->multi);
-    if (total <= 0) {
-        uv_note(a, "没有可发的指令（一行一条）");
-        return;
-    }
-    char line[UV_MULTI_CAP];
-    int ok = 0;
-    for (int i = 0; i < total; i++) {
-        if (!uv_multi_line(a->multi, i, line, sizeof line)) continue;
-        if (uv_send_text(p, a, line, NULL)) ok++;
-    }
-    uv_note(a, "已按顺序发送 %d/%d 条", ok, total);
+/* 第 i 条在"参与循环的那几条"里排第几个（1 起）。不参与返回 0。 */
+static int uv_multi_ordinal(const uv_port *a, int index) {
+    int n = 0;
+    for (int i = 0; i <= index && i < a->multi_count; i++)
+        if (a->multi_items[i].on && a->multi_items[i].text[0]) n++;
+    return (index < a->multi_count && a->multi_items[index].on
+            && a->multi_items[index].text[0]) ? n : 0;
 }
 
-/* 多条发送 · 循环：每次只发下一条，轮到谁由 multi_next 记着。返回这一条是否
- * 真的写出去了——没写出去（编码错、空行、写失败）就该把循环停掉。 */
+/* 周期的毫秒数（实现在下面"功能区"那一节；这里先声明，是因为把整表推回配置时
+ * 要顺带写周期）。 */
+static int uv_period_ms(const uv_port *a);
+
+/* 整表推回配置。没变就是一次 memcmp（配置那边自己去抖）。 */
+static void uv_multi_persist(const uv_port *a) {
+    cim_send_multi m;
+    memset(&m, 0, sizeof m);
+    m.period_ms = uv_period_ms(a);
+    int n = a->multi_count;
+    if (n < 0) n = 0;
+    if (n > UV_MULTI_ITEM_MAX) n = UV_MULTI_ITEM_MAX;
+    m.count = n;
+    memcpy(m.items, a->multi_items, sizeof(cim_send_item) * (size_t)n);
+    cim_config_set_send_multi(&m);
+}
+
+/* 拖动结束后把顺序落到条目上。cui_reorder 改的是 multi_order（显示顺序），
+ * 搬完之后立刻恢复恒等置换——表的顺序就是显示顺序，只有一份真相，配置和
+ * 发送都直接用它。 */
+static void uv_multi_apply_order(uv_port *a) {
+    static cim_send_item tmp[UV_MULTI_ITEM_MAX];
+    int n = a->multi_count;
+    for (int i = 0; i < n; i++) tmp[i] = a->multi_items[a->multi_order[i]];
+    memcpy(a->multi_items, tmp, sizeof(cim_send_item) * (size_t)n);
+    for (int i = 0; i < UV_MULTI_ITEM_MAX; i++) a->multi_order[i] = i;
+    a->multi_next = 0;                 /* 顺序变了，循环从头开始，别接着旧下标 */
+    a->multi_edit = -1;
+    a->multi_dirty = false;
+}
+
+/* 追加一条到最上面：刚加的这条通常就是要马上填的那条，放在顶端不用翻。
+ * 勾选默认打开（用户点"追加条目"就是想发它），编码 ASCII、追加 CRLF 与单条
+ * 面板的默认一致。 */
+static void uv_multi_add(uv_port *a) {
+    if (a->multi_count >= UV_MULTI_ITEM_MAX) {
+        uv_note(a, "最多 %d 条指令", UV_MULTI_ITEM_MAX);
+        return;
+    }
+    memmove(&a->multi_items[1], &a->multi_items[0],
+            sizeof(cim_send_item) * (size_t)a->multi_count);
+    memset(&a->multi_items[0], 0, sizeof a->multi_items[0]);
+    a->multi_items[0].enc = UV_ENC_ASCII;
+    a->multi_items[0].cr = UV_CR_CRLF;
+    a->multi_items[0].on = true;
+    a->multi_count++;
+    for (int i = 0; i < UV_MULTI_ITEM_MAX; i++) a->multi_order[i] = i;
+    a->multi_next = 0;
+    a->multi_edit = -1;
+    a->multi_dirty = false;
+    uv_multi_persist(a);
+}
+
+static void uv_multi_remove(uv_port *a, int index) {
+    if (index < 0 || index >= a->multi_count) return;
+    memmove(&a->multi_items[index], &a->multi_items[index + 1],
+            sizeof(cim_send_item) * (size_t)(a->multi_count - index - 1));
+    a->multi_count--;
+    memset(&a->multi_items[a->multi_count], 0, sizeof a->multi_items[0]);
+    for (int i = 0; i < UV_MULTI_ITEM_MAX; i++) a->multi_order[i] = i;
+    if (a->multi_next > index) a->multi_next--;
+    if (a->multi_next >= a->multi_count) a->multi_next = 0;
+    a->multi_edit = -1;
+    a->multi_dirty = false;
+    uv_multi_persist(a);
+}
+
+/* 发第 index 条。反馈里的注脚优先用备注（"已发送 7 B（复位）"比"第 3 条"
+ * 好认），没写备注才退回序号。 */
+static bool uv_send_multi_item(uv_page *p, uv_port *a, int index) {
+    if (index < 0 || index >= a->multi_count) return false;
+    const cim_send_item *it = &a->multi_items[index];
+    char label[80];
+    if (it->note[0]) snprintf(label, sizeof label, "%s", it->note);
+    else             snprintf(label, sizeof label, "第 %d 条", index + 1);
+    return uv_send_ex(p, a, it->text, it->enc, it->cr, label);
+}
+
+/* 多条发送 · 循环：每次只发下一条"勾着的、有内容的"，轮到谁由 multi_next
+ * 记着。返回这一条是否真的写出去了——没写出去（编码错、空条目、写失败）就该
+ * 把循环停掉。 */
 static bool uv_send_multi_next(uv_page *p, uv_port *a) {
-    int total = uv_multi_count(a->multi);
+    int total = a->multi_count;
     if (total <= 0) return false;
     if (a->multi_next < 0 || a->multi_next >= total) a->multi_next = 0;
-    char line[UV_MULTI_CAP];
-    bool ok = false;
-    if (uv_multi_line(a->multi, a->multi_next, line, sizeof line))
-        ok = uv_send_text(p, a, line, NULL);
-    a->multi_next = (a->multi_next + 1) % total;
-    return ok;
+    for (int step = 0; step < total; step++) {
+        int i = (a->multi_next + step) % total;
+        const cim_send_item *it = &a->multi_items[i];
+        if (!it->on || !it->text[0]) continue;
+        bool ok = uv_send_multi_item(p, a, i);
+        a->multi_next = (i + 1) % total;
+        return ok;
+    }
+    return false;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -3182,72 +3298,210 @@ static void uv_draw_single_send(cui_ctx *ui, uv_page *p, uv_port *a) {
     uv_send_persist(a);
 }
 
-/* 多条发送：一行一条指令，按顺序发或按周期轮流发。 */
-static void uv_draw_multi_send(cui_ctx *ui, uv_page *p, uv_port *a) {
-    bool live = a->serial != NULL;
-    char tid[48], pid[48], tx[64], pos[64];
-    snprintf(tid, sizeof tid, "uart.send.multi.%d", a->slot);
+/* 指令条的尺寸。一行里塞了七个控件，任何一处留白都会被放大成"空"：行内间距 4、
+ * 行间 3、上下 2、左右 6/4——比组件默认（10/6/10/14/8）紧一档。一行 30 点高
+ * （24 点控件 + 上下各 2 点 + 边框），加上行间 3 点，四条才占 130 点。 */
+#define UV_MULTI_GAP      4.0f
+#define UV_MULTI_ROW_GAP  3.0f
+#define UV_MULTI_PAD_Y    2.0f
+#define UV_MULTI_PAD_L    6.0f
+#define UV_MULTI_PAD_R    4.0f
+/* 备注列宽：够写"复位""读版本"这种两三个字的说明，再宽就要挤指令文本了 */
+#define UV_MULTI_NOTE_W   104.0f
+/* 两个下拉的宽度：编码最长 "ASCII"，换行最长 "CRLF"，按当前值自己量会在几项之间
+ * 跳，固定宽度反而更稳（一行里控件多，跳一下整行都在动）。
+ * 用的是面板里的紧凑下拉（cui_compact_select），不是通用 cui_select：后者按
+ * CUI_SIZE_MD 固定 30 点高，一行里会把这排 24 点的小控件顶得高低不齐，而单条
+ * 发送那一行的"追加"用的也是这一个——两页看起来才是一套。 */
+#define UV_MULTI_ENC_W    72.0f
+#define UV_MULTI_CR_W     78.0f
+
+static const char *const k_enc_items[] = { "ASCII", "HEX", "ESC" };
+
+/* 一条指令条。pos 是**显示位置**，条目下标从 multi_order 里取——拖动过程中两者
+ * 不同；按 pos 建行、按 order 取内容，cui_reorder 才认得出被拖的是哪一条。 */
+static void uv_multi_row(cui_ctx *ui, uv_page *p, uv_port *a, int pos, bool live) {
+    int idx = a->multi_order[pos];
+    if (idx < 0 || idx >= a->multi_count) return;
+    cim_send_item *it = &a->multi_items[idx];
+    char id[64];
+
+    cui_reorder_item(ui, pos) {
+        /* ① 勾选：只画方框不写字——这一列回答的是"这条参不参与自动循环发送"，
+         * 标题已经在下面的设置栏里说过了，行里再写一遍就是七列文字挤一行。 */
+        bool on = it->on;
+        if (cui_checkbox(ui, "", &on, .gap = 0)) {
+            it->on = on;
+            uv_multi_persist(a);
+        }
+        cui_tooltip(ui, "勾选：自动循环发送时发这一条");
+
+        /* ② 指令文本。撑开吃剩下的宽度，等宽字体——十六进制串按列对齐才好核对。 */
+        snprintf(id, sizeof id, "uart.multi.text.%d.%d", a->slot, idx);
+        cui_id fid = cui_make_id(ui, id);
+        int r = cui_input(ui, id, it->text, sizeof it->text,
+                          .size = CUI_SIZE_SM, .height = UV_ROW_CTRL_H,
+                          .width = CUI_GROW(1), .font = CUI_FONT_MONO,
+                          .pad_x = 6, .placeholder = "待发送的指令");
+        bool focused = cui_focused_id(ui) == fid;
+        if (r & CUI_SUBMITTED) {
+            /* 回车 = 确认这一条：立刻落盘，光标留在原地可以接着改 */
+            a->multi_dirty = false;
+            a->multi_edit = idx;
+            uv_multi_persist(a);
+        } else if (r & CUI_CHANGED) {
+            /* 边打边改的只是缓冲；落盘等回车或失焦（下一条分支） */
+            a->multi_dirty = true;
+            a->multi_edit = idx;
+        }
+        /* 焦点刚离开上一条、或者刚点到这一条：上一条还没落盘的改动趁现在写掉。
+         * 缓冲就是表本身，所以整表写一次不会漏——但要**只在离开的那一刻**写，
+         * 不然每敲一个字都落一次盘（见 appconfig 的去抖说明）。 */
+        if (focused) {
+            if (a->multi_edit != idx && a->multi_dirty) {
+                uv_multi_persist(a);
+                a->multi_dirty = false;
+            }
+            a->multi_edit = idx;
+        } else if (a->multi_edit == idx && a->multi_dirty) {
+            uv_multi_persist(a);
+            a->multi_dirty = false;
+        }
+        /* ③ 备注：就地编辑，回车或点别处保存（组件自己就是这个语义） */
+        snprintf(id, sizeof id, "uart.multi.note.%d.%d", a->slot, idx);
+        if (cui_inline_edit(ui, id, it->note, sizeof it->note,
+                            .size = 12, .width = CUI_PX(UV_MULTI_NOTE_W),
+                            .placeholder = "备注") & CUI_CHANGED)
+            uv_multi_persist(a);
+
+        /* ④ 编码格式。三条指令可以各用各的：一条 ASCII、一条 HEX、一条带转义，
+         * 这正是这一页比单条发送强的地方。 */
+        snprintf(id, sizeof id, "uart.multi.enc.%d.%d", a->slot, idx);
+        int enc = it->enc;
+        if (cui_compact_select(ui, id, k_enc_items, UV_ENC_COUNT, &enc,
+                               .width = UV_MULTI_ENC_W, .height = UV_ROW_CTRL_H,
+                               .tooltip = "这条指令的编码：ASCII 原样发、HEX 按十六进制字节、ESC 解转义")) {
+            it->enc = enc;
+            uv_multi_persist(a);
+        }
+
+        /* ⑤ 末尾追加的换行 */
+        snprintf(id, sizeof id, "uart.multi.cr.%d.%d", a->slot, idx);
+        int cr = it->cr;
+        if (cui_compact_select(ui, id, k_cr_items, UV_CR_COUNT, &cr,
+                               .width = UV_MULTI_CR_W, .height = UV_ROW_CTRL_H,
+                               .tooltip = "发送内容末尾追加的换行方式")) {
+            it->cr = cr;
+            uv_multi_persist(a);
+        }
+
+        /* ⑥ 单独发这一条 */
+        if (cui_status_button(ui, "发送", CUI_STATUS_IDLE,
+                              .icon = CUI_CODICON_SEND,
+                              .variant = CUI_BUTTON_PRIMARY,
+                              .size = CUI_SIZE_SM,
+                              .height = UV_ROW_CTRL_H,
+                              .busy_label = "发送",
+                              .disabled = !live))
+            uv_send_multi_item(p, a, idx);
+
+        /* ⑦ 删除：弹确认框。真正的删除在页那一层做——模态浮层不该被功能区
+         * 这个裁剪盒切掉（见 uv_multi_delete_dialog）。 */
+        if (cui_icon_button(ui, CUI_ICON_TRASH_2,
+                            .size = CUI_SIZE_SM,
+                            .pad = 2,
+                            .tooltip = "删除这条指令（会先问一次）")) {
+            p->multi_del_open = true;
+            p->multi_del_slot = a->slot;
+            p->multi_del_at = idx;
+        }
+    }
+}
+
+/* 列表：可滚动 + 可拖动重排。行数超过面板高度时靠滚轮看下面的条目，拖拽只在
+ * 可见范围内生效——和侧栏、设置页里的可重排列表是同一套手感。 */
+static void uv_multi_list(cui_ctx *ui, uv_page *p, uv_port *a, bool live) {
+    char sid[48];
+    snprintf(sid, sizeof sid, "uart.multi.list.%d", a->slot);
+    char oid[48];
+    snprintf(oid, sizeof oid, "uart.multi.order.%d", a->slot);
+    cui_scroll(ui, .id = sid, .width = CUI_FILL, .height = CUI_GROW(1),
+               .pad = 0, .gap = 0) {
+        cui_reorder_opts ro;
+        memset(&ro, 0, sizeof ro);
+        ro.gap = UV_MULTI_GAP;
+        ro.row_gap = UV_MULTI_ROW_GAP;
+        ro.pad = UV_MULTI_PAD_Y;
+        ro.pad_left = UV_MULTI_PAD_L;
+        ro.pad_right = UV_MULTI_PAD_R;
+        cui_reorder_begin_ex(ui, oid, a->multi_order, a->multi_count, &ro);
+        for (int i = 0; i < a->multi_count; i++) uv_multi_row(ui, p, a, i, live);
+        if (cui_reorder_end(ui)) {
+            uv_multi_apply_order(a);
+            uv_multi_persist(a);
+        }
+    }
+}
+
+/* 设置栏：固定在列表下面（不跟着滚），说的都是"怎么循环发"。
+ * 左边开关与周期、中间撑开的读数、右边追加条目——与单条发送那一行同一个排法。 */
+static void uv_multi_settings(cui_ctx *ui, uv_page *p, uv_port *a, bool live) {
+    char pid[48], tx[64], pos[64];
     snprintf(pid, sizeof pid, "uart.send.period.%d", a->slot);
 
-    int total = uv_multi_count(a->multi);
-    int at = (total > 0 && a->multi_next >= 0) ? a->multi_next % total : 0;
-
-    cui_textarea(ui, tid, a->multi, sizeof a->multi,
-                 .height = -1, .font = CUI_FONT_MONO,
-                 .borderless = true, .min_height = -1,
-                 .placeholder = live ? "一行一条指令；空行会被跳过"
-                                     : "串口已关闭，打开后可在这里输入",
-                 .disabled = !live);
-
     cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8,
-            .align = CUI_ALIGN_CENTER, .wrap = true) {
-        if (cui_button(ui, "全部发送", .variant = CUI_BUTTON_SECONDARY,
-                       .size = CUI_SIZE_SM, .icon = CUI_CODICON_RUN_ALL,
-                       .disabled = !live))
-            uv_send_multi_all(p, a);
-
-        /* 循环发送：每个周期发下一条，走到末尾绕回第一条。与单条那边的定时
-         * 发送同一套规矩：周期越界就勾不上去，跑起来之后周期锁住。 */
+            .align = CUI_ALIGN_CENTER) {
+        /* 自动循环发送：每个周期发下一条勾选的指令，走到末尾绕回第一条。
+         * 与单条那边的定时发送同一套规矩：周期越界就勾不上去，跑起来之后周期
+         * 锁住。一条勾选的都没有也勾不上去——开了也只是每个周期报一次错。 */
         bool cyc = a->multi_cycle;
-        if (cui_checkbox(ui, "循环发送", &cyc, .disabled = !live,
+        if (cui_checkbox(ui, "自动循环发送", &cyc, .disabled = !live,
                          .description = NULL)) {
-            if (cyc && !uv_period_accept(p, a)) {
+            int n = uv_multi_checked_count(a);
+            if (cyc && n <= 0) {
+                uv_note(a, "没有勾选可发的指令");
+                cui_toast(ui, "没有勾选可发的指令",
+                          .description = "先在左侧勾选要循环发送的条目",
+                          .tone = CUI_TONE_DANGER, .duration = 3);
+            } else if (cyc && !uv_period_accept(p, a)) {
                 /* 周期不合法：保持停止 */
             } else {
                 a->multi_cycle = cyc;
                 a->next_multi_tick = cyc ? 1 : 0;
                 if (cyc) a->multi_next = 0;
-                uv_note(a, cyc ? "开始循环发送：%d ms" : "已停止循环发送",
-                          uv_period_ms(a));
+                uv_note(a, cyc ? "开始循环发送：%d ms（%d 条）" : "已停止循环发送",
+                        uv_period_ms(a), n);
             }
         }
         int pr = cui_input(ui, pid, a->period, sizeof a->period,
                            .suffix = "ms", .size = CUI_SIZE_SM, .width = CUI_PX(74),
                            .height = UV_ROW_CTRL_H, .digits_only = true, .pad_x = 6,
-                           .read_only = a->multi_cycle,
-                           .disabled = !live);
+                           .read_only = a->multi_cycle);
         if ((pr & CUI_SUBMITTED) && !a->multi_cycle) uv_period_accept(p, a);
-        cui_tooltip(ui, "循环发送的周期：10 – 600000 毫秒（只能是数字，循环中不可改）");
+        cui_tooltip(ui, "自动循环发送的周期：10 – 600000 毫秒（只能是数字，循环中不可改）");
+        /* 周期只有一个整数，逐帧写它不会带来文本那种"半个词"的问题 */
+        cim_config_set_send_period(uv_period_ms(a));
 
         cui_separator(ui);
-        uv_draw_encoding(ui, p, a, live);
 
-        cui_separator(ui);
-        /* 两个读数放在同一块撑开的区域里、整组居中：进度与累计都是"这一路
-         * 发了多少"的读数，挨在一起读，也不会因为左右控件长短而各自漂。 */
-        cui_row(ui, .width = CUI_GROW(1), .height = CUI_FIT, .gap = 12,
+        /* Tx 与反馈：撑开并整组居中，两边的控件各靠各的边，读数落在中间那段空白里，
+         * 不会因为左右长短不同而左右跳。循环跑着的时候前面多一格进度。 */
+        cui_row(ui, .width = CUI_GROW(1), .height = CUI_FIT, .gap = 8,
                 .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
-            if (total > 0)
-                snprintf(pos, sizeof pos, "第 %d/%d 条", at + 1, total);
-            else
-                snprintf(pos, sizeof pos, "%s", "0 条");
-            cui_text(ui, pos, .size = 12, .nowrap = true, .color = CUI_COLOR_TEXT_SECONDARY);
-
+            int n = uv_multi_checked_count(a);
+            if (a->multi_cycle && n > 0) {
+                int at = (a->multi_next >= 0 && a->multi_next < a->multi_count)
+                             ? a->multi_next : 0;
+                int ord = uv_multi_ordinal(a, at);
+                snprintf(pos, sizeof pos, "第 %d/%d 条", ord > 0 ? ord : 1, n);
+                cui_text(ui, pos, .size = 12, .nowrap = true,
+                         .color = CUI_COLOR_TEXT_SECONDARY);
+                cui_text(ui, "·", .size = 12, .nowrap = true,
+                         .color = CUI_COLOR_TEXT_MUTED);
+            }
             snprintf(tx, sizeof tx, "Tx:%llu B", a->tx_total);
             cui_text(ui, tx, .size = 12, .nowrap = true, .tabular = true,
                      .color = CUI_COLOR_TEXT_SECONDARY);
-
-            /* 发送反馈紧跟在读数后面，同单条那边一样留 3.6 秒 */
             if (uv_note_shown(a)) {
                 cui_text(ui, "·", .size = 12, .nowrap = true,
                          .color = CUI_COLOR_TEXT_MUTED);
@@ -3255,6 +3509,21 @@ static void uv_draw_multi_send(cui_ctx *ui, uv_page *p, uv_port *a) {
                          .color = CUI_COLOR_TEXT_SECONDARY);
             }
         }
+
+        /* 追加条目：加到最上面（刚加的这条通常就是要马上填的），见 uv_multi_add */
+        if (cui_button(ui, "追加条目", .variant = CUI_BUTTON_SECONDARY,
+                       .size = CUI_SIZE_SM, .icon = CUI_ICON_PLUS,
+                       .tooltip = "在最上面加一条指令"))
+            uv_multi_add(a);
+    }
+}
+
+/* 多条发送：上面是可重排的指令条，下面一行固定的设置栏。 */
+static void uv_draw_multi_send(cui_ctx *ui, uv_page *p, uv_port *a) {
+    bool live = a->serial != NULL;
+    cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 4) {
+        uv_multi_list(ui, p, a, live);
+        uv_multi_settings(ui, p, a, live);
     }
 }
 
@@ -3972,6 +4241,40 @@ static void uv_tabs_and_body(cui_ctx *ui, uv_page *p) {
     }
 }
 
+/* 多条发送的"删除这一条？"确认框。画在页这一层：它是模态浮层，不该被功能区那个
+ * 裁剪盒切掉（列表在 cui_scroll 里，裁剪更狠），而且必须压在所有面板之上。
+ * 删除是破坏性的、又没有撤销，所以一律先问一次——这是这一页唯一会丢数据的动作。 */
+static void uv_multi_delete_dialog(cui_ctx *ui, uv_page *p) {
+    if (!p->multi_del_open) return;
+    if (p->multi_del_slot < 0 || p->multi_del_slot >= UV_MAX_PORTS) {
+        p->multi_del_open = false;
+        return;
+    }
+    uv_port *a = &p->slots[p->multi_del_slot];
+    /* 描述里带上那条指令本身：一屏七八条长得很像，只说"这条"没法确认删的是哪条。
+     * 备注优先（用户写备注就是为了认它），没有就退回指令文本。 */
+    const char *what = "这条指令";
+    if (p->multi_del_at >= 0 && p->multi_del_at < a->multi_count) {
+        const cim_send_item *it = &a->multi_items[p->multi_del_at];
+        if (it->note[0]) what = it->note;
+        else if (it->text[0]) what = it->text;
+    }
+    char desc[200];
+    snprintf(desc, sizeof desc, "「%.70s」将从列表里移除，不能撤销。", what);
+    uv_utf8_clip(desc);
+    cui_dialog(ui, "删除这条指令？", &p->multi_del_open,
+               .description = desc, .width = 400) {
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, "取消")) p->multi_del_open = false;
+            if (cui_button(ui, "删除", .variant = CUI_BUTTON_DANGER)) {
+                uv_multi_remove(a, p->multi_del_at);
+                p->multi_del_open = false;
+                p->multi_del_at = -1;
+            }
+        }
+    }
+}
+
 void uartview_page_draw(cui_ctx *ui, uv_page *p) {
     if (!ui || !p) return;
 
@@ -4039,6 +4342,8 @@ void uartview_page_draw(cui_ctx *ui, uv_page *p) {
     }
     /* 状态栏：固定高度的第三段，不跟着上面的比例动，也不参与拖拽 */
     uv_status(ui, p);
+    /* 模态浮层最后画（它是浮动层，位置与调用点无关；放这里只是让"谁压谁"一眼可读） */
+    uv_multi_delete_dialog(ui, p);
 }
 
 /* 别的实例改了功能区分栏比例（`uart.fn_split`）：把已经在的那几路调过去。
