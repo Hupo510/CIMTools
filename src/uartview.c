@@ -98,7 +98,6 @@
 #include "win_listports.h"
 #include "win_serial.h"
 #include "rawlog.h"      /* 原始字节落盘：数据面不依赖界面 */
-#include "uartlog.h"     /* 输出日志：这一路的事件流水（打开/改参数/发送/查找） */
 
 #include <math.h>      /* floorf：分割线对齐像素 */
 #include <stdarg.h>
@@ -141,6 +140,11 @@
  * 拔掉的那一刻把它记下来，重插后 COM 号可能会变，只能靠它认人。 */
 #define UV_DEVICE_ID_CAP      256
 #define UV_LOG_PATH_CAP       1024
+/* 输出日志（事件流水）的容量：行记录条数与文本池字节数。事件一次操作一两行，
+ * 2048 条够一次会话从头翻到尾；文本池 128 KB 对"一行几十字"绰绰有余，
+ * 满了组件自己丢最旧的行（环形），不会截断正在写的这一行。 */
+#define UV_EVT_LINES          2048
+#define UV_EVT_TEXT           (128 * 1024)
 #define UV_PORT_CHOICE_CAP    64
 #define UV_SEND_CAP           2048
 
@@ -304,17 +308,16 @@ typedef struct uv_port {
     char log_path[UV_LOG_PATH_CAP];
     wchar_t log_path_w[1024];
 
-    /* 输出日志（事件流水，见 src/uartlog.h）：文件由 uartlog 自己写，
-     * evt_view 是**只读**打开同一个文件的日志视图——懒建，切到「输出日志」
-     * 页才建（没人看的时候不占一套排版/文件线程）。视图靠自己的外部追加探测
-     * 跟上文件变化，所以事件先落盘、视图晚建也不会缺内容。 */
-    uartlog *evt;
-    cui_logview_view *evt_view;
-    bool evt_view_want;              /* 本帧看到「输出日志」页 → 下一帧帧首建视图 */
+    /* 输出日志（事件流水）：内存里的环形控制台（cui_log_buffer），事件由 uv_evt()
+     * 同步追加，页签里用 cui_log_view 画。没有文件、没有后台线程、没有第二个写者：
+     * 事件量本来就小（一次操作一行），落在内存里最直接，切页签也不丢。
+     * 行记录与文本池在槽位第一次被用到时分配，之后一直复用（uv_slot_alloc 只清空）。 */
+    cui_log_buffer evt_log;
+    cui_log_line *evt_lines;         /* UV_EVT_LINES 条行记录 */
+    char *evt_text;                  /* UV_EVT_TEXT 字节的文本池 */
     unsigned long long evt_find_sig; /* 上次记录的查找条件签名（0 = 还没记录过） */
     bool evt_find_open;              /* 上次查找栏是否展开 */
     ULONGLONG evt_find_check;        /* 下次轮询查找状态的时间（节流用） */
-    ULONGLONG evt_view_retry;        /* 建视图失败后的下次重试时刻（别每帧撞一次） */
 
     /* 接收数据的显示格式。默认 ASCII + 行首时间戳，和 NoteSerial 的默认一致 */
     int fmt_index;                   /* UV_FMT_HEX / UV_FMT_ASCII */
@@ -805,6 +808,7 @@ static void uv_multi_restore(uv_port *a) {
 
 /* 找一个空槽位并把要复用的缓冲接上。缓冲和临界区在页面存续期间一直留着，
  * 所以反复开关串口不会反复申请/初始化。 */
+static void uv_evt_init(uv_port *a);   /* 输出日志的缓冲，定义见下 */
 static uv_port *uv_slot_alloc(uv_page *p) {
     for (int i = 0; i < UV_MAX_PORTS; i++) {
         uv_port *a = &p->slots[i];
@@ -853,15 +857,8 @@ static uv_port *uv_slot_alloc(uv_page *p) {
         a->rules = NULL;
         a->log_path[0] = 0;
         a->log_path_w[0] = 0;
-        /* 输出日志：上一路若还留着视图/文件（正常关闭已经收掉，这里是兜底），
-         * 先收干净再让 uv_port_start 重新建——同一槽位不该继承上一台设备的事件。 */
-        if (a->evt_view) {
-            cui_logview_view_destroy(a->evt_view);
-            a->evt_view = NULL;
-        }
-        uartlog_close(a->evt);
-        a->evt = NULL;
-        a->evt_view_want = false;
+        /* 输出日志：缓冲铺好并清空——同一槽位不该继承上一台设备的事件 */
+        uv_evt_init(a);
         a->evt_find_sig = 0;
         a->evt_find_open = false;
         a->evt_find_check = 0;
@@ -942,22 +939,51 @@ static void uv_port_label(const char *name, const char *desc, char *out, size_t 
 /* 输出日志（事件流水）                                                       */
 /* ------------------------------------------------------------------------ */
 
-/* 事件日志的一行。a 可能为 NULL（页面刚建、槽位还没分配），调用点不必到处判空。
- * 写失败（磁盘满、目录没权限）静默丢弃：事件日志是排查用的旁路，不该反过来
- * 挡住串口本身的动作。 */
-static void uv_evt(uv_port *a, uartlog_level level, uartlog_cat cat, const char *fmt, ...) {
-    if (!a || !a->evt || !fmt) return;
-    char buf[1024];
+/* 事件的级别与类别。级别说"这事成了没有"，类别说"它属于哪一块"。
+ * 级别交给组件（它按级别上色、按级别过滤，warn/error 还有一层淡底），
+ * 类别写进正文开头——组件不认类别，硬塞进级别只会把过滤搞乱。 */
+typedef enum { UV_LVL_INFO, UV_LVL_WARN, UV_LVL_ERROR } uv_evt_level;
+typedef enum { UV_CAT_PORT, UV_CAT_CFG, UV_CAT_SEND, UV_CAT_FIND, UV_CAT_APP } uv_evt_cat;
+
+static const char *const k_evt_cats[] = { "PORT", "CFG", "SEND", "FIND", "APP" };
+
+/* 时间戳用"当天已过的秒数"：cui_log_view 的 timestamps 会把秒数按
+ * HH:MM:SS.mmm 格式化（内部对 86400 取模），给它本地时间的秒数就正好。 */
+static double uv_evt_clock(void) {
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    return (double)t.wHour * 3600.0 + (double)t.wMinute * 60.0 + (double)t.wSecond +
+           (double)t.wMilliseconds / 1000.0;
+}
+
+/* 记一条事件。a 可能为 NULL（页面刚建、槽位还没分配），调用点不必到处判空。
+ * 内存控制台的追加不分配、不失败，写不进去只可能是"槽位还没铺缓冲"，
+ * 那时静默跳过——事件是排查用的旁路，不该反过来挡住串口本身的动作。 */
+static void uv_evt(uv_port *a, uv_evt_level level, uv_evt_cat cat, const char *fmt, ...) {
+    if (!a || !a->evt_text || !fmt) return;
+    if ((unsigned)level > (unsigned)UV_LVL_ERROR) level = UV_LVL_INFO;
+    if ((unsigned)cat > (unsigned)UV_CAT_APP) cat = UV_CAT_APP;
+
+    char msg[1024];
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(buf, sizeof buf, fmt, ap);
+    vsnprintf(msg, sizeof msg, fmt, ap);
     va_end(ap);
-    uartlog_write(a->evt, level, cat, "%s", buf);
+    /* 一条事件一行：消息里带进来的换行（设备描述、系统错误文本）压成空格，
+     * 否则"一行一件事"的节奏就断了，搜索也跟着失真。 */
+    for (char *s = msg; *s; s++)
+        if (*s == '\r' || *s == '\n' || *s == '\t') *s = ' ';
+
+    a->evt_log.now = uv_evt_clock();
+    cui_log_append(&a->evt_log,
+                   level == UV_LVL_ERROR ? CUI_LOG_ERROR
+                                         : level == UV_LVL_WARN ? CUI_LOG_WARN : CUI_LOG_INFO,
+                   "%-4s  %s", k_evt_cats[cat], msg);
 }
 
 /* 把要发送/要查找的文本压成"一行里能读"的样子：控制字符转义、超长截断。
  * 事件日志要能看出"发了什么"，但不能让一条 1 KB 的指令把整页撑满；CR/LF 不转义
- * 更糟——它们会被 uartlog 压成空格，"AT\r\n"和"AT"就看不出区别了。 */
+ * 更糟——它们会被 uv_evt 压成空格，"AT\r\n"和"AT"就看不出区别了。 */
 static void uv_evt_text(const char *text, char *out, size_t cap) {
     if (!out || !cap) return;
     size_t k = 0;
@@ -1005,44 +1031,28 @@ static void uv_port_theme(uv_port *a, bool light) {
     if (light) cui_logview_theme_light(&t);
     else       cui_logview_theme_default(&t);
     if (a->view) cui_logview_view_set_theme(a->view, &t);
-    if (a->evt_view) cui_logview_view_set_theme(a->evt_view, &t);
 }
 
-/* 懒建「输出日志」的视图。**只能在帧首（tick）调用**：create 要登记字体、起
- * 排版/文件线程，在本帧布局中途做会让余下的绘制看到半初始化的字体状态
- * （与日志页 lv_ensure_view 同一条规矩）。
- *
- * 只读打开 uartlog 写的那个文件：视图不 append，靠外部追加探测跟上——写事件的
- * 永远只有 uartlog 一个，两个写者会把行交错。 */
-static bool uv_evt_view_ensure(cui_ctx *ui, uv_port *a) {
-    if (!ui || !a) return false;
-    if (a->evt_view) return true;
-    const char *path = uartlog_path(a->evt);
-    if (!path || !path[0]) return false;
+/* 铺好这一路的输出日志缓冲。槽位第一次被用到时分配行记录与文本池，之后
+ * 一直复用（uv_slot_alloc 只清空，不释放）——反复开关串口不该反复 malloc。
+ * 分配失败就退化成"没有输出日志"：事件是排查用的旁路，不挡串口本身。 */
+static void uv_evt_init(uv_port *a) {
+    if (!a) return;
+    if (!a->evt_lines) a->evt_lines = (cui_log_line *)malloc(sizeof(cui_log_line) * UV_EVT_LINES);
+    if (!a->evt_text) a->evt_text = (char *)malloc(UV_EVT_TEXT);
+    if (!a->evt_lines || !a->evt_text) return;
+    cui_log_init(&a->evt_log, a->evt_lines, UV_EVT_LINES, a->evt_text, UV_EVT_TEXT);
+    a->evt_log.now = uv_evt_clock();
+}
 
-    cui_logview_view_desc desc;
-    memset(&desc, 0, sizeof desc);
-    desc.path = path;
-    desc.create = false;    /* 文件在槽位分配时就建好了 */
-    desc.writable = false;  /* 见上：视图只读 */
-    /* 保留外部追加探测（no_probe = false）：事件是本进程写的、但不是通过这个
-     * 视图写的，只有探测能让视图知道"又多了一行"。事件一次操作一行，200 ms
-     * 的探测粒度足够；不开探测就只能靠切页重建视图，那才是真的丢内容。 */
-    desc.no_probe = false;
-    desc.font_size = 12;    /* 功能面板本来就矮：一行要塞下时间戳 + 级别 + 类别 + 正文 */
-    if (cui_logview_view_create(ui, &desc, &a->evt_view) != CUI_LOGVIEW_OK || !a->evt_view) {
-        a->evt_view = NULL;
-        /* 建失败（文件被删、线程起不来）别每帧再撞一次：五秒后重试，那时用户
-         * 可能已经修好了权限或文件。 */
-        a->evt_view_retry = GetTickCount64() + 5000;
-        return false;
-    }
-    /* 事件行里不会出现 ANSI 转义（uartlog 会转义控制字符），关掉 SGR 省一次
-     * 逐行扫描。 */
-    cui_logview_view_set_sgr(a->evt_view, false);
-    uv_port_theme(a, a->owner ? a->owner->light : false);
-    cui_logview_view_reveal(a->evt_view, UINT64_MAX, true);   /* 停在最新一条 */
-    return true;
+/* 释放（页面销毁时）。 */
+static void uv_evt_free(uv_port *a) {
+    if (!a) return;
+    free(a->evt_lines);
+    free(a->evt_text);
+    a->evt_lines = NULL;
+    a->evt_text = NULL;
+    memset(&a->evt_log, 0, sizeof a->evt_log);
 }
 
 /* 查找条件变了就记一行。查找完全发生在日志视图内部，宿主拿不到"按了回车"这种
@@ -1057,7 +1067,7 @@ static void uv_evt_track_find(uv_port *a) {
 
     if (st.open != a->evt_find_open) {
         a->evt_find_open = st.open;
-        uv_evt(a, UARTLOG_INFO, UARTLOG_FIND, st.open ? "打开查找栏" : "关闭查找栏");
+        uv_evt(a, UV_LVL_INFO, UV_CAT_FIND, st.open ? "打开查找栏" : "关闭查找栏");
     }
     if (!any || st.cond_count <= 0) { a->evt_find_sig = 0; return; }
 
@@ -1087,7 +1097,7 @@ static void uv_evt_track_find(uv_port *a) {
         k += (size_t)n;
         if (k >= sizeof all) { k = sizeof all - 1; all[k] = 0; break; }
     }
-    if (k) uv_evt(a, UARTLOG_INFO, UARTLOG_FIND, "查找 %s", all);
+    if (k) uv_evt(a, UV_LVL_INFO, UV_CAT_FIND, "查找 %s", all);
 }
 
 /* 每一路日志一个临时文件（logview 的正文落在文件里），关掉串口时删掉。 */
@@ -1531,14 +1541,14 @@ static void uv_clear_step(cui_ctx *ui, uv_page *p, uv_port *a) {
     }
     if (!uv_view_reset(ui, a, p->light)) {
         uv_msg_at(p, a->slot, "日志视图重建失败，接收与落盘未受影响");
-        uv_evt(a, UARTLOG_WARN, UARTLOG_APP, "清空接收日志失败：视图重建失败");
+        uv_evt(a, UV_LVL_WARN, UV_CAT_APP, "清空接收日志失败：视图重建失败");
         return;
     }
     if (a->serial)
         uv_msg_at(p, a->slot, "已清理接收日志");
     else
         uv_msg_at(p, a->slot, "已清理日志");
-    uv_evt(a, UARTLOG_INFO, UARTLOG_APP, "清空接收日志（原始日志换新文件）");
+    uv_evt(a, UV_LVL_INFO, UV_CAT_APP, "清空接收日志（原始日志换新文件）");
 }
 
 static bool uv_port_open_serial(cui_ctx *ui, uv_page *p, uv_port *a) {
@@ -1556,7 +1566,7 @@ static bool uv_port_open_serial(cui_ctx *ui, uv_page *p, uv_port *a) {
     if (!a->serial) {
         DWORD error = GetLastError();
         uv_msg_at(p, a->slot, "无法打开 %s @ %s（系统错误 %lu）", a->name, line, (unsigned long)error);
-        uv_evt(a, UARTLOG_ERROR, UARTLOG_PORT, "打开 %s @ %s 失败：系统错误 %lu", a->name, line,
+        uv_evt(a, UV_LVL_ERROR, UV_CAT_PORT, "打开 %s @ %s 失败：系统错误 %lu", a->name, line,
                (unsigned long)error);
         uv_toast_open_failed(ui, a, line, error);
         return false;
@@ -1568,7 +1578,7 @@ static bool uv_port_open_serial(cui_ctx *ui, uv_page *p, uv_port *a) {
     if (!uv_raw_open(a)) {
         uv_msg_at(p, a->slot, "%s 的原始日志无法创建（系统错误 %ld），这路数据不会落盘",
                   a->name, (long)a->raw.error);
-        uv_evt(a, UARTLOG_WARN, UARTLOG_APP, "原始日志无法创建（系统错误 %ld），数据不会落盘",
+        uv_evt(a, UV_LVL_WARN, UV_CAT_APP, "原始日志无法创建（系统错误 %ld），数据不会落盘",
                (long)a->raw.error);
         if (ui) cui_toast(ui, "原始日志无法落盘",
                           .description = "串口仍可接收，但数据不会写入文件；请检查日志目录权限。",
@@ -1581,7 +1591,7 @@ static bool uv_port_open_serial(cui_ctx *ui, uv_page *p, uv_port *a) {
         win_serial_destroy(a->serial);
         a->serial = NULL;
         uv_msg_at(p, a->slot, "无法创建 %s 的接收线程（系统错误 %lu）", a->name, (unsigned long)error);
-        uv_evt(a, UARTLOG_ERROR, UARTLOG_PORT, "接收线程创建失败：系统错误 %lu", (unsigned long)error);
+        uv_evt(a, UV_LVL_ERROR, UV_CAT_PORT, "接收线程创建失败：系统错误 %lu", (unsigned long)error);
         uv_toast_open_failed(ui, a, line, error);
         return false;
     }
@@ -1613,7 +1623,7 @@ static bool uv_port_open_serial(cui_ctx *ui, uv_page *p, uv_port *a) {
     {
         char label[128];
         uv_port_label(a->name, a->description, label, sizeof label);
-        uv_evt(a, UARTLOG_INFO, UARTLOG_PORT, "打开 %s @ %s（RTS=%s DTR=%s）",
+        uv_evt(a, UV_LVL_INFO, UV_CAT_PORT, "打开 %s @ %s（RTS=%s DTR=%s）",
                label, line, a->rts ? "高" : "低", a->dtr ? "高" : "低");
     }
     return true;
@@ -1632,7 +1642,7 @@ static void uv_port_toggle_power(cui_ctx *ui, uv_page *p, uv_port *a, bool on) {
     }
     uv_port_stop_serial(a);
     uv_msg_at(p, a->slot, "已临时关闭 %s", a->name);
-    uv_evt(a, UARTLOG_INFO, UARTLOG_PORT, "临时关闭 %s（句柄已释放，面板与日志保留）", a->name);
+    uv_evt(a, UV_LVL_INFO, UV_CAT_PORT, "临时关闭 %s（句柄已释放，面板与日志保留）", a->name);
 }
 
 /* 串口的接收数据往日志视图里灌：每帧搬一块，剩下的留到下一帧。 */
@@ -1681,15 +1691,8 @@ static void uv_port_drain(uv_port *a) {
 /* 关掉一路串口：线程、句柄、视图、临时文件全部收干净。 */
 static void uv_port_stop(uv_page *p, uv_port *a, bool announce) {
     uv_port_stop_serial(a);
-    /* 先把"关闭"这件事记下来，再收视图与文件——否则这一路的事件流水到不了
-     * 最后一行，事后复盘看不到"它是什么时候关的"。回滚（announce=false）不记：
-     * 那时打开本来就没成功，前面已经有一条 ERROR 了。 */
-    if (announce) uv_evt(a, UARTLOG_INFO, UARTLOG_PORT, "关闭 %s（事件流水保留在磁盘）", a->name);
-    if (a->evt_view) {
-        cui_logview_view_destroy(a->evt_view);
-        a->evt_view = NULL;
-    }
-    a->evt_view_want = false;
+    /* 关闭这一路会把这个标签一起收掉，事件流水也就没人看了——不再记"关闭"
+     * 那一行。缓冲留着，下一个占用这个槽位的串口进来时由 uv_evt_init 清空。 */
     if (a->view) {
         cui_logview_view_destroy(a->view);
         a->view = NULL;
@@ -1703,10 +1706,6 @@ static void uv_port_stop(uv_page *p, uv_port *a, bool announce) {
         a->log_path_w[0] = 0;
     }
     a->log_path[0] = 0;
-    /* 事件文件**不删**：关掉面板之后它还在 <配置目录>\logs 下，能用日志查看器
-     * 打开复盘。这里只关句柄；槽位下次被复用时 uartlog_open 会截断同名文件。 */
-    uartlog_close(a->evt);
-    a->evt = NULL;
     /* 关闭是「这一路已经不在了」，所以这条消息不再属于某个槽位 */
     if (announce) uv_msg(p, "已关闭 %s", a->name);
     else if (p->msg_slot == a->slot) p->msg_slot = -1;   /* 槽位会被下一路复用，别把旧消息带过去 */
@@ -1740,7 +1739,7 @@ static bool uv_switch_port(cui_ctx *ui, uv_page *p, uv_port *a, const char *name
         uv_port_title(a);
         uv_port_open_serial(ui, p, a);
         uv_msg_at(p, a->slot, "切换到 %s 失败，已退回 %s", name, old);
-        uv_evt(a, UARTLOG_WARN, UARTLOG_PORT, "切换到 %s 失败，已退回 %s", name, old);
+        uv_evt(a, UV_LVL_WARN, UV_CAT_PORT, "切换到 %s 失败，已退回 %s", name, old);
         return false;
     }
 
@@ -1748,7 +1747,7 @@ static bool uv_switch_port(cui_ctx *ui, uv_page *p, uv_port *a, const char *name
     uv_format_line(&a->baud, a->data_bits_index, a->stop_bits_index, a->parity_index,
                    line, sizeof line);
     uv_msg_at(p, a->slot, "已切换到 %s @ %s", a->name, line);
-    uv_evt(a, UARTLOG_INFO, UARTLOG_PORT, "切换设备 %s → %s @ %s（参数沿用）", old, a->name, line);
+    uv_evt(a, UV_LVL_INFO, UV_CAT_PORT, "切换设备 %s → %s @ %s（参数沿用）", old, a->name, line);
     return true;
 }
 
@@ -1761,7 +1760,7 @@ static void uv_apply_param(uv_page *p, uv_port *a, uv_param which) {
         uv_format_line(&a->baud, a->data_bits_index, a->stop_bits_index, a->parity_index,
                        line, sizeof line);
         uv_msg_at(p, a->slot, "串口未打开，参数改为 %s，重新打开时生效", line);
-        uv_evt(a, UARTLOG_INFO, UARTLOG_CFG, "串口未打开，参数改为 %s（重新打开时生效）", line);
+        uv_evt(a, UV_LVL_INFO, UV_CAT_CFG, "串口未打开，参数改为 %s（重新打开时生效）", line);
         return;
     }
 
@@ -1807,12 +1806,12 @@ static void uv_apply_param(uv_page *p, uv_port *a, uv_param which) {
             a->baud = a->applied_baud;
             uv_msg_at(p, a->slot, "波特率 %d 不被设备接受，已退回 %d（系统错误 %lu）",
                       requested, uv_baud_rate(&a->baud), (unsigned long)error);
-            uv_evt(a, UARTLOG_WARN, UARTLOG_CFG, "波特率 %d 不被设备接受，已退回 %d（系统错误 %lu）",
+            uv_evt(a, UV_LVL_WARN, UV_CAT_CFG, "波特率 %d 不被设备接受，已退回 %d（系统错误 %lu）",
                    requested, uv_baud_rate(&a->baud), (unsigned long)error);
             return;
         }
         uv_msg_at(p, a->slot, "%s实时调整失败（系统错误 %lu）", name, (unsigned long)error);
-        uv_evt(a, UARTLOG_WARN, UARTLOG_CFG, "%s实时调整失败（系统错误 %lu）", name,
+        uv_evt(a, UV_LVL_WARN, UV_CAT_CFG, "%s实时调整失败（系统错误 %lu）", name,
                (unsigned long)error);
         return;
     }
@@ -1839,7 +1838,7 @@ static void uv_apply_param(uv_page *p, uv_port *a, uv_param which) {
         case UV_PARAM_STOP_BITS: snprintf(after, sizeof after, "%s", k_stop_bits[a->stop_bits_index]); break;
         case UV_PARAM_PARITY:    snprintf(after, sizeof after, "%s", k_parities[a->parity_index]); break;
     }
-    uv_evt(a, UARTLOG_INFO, UARTLOG_CFG, "%s %s → %s（当前 %s）", name, before, after, line);
+    uv_evt(a, UV_LVL_INFO, UV_CAT_CFG, "%s %s → %s（当前 %s）", name, before, after, line);
 }
 
 /* ============================================================================
@@ -2055,7 +2054,7 @@ static bool uv_send_ex(uv_page *p, uv_port *a, const char *text, int enc, int cr
     (void)p;
     if (!a->serial) {
         uv_note(a, "串口已关闭，没有发出");
-        uv_evt(a, UARTLOG_WARN, UARTLOG_SEND, "发送未执行：串口已关闭");
+        uv_evt(a, UV_LVL_WARN, UV_CAT_SEND, "发送未执行：串口已关闭");
         return false;
     }
     unsigned char buf[CIM_CONFIG_SEND_ITEM_TEXT_CAP + 2];
@@ -2063,19 +2062,19 @@ static bool uv_send_ex(uv_page *p, uv_port *a, const char *text, int enc, int cr
     char err[128];
     if (!uv_encode_ex(text ? text : "", enc, cr, buf, sizeof buf, &len, err, sizeof err)) {
         uv_note(a, "%s", err);
-        uv_evt(a, UARTLOG_WARN, UARTLOG_SEND, "发送未执行：%s", err);
+        uv_evt(a, UV_LVL_WARN, UV_CAT_SEND, "发送未执行：%s", err);
         return false;
     }
     if (!len) {
         uv_note(a, "内容为空，没有发出");
-        uv_evt(a, UARTLOG_WARN, UARTLOG_SEND, "发送未执行：内容为空");
+        uv_evt(a, UV_LVL_WARN, UV_CAT_SEND, "发送未执行：内容为空");
         return false;
     }
     DWORD n = (DWORD)len;
     if (!win_serial_write(a->serial, buf, &n)) {
         unsigned long error = (unsigned long)win_serial_get_last_error(a->serial);
         uv_note(a, "发送失败（错误 %lu）", error);
-        uv_evt(a, UARTLOG_ERROR, UARTLOG_SEND, "发送失败：系统错误 %lu", error);
+        uv_evt(a, UV_LVL_ERROR, UV_CAT_SEND, "发送失败：系统错误 %lu", error);
         return false;
     }
     a->tx_total += n;
@@ -2085,10 +2084,10 @@ static bool uv_send_ex(uv_page *p, uv_port *a, const char *text, int enc, int cr
         char what[160];
         uv_evt_text(text, what, sizeof what);
         if (label && label[0])
-            uv_evt(a, UARTLOG_INFO, UARTLOG_SEND, "发送 %lu B · %s+%s · %s（%s）",
+            uv_evt(a, UV_LVL_INFO, UV_CAT_SEND, "发送 %lu B · %s+%s · %s（%s）",
                    (unsigned long)n, uv_evt_enc_name(enc), uv_evt_cr_name(cr), what, label);
         else
-            uv_evt(a, UARTLOG_INFO, UARTLOG_SEND, "发送 %lu B · %s+%s · %s",
+            uv_evt(a, UV_LVL_INFO, UV_CAT_SEND, "发送 %lu B · %s+%s · %s",
                    (unsigned long)n, uv_evt_enc_name(enc), uv_evt_cr_name(cr), what);
     }
     return true;
@@ -2190,7 +2189,7 @@ static void uv_multi_add(uv_port *a) {
     a->multi_edit = -1;
     a->multi_dirty = false;
     uv_multi_persist(a);
-    uv_evt(a, UARTLOG_INFO, UARTLOG_SEND, "追加一条指令（共 %d 条）", a->multi_count);
+    uv_evt(a, UV_LVL_INFO, UV_CAT_SEND, "追加一条指令（共 %d 条）", a->multi_count);
 }
 
 static void uv_multi_remove(uv_port *a, int index) {
@@ -2212,7 +2211,7 @@ static void uv_multi_remove(uv_port *a, int index) {
     a->multi_edit = -1;
     a->multi_dirty = false;
     uv_multi_persist(a);
-    uv_evt(a, UARTLOG_INFO, UARTLOG_SEND, "删除第 %d 条 %s（剩 %d 条）", index + 1, what,
+    uv_evt(a, UV_LVL_INFO, UV_CAT_SEND, "删除第 %d 条 %s（剩 %d 条）", index + 1, what,
            a->multi_count);
 }
 
@@ -2333,7 +2332,7 @@ static void uv_wait_resume(cui_ctx *ui, uv_page *p, const char *device_id,
         uv_format_line(&a->baud, a->data_bits_index, a->stop_bits_index, a->parity_index,
                        line, sizeof line);
         uv_msg_at(p, a->slot, "已自动重新连接 %s @ %s", a->name, line);
-        uv_evt(a, UARTLOG_INFO, UARTLOG_PORT, "设备重新接入，已自动重连 @ %s", line);
+        uv_evt(a, UV_LVL_INFO, UV_CAT_PORT, "设备重新接入，已自动重连 @ %s", line);
         if (ui) {
             /* 与"设备被拔除"同一个版式：第一行 设备 + 结果，第二行 眼下的连接参数 */
             char label[104], title[128], detail[80];
@@ -2429,7 +2428,7 @@ void uartview_page_device_changed(uv_page *p, bool arrived, const char *device_i
         }
         uv_msg(p, was_open ? "%s 已拔除，等待重新插入" : "%s 已移除", label);
         if (was_open)
-            uv_evt(a, UARTLOG_WARN, UARTLOG_PORT,
+            uv_evt(a, UV_LVL_WARN, UV_CAT_PORT,
                    "%s 已拔除：句柄已释放，等待同一设备重新插入", label);
     }
 }
@@ -2720,18 +2719,8 @@ static bool uv_port_start(cui_ctx *ui, uv_page *p) {
     snprintf(a->description, sizeof a->description, "%s", desc ? desc : "");
     uv_port_title(a);
 
-    /* 输出日志：每路一个事件文件，槽位分配即截断新建（同一槽位上一次的设备
-     * 不该混进来）。文件建不出来不阻止开串口——事件日志是排查用的旁路。 */
-    a->evt = uartlog_open(a->name, a->slot);
-    if (!uartlog_ready(a->evt))
-        uv_msg_at(p, a->slot, "输出日志无法创建，事件不会记录（串口本身不受影响）");
-    else
-        uv_evt(a, UARTLOG_INFO, UARTLOG_APP, "输出日志开始记录：%s", a->name);
-
     if (!uv_view_create(ui, a)) {
         uv_msg(p, "%s 的日志视图创建失败", a->name);
-        uartlog_close(a->evt);
-        a->evt = NULL;
         a->used = false;
         return false;
     }
@@ -3322,7 +3311,7 @@ static void uv_set_line(uv_port *a, bool rts, bool on) {
     if (!ok) {
         uv_note(a, "设置 %s 失败（系统错误 %lu）", rts ? "RTS" : "DTR",
                 (unsigned long)win_serial_get_last_error(a->serial));
-        uv_evt(a, UARTLOG_WARN, UARTLOG_CFG, "设置 %s=%d 失败：系统错误 %lu",
+        uv_evt(a, UV_LVL_WARN, UV_CAT_CFG, "设置 %s=%d 失败：系统错误 %lu",
                rts ? "RTS" : "DTR", on ? 1 : 0,
                (unsigned long)win_serial_get_last_error(a->serial));
         return;
@@ -3331,7 +3320,7 @@ static void uv_set_line(uv_port *a, bool rts, bool on) {
     uv_note(a, "%s 已置 %d", rts ? "RTS" : "DTR", on ? 1 : 0);
     /* 电平变更是排查"对面怎么突然发不了"的常见线索（DTR 掉了，有的板子会复位），
      * 值得单独留一行。 */
-    uv_evt(a, UARTLOG_INFO, UARTLOG_CFG, "%s → %s", rts ? "RTS" : "DTR", on ? "高" : "低");
+    uv_evt(a, UV_LVL_INFO, UV_CAT_CFG, "%s → %s", rts ? "RTS" : "DTR", on ? "高" : "低");
 }
 
 /* ── 文本 ⇄ 十六进制 ─────────────────────────────────────────────────────
@@ -3463,10 +3452,10 @@ static void uv_draw_encoding(cui_ctx *ui, uv_page *p, uv_port *a, bool live) {
 
     int enc_after = a->hex_send ? UV_ENC_HEX : a->esc_send ? UV_ENC_ESC : UV_ENC_ASCII;
     if (enc_after != enc_before)
-        uv_evt(a, UARTLOG_INFO, UARTLOG_CFG, "编码方式 %s → %s",
+        uv_evt(a, UV_LVL_INFO, UV_CAT_CFG, "编码方式 %s → %s",
                uv_evt_enc_name(enc_before), uv_evt_enc_name(enc_after));
     if (a->cr_index != cr_before)
-        uv_evt(a, UARTLOG_INFO, UARTLOG_CFG, "追加换行 %s → %s",
+        uv_evt(a, UV_LVL_INFO, UV_CAT_CFG, "追加换行 %s → %s",
                uv_evt_cr_name(cr_before), uv_evt_cr_name(a->cr_index));
 }
 
@@ -3519,7 +3508,7 @@ static void uv_draw_single_send(cui_ctx *ui, uv_page *p, uv_port *a) {
                           uv_period_ms(a));
                 /* 定时发送逐条写事件会把日志刷成流水（见 uv_send_ex），所以开始/
                  * 停止这两条边界必须记：事后要能从日志里看出"那段时间在自动发"。 */
-                uv_evt(a, UARTLOG_INFO, UARTLOG_SEND, timed ? "开始定时发送：%d ms" : "停止定时发送",
+                uv_evt(a, UV_LVL_INFO, UV_CAT_SEND, timed ? "开始定时发送：%d ms" : "停止定时发送",
                        uv_period_ms(a));
             }
         }
@@ -3766,7 +3755,7 @@ static void uv_multi_list(cui_ctx *ui, uv_page *p, uv_port *a, bool live) {
         if (cui_reorder_end(ui)) {
             uv_multi_apply_order(a);
             uv_multi_persist(a);
-            uv_evt(a, UARTLOG_INFO, UARTLOG_SEND, "拖动调整指令顺序（%d 条）", a->multi_count);
+            uv_evt(a, UV_LVL_INFO, UV_CAT_SEND, "拖动调整指令顺序（%d 条）", a->multi_count);
         }
     }
 }
@@ -3800,10 +3789,10 @@ static void uv_multi_settings(cui_ctx *ui, uv_page *p, uv_port *a, bool live) {
                 uv_note(a, cyc ? "开始循环发送：%d ms（%d 条）" : "已停止循环发送",
                         uv_period_ms(a), n);
                 if (cyc)
-                    uv_evt(a, UARTLOG_INFO, UARTLOG_SEND, "开始循环发送：%d ms（%d 条参与）",
+                    uv_evt(a, UV_LVL_INFO, UV_CAT_SEND, "开始循环发送：%d ms（%d 条参与）",
                            uv_period_ms(a), n);
                 else
-                    uv_evt(a, UARTLOG_INFO, UARTLOG_SEND, "停止循环发送");
+                    uv_evt(a, UV_LVL_INFO, UV_CAT_SEND, "停止循环发送");
             }
         }
         int pr = cui_input(ui, pid, a->period, sizeof a->period,
@@ -4018,23 +4007,27 @@ static void uv_draw_split(cui_ctx *ui, uv_page *p, uv_port *a, float avail,
  * 页签条走**紧凑**一档（CUI_SIZE_SM + 收窄的内边距与间距），也不画那条下缘基线：
  * 它上不接日志区、下就是内容区，基线在这里只是凭空多一道灰线，还让标题条比正文
  * 更"重"。分界交给面板自己的边框去说。 */
-/* 输出日志：这一路的事件流水。正文是日志视图（与接收日志同一个组件），区别是
- * 只读、字号更小、没有高亮规则——事件一行一件，前缀（时间/级别/类别）已经够了。
+/* 输出日志：这一路的事件流水。正文是内存控制台（cui_log_buffer + cui_log_view），
+ * 与接收区那个文件背书的日志视图不是一回事：事件量小、要的是一眼扫过去，
+ * 不需要索引、搜索线程与磁盘。
  *
- * 视图懒建（tick 里建，见 uv_evt_view_ensure）：这里只把"这一帧要看"的意图
- * 记下来，再画。没建起来时给一句说明而不是留白——空白会让人以为"没有事件"。 */
+ * 时间戳与级别都由组件负责（HH:MM:SS.mmm、按级别上色、按级别过滤、warn/error
+ * 带淡底），这里只把类别写在正文开头。 */
 static void uv_draw_events(cui_ctx *ui, uv_page *p, uv_port *a) {
     (void)p;
-    a->evt_view_want = true;
-    if (a->evt_view) {
-        char lid[48];
-        snprintf(lid, sizeof lid, "uart.evt.%d", a->slot);
-        cui_logview_view_draw(ui, lid, a->evt_view, CUI_FILL, CUI_FILL);
+    if (!a->evt_text) {
+        cui_text(ui, "输出日志不可用：内存缓冲没有铺开（串口本身不受影响）",
+                 .width = CUI_FILL, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
         return;
     }
-    cui_text(ui, uartlog_ready(a->evt) ? "正在准备输出日志…"
-                                       : "输出日志文件无法创建，事件不会记录",
-             .width = CUI_FILL, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
+    /* 时间戳由组件画（HH:MM:SS.mmm），级别也由它上色与过滤；正文里只留类别与事件，
+     * 于是每行读起来是「时间 级别 类别 正文」四列。 */
+    char lid[48];
+    snprintf(lid, sizeof lid, "uart.evt.%d", a->slot);
+    cui_log_view(ui, lid, &a->evt_log,
+                 .height = -1,          /* 填满功能面板剩下的高度 */
+                 .timestamps = true,
+                 .size = 12);
 }
 
 static void uv_draw_functions(cui_ctx *ui, uv_page *p, uv_port *a) {
@@ -4109,7 +4102,7 @@ static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
                 /* 串口本来就断了，这一下只是"不再等了"：面板与日志原样保留 */
                 uv_wait_cancel(a);
                 uv_msg_at(p, a->slot, "已放弃等待 %s 重新插入", a->name);
-                uv_evt(a, UARTLOG_INFO, UARTLOG_PORT, "放弃等待 %s 重新插入", a->name);
+                uv_evt(a, UV_LVL_INFO, UV_CAT_PORT, "放弃等待 %s 重新插入", a->name);
             } else {
                 uv_port_toggle_power(ui, p, a, st == CUI_STATUS_POWER_ON);
             }
@@ -4194,7 +4187,7 @@ static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
                                                             : "在每行开头显示数据到达的时间")) {
             a->show_time = show_time;
             uv_msg_at(p, a->slot, "行首时间戳已%s", show_time ? "打开" : "关闭");
-            uv_evt(a, UARTLOG_INFO, UARTLOG_CFG, "行首时间戳%s", show_time ? "打开" : "关闭");
+            uv_evt(a, UV_LVL_INFO, UV_CAT_CFG, "行首时间戳%s", show_time ? "打开" : "关闭");
         }
     }
 
@@ -4210,7 +4203,7 @@ static void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
         a->hex_fresh = true;
         a->last_rx_tick = 0;
         uv_msg_at(p, a->slot, "接收显示已切换为 %s", k_formats[a->fmt_index]);
-        uv_evt(a, UARTLOG_INFO, UARTLOG_CFG, "接收显示切换为 %s（只影响之后收到的数据）",
+        uv_evt(a, UV_LVL_INFO, UV_CAT_CFG, "接收显示切换为 %s（只影响之后收到的数据）",
                k_formats[a->fmt_index]);
     }
 
@@ -4450,13 +4443,6 @@ void uartview_page_tick(cui_ctx *ui, uv_page *p) {
          * 32 个写槽一满，后面收到的显示数据只能丢。原始流落盘不受影响，但界面
          * 会缺一段，用户看到的就是"后台串口丢了很多"。 */
         if (ui && a->view) cui_logview_view_pump(ui, a->view);
-        /* 输出日志：切到那一页才建视图（懒建）。放在帧首、绘制之前——create 会
-         * 登记字体、起线程，在布局中途做会让本帧余下的绘制看到半初始化的字体。
-         * 建好之后即使切回别的页也要 pump：视图在后台时没人画，IO 完成项没人取，
-         * 槽位满了它就再也读不到新事件。 */
-        if (ui && a->evt_view_want && !a->evt_view && now >= a->evt_view_retry)
-            uv_evt_view_ensure(ui, a);
-        if (ui && a->evt_view) cui_logview_view_pump(ui, a->evt_view);
         /* 查找条件轮询：300 ms 一次，够跟上用户改条件的节奏，又不会每帧去读
          * 那份快照（里面是一串字符串拷贝）。 */
         if (a->view && now >= a->evt_find_check) {
@@ -4509,7 +4495,7 @@ void uartview_page_tick(cui_ctx *ui, uv_page *p) {
                     a->timed_send = false;
                     a->next_send_tick = 0;
                     uv_note(a, "定时发送已停止：上一条没发出去");
-                    uv_evt(a, UARTLOG_WARN, UARTLOG_SEND, "定时发送已停止：上一条没发出去（周期 %d ms）", period);
+                    uv_evt(a, UV_LVL_WARN, UV_CAT_SEND, "定时发送已停止：上一条没发出去（周期 %d ms）", period);
                 }
             }
             if (a->next_send_tick && (!next_due || a->next_send_tick < next_due))
@@ -4527,7 +4513,7 @@ void uartview_page_tick(cui_ctx *ui, uv_page *p) {
                     a->multi_cycle = false;
                     a->next_multi_tick = 0;
                     uv_note(a, "循环发送已停止：上一条没发出去");
-                    uv_evt(a, UARTLOG_WARN, UARTLOG_SEND, "循环发送已停止：上一条没发出去（周期 %d ms）", period);
+                    uv_evt(a, UV_LVL_WARN, UV_CAT_SEND, "循环发送已停止：上一条没发出去（周期 %d ms）", period);
                 }
             }
             if (a->next_multi_tick && (!next_due || a->next_multi_tick < next_due))
@@ -4759,6 +4745,7 @@ void uartview_page_destroy(uv_page *p) {
         free(a->pending);
         free(a->rx);
         rawlog_free(&a->raw);
+        uv_evt_free(a);
     }
     win_serial_list_ports_free(p->ports);
     free(p);

@@ -108,6 +108,7 @@
     <ClCompile Include="..\cui\src\cui_text.c" />
     <ClCompile Include="..\cui\src\cui_textedit.c" />
     <ClCompile Include="..\cui\src\cui_theme.c" />
+    <ClCompile Include="..\cui\src\cui_tools.c" />
     <ClCompile Include="..\cui\src\cui_widgets.c" />
     <ClCompile Include="..\cui\src\platform\cui_app.c" />
     <ClCompile Include="..\cui\src\platform\cui_app_win32.c" />
@@ -119,7 +120,6 @@
     <ClCompile Include="..\src\lexer_settings.c" />
     <ClCompile Include="..\src\main.c" />
     <ClCompile Include="..\src\rawlog.c" />
-    <ClCompile Include="..\src\uartlog.c" />
     <ClCompile Include="..\src\uartview.c" />
     <ClCompile Include="..\widget\cui_sidenav.c" />
     <ClCompile Include="..\widget\cui_status_ext.c" />
