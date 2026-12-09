@@ -60,8 +60,28 @@ static int l_checkmode (const char *mode) {
 
 #elif defined(LUA_USE_WINDOWS)	/* }{ */
 
+/*
+** Windows 上改用 Win32 原生实现（见 liopopen.c）。
+** CRT 的 _popen 启动子进程时不带 CREATE_NO_WINDOW，在 GUI 宿主程序里
+** 每次调用 io.popen 都会闪一下黑色控制台窗口。原生实现用
+** CreateProcess + CREATE_NO_WINDOW 彻底避免，语义与 _popen 保持一致。
+** 需要回到 CRT 实现时，定义 LUA_USE_CRT_POPEN 即可。
+*/
+#if !defined(LUA_USE_CRT_POPEN)		/* { */
+
+FILE *l_popen_win32 (lua_State *L, const char *cmd, const char *mode);
+int l_pclose_win32 (lua_State *L, FILE *fp);
+
+#define l_popen(L,c,m)		(l_popen_win32(L,c,m))
+#define l_pclose(L,file)	(l_pclose_win32(L,file))
+
+#else					/* }{ */
+
+/* 原有实现，保留备用 */
 #define l_popen(L,c,m)		(_popen(c,m))
 #define l_pclose(L,file)	(_pclose(file))
+
+#endif					/* } */
 
 #if !defined(l_checkmodep)
 /* Windows accepts "[rw][bt]?" as valid modes */

@@ -217,6 +217,9 @@
     <ClCompile Include="..\lua\src\liolib.c">
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
     </ClCompile>
+    <ClCompile Include="..\lua\src\liopopen.c">
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    </ClCompile>
     <ClCompile Include="..\lua\src\llex.c">
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
     </ClCompile>

@@ -351,6 +351,9 @@
     <ClCompile Include="..\lua\src\liolib.c">
       <Filter>源文件\lua</Filter>
     </ClCompile>
+    <ClCompile Include="..\lua\src\liopopen.c">
+      <Filter>源文件\lua</Filter>
+    </ClCompile>
     <ClCompile Include="..\lua\src\llex.c">
       <Filter>源文件\lua</Filter>
     </ClCompile>
