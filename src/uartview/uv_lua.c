@@ -1,0 +1,576 @@
+/* ============================================================================
+ *  uv_lua.c —— Lua 脚本页
+ * ----------------------------------------------------------------------------
+ *  功能面板第四个页签：脚本文件选择器、代码编辑与保存；以及脚本宿主的五个
+ *  能力（serial/tx 写口、RTS / DTR 读写、print 进日志视图）。
+ * ----------------------------------------------------------------------------
+ *  页面结构与常量见 uartview_internal.h。
+ * ============================================================================*/
+
+#include "uartview_internal.h"
+
+/* ------------------------------------------------------------------------ */
+/* 脚本宿主的五个能力（lua_ext_host）                                         */
+/* ------------------------------------------------------------------------ */
+/* 脚本里的 serial/tx、serial/rts/*、print 最终都落到这里。全在界面线程执行：
+ * 收包线程只往环形缓冲写，本文件下面的 drain 再把字节投给虚拟机。 */
+
+int uv_lua_host_write(void *user, const char *data, size_t len) {
+    uv_port *a = (uv_port *)user;
+    DWORD n = (DWORD)len;
+    if (!a->serial) return -1;
+    if (!win_serial_write(a->serial, (LPVOID)data, &n)) return -1;
+    a->tx_total += n;          /* 状态栏的 Tx 读数：脚本发的也算 */
+    return (int)n;
+}
+
+int uv_lua_host_rts_get(void *user) {
+    uv_port *a = (uv_port *)user;
+    if (!a->serial) return -1;
+    return win_serial_read_rts(a->serial) ? 1 : 0;
+}
+
+int uv_lua_host_rts_set(void *user, int on) {
+    uv_port *a = (uv_port *)user;
+    if (!a->serial) return -1;
+    return win_serial_write_rts(a->serial, on ? TRUE : FALSE) ? 0 : -1;
+}
+
+int uv_lua_host_dtr_get(void *user) {
+    uv_port *a = (uv_port *)user;
+    if (!a->serial) return -1;
+    return win_serial_read_dtr(a->serial) ? 1 : 0;
+}
+
+int uv_lua_host_dtr_set(void *user, int on) {
+    uv_port *a = (uv_port *)user;
+    if (!a->serial) return -1;
+    return win_serial_write_dtr(a->serial, on ? TRUE : FALSE) ? 0 : -1;
+}
+
+/* 脚本的 print / 运行时错误：按"接收数据"排版（ASCII 视图原样，开了"显示时间"
+ * 就在行首补时间戳），所以脚本输出和串口数据看起来是一路的。 */
+void uv_lua_host_print(void *user, const char *text, size_t len) {
+    uv_port *a = (uv_port *)user;
+    if (!len) return;
+    if (!a->view) return;      /* 视图没建起来（内存不足）时静默丢弃，脚本不受影响 */
+    uv_rx_format(a, (const unsigned char *)text, len);
+    uv_flush_log(a);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Lua 脚本页                                                                */
+/* ------------------------------------------------------------------------
+ *      ┌ 📄 protocols\modbus.lua ⌄ ┐ ⟳ 📂 第 3 行, 第 5 列 · 12 行 … [保存] [▶]
+ *      ├─────────────────────────────────────────────────────────────────┤
+ *      │  1  local t = {}                                                │
+ *      │  2  function t.f()                                              │  ← cui_code_editor
+ *      │  3    return 1                                                  │     .lang = "lua"
+ *      └─────────────────────────────────────────────────────────────────┘
+ *
+ *  顶栏中间那一格是这一页唯一的提示区：光标行列/行数/字节/存没存（每帧由编辑器
+ *  回报，存进 info 供下一帧顶栏用），以及刚做完某个动作的那句 note。编辑框下面
+ *  不再挂一行灰字——那条会挤掉正文一行、还要和滚动条抢视线。
+ *
+ *  文件来自 %LOCALAPPDATA%\CIMTools\script\**\*.lua（和 config.json 同一个目录，
+ *  安装到 Program Files 时也可写）。扫描只在首帧与点刷新时做一次：脚本是用户
+ *  拿外部编辑器改的，程序没必要每帧去问文件系统。
+ *
+ *  写盘时机：**只由用户显式触发**——顶栏的保存按钮，或焦点在页内时按 Ctrl+S。
+ *  编辑器每敲一个字符都会 changed，这里只标脏，绝不自己 CreateFile：脚本是用户
+ *  的源码，什么时候落盘应该由他说了算（改了又想撤回、拿外部编辑器对着改，都
+ *  不该被后台的自动保存抢先写掉）。
+ *  代价是"脏着切文件/关窗口"要有个说法，见 uv_lua_open 与 uartview_page_destroy。
+ * ==========================================================================*/
+
+/* 脚本目录（宽字符，不含结尾反斜杠）。取不到 LOCALAPPDATA 时返回 false。 */
+bool uv_lua_dir(wchar_t *out, size_t cap) {
+    const wchar_t *base = cim_config_dir_w();
+    if (!base || !base[0]) { out[0] = 0; return false; }
+    if (_snwprintf(out, cap, L"%ls\\script", base) < 0) { out[0] = 0; return false; }
+    return true;
+}
+
+void uv_lua_note(uv_lua_state *s, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(s->note, sizeof s->note, fmt, ap);
+    va_end(ap);
+    s->note_until = GetTickCount64() + 2000;   /* 顶栏只有一格：别让 note 占着行列不还 */
+}
+
+/* 一个目录下的条目，先收集再排序：目录在前、名字不区分大小写，和资源管理器
+ * 一个顺序。收集时就要定下来，否则一边 FindNextFile 一边插节点，兄弟链的顺序
+ * 就跟着文件系统返回顺序走了。 */
+typedef struct uv_lua_ename {
+    wchar_t name[UV_LUA_NAME_CAP];
+    ULONGLONG size;
+    FILETIME mtime;
+    bool folder;
+} uv_lua_ename;
+
+int uv_lua_ename_cmp(const void *a, const void *b) {
+    const uv_lua_ename *x = a, *y = b;
+    if (x->folder != y->folder) return x->folder ? -1 : 1;
+    return _wcsicmp(x->name, y->name);
+}
+
+/* 字节数 → "812 B" / "1.4 KB" / "12.3 MB"。 */
+void uv_lua_fmt_size(ULONGLONG n, char *out, size_t cap) {
+    if (n < 1024) snprintf(out, cap, "%llu B", (unsigned long long)n);
+    else if (n < 1024ull * 1024) snprintf(out, cap, "%.1f KB", (double)n / 1024.0);
+    else snprintf(out, cap, "%.1f MB", (double)n / (1024.0 * 1024.0));
+}
+
+/* FILETIME → 本地 "YYYY-MM-DD HH:MM"。时区交给系统：用户看到的是自己钟上的时间。 */
+void uv_lua_fmt_time(const FILETIME *ft, char *out, size_t cap) {
+    FILETIME loc;
+    SYSTEMTIME st;
+    out[0] = 0;
+    if (!FileTimeToLocalFileTime(ft, &loc) || !FileTimeToSystemTime(&loc, &st)) return;
+    snprintf(out, cap, "%04d-%02d-%02d %02d:%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
+}
+
+/* 追加一个节点（不带链接）。满了返回 -1，调用方据此停下。
+ * parent 必须填对：tree_table 展开完子节点是靠 parent 回到上一层的，留 -1 会让
+ * 一个目录的第一个子节点之后整棵树"到此为止"。 */
+int uv_lua_add(uv_lua_state *s, const char *name, const char *rel, int parent, bool folder) {
+    if (s->count >= UV_LUA_NODES_MAX) return -1;
+    int i = s->count++;
+    snprintf(s->nodes[i].name, sizeof s->nodes[i].name, "%s", name);
+    snprintf(s->nodes[i].rel, sizeof s->nodes[i].rel, "%s", rel);
+    s->nodes[i].size[0] = s->nodes[i].when[0] = s->nodes[i].kind[0] = 0;
+    s->nodes[i].folder = folder;
+    s->tree[i].parent = parent;
+    s->tree[i].first_child = -1;
+    s->tree[i].next_sibling = -1;
+    /* 目录先按"有子节点"标上：没有 .lua 的子树稍后整段撤销，留下的目录一定有子 */
+    s->tree[i].flags = folder ? CUI_TREE_OPEN | CUI_TREE_HAS_CHILDREN : 0;
+    return i;
+}
+
+/* 列一个目录并递归。full 是宽字符全路径；rel 是相对脚本根的 UTF-8 路径（顶层
+ * 空串）；parent 是这些节点的父下标（顶层 -1）；first/last 是该父下兄弟链的头尾。
+ * 返回这个目录（含其子目录）里有没有 .lua —— 没有的目录整个不要。 */
+bool uv_lua_walk(uv_lua_state *s, const wchar_t *full, const char *rel,
+                        int parent, int *first, int *last, int depth) {
+    wchar_t pat[MAX_PATH];
+    WIN32_FIND_DATAW fd;
+    uv_lua_ename *ents = NULL;
+    int n = 0, cap = 0;
+    bool added_file = false;
+
+    if (depth > UV_LUA_DEPTH_MAX) return false;
+    if (_snwprintf(pat, MAX_PATH, L"%ls\\*", full) < 0) return false;
+    HANDLE h = FindFirstFileW(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    do {
+        if (fd.cFileName[0] == L'.') continue;                      /* . / .. / .git */
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;   /* 链接、挂载点：不钻 */
+        bool dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        if (!dir) {
+            size_t len = wcslen(fd.cFileName);
+            if (len < 4 || _wcsicmp(fd.cFileName + len - 4, L".lua")) continue;
+        }
+        if (n == cap) {
+            int nc = cap ? cap * 2 : 32;
+            if (nc > UV_LUA_DIR_MAX) nc = UV_LUA_DIR_MAX;
+            if (nc <= cap) break;                                   /* 一个目录项太多，其余不要了 */
+            uv_lua_ename *np = realloc(ents, sizeof *np * (size_t)nc);
+            if (!np) break;
+            ents = np;
+            cap = nc;
+        }
+        wcsncpy(ents[n].name, fd.cFileName, UV_LUA_NAME_CAP - 1);
+        ents[n].name[UV_LUA_NAME_CAP - 1] = 0;
+        ents[n].size = ((ULONGLONG)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+        ents[n].mtime = fd.ftLastWriteTime;
+        ents[n].folder = dir;
+        n++;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    if (n > 1) qsort(ents, (size_t)n, sizeof *ents, uv_lua_ename_cmp);
+
+    for (int k = 0; k < n; k++) {
+        char name[UV_LUA_NAME_CAP * 3], crel[UV_LUA_REL_CAP];
+        if (!WideCharToMultiByte(CP_UTF8, 0, ents[k].name, -1, name, sizeof name, NULL, NULL)) continue;
+        if (rel[0]) snprintf(crel, sizeof crel, "%s\\%s", rel, name);
+        else snprintf(crel, sizeof crel, "%s", name);
+
+        int idx = uv_lua_add(s, name, crel, parent, ents[k].folder);
+        if (idx < 0) break;                                         /* 节点满了 */
+
+        /* 列表里那三列：目录空着大小与时间（和资源管理器一样），类型写字不给数字 */
+        if (ents[k].folder) {
+            snprintf(s->nodes[idx].kind, sizeof s->nodes[idx].kind, "文件夹");
+        } else {
+            uv_lua_fmt_size(ents[k].size, s->nodes[idx].size, sizeof s->nodes[idx].size);
+            uv_lua_fmt_time(&ents[k].mtime, s->nodes[idx].when, sizeof s->nodes[idx].when);
+            snprintf(s->nodes[idx].kind, sizeof s->nodes[idx].kind, "Lua 脚本");
+        }
+
+        if (ents[k].folder) {
+            wchar_t sub[MAX_PATH];
+            int cfirst = -1, clast = -1;
+            if (_snwprintf(sub, MAX_PATH, L"%ls\\%ls", full, ents[k].name) >= 0 &&
+                uv_lua_walk(s, sub, crel, idx, &cfirst, &clast, depth + 1) && cfirst >= 0) {
+                s->tree[idx].first_child = cfirst;
+            } else {
+                s->count = idx;                                     /* 空目录：连同子孙一起撤掉 */
+                continue;
+            }
+        } else {
+            added_file = true;
+        }
+
+        if (*last >= 0) s->tree[*last].next_sibling = idx;
+        else *first = idx;
+        *last = idx;
+    }
+    free(ents);
+    return added_file;
+}
+
+/* 第一个文件节点（前序第一个非目录），没有返回 -1。首屏自动打开它。 */
+int uv_lua_first_file(const uv_lua_state *s) {
+    if (s->root < 0) return -1;
+    for (int i = 0; i < s->count; i++)
+        if (!s->nodes[i].folder) return i;
+    return -1;
+}
+
+/* 重扫目录。尽量停在原来那个文件上：刷新不该把正在编辑的文件切走。
+ * 目录默认全展开——选择器是用来挑文件的，一进来就能看到全部脚本比逐个点开省事；
+ * 折起来的状态用户自己点，重扫会重置。 */
+void uv_lua_scan(uv_lua_state *s) {
+    wchar_t dir[MAX_PATH];
+    char keep[UV_LUA_REL_CAP];
+    int first = -1, last = -1;
+
+    keep[0] = 0;
+    if (s->sel >= 0 && s->sel < s->count) snprintf(keep, sizeof keep, "%s", s->nodes[s->sel].rel);
+
+    s->scanned = true;
+    s->count = 0;
+    s->root = -1;
+    s->sel = -1;
+
+    if (!uv_lua_dir(dir, MAX_PATH)) {
+        uv_lua_note(s, "取不到 LOCALAPPDATA，脚本目录不可用");
+        return;
+    }
+    CreateDirectoryW(dir, NULL);   /* 已存在返回 ERROR_ALREADY_EXISTS，不算错 */
+
+    uv_lua_walk(s, dir, "", -1, &first, &last, 0);
+    s->root = first;
+
+    /* 选择器要的几样：名字（树里的）、相对路径（胶囊上显示的）、是不是目录，
+     * 以及列表右侧那三列（大小 / 修改时间 / 类型） */
+    for (int i = 0; i < s->count; i++) {
+        s->items[i].name = s->nodes[i].name;
+        s->items[i].path = s->nodes[i].rel;
+        s->items[i].icon = NULL;
+        s->items[i].size = s->nodes[i].size;
+        s->items[i].modified = s->nodes[i].when;
+        s->items[i].kind = s->nodes[i].kind;
+        s->items[i].folder = s->nodes[i].folder;
+    }
+
+    if (keep[0])
+        for (int i = 0; i < s->count; i++)
+            if (!s->nodes[i].folder && !strcmp(s->nodes[i].rel, keep)) { s->sel = i; break; }
+
+    if (s->count == 0) uv_lua_note(s, "目录里还没有 .lua 文件（%s\\script）", cim_config_dir());
+    /* 重扫把 sel 清了、又没按路径找回来：说明正在编的文件被外部删/改名了。
+     * 改动还在内存里，但已经没有了写盘的目标，只能如实说一句。 */
+    else if (s->dirty && s->sel < 0)
+        uv_lua_note(s, "有未保存的改动，但对应文件已不在目录里（改动只留在内存）");
+}
+
+/* 读一个脚本进缓冲。rel 是相对脚本根的路径。返回 false 表示这次打开失败
+ * （note 里已有原因）。 */
+bool uv_lua_read(uv_lua_state *s, const char *rel) {
+    wchar_t dir[MAX_PATH], wrel[UV_LUA_REL_CAP], path[MAX_PATH + UV_LUA_REL_CAP];
+    HANDLE h;
+    LARGE_INTEGER sz;
+    DWORD got = 0;
+    size_t n;
+    bool clipped = false;
+
+    s->src[0] = 0;
+    if (!uv_lua_dir(dir, MAX_PATH)) return false;
+    if (!MultiByteToWideChar(CP_UTF8, 0, rel, -1, wrel, UV_LUA_REL_CAP)) return false;
+    if (_snwprintf(path, sizeof path / sizeof path[0], L"%ls\\%ls", dir, wrel) < 0) return false;
+
+    h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        uv_lua_note(s, "打不开 %s（系统错误 %lu）", rel, (unsigned long)GetLastError());
+        return false;
+    }
+    if (!GetFileSizeEx(h, &sz)) { CloseHandle(h); uv_lua_note(s, "读不到 %s 的大小", rel); return false; }
+    n = (size_t)sz.QuadPart;
+    if (n > UV_LUA_SRC_CAP - 1) { n = UV_LUA_SRC_CAP - 1; clipped = true; }
+    if (n && !ReadFile(h, s->src, (DWORD)n, &got, NULL)) {
+        CloseHandle(h);
+        uv_lua_note(s, "读 %s 失败（系统错误 %lu）", rel, (unsigned long)GetLastError());
+        return false;
+    }
+    CloseHandle(h);
+    s->src[got] = 0;
+
+    /* 去 UTF-8 BOM：编辑器里看到 BOM 会当成正文的第一个字符，光标停位就错了 */
+    if (got >= 3 && (unsigned char)s->src[0] == 0xEF && (unsigned char)s->src[1] == 0xBB &&
+        (unsigned char)s->src[2] == 0xBF) {
+        memmove(s->src, s->src + 3, got - 3 + 1);
+        got -= 3;
+    }
+    if (clipped)
+        uv_lua_note(s, "%s 超过 %d KB，只载入了前 %d KB —— 此时保存会截断原文件，先备份",
+                    rel, UV_LUA_SRC_CAP / 1024, UV_LUA_SRC_CAP / 1024);
+    return true;
+}
+
+bool uv_lua_write(uv_lua_state *s, const char *rel) {
+    wchar_t dir[MAX_PATH], wrel[UV_LUA_REL_CAP], path[MAX_PATH + UV_LUA_REL_CAP];
+    HANDLE h;
+    DWORD put = 0;
+    size_t len = strlen(s->src);
+
+    if (!uv_lua_dir(dir, MAX_PATH)) return false;
+    if (!MultiByteToWideChar(CP_UTF8, 0, rel, -1, wrel, UV_LUA_REL_CAP)) return false;
+    if (_snwprintf(path, sizeof path / sizeof path[0], L"%ls\\%ls", dir, wrel) < 0) return false;
+
+    h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                    CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        uv_lua_note(s, "保存 %s 失败（系统错误 %lu）", rel, (unsigned long)GetLastError());
+        return false;
+    }
+    if (len && !WriteFile(h, s->src, (DWORD)len, &put, NULL)) {
+        CloseHandle(h);
+        uv_lua_note(s, "写 %s 失败（系统错误 %lu）", rel, (unsigned long)GetLastError());
+        return false;
+    }
+    CloseHandle(h);
+    return true;
+}
+
+/* 存盘。返回是否已经落盘（没脏也算成功）。这是**唯一**的写盘出口，只由保存
+ * 按钮与 Ctrl+S 调用；失败时脏位留着，等用户再按一次——不排定时重试，否则就
+ * 又变回了用户没要求的自动保存。 */
+bool uv_lua_save(uv_lua_state *s) {
+    if (s->sel < 0 || s->sel >= s->count) { s->dirty = false; return true; }
+    if (uv_lua_write(s, s->nodes[s->sel].rel)) {
+        s->dirty = false;
+        uv_lua_note(s, "已保存 %s", s->nodes[s->sel].rel);
+        return true;
+    }
+    s->dirty = true;
+    return false;
+}
+
+/* 在资源管理器中定位当前脚本。**不顺手存盘**：定位是查看动作，不是提交动作，
+ * 拿它当保存的副作用会让人以为"只要没跳资源管理器，改动就还在草稿里"。脏着
+ * 的时候在提示里说清楚：那边看到的是磁盘上的旧版本。存失败也照样跳，点了没
+ * 反应是最糟的反馈；没选文件就打开脚本根目录。 */
+void uv_lua_reveal(uv_lua_state *s) {
+    wchar_t dir[MAX_PATH], wrel[UV_LUA_REL_CAP], path[MAX_PATH + UV_LUA_REL_CAP];
+
+    if (!uv_lua_dir(dir, MAX_PATH)) { uv_lua_note(s, "取不到脚本目录，无法定位文件"); return; }
+    CreateDirectoryW(dir, NULL);   /* 第一次点的时候目录可能还没建 */
+
+    if (s->sel < 0 || s->sel >= s->count || s->nodes[s->sel].folder) {
+        uv_reveal_path(dir);
+        uv_lua_note(s, "已打开脚本目录");
+        return;
+    }
+    if (!MultiByteToWideChar(CP_UTF8, 0, s->nodes[s->sel].rel, -1, wrel, UV_LUA_REL_CAP)) {
+        uv_reveal_path(dir);
+        return;
+    }
+    if (_snwprintf(path, sizeof path / sizeof path[0], L"%ls\\%ls", dir, wrel) < 0) {
+        uv_reveal_path(dir);
+        return;
+    }
+    uv_reveal_path(path);
+    if (s->dirty)
+        uv_lua_note(s, "已定位 %s（有未保存的改动，磁盘上还是旧版本）", s->nodes[s->sel].rel);
+    else
+        uv_lua_note(s, "已在资源管理器中定位 %s", s->nodes[s->sel].rel);
+}
+
+/* 打开第 idx 个**文件**节点。当前有未保存的改动就**拒绝切换**并说清楚原因：
+ * 自动保存已经取消了，能选的只有"丢掉"或"不给换"，而把这个文件的改动悄悄
+ * 丢掉、换成另一个文件的内容，是最不能接受的一种"成功"。 */
+void uv_lua_open(uv_lua_state *s, int idx) {
+    if (idx < 0 || idx >= s->count || s->nodes[idx].folder) return;
+    if (idx == s->sel && s->loaded) return;
+    if (s->dirty) {
+        uv_lua_note(s, "%s 有未保存的改动：先按 Ctrl+S 或点保存按钮再换文件",
+                    (s->sel >= 0 && s->sel < s->count) ? s->nodes[s->sel].rel : "当前脚本");
+        return;
+    }
+    s->sel = idx;
+    s->loaded = uv_lua_read(s, s->nodes[idx].rel);
+}
+
+/* 运行 / 停止这一路串口的脚本。
+ *
+ * 跑的是**编辑器缓冲里的内容**（不是磁盘上那份）：改了马上就能试，符合脚本页
+ * 的用法；保存与否由 Ctrl+S 决定，与这里无关。
+ * 虚拟机挂在串口上，所以"运行"永远是"在当前这一路串口上运行"——同样的脚本在
+ * COM3 与 COM5 上各跑一份，串口主题、协程、订阅互不相干。 */
+void uv_lua_run_toggle(uv_page *p, uv_port *a) {
+    uv_lua_state *s = &p->lua;
+
+    if (a->lua_vm) {
+        lua_ext_close(a->lua_vm);
+        a->lua_vm = NULL;
+        uv_lua_note(s, "已停止 %s 上的脚本", a->name);
+        return;
+    }
+    if (s->sel < 0 || s->sel >= s->count) {
+        uv_lua_note(s, "先选一个脚本再运行");
+        return;
+    }
+
+    lua_ext_host h;
+    memset(&h, 0, sizeof h);
+    h.user = a;
+    h.write = uv_lua_host_write;
+    h.rts_get = uv_lua_host_rts_get;
+    h.rts_set = uv_lua_host_rts_set;
+    h.dtr_get = uv_lua_host_dtr_get;
+    h.dtr_set = uv_lua_host_dtr_set;
+    h.print = uv_lua_host_print;
+    h.port_name = a->name;
+
+    lua_ext_vm *vm = lua_ext_open(&h);
+    if (!vm) {
+        uv_lua_note(s, "创建 Lua 虚拟机失败（内存不足）");
+        return;
+    }
+    /* 先给虚拟机一个时间基准，脚本顶层的 sys.wait 才算得出到期时刻 */
+    lua_ext_pump(vm, GetTickCount64());
+
+    char err[512];
+    if (!lua_ext_run(vm, s->nodes[s->sel].rel, s->src, err, sizeof err)) {
+        lua_ext_close(vm);
+        uv_lua_note(s, "脚本启动失败：%s", err);
+        return;
+    }
+    a->lua_vm = vm;
+    uv_lua_note(s, "已在 %s 上运行 %s（接收数据不再刷屏，只显示脚本输出）",
+                a->name, s->nodes[s->sel].rel);
+}
+
+void uv_draw_lua(cui_ctx *ui, uv_page *p, uv_port *a) {
+    uv_lua_state *s = &p->lua;
+    bool running = a && a->lua_vm != NULL;
+
+    if (!s->scanned) {
+        uv_lua_scan(s);
+        /* 一进来就摆上第一个文件：空着右边一片黑反而是更差的首屏 */
+        if (s->sel < 0) uv_lua_open(s, uv_lua_first_file(s));
+    }
+
+    cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 4) {
+        /* ── 顶栏：[选择器] [重扫] [定位] 提示… [保存] [运行] ── */
+        cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 6,
+                .align = CUI_ALIGN_CENTER) {
+            /* 传进去的是副本：保存失败时 uv_lua_open 会拒绝切换，而组件早已把选中项
+             * 写进了下标——用副本，界面下一帧仍显示真正打开着的那个文件。 */
+            int shown = s->sel;
+            cui_path_select_result ps =
+                cui_path_select_tree(ui, "uart.lua.pick", s->tree, s->count, s->root,
+                                     s->items, &shown,
+                                     .width = CUI_PX(268), .size = CUI_SIZE_SM,
+                                     .icon = CUI_CODICON_FILE_CODE,
+                                     .title = "脚本文件",
+                                     .details = true,
+                                     .placeholder = s->count ? "选择脚本" : "没有 .lua 文件");
+            if (ps.picked >= 0) {
+                /* 正在跑的脚本已经编译进虚拟机了，这时换文件只会让"顶栏写 b.lua、
+                 * 跑的却是 a.lua"——先停止再换，别制造这种错觉。 */
+                if (running && ps.picked != s->sel)
+                    uv_lua_note(s, "当前脚本正在运行：先点 ❚❚ 停止再切换文件");
+                else
+                    uv_lua_open(s, ps.picked);
+            }
+
+            /* 这一排图标按钮统一 16 点图标 + sm 的外框（30 见方）：codicon 在 16
+             * 点是它自己的设计尺寸，比 sm 默认的 14 更清楚；外框不跟着变，顶栏
+             * 高度才和选择器一致。 */
+            if (cui_icon_button(ui, CUI_CODICON_SYNC, .size = CUI_SIZE_SM,
+                                .icon_size = UV_LUA_ICON_PX,
+                                .tooltip = "重新扫描 %LOCALAPPDATA%\\CIMTools\\script（含子目录）")) {
+                uv_lua_scan(s);
+                if (s->sel < 0) uv_lua_open(s, uv_lua_first_file(s));
+            }
+            if (cui_icon_button(ui, CUI_CODICON_FOLDER_OPENED, .size = CUI_SIZE_SM,
+                                .icon_size = UV_LUA_ICON_PX,
+                                .tooltip = "在文件资源管理器中显示"))
+                uv_lua_reveal(s);
+
+            /* 顶栏中间是这一页唯一的提示区：光标位置/行数/字节/存没存，以及刚
+             * 做完某个动作的那句 note（保存成功、失败原因、定位结果…）。note 优先，
+             * 到期后回落到状态行，两者不叠着显示，字都往同一处看。 */
+            bool noting = s->note[0] && GetTickCount64() < s->note_until;
+            cui_text(ui, noting ? s->note : s->info, .width = CUI_GROW(1), .size = 11,
+                     .color = (!noting && s->dirty) ? CUI_COLOR_ACCENT
+                                                    : CUI_COLOR_TEXT_SECONDARY);
+
+            /* 右端两个动作按钮都用纯图标，和左边那排工具图标一致；保存要能一眼
+             * 看出"还有没有没存的东西"，所以脏的时候用强调色，存完变回常态。 */
+            if (cui_icon_button(ui, CUI_ICON_SAVE, .size = CUI_SIZE_SM,
+                                .icon_size = UV_LUA_ICON_PX,
+                                .tooltip = "保存到磁盘（Ctrl+S）",
+                                .disabled = (s->sel < 0 || !s->dirty),
+                                .color = s->dirty ? CUI_COLOR_ACCENT : CUI_COLOR_FOREGROUND))
+                uv_lua_save(s);
+
+            /* 运行 / 停止是同一个按钮来回翻：没跑显示 Play，跑着显示 Pause。
+             * 跑的是**当前这一路串口**上的虚拟机（见 uv_lua_run_toggle）。 */
+            if (cui_icon_button(ui, running ? CUI_ICON_PAUSE : CUI_ICON_PLAY,
+                                .size = CUI_SIZE_SM,
+                                .icon_size = UV_LUA_ICON_PX,
+                                .tooltip = running ? "停止脚本" : "在串口上运行脚本",
+                                .variant = running ? CUI_BUTTON_SECONDARY : CUI_BUTTON_GHOST,
+                                .disabled = (!running && s->sel < 0))) {
+                uv_lua_run_toggle(p, a);
+            }
+        }
+
+        if (s->sel < 0) {
+            s->info[0] = 0;   /* 没有打开的文件就没有状态行，别让旧读数留在顶栏 */
+            cui_text(ui, s->count ? "从左上角选一个脚本"
+                                  : "把 .lua 放进 %LOCALAPPDATA%\\CIMTools\\script 后点刷新",
+                     .width = CUI_FILL, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
+        } else {
+            /* id 带上相对路径：换文件就是换一套编辑器状态（撤销栈、滚动位置、
+             * 光标），否则在 a.lua 里撤销两下会把 b.lua 的内容一起吃掉。子目录里
+             * 的同名文件靠路径区分。 */
+            char eid[UV_LUA_REL_CAP + 32];
+            snprintf(eid, sizeof eid, "uart.lua.edit.%s", s->nodes[s->sel].rel);
+            cui_code_editor_result r =
+                cui_code_editor(ui, eid, s->src, sizeof s->src,
+                                .lang = "lua", .height = -1, .size = 12,
+                                .tab_size = 4,
+                                .placeholder = "这个脚本是空的");
+            if (r.changed) s->dirty = true;
+
+            /* 快捷键放在编辑器之后：这一帧的输入已经进了缓冲，按 Ctrl+S 存下来
+             * 的就是眼前看到的内容。编辑器不吞 Ctrl+S（它只管自己的编辑键），
+             * 焦点在正文里也能收到。 */
+            if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_S)) uv_lua_save(s);
+
+            /* 状态行不画在编辑框下面，只把文本备好：下一帧由顶栏中间那一格显示。
+             * 顶栏这一帧已经排过了，读数晚一帧（16 ms）比在正文下面再压一条
+             * 灰字（挤高度、和滚动条抢视线）划算。 */
+            snprintf(s->info, sizeof s->info, "第 %d 行, 第 %d 列 · %d 行 · %d 字节 · %s",
+                     r.line, r.column, r.line_count, r.length,
+                     s->dirty ? "有未保存的改动（Ctrl+S 保存）" : "已保存");
+        }
+    }
+}

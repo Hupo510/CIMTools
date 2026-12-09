@@ -44,7 +44,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `src/main.c` | 应用外壳、侧栏导航、页面路由、主题同步、页面生命周期 |
 | `src/appconfig.c/.h` | **全部程序配置**的读写与多实例同步：主题/强调色、词法规则、查找历史、自定义波特率、最近串口、串口参数收藏 |
 | `src/logview.c/.h` | 日志查看器页面、多标签、文件操作、共享规则入口 |
-| `src/uartview.c/.h` | 串口调试器页面、串口状态、接收线程、发送、共享日志规则 |
+| `src/uartview/` | 串口调试器页面。**一个导航模块一个目录**：`uartview.c`（页面骨架与生命周期 + 对外 API）、`uartview.h`（对外头，外部只 include 它）、`uartview_internal.h`（内部头：常量、`uv_port`/`uv_page`、跨文件静态表与函数原型）。功能按页面分区拆成 `uv_setup.c`（主页与收藏）、`uv_logview.c`（接收日志页与右键菜单）、`uv_send.c` / `uv_send_multi.c`（两个发送页签）、`uv_event.c`（输出日志页签）、`uv_lua.c`（Lua 页签 + 脚本宿主）、`uv_status.c`（底部状态栏）、`uv_layout.c`（分栏与中段骨架）、`uv_tabs.c`（标签条）、`uv_port.c`（串口生命周期与收包）、`uv_device.c`（枚举与插拔）、`uv_params.c`（参数取值）、`uv_common.c`（消息/格式化等小工具） |
 | `src/lexer_settings.c/.h` | 设置菜单里的「词法渲染规则」抽屉：草稿列表、拖动排序、试编译后才落盘 |
 | `widget/` | 可复用 CUI 组件；`cui_logview*` 是日志引擎，`cui_status_ext` 是状态栏紧凑控件，`cui_path_select` 是路径栏式的文件选择器（`cui_path_bar` 的皮 + `cui_tree_table` 的列表，支持多级目录与「大小/修改时间/类型」详情列） |
 | `serial/` | Windows SetupAPI 串口枚举、重叠 I/O 读写、设备通知 |
@@ -380,6 +380,32 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   这类；把它塞进状态栏还会顶掉真正有用的那一条。
 - 串口描述使用宽字符 API 后转 UTF-8；不要用 ANSI 字符串直接交给 CUI。
 - 只枚举 `DIGCF_PRESENT` 的活动设备；历史注册表项不代表设备存在。
+
+### 串口页的文件拆分（按功能区）
+
+- `src/uartview/` 是**一个导航模块一个目录**的第一个实例，后续加导航页照此办理：
+  目录内按「窗口布局」与「功能分区」拆文件，文件名带 `uv_` 前缀，一个页签 / 一块
+  界面一个文件。现在的划分见「目录职责」表里 `src/uartview/` 一行。
+- **两个头**：`uartview.h` 是对外接口（`main.c` 只 include 它，页面生命周期、设备
+  通知、配置联动这几个 `uartview_page_*` 函数）；`uartview_internal.h` 是内部头，
+  只有同目录的 .c 能 include——`uv_port` / `uv_page` 结构、全部常量宏、跨文件的
+  `extern` 静态表、以及**全部函数原型**都在这里。
+- 原型集中在内部头的理由：拆开之后文件互相调用，C 不允许调用未声明的函数；每
+  个 .c 各写一遍原型会在改签名时漏掉一处。新加的函数（哪怕只在一个文件里）只要
+  跨文件可能被调，就把原型补进内部头；`static` 只留给确实只在本文件用的东西。
+- **静态表跨文件时，`extern` 声明要写完整长度**：
+  `extern const char *const k_data_bits[4];`。写成 `[]`（不完整类型）会让别的文件
+  里的 `sizeof k_data_bits / sizeof k_data_bits[0]` 算成 0（C4034 警告，下拉项数变
+  0，界面直接空掉）。长度写错不会悄悄过：与定义项数不一致时编译器报类型冲突。
+  定义只留在原来那个 .c 里，别在头里写定义（会多重定义）。
+- 新增 / 改名 / 删除 .c 时，**三处一起改**：`win32/CIMTools.vcxproj` 的
+  `ClCompile`、`win32/CIMTools.vcxproj.filters`（`源文件\src\uartview` 与
+  `头文件\src\uartview` 两个筛选器）、以及上面的目录职责表。`tools/build_app.sh`
+  的源文件清单是从 vcxproj 抓的，漏了就是 `--check` 单文件能过、链接才报
+  `LNK2019`（和 `cui/src` 按需裁剪同一个坑）。
+- 拆分只搬代码、不改行为：`strip_static` 去掉跨文件函数的 `static`，其余一行不动。
+  所以"某个函数在哪"按功能找——显示排版在 `uv_logview.c`，串口生命周期在
+  `uv_port.c`，页面骨架在 `uartview.c`。
 
 ### 串口页的三段布局（接收日志 / 功能面板 / 状态栏）
 

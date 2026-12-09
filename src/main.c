@@ -76,7 +76,7 @@
 
 #include "cui_sidenav.h"
 #include "logview.h"
-#include "uartview.h"
+#include "uartview/uartview.h"   /* 串口页：模块内部分文件，对外只有这一个头 */
 #include "appconfig.h"   /* 主题/强调色、高亮规则、查找历史、波特率、最近串口都在这 */
 #include "lexer_settings.h"   /* 设置菜单里的词法渲染规则抽屉 */
 

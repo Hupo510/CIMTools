@@ -40,6 +40,12 @@
     <Filter Include="源文件\src">
       <UniqueIdentifier>{2d534f96-05b9-438e-ba84-9c95eb2c381f}</UniqueIdentifier>
     </Filter>
+    <Filter Include="源文件\src\uartview">
+      <UniqueIdentifier>{a7c41f30-5d82-4b19-8e6f-1c2d3e4f5a01}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\src\uartview">
+      <UniqueIdentifier>{a7c41f30-5d82-4b19-8e6f-1c2d3e4f5a02}</UniqueIdentifier>
+    </Filter>
     <Filter Include="源文件\widget">
       <UniqueIdentifier>{6b1f2a4c-7d33-4a58-9b0e-1c2d3e4f5a60}</UniqueIdentifier>
     </Filter>
@@ -168,8 +174,47 @@
     <ClCompile Include="..\src\rawlog.c">
       <Filter>源文件\src</Filter>
     </ClCompile>
-    <ClCompile Include="..\src\uartview.c">
-      <Filter>源文件\src</Filter>
+    <ClCompile Include="..\src\uartview\uartview.c">
+      <Filter>源文件\src\uartview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\uartview\uv_common.c">
+      <Filter>源文件\src\uartview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\uartview\uv_device.c">
+      <Filter>源文件\src\uartview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\uartview\uv_event.c">
+      <Filter>源文件\src\uartview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\uartview\uv_layout.c">
+      <Filter>源文件\src\uartview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\uartview\uv_logview.c">
+      <Filter>源文件\src\uartview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\uartview\uv_lua.c">
+      <Filter>源文件\src\uartview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\uartview\uv_params.c">
+      <Filter>源文件\src\uartview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\uartview\uv_port.c">
+      <Filter>源文件\src\uartview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\uartview\uv_send.c">
+      <Filter>源文件\src\uartview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\uartview\uv_send_multi.c">
+      <Filter>源文件\src\uartview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\uartview\uv_setup.c">
+      <Filter>源文件\src\uartview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\uartview\uv_status.c">
+      <Filter>源文件\src\uartview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\uartview\uv_tabs.c">
+      <Filter>源文件\src\uartview</Filter>
     </ClCompile>
     <ClCompile Include="..\widget\cui_sidenav.c">
       <Filter>源文件\widget</Filter>
@@ -482,8 +527,11 @@
     <ClInclude Include="..\src\appconfig.h">
       <Filter>头文件\src</Filter>
     </ClInclude>
-    <ClInclude Include="..\src\uartview.h">
-      <Filter>头文件\src</Filter>
+    <ClInclude Include="..\src\uartview\uartview.h">
+      <Filter>头文件\src\uartview</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\uartview\uartview_internal.h">
+      <Filter>头文件\src\uartview</Filter>
     </ClInclude>
     <ClInclude Include="..\widget\cui_sidenav.h">
       <Filter>头文件\widget</Filter>
