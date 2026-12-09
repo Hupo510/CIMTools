@@ -1,0 +1,75 @@
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">
+<HTML>
+<HEAD>
+<TITLE>Lua 5.5 自述文件</TITLE>
+<LINK REL="stylesheet" TYPE="text/css" HREF="lua.css">
+<META HTTP-EQUIV="content-type" CONTENT="text/html; charset=utf-8">
+<STYLE TYPE="text/css">
+blockquote, .display {
+	border: solid #a0a0a0 2px ;
+	border-radius: 8px ;
+	padding: 1em ;
+	margin: 0px ;
+}
+
+.display {
+	word-spacing: 0.25em ;
+}
+
+dl.display dd {
+	padding-bottom: 0.2em ;
+}
+
+tt, kbd, code {
+	font-size: 12pt ;
+}
+</STYLE>
+</HEAD>
+
+<BODY>
+
+<H1><A HREF="https://www.lua.org/"><IMG SRC="logo.png" ALT="Lua"></A> 欢迎使用 Lua 5.5</H1>
+
+<DIV CLASS="menubar"><A HREF="#about">关于</A> &middot; <A HREF="#install">安装</A> &middot; <A HREF="#changes">变更</A> &middot; <A HREF="#license">许可证</A> &middot; <A HREF="contents_zh.html">参考手册</A></DIV>
+
+<H2><A NAME="about">关于 Lua</A></H2>
+<P>Lua 是一种强大、高效、轻量、可嵌入的脚本语言，由巴西里约热内卢天主教大学（<A HREF="https://www.puc-rio.br/">PUC-Rio</A>）的一个<A HREF="https://www.lua.org/authors.html">团队</A>开发。Lua 是<A HREF="#license">自由软件</A>，被世界各地的<A HREF="https://www.lua.org/uses.html">众多产品和项目</A>所使用。<P>Lua 的<A HREF="https://www.lua.org/">官方网站</A>提供关于 Lua 的完整信息，包括<A HREF="https://www.lua.org/about.html">概要介绍</A>、<A HREF="https://www.lua.org/start.html">入门</A>技巧以及最新的<A HREF="https://www.lua.org/docs.html">文档</A>，特别是<A HREF="https://www.lua.org/manual/5.5/">参考手册</A>——它可能与本发行包中分发的<A HREF="contents_zh.html">本地副本</A>略有差异。<H2><A NAME="install">安装 Lua</A></H2>
+<P>Lua 以<A HREF="https://www.lua.org/ftp/">源代码</A>形式分发。使用前你需要先构建它。构建 Lua 应该很直接，因为 Lua 是用纯 ISO C 实现的，并且在所有已知的带 ISO C 编译器的平台上都能未经修改地编译。Lua 也能作为 C++ 未经修改地编译。下面给出的构建 Lua 的说明针对类 Unix 平台，例如 Linux 和 macOS。另请参见<A HREF="#other">其他系统的说明</A>和<A HREF="#customization">定制选项</A>。<P>如果你没有时间或兴趣自己编译 Lua，可以从 <A HREF="https://luabinaries.sourceforge.net">LuaBinaries</A> 获取二进制文件。<H3>构建 Lua</H3>
+<P>在大多数常见的类 Unix 平台上，只需执行 "<KBD>make</KBD>"。以下是详细说明。<OL>
+<LI>打开一个终端窗口，进入顶层目录，其名称为 <TT>lua-5.5.1</TT>。那里的 <TT>Makefile</TT> 同时控制构建过程和安装过程。<P>
+<LI>执行 "<KBD>make</KBD>"。<TT>Makefile</TT> 会猜测你的平台并为其构建 Lua。<P>
+<LI>如果猜测失败，请执行 "<KBD>make help</KBD>"，看看你的平台是否在列表中。目前支持的平台有：<P>
+<P CLASS="display">guess aix bsd c89 freebsd generic ios linux macosx mingw posix solaris</P>
+<P>如果你的平台在列表中，只需执行 "<KBD>make xxx</KBD>"，其中 xxx 是你的平台名称。<P>如果你的平台不在列表中，请按此顺序尝试最接近的平台，或者 posix、generic、c89。<P>
+<LI>编译只需片刻，并在 <TT>src</TT> 目录中产生三个文件：lua（解释器）、luac（编译器）和 liblua.a（库）。<P>
+<LI>要检查 Lua 是否已正确构建，请在构建 Lua 之后执行 "<KBD>make test</KBD>"。这会运行解释器并打印其版本。</OL>
+<P>
+
+<H3>安装 Lua</H3>
+<P>构建好 Lua 之后，你可能想把它安装到系统的正式位置。这时请执行 "<KBD>make install</KBD>"。正式位置以及安装文件的方式在 <TT>Makefile</TT> 中定义。安装文件大概需要相应权限，因此可能需要执行 "<KBD>sudo make install</KBD>"。<P>要一步完成构建和安装 Lua，请执行 "<KBD>make all install</KBD>"，或 "<KBD>make xxx install</KBD>"，其中 xxx 是你的平台名称。<P>要在构建后把 Lua 安装到本地，请执行 "<KBD>make local</KBD>"。这会创建一个目录 <TT>install</TT>，其中包含子目录 <TT>bin</TT>、<TT>include</TT>、<TT>lib</TT>、<TT>man</TT>、<TT>share</TT>，并按下面所列安装 Lua。要安装到本地的其他目录，请执行 "<KBD>make install INSTALL_TOP=xxx</KBD>"，其中 xxx 是你选定的目录。安装过程从 <TT>src</TT> 和 <TT>doc</TT> 目录开始，因此如果 <TT>INSTALL_TOP</TT> 不是绝对路径就要小心。<DL CLASS="display">
+<DT>bin:<DD>lua luac<DT>include:<DD>lua.h luaconf.h lualib.h lauxlib.h lua.hpp<DT>lib:<DD>liblua.a<DT>man/man1:<DD>lua.1 luac.1</DL>
+
+<P>这些是开发所需的全部目录。如果你只想运行 Lua 程序，只需要 <TT>bin</TT> 和 <TT>man</TT> 中的文件。要把 Lua 嵌入 C 或 C++ 程序，则需要 <TT>include</TT> 和 <TT>lib</TT> 中的文件。<H3><A NAME="customization">定制</A></H3>
+<P>可以通过编辑文件来定制三类内容：<UL>
+    <LI>把 Lua 安装到哪里以及如何安装 &mdash; 编辑 <TT>Makefile</TT>。<LI>如何构建 Lua &mdash; 编辑 <TT>src/Makefile</TT>。<LI>Lua 的功能特性 &mdash; 编辑 <TT>src/luaconf.h</TT>。</UL>
+
+<P>你其实不必编辑 Makefile，因为在调用 make 时可以在命令行上设置相关变量。不过，最好还是编辑并保存 Makefile，以记录你所做的改动。<P>另一方面，如果你需要定制某些 Lua 特性，请在构建和安装 Lua 之前编辑 <TT>src/luaconf.h</TT>。编辑后的文件就是被安装的文件，你构建的任何 Lua 客户端都会使用它，以确保一致性。专家还可以通过编辑 Lua 源代码进行进一步定制。<H3><A NAME="other">在其他系统上构建 Lua</A></H3>
+<P>如果你没有使用常见的 Unix 工具，那么构建 Lua 的说明取决于你使用的编译器。你需要为构建库、解释器和编译器分别创建工程（或你的编译器所用的等价物），如下：<DL CLASS="display">
+<DT>库：<DD>lapi.c lcode.c lctype.c ldebug.c ldo.c ldump.c lfunc.c lgc.c llex.c lmem.c lobject.c lopcodes.c lparser.c lstate.c lstring.c ltable.c ltm.c lundump.c lvm.c lzio.c lauxlib.c lbaselib.c lcorolib.c ldblib.c liolib.c lmathlib.c loadlib.c loslib.c lstrlib.c ltablib.c lutf8lib.c linit.c<DT>解释器：<DD>library, lua.c<DT>编译器：<DD>library, luac.c</DL>
+
+<P>要在自己的程序中把 Lua 当作库使用，你需要知道如何用你的编译器创建和使用库。此外，为了给 Lua 动态加载 C 库，你需要知道如何创建动态库，并且需要确保 Lua API 函数对这些动态库可访问 &mdash; 但<EM>不要</EM>把 Lua 库链接进每个动态库。在 Unix 上，我们建议把 Lua 库静态链接进宿主程序并导出其符号以供动态链接；<TT>src/Makefile</TT> 对 Lua 解释器就是这样做的。在 Windows 上，我们建议把 Lua 库做成 DLL。在所有情况下，编译器 luac 都应静态链接。<P>如上所述，你可以在构建 Lua 之前编辑 <TT>src/luaconf.h</TT> 来定制某些特性。<H2><A NAME="changes">自 Lua 5.4 以来的变更</A></H2>
+<P>以下是 Lua 5.5 引入的主要变更。<A HREF="contents_zh.html">参考手册</A>列出了不得不引入的<A HREF="manual_zh.html#8">不兼容之处</A>。<H3>主要变更</H3>
+<UL>
+<LI>全局变量的声明<LI>命名的可变参数表<LI>for 循环变量为只读<LI>浮点数以十进制打印，位数足以正确读回。<LI>构造器支持更多层级<LI>table.create<LI>utf8.offset 还会返回字符的最终位置<LI>外部字符串（使用不由 Lua 管理的内存）<LI>新函数 luaL_openselectedlibs 和 luaL_makeseed<LI>大垃圾回收以增量方式完成<LI>更紧凑的数组（大数组使用的内存约少 60%）<LI>lua.c 动态加载 'readline'<LI>静态（固定）二进制（在内存中加载二进制程序块时，Lua 可以在某些内部结构中复用其原始内存）<LI>dump 与 undump 复用所有字符串<LI>辅助缓冲区在创建最终字符串时复用缓冲区</UL>
+
+<H2><A NAME="license">许可证</A></H2>
+<P><A HREF="https://opensource.org/osd"> <IMG SRC="OSIApproved.png" ALIGN="right" ALT="[Open Source Initiative Approved License]" STYLE="padding-left: 1em" WIDTH=50> </A> Lua 是自由软件，按下面复制的 <A HREF="https://opensource.org/license/mit">MIT 许可证</A>条款分发；它可以用于任何目的，包括商业目的，完全免费，无需向我们申请。唯一的要求是，如果你确实使用了 Lua，就应该在产品或其文档的某处加入适当的版权声明，以示对我们的致谢。详情参见<A HREF="https://www.lua.org/license.html">许可证页面</A>。<BLOCKQUOTE STYLE="padding-bottom: 0em">版权所有 &copy; 1994&ndash;2026 Lua.org, PUC-Rio。<P>特此免费授予任何获得本软件及相关文档文件（"本软件"）副本的人不受限制地处理本软件的权利，包括但不限于使用、复制、修改、合并、发布、分发、再许可和/或销售本软件副本的权利，并允许获得本软件的人这样做，但须符合以下条件：<P>上述版权声明和本许可声明应包含在本软件的所有副本或主要部分中。<P>本软件按"原样"提供，不附带任何明示或暗示的担保，包括但不限于对适销性、特定用途适用性和非侵权的担保。在任何情况下，作者或版权持有人均不对任何索赔、损害或其他责任负责，无论是在合同诉讼、侵权行为还是其他方面，由本软件或本软件的使用或其他交易引起、产生或与之相关。</BLOCKQUOTE>
+<P>
+
+<P CLASS="footer">最后更新：2026 年 7 月 13 日 星期一 21:20:24 UTC</P>
+<!--
+Last change: revised for Lua 5.5.1
+-->
+
+</BODY>
+</HTML>
