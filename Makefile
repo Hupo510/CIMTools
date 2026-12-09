@@ -27,7 +27,14 @@ TARGET   := CIMTools.exe
 MSBFLAGS := /nologo /v:$(MSBVERB) /p:Configuration=$(CONFIG) /p:Platform=$(PLATFORM)
 
 # 环境加载前缀：call 环境脚本，与命令同处一行保证同一个 cmd 进程
-LOADENV := call "$(ENVFILE)" &&
+#
+# 先清掉小写的代理变量：MSBuild 的 CL 任务会把环境变量塞进一个大小写不敏感的
+# Hashtable，若同时存在 HTTPS_PROXY 与 https_proxy（Git Bash 里 export 小写、
+# 系统里是大写时很常见），就会抛
+#   MSB6001: 已添加项。字典中的关键字:"HTTPS_PROXY"所添加的关键字:"https_proxy"
+# 编译不需要网络，这里直接去掉小写那份。
+CLEANPROXY := set "http_proxy=" & set "https_proxy=" & set "all_proxy=" &
+LOADENV := $(CLEANPROXY) call "$(ENVFILE)" &&
 
 .PHONY: all clean rebuild env env-show env-refresh
 
