@@ -95,6 +95,7 @@
 #include "logview.h"
 #include "uartview.h"
 #include "appconfig.h"   /* 自定义波特率、最近串口、查找历史都存在配置里 */
+#include "lua_ext.h"     /* 脚本虚拟机：每路串口一个，位于 lua/ext */
 #include "win_devnotify.h"   /* 系统串口插拔通知：注册/注销/从消息里取设备 ID */
 #include "win_listports.h"
 #include "win_serial.h"
@@ -308,8 +309,6 @@ typedef struct uv_lua_state {
     int sel;                                   /* 当前打开的**文件**节点下标，-1 = 没选 */
     bool loaded;                               /* src 里确实是这个文件的内容 */
     bool dirty;                                /* 有改动还没写盘（只有保存按钮 / Ctrl+S 清掉） */
-    bool running;                              /* 运行按钮的切换态：暂时只是个占位开关，
-                                                * 执行链路（通道表 + 队列 + head.lua）还没接 */
     char note[192];                            /* 页内提示：保存成功/失败、截断警告 */
     ULONGLONG note_until;
     char info[160];                            /* 顶栏中间的状态行：行列/行数/字节/存没存 */
@@ -452,6 +451,11 @@ typedef struct uv_port {
     ULONGLONG send_busy_until;
 
     unsigned char drain[UV_RX_CHUNK];
+
+    /* 这一路自己的 Lua 虚拟机（lua/ext）。NULL = 没在跑脚本。每路一份：
+     * 脚本里的 sys 主题、协程、serial/rx 订阅都是这一路的，另一路 COM5 不会
+     * 收到 COM3 的字节，也不共享任务表。 */
+    lua_ext_vm *lua_vm;
 
     struct uv_page *owner;           /* 所属页面：收包线程借它叫醒界面 */
     ULONGLONG last_wake;             /* 上次叫醒的时刻，用来节流 */
@@ -1712,9 +1716,60 @@ static void uv_port_toggle_power(cui_ctx *ui, uv_page *p, uv_port *a, bool on) {
     uv_evt(a, UV_LVL_INFO, UV_CAT_PORT, "临时关闭 %s（句柄已释放，面板与日志保留）", a->name);
 }
 
-/* 串口的接收数据往日志视图里灌：每帧搬一块，剩下的留到下一帧。 */
+/* ------------------------------------------------------------------------ */
+/* 脚本宿主的五个能力（lua_ext_host）                                         */
+/* ------------------------------------------------------------------------ */
+/* 脚本里的 serial/tx、serial/rts/*、print 最终都落到这里。全在界面线程执行：
+ * 收包线程只往环形缓冲写，本文件下面的 drain 再把字节投给虚拟机。 */
+
+static int uv_lua_host_write(void *user, const char *data, size_t len) {
+    uv_port *a = (uv_port *)user;
+    DWORD n = (DWORD)len;
+    if (!a->serial) return -1;
+    if (!win_serial_write(a->serial, (LPVOID)data, &n)) return -1;
+    a->tx_total += n;          /* 状态栏的 Tx 读数：脚本发的也算 */
+    return (int)n;
+}
+
+static int uv_lua_host_rts_get(void *user) {
+    uv_port *a = (uv_port *)user;
+    if (!a->serial) return -1;
+    return win_serial_read_rts(a->serial) ? 1 : 0;
+}
+
+static int uv_lua_host_rts_set(void *user, int on) {
+    uv_port *a = (uv_port *)user;
+    if (!a->serial) return -1;
+    return win_serial_write_rts(a->serial, on ? TRUE : FALSE) ? 0 : -1;
+}
+
+static int uv_lua_host_dtr_get(void *user) {
+    uv_port *a = (uv_port *)user;
+    if (!a->serial) return -1;
+    return win_serial_read_dtr(a->serial) ? 1 : 0;
+}
+
+static int uv_lua_host_dtr_set(void *user, int on) {
+    uv_port *a = (uv_port *)user;
+    if (!a->serial) return -1;
+    return win_serial_write_dtr(a->serial, on ? TRUE : FALSE) ? 0 : -1;
+}
+
+/* 脚本的 print / 运行时错误：按"接收数据"排版（ASCII 视图原样，开了"显示时间"
+ * 就在行首补时间戳），所以脚本输出和串口数据看起来是一路的。 */
+static void uv_lua_host_print(void *user, const char *text, size_t len) {
+    uv_port *a = (uv_port *)user;
+    if (!len) return;
+    if (!a->view) return;      /* 视图没建起来（内存不足）时静默丢弃，脚本不受影响 */
+    uv_rx_format(a, (const unsigned char *)text, len);
+    uv_flush_log(a);
+}
+
+/* 串口的接收数据往日志视图里灌：每帧搬一块，剩下的留到下一帧。
+ * 脚本运行中改走虚拟机（serial/rx 主题），**不刷日志视图**——此时屏幕上只有
+ * 脚本自己的 print，这正是"脚本接管这一路"该有的样子。 */
 static void uv_port_drain(uv_port *a) {
-    if (!a->view) return;
+    if (!a->view && !a->lua_vm) return;
 
     size_t total = 0;
     ULONGLONG now = 0;
@@ -1732,6 +1787,14 @@ static void uv_port_drain(uv_port *a) {
         LeaveCriticalSection(&a->rx_lock);
         if (!take) break;
         now = GetTickCount64();
+        if (a->lua_vm) {
+            /* 脚本接管：字节进虚拟机的 serial/rx，界面一条都不显示。
+             * 没有订阅者时这些字节就丢掉（脚本可以只拿来做别的判断）。 */
+            lua_ext_feed_rx(a->lua_vm, (const char *)a->drain, take);
+            a->last_rx_tick = now;
+            total += take;
+            continue;
+        }
         /* 停了这么久又来数据：十六进制视图把它当成新的一轮，先空一行，
          * 配上时间戳就能一眼看出每一轮是什么时候到的 */
         if (a->last_rx_tick && now - a->last_rx_tick > UV_RX_GAP_MS) {
@@ -1758,6 +1821,13 @@ static void uv_port_drain(uv_port *a) {
 /* 关掉一路串口：线程、句柄、视图、临时文件全部收干净。 */
 static void uv_port_stop(uv_page *p, uv_port *a, bool announce) {
     uv_port_stop_serial(a);
+    /* 这一路没了，它的脚本虚拟机也一起收掉：协程、订阅、缓存都随它走。
+     * 临时关闭（uv_port_stop_serial，比如拔线重连）**不关**虚拟机——脚本常驻，
+     * 重连后接着收发，这是"每个串口一个虚拟机"该有的寿命。 */
+    if (a->lua_vm) {
+        lua_ext_close(a->lua_vm);
+        a->lua_vm = NULL;
+    }
     /* 关闭这一路会把这个标签一起收掉，事件流水也就没人看了——不再记"关闭"
      * 那一行。缓冲留着，下一个占用这个槽位的串口进来时由 uv_evt_init 清空。 */
     if (a->view) {
@@ -4431,8 +4501,59 @@ static void uv_lua_open(uv_lua_state *s, int idx) {
     s->loaded = uv_lua_read(s, s->nodes[idx].rel);
 }
 
-static void uv_draw_lua(cui_ctx *ui, uv_page *p) {
+/* 运行 / 停止这一路串口的脚本。
+ *
+ * 跑的是**编辑器缓冲里的内容**（不是磁盘上那份）：改了马上就能试，符合脚本页
+ * 的用法；保存与否由 Ctrl+S 决定，与这里无关。
+ * 虚拟机挂在串口上，所以"运行"永远是"在当前这一路串口上运行"——同样的脚本在
+ * COM3 与 COM5 上各跑一份，串口主题、协程、订阅互不相干。 */
+static void uv_lua_run_toggle(uv_page *p, uv_port *a) {
     uv_lua_state *s = &p->lua;
+
+    if (a->lua_vm) {
+        lua_ext_close(a->lua_vm);
+        a->lua_vm = NULL;
+        uv_lua_note(s, "已停止 %s 上的脚本", a->name);
+        return;
+    }
+    if (s->sel < 0 || s->sel >= s->count) {
+        uv_lua_note(s, "先选一个脚本再运行");
+        return;
+    }
+
+    lua_ext_host h;
+    memset(&h, 0, sizeof h);
+    h.user = a;
+    h.write = uv_lua_host_write;
+    h.rts_get = uv_lua_host_rts_get;
+    h.rts_set = uv_lua_host_rts_set;
+    h.dtr_get = uv_lua_host_dtr_get;
+    h.dtr_set = uv_lua_host_dtr_set;
+    h.print = uv_lua_host_print;
+    h.port_name = a->name;
+
+    lua_ext_vm *vm = lua_ext_open(&h);
+    if (!vm) {
+        uv_lua_note(s, "创建 Lua 虚拟机失败（内存不足）");
+        return;
+    }
+    /* 先给虚拟机一个时间基准，脚本顶层的 sys.wait 才算得出到期时刻 */
+    lua_ext_pump(vm, GetTickCount64());
+
+    char err[512];
+    if (!lua_ext_run(vm, s->nodes[s->sel].rel, s->src, err, sizeof err)) {
+        lua_ext_close(vm);
+        uv_lua_note(s, "脚本启动失败：%s", err);
+        return;
+    }
+    a->lua_vm = vm;
+    uv_lua_note(s, "已在 %s 上运行 %s（接收数据不再刷屏，只显示脚本输出）",
+                a->name, s->nodes[s->sel].rel);
+}
+
+static void uv_draw_lua(cui_ctx *ui, uv_page *p, uv_port *a) {
+    uv_lua_state *s = &p->lua;
+    bool running = a && a->lua_vm != NULL;
 
     if (!s->scanned) {
         uv_lua_scan(s);
@@ -4455,7 +4576,14 @@ static void uv_draw_lua(cui_ctx *ui, uv_page *p) {
                                      .title = "脚本文件",
                                      .details = true,
                                      .placeholder = s->count ? "选择脚本" : "没有 .lua 文件");
-            if (ps.picked >= 0) uv_lua_open(s, ps.picked);
+            if (ps.picked >= 0) {
+                /* 正在跑的脚本已经编译进虚拟机了，这时换文件只会让"顶栏写 b.lua、
+                 * 跑的却是 a.lua"——先停止再换，别制造这种错觉。 */
+                if (running && ps.picked != s->sel)
+                    uv_lua_note(s, "当前脚本正在运行：先点 ❚❚ 停止再切换文件");
+                else
+                    uv_lua_open(s, ps.picked);
+            }
 
             /* 这一排图标按钮统一 16 点图标 + sm 的外框（30 见方）：codicon 在 16
              * 点是它自己的设计尺寸，比 sm 默认的 14 更清楚；外框不跟着变，顶栏
@@ -4488,19 +4616,15 @@ static void uv_draw_lua(cui_ctx *ui, uv_page *p) {
                                 .color = s->dirty ? CUI_COLOR_ACCENT : CUI_COLOR_FOREGROUND))
                 uv_lua_save(s);
 
-            /* 运行 / 停止是同一个按钮来回翻：不运行显示 Play，运行中显示 Pause。
-             * 执行链路还没接上，这里只翻图标 + 给一句提示，别让人以为点了没反应。 */
-            if (cui_icon_button(ui, s->running ? CUI_ICON_PAUSE : CUI_ICON_PLAY,
+            /* 运行 / 停止是同一个按钮来回翻：没跑显示 Play，跑着显示 Pause。
+             * 跑的是**当前这一路串口**上的虚拟机（见 uv_lua_run_toggle）。 */
+            if (cui_icon_button(ui, running ? CUI_ICON_PAUSE : CUI_ICON_PLAY,
                                 .size = CUI_SIZE_SM,
                                 .icon_size = UV_LUA_ICON_PX,
-                                .tooltip = s->running ? "停止脚本" : "运行脚本",
-                                .variant = s->running ? CUI_BUTTON_SECONDARY : CUI_BUTTON_GHOST,
-                                .disabled = (s->sel < 0))) {
-                s->running = !s->running;
-                if (s->running)
-                    uv_lua_note(s, "已就绪：脚本执行（通道表 / 消息队列）还没接入");
-                else
-                    uv_lua_note(s, "已停止");
+                                .tooltip = running ? "停止脚本" : "在串口上运行脚本",
+                                .variant = running ? CUI_BUTTON_SECONDARY : CUI_BUTTON_GHOST,
+                                .disabled = (!running && s->sel < 0))) {
+                uv_lua_run_toggle(p, a);
             }
         }
 
@@ -4595,7 +4719,7 @@ static void uv_draw_functions(cui_ctx *ui, uv_page *p, uv_port *a) {
          * 只剩框了。 */
         cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .pad_x = 4, .pad_y = 2,
                    .gap = 2) {
-            if (a->fn_tab == 3) uv_draw_lua(ui, p);
+            if (a->fn_tab == 3) uv_draw_lua(ui, p, a);
             else if (a->fn_tab == 2) uv_draw_events(ui, p, a);
             else if (a->fn_tab == 1) uv_draw_multi_send(ui, p, a);
             else uv_draw_single_send(ui, p, a);
@@ -4986,6 +5110,15 @@ void uartview_page_tick(cui_ctx *ui, uv_page *p) {
         if (a->rx_used) pending = 1;
         if (a->pending_len) pending = 1;
         uv_port_drain(a);
+
+        /* 这一路的脚本：先 drain 把字节投进 serial/rx，再推进协程。
+         * sys.wait 的到期时刻并进 next_due——界面静止时帧循环会睡，不排醒，
+         * 脚本里的 wait 就会拖到下一次鼠标动才回来。 */
+        if (a->lua_vm) {
+            lua_ext_pump(a->lua_vm, now);
+            uint64_t due = lua_ext_next_due(a->lua_vm);
+            if (due && (!next_due || due < next_due)) next_due = (ULONGLONG)due;
+        }
 
         /* ---- 发送按钮的"转一圈" ----
          * 期间这一路不会有别的事件来催帧，不在这里预约的话，帧循环一睡，按钮

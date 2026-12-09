@@ -111,7 +111,7 @@ LIBS="dwrite.lib user32.lib gdi32.lib opengl32.lib shell32.lib imm32.lib dwmapi.
 
 INCS="-I$(win cui/include) -I$(win cui/src) -I$(win cui/src/platform) \
 -I$(win pcre2/include) -I$(win pcre2/src) -I$(win jansson/include) -I$(win jansson/src) \
--I$(win lua/src) \
+-I$(win lua/src) -I$(win lua/ext) \
 -I$(win widget) -I$(win src) \
 -I$(win serial) -I$(win tools/harness) -I$(win .)"
 

@@ -1,0 +1,115 @@
+/** @file lua_ext_internal.h
+ *  @brief lua/ext 内部共享：虚拟机结构、主题总线的 C 接口。
+ *
+ *  lua_sys.c 是总线的实现（订阅表 / 缓存 / 协程调度），lua_serial.c 只是往总线
+ *  上挂几条"主题通道"。两边都要看到 vm 与这几个函数，但外面（uartview.c）只
+ *  需要 lua_ext.h，所以这层是内部头，不要 include 到宿主里。
+ */
+#ifndef CIM_LUA_EXT_INTERNAL_H
+#define CIM_LUA_EXT_INTERNAL_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#include "lua.h"
+#include "lauxlib.h"
+
+#include "lua_ext.h"
+
+#define LEX_TOPIC_CAP   192     /* 主题最长长度（"serial/rts/get" 才 14） */
+#define LEX_TASK_MAX    64      /* 一个虚拟机最多同时挂 64 个协程 */
+#define LEX_SUB_MAX     32      /* 订阅条数上限 */
+#define LEX_RETAIN_MAX  32      /* 缓存主题数上限（sys.request 的"直接返回"靠它） */
+#define LEX_PROV_MAX    16      /* 主题处理者条数上限 */
+#define LEX_ERR_CAP     512
+
+/* 主题处理者：由 C 实现，挂在**精确主题**上（不带通配符）。
+ *
+ *  pub 在有人 publish 这个主题时调用，参数已经在 L 的栈上（第 1 个起）；
+ *  get 在 sys.request 这个主题时调用，自己把结果 push 到 L 上并返回结果个数。
+ *  serial/tx 只有 pub（发布即动作），serial/rts/get 只有 get（取值即应答）。
+ *
+ *  L 一定是**当前正在执行的那个线程**（脚本在协程里就传协程），不是主线程——
+ *  否则 push 出来的值不在 C 函数的返回栈上，request 会拿到调用参数而不是结果。
+ */
+typedef void (*lex_pub_fn)(lua_ext_vm *vm, lua_State *L, const char *topic, int narg);
+typedef int (*lex_get_fn)(lua_ext_vm *vm, lua_State *L, const char *topic);
+
+typedef struct lex_prov {
+    char topic[LEX_TOPIC_CAP];
+    lex_pub_fn pub;
+    lex_get_fn get;
+} lex_prov;
+
+typedef struct lex_sub {
+    char topic[LEX_TOPIC_CAP];   /* 订阅时写的主题，可含 # / + */
+    int fn_ref;                  /* 回调函数在 registry 里的引用 */
+} lex_sub;
+
+typedef struct lex_retain {
+    char topic[LEX_TOPIC_CAP];
+    char *data;                  /* malloc 的字节串，可以是二进制 */
+    size_t len;
+} lex_retain;
+
+enum {
+    LEX_TASK_DEAD = 0,
+    LEX_TASK_READY,        /* 等下一轮 pump 就 resume */
+    LEX_TASK_WAIT_MS,      /* sys.wait */
+    LEX_TASK_WAIT_TOPIC,   /* sys.request 等这个主题的发布 */
+    LEX_TASK_RUNNING       /* 正在 resume，出这个状态说明协程自己 yield 了 */
+};
+
+typedef struct lex_task {
+    lua_State *co;               /* 协程；它同时在 registry 里有一份引用（ref） */
+    int ref;
+    int state;
+    int narg;                    /* 首次 resume 的实参个数（函数 + 参数已在栈上） */
+    int value_ref;               /* resume 前要压进去的返回值（registry 引用） */
+    uint64_t due;                /* WAIT_MS 的到期时刻 */
+    char topic[LEX_TOPIC_CAP];   /* WAIT_TOPIC 等的主题，可含通配符 */
+    struct lex_task *next;
+} lex_task;
+
+struct lua_ext_vm {
+    lua_State *L;
+    lua_ext_host host;
+    uint64_t now;                /* pump 传进来的宿主时钟 */
+    uint64_t deadline;           /* 最近的 WAIT_MS 到期时刻（0 = 没有） */
+    lex_task *tasks;
+    int task_count;
+    lex_task *running;           /* 正在跑的 task（sys.wait / sys.request 认它） */
+    lex_sub subs[LEX_SUB_MAX];
+    int sub_count;
+    lex_retain retain[LEX_RETAIN_MAX];
+    int retain_count;
+    lex_prov prov[LEX_PROV_MAX];
+    int prov_count;
+    char err[LEX_ERR_CAP];
+    int errors;
+};
+
+/* ---- 总线（lua_sys.c） ---- */
+void lex_bus_init(lua_ext_vm *vm);
+void lex_bus_cleanup(lua_ext_vm *vm);
+/* 从 C 侧发布：data 可以是二进制；retain=true 时同时更新 request 的缓存。
+ * L 是"当前线程"：脚本里发布就传协程，宿主投递 rx 就传主线程。 */
+void lex_bus_publish(lua_ext_vm *vm, lua_State *L, const char *topic,
+                     const char *data, size_t len, bool retain);
+/* 挂一个主题处理者（精确主题）。 */
+void lex_bus_bind(lua_ext_vm *vm, const char *topic, lex_pub_fn pub, lex_get_fn get);
+/* MQTT 主题匹配：pattern 可含 + / #，topic 是具体主题。匹配返回 true。 */
+bool lex_topic_match(const char *pattern, const char *topic);
+/* 把 Lua 值（string / 字节数组 table / number / boolean）转成字节串。
+ * 返回 malloc 的缓冲（调用方 free），失败返回 NULL、*len=0。 */
+char *lex_value_bytes(lua_State *L, int idx, size_t *len);
+/* 往宿主的 print 通道写一行（带 '\n' 由它补）。 */
+void lex_print(lua_ext_vm *vm, const char *fmt, ...);
+/* 记录一次脚本错误（同时 print 出去），保留最后一条给宿主显示。 */
+void lex_fail(lua_ext_vm *vm, const char *fmt, ...);
+
+/* ---- serial 通道（lua_serial.c） ---- */
+void lex_serial_register(lua_ext_vm *vm);
+
+#endif /* CIM_LUA_EXT_INTERNAL_H */

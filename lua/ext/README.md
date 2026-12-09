@@ -1,0 +1,224 @@
+# lua/ext —— 脚本里的 `sys` 与串口主题
+
+这一层把「串口页 · Lua 脚本」接上真正的执行能力：脚本里有一个消息总线（照 MQTT
+的主题订阅/发布），以及一组把串口包成主题的通道。**每个串口各有一个独立的 Lua
+虚拟机**：COM3 上跑的脚本收不到 COM5 的字节，两路的主题、协程、订阅互不相干。
+
+```
+lua/ext/
+    lua_ext.h            宿主接口（uartview.c 只看这一个头）
+    lua_ext_internal.h   虚拟机结构、总线内部接口
+    lua_sys.c            sys 模块 + 消息总线 + 协程调度
+    lua_serial.c         serial 主题通道（tx / rx / rts / dtr）
+```
+
+脚本文件在 `%LOCALAPPDATA%\CIMTools\script\`（含子目录）。在串口页的「Lua脚本」
+页签里选中、点顶栏的 ▶ 就在**当前这一路串口**上运行；再点一次（图标变 ❚❚）停止。
+
+---
+
+## 一、主题
+
+主题是 `/` 分隔的多段字符串，例如 `serial/rx`、`sensors/imu/acc`。
+
+订阅时可以用两条 MQTT 通配规则：
+
+| 写法 | 含义 | 例子 |
+| --- | --- | --- |
+| `+` | 匹配**恰好一段** | `sensors/+/acc` 匹配 `sensors/imu/acc`，不匹配 `sensors/imu/x/acc` |
+| `#` | 匹配**本段及其后的所有段**，必须放在最后一段 | `serial/#` 匹配 `serial/tx`、`serial/rts/get`、`serial`… |
+
+`a/#` 也匹配 `a` 本身（零段），这是 MQTT 的约定。
+
+发布不认通配符：`sys.publish("serial/#", …)` 只是往这个字面主题上发，没人会收到
+——通配符只用在订阅和 `sys.request` 的等待条件里。
+
+---
+
+## 二、`sys` 模块
+
+| 接口 | 说明 |
+| --- | --- |
+| `sys.publish(topic, data)` | 发布。返回 `true`。有处理者的主题（`serial/tx` 等）会当场执行动作；同时派发给所有匹配的订阅者。 |
+| `sys.subscribe(topic, func)` | 订阅，回调写成 `func(topic, data)`。返回 `true`。每次匹配的发布都会**新开一个协程**跑回调，所以回调里可以 `sys.wait`。 |
+| `sys.request(topic)` | 取这个主题当前的值，**直接返回**；没有值可给时挂起当前协程，等下一次发布再返回。 |
+| `sys.task(func, ...)` | 建一个协程并**立即启动**，`...` 原样传给 `func`。 |
+| `sys.wait(ms)` | 在协程里等 `ms` 毫秒；只能在 `sys.task` 的任务或订阅回调里调用。 |
+| `print(...)` | 输出到串口页的日志视图（不是 stdout）。参数用空格分隔，末尾自动换行。 |
+
+### `sys.publish(topic, data)`
+
+`data` 支持三种形式：
+
+* **字符串**：原样按字节发布，可以含 `\0`（串口二进制就用它）；
+* **table**：当字节数组，每个元素取低 8 位（`{0xAA, 0x55, 13, 10}`）；
+* **其他**（number / boolean / nil）：转成文本（`tostring` 的结果）。
+
+```lua
+sys.publish("serial/tx", "AT\r\n")
+sys.publish("sensors/imu", "roll=1.2")
+sys.publish("serial/tx", {0xAA, 0x55, 0x01})
+```
+
+订阅者拿到的 `data` 永远是字符串（二进制安全）。发布的值同时会成为该主题的
+缓存，供后面的 `sys.request` 直接取——相当于 MQTT 的 retained message。
+
+**注意**：`serial/tx`、`serial/rts/set` 这些主题自己有处理者，发布它们不会写缓存
+（它们的"值"就是一次动作）。
+
+### `sys.subscribe(topic, func)`
+
+```lua
+sys.subscribe("serial/rx", function(topic, data)
+    print("[rx]", #data, "字节")
+end)
+```
+
+* 回调签名固定为 `func(topic, data)`；
+* 每次发布**新开一个协程**执行回调，回调里能等：`sys.wait(100)`；
+* 回调是异步的：`sys.publish` 返回时回调可能还没跑完；
+* 目前没有取消订阅的接口，停止脚本（或关闭串口）时统一清掉。
+
+### `sys.request(topic)`
+
+"直接返回"的语义分三种情况：
+
+1. 主题挂着自己的取值函数（`serial/rts/get`、`serial/dtr/get`）→ 当场读，返回数字；
+2. 之前有人发布过这个主题 → 返回缓存的那份数据（字符串）；
+3. 两者都没有 → **阻塞**当前协程，直到有人发布匹配的主题，返回值就是那次发布的数据。
+
+```lua
+local rts = sys.request("serial/rts/get")   -- 立刻返回 0/1
+local imu = sys.request("sensors/imu")      -- 等下一次 sensors/imu 发布
+```
+
+在顶层代码（不在 `sys.task` 里）调用第 3 种情况时没有"下一次"可等，直接返回
+`nil`；要等就把代码放进 `sys.task`。
+
+### `sys.task(func, ...)`
+
+```lua
+sys.task(function(a, b)
+    print("启动", a, b)
+    while true do
+        sys.wait(1000)
+        print("tick")
+    end
+end, "x", 2)
+```
+
+* 创建后**立即**跑到第一次 `sys.wait` / `sys.request` 挂起为止；
+* 一个虚拟机最多 64 个协程（含订阅回调）；
+* `func` 里抛错会让这个协程结束，错误打到日志视图，其它协程继续跑。
+
+### `sys.wait(ms)`
+
+```lua
+while true do
+    sys.wait(500)
+    sys.publish("serial/tx", "PING\r\n")
+end
+```
+
+精度按帧走（约 16 ms 一帧），`sys.wait(0)` 表示"下一帧就回来"，可以用来让出。
+
+**只能在协程里调用**（`sys.task` 创建的任务、订阅回调）；在脚本顶层调用会报错，
+因为顶层没有"暂停"这回事。
+
+---
+
+## 三、串口主题通道
+
+| 主题 | 方向 | 数据 | 说明 |
+| --- | --- | --- | --- |
+| `serial/tx` | 只写（发布） | 字符串 / 字节数组 | 往串口写。串口没开或写失败时在日志里说一句，脚本不崩。 |
+| `serial/rx` | 只读（订阅） | 字符串 | 串口收到的原始字节。**脚本运行期间**这些字节只进这里，不再刷到日志视图。 |
+| `serial/rts/set` | 只写（发布） | `1` / `0`（也认 `true` `"on"`） | 置位/清零 RTS。 |
+| `serial/rts/get` | 只读（请求） | 数字 `0` / `1` | `sys.request` 当场取值。 |
+| `serial/dtr/set` | 只写（发布） | 同上 | 置位/清零 DTR。 |
+| `serial/dtr/get` | 只读（请求） | 数字 `0` / `1` | 同上。 |
+
+另外脚本里有一个只读的 `serial` 表：
+
+```lua
+print(serial.name)     -- "COM3"，当前这一路的口名
+```
+
+写串口只走 `serial/tx` 一条路，没有再提供 `serial.write()`——同一件事不留两个入口。
+
+### 回显示例
+
+`%LOCALAPPDATA%\CIMTools\script\echo.lua`：
+
+```lua
+local function on_rx(topic, data)
+    print(string.format("[rx] %d 字节", #data))
+    sys.publish("serial/tx", data)      -- 原样发回去
+end
+
+sys.subscribe("serial/rx", on_rx)
+
+local function boot()
+    print("echo 已在", serial.name, "上启动")
+    print("RTS =", sys.request("serial/rts/get"))
+    sys.publish("serial/tx", "echo ready\r\n")
+
+    while true do
+        sys.wait(5000)
+        print("心跳")
+    end
+end
+
+sys.task(boot)
+```
+
+---
+
+## 四、脚本输出与日志视图
+
+* 脚本运行期间，这一路串口收到的数据**不显示**在日志视图里（数据只走
+  `serial/rx`）。屏幕上看到的只有脚本自己的 `print`；
+* `print` 的输出走"接收数据"同一条排版路径：ASCII 视图原样、HEX 视图照样按字节
+  显示，状态栏的「☑显示时间」开着时每行前面有时间戳；
+* 停止脚本后，日志视图恢复显示串口原始数据；
+* 脚本里的运行时错误（回调抛错、`sys.task` 里的错误）也走 `print` 的同一条路，
+  以 `脚本错误：…` 开头；
+* 脚本的 `print` 不计入"接收字节"读数，但 `serial/tx` 写出的字节计入 Tx。
+
+---
+
+## 五、生命周期与线程
+
+* **每路串口一个虚拟机**：`uv_port::lua_vm`。切到别的串口页，这一路的脚本照常在
+  跑（后台串口的数据仍然投给它的 `serial/rx`）。
+* 点 ▶ 运行 / ❚❚ 停止；关闭这一路串口（标签上的 ×）时虚拟机会一起关掉，协程、
+  订阅、缓存全部释放。
+* 临时关闭（拔线等待重连、状态栏里关一下）**不关虚拟机**：脚本常驻，重连后继续。
+* **全部在界面线程执行**。串口收包线程只往环形缓冲写，界面线程每帧搬进虚拟机，
+  所以 Lua 侧不需要任何锁；脚本写死循环也只是每帧最多推进 64 次 resume，界面
+  不会卡死（代价是脚本自身变慢）。
+* 界面静止时帧循环会睡，`sys.wait` 的到期时刻会被排进唤醒时间，所以长时间等待
+  也能按时回来。
+
+---
+
+## 六、上限与已知限制
+
+| 项目 | 上限 | 超出时 |
+| --- | --- | --- |
+| 脚本大小 | 64 KB | 编辑器拒绝继续编辑 |
+| 主题长度 | 191 字节 | `sys.subscribe` 报错 |
+| 协程数 | 64 / 虚拟机 | `sys.task` 与订阅回调被丢弃并报错 |
+| 订阅数 | 32 / 虚拟机 | `sys.subscribe` 报错 |
+| 缓存主题数 | 32 / 虚拟机 | 挤掉最早的一条 |
+| 主题处理者 | 16 / 虚拟机 | 内部注册，正常不会到上限 |
+
+其它已知限制：
+
+* 没有取消订阅的接口（停止脚本即全部失效）；
+* `sys.request` 等待时没有超时，只能靠脚本自己另开任务发布一个"应答"；
+* 标准库是 `luaL_openlibs` 全开（含 `io`、`os`），脚本是用户自己写的本地文件，
+  没有做沙箱；不要运行来路不明的脚本；
+* `print` 单行超过 2 KB 会截断；
+* 同一主题的多次发布不会合并，收得慢的一方（回调里 `sys.wait` 很久）会按顺序
+  逐条跑，没有丢弃策略。

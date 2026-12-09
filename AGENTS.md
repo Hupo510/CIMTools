@@ -51,7 +51,8 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `cui/` | CUI 框架、Win32 平台、DirectWrite、示例和组件参考。**`cui/src` 是按需裁剪的**：`vcxproj` 只列用到的组件，用到新产品（例如 `cui_code_editor` 要 `cui_editor.c`、它依赖的语法表在 `cui_code.c`；`cui_tree_table` 要 `cui_treetable.c`，它建在数据网格上，所以还要 `cui_grid.c`）时，两处都得手动加进 `ClCompile`，否则 `--check` 单个文件能过、链接时才报 `LNK2019` |
 | `pcre2/` | 静态 PCRE2 源码 |
 | `jansson/` | 静态 Jansson 2.15.1 源码；`include/` 放公开头与 MSVC 配置头，`src/` 放内部实现 |
-| `lua/` | 静态 Lua 5.5.1 源码（`src/`）。**只编 32 个文件，`lua.c` / `luac.c` 必须排除**——那两个是解释器与编译器的 `main()`，链进 GUI 会撞 `mainCRTStartup`。运行时已链进 exe，但**目前没有调用点**：串口页的「Lua脚本」页签只做浏览、编辑与保存，执行链路（通道表 / 消息队列 / `head.lua`）还没接 |
+| `lua/` | 静态 Lua 5.5.1 源码（`src/`）。**只编 32 个文件，`lua.c` / `luac.c` 必须排除**——那两个是解释器与编译器的 `main()`，链进 GUI 会撞 `mainCRTStartup`。运行时已链进 exe，调用点是串口页的「Lua脚本」页签（经 `lua/ext/`，见下） |
+| `lua/ext/` | 脚本扩展：`lua_sys.c`（`sys` 模块 + MQTT 风格主题总线 + 协程调度）、`lua_serial.c`（`serial/tx`、`serial/rx`、`serial/rts/*`、`serial/dtr/*` 主题通道）、`lua_ext.h`（宿主接口）、`README.md`（接口与主题的完整说明）。**一个串口一个虚拟机** |
 | `assets/fonts/` | 应用字体和图标字体 |
 | `win32/CIMTools.vcxproj` | VS2022 主工程和显式源文件清单 |
 | `tools/build_app.sh` | 命令行全量构建（cl/link 直编），中间物一律进 `build/` |
@@ -1263,11 +1264,32 @@ git -c user.name="DeepSeek-V4.1-Flash" \
      脏的时候在提示里说明磁盘上是旧版本）；右端是 `CUI_CODICON_SAVE`（脏了才
      可用、脏时用 `CUI_COLOR_ACCENT`，存完转灰，tip 带 Ctrl+S）与运行开关
      （`CUI_ICON_PLAY` ↔ `CUI_ICON_PAUSE`，运行态套 `CUI_BUTTON_SECONDARY` 底）。
-     `uv_lua_state::running` **目前只是切换态**，执行链路没接，点开只给一句提示。
+     运行按钮接的是真执行：`uv_lua_run_toggle` 用**编辑器缓冲里的内容**在**当前这一路
+     串口**上开虚拟机（`uv_port::lua_vm`），再点一次关掉它。改完不重跑不影响已在跑
+     的脚本——虚拟机里是编译好的字节码。
      四个按钮都写 `.size = CUI_SIZE_SM` + `.icon_size = UV_LUA_ICON_PX`（16）：
      codicon 的设计尺寸就是 16，比 sm 默认的 14 清楚，而外框仍是 30 见方，
      顶栏高度才和左边的选择器齐平。`icon_size` 是本工程给 `cui_button_opts`
      加的字段（0 = 用 size 默认值），别为了放大图标把 `size` 升到 md。
+- **脚本执行走 `lua/ext/`**（接口与主题的完整说明见 `lua/ext/README.md`）：
+  **一个串口一个虚拟机**（`uv_port::lua_vm`），全部在界面线程执行；收包线程只往
+  环形缓冲写，`uv_port_drain` 每帧搬进虚拟机，所以 Lua 侧不需要任何锁。
+  - `sys` 是 MQTT 风格的主题总线：`publish` / `subscribe`（`+` 一段、`#` 剩余全部）
+    / `request` / `task` / `wait`。`request` 有三种结果：主题自带取值函数
+    （`serial/rts/get`）→ 当场返回；有缓存（retained）→ 返回最近一次发布；
+    都没有 → **挂起协程**等下一次发布。
+  - `serial/tx` 的处理者就是 `uv_lua_host_write`（写串口）；`serial/rx` 由 drain 在
+    脚本运行中**只投虚拟机、不刷日志视图**；`print` 反过来走 `uv_rx_format`，
+    所以脚本输出与接收数据同一套排版（"显示时间"开关对它同样有效）。
+  - 调度在 `uartview_page_tick`：先 drain（投递字节）再 `lua_ext_pump`，并把
+    `lua_ext_next_due` 并进 `next_due`——界面静止时帧循环会睡，不排醒 `sys.wait`
+    就不会按时回来。一次 pump 最多 64 次 resume，脚本写死循环只会变慢，不会卡界面。
+  - ⚠️ Lua C 函数的返回值取自**当前线程**的栈顶：处理者的入参读取与 `get` 的 push
+    都必须用传进来的 `L`（可能是协程），不能用 `vm->L`（主线程）。第一版用错了，
+    `sys.request("serial/rts/get")` 直接把主题字符串当结果返回了。
+  - 生命周期：▶ `lua_ext_open` + `lua_ext_run`（跑编辑器缓冲，不是磁盘那份）、
+    ❚❚ `lua_ext_close`；关闭这一路串口时一起关（`uv_port_stop`），**临时关闭/拔线
+    重连不关**（脚本常驻，重连后接着收发）。
 - 节点数组一份、两种角色：`uv_lua_node.nodes[]` 是扫盘结果（名字 / 相对路径 /
   大小 / 时间 / 类型），`tree[]` 是给表格的父子兄弟链，下标一一对应，所以"选中
   项"就是一个下标。**`parent` 必须填对**——`cui__tt_flatten` 展开完子节点是靠
