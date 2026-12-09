@@ -260,27 +260,52 @@ typedef struct uv_baud {
 } uv_baud;
 
 /* ── Lua 脚本页的状态 ────────────────────────────────────────────────────
- * 功能面板第 4 个页签：左边是本机脚本目录里的 .lua 文件，右边是代码编辑器。
+ * 功能面板第 4 个页签：顶上是一个路径栏式的文件选择器，下面是代码编辑器。
  *
- *     %LOCALAPPDATA%\CIMTools\script\*.lua
+ *     %LOCALAPPDATA%\CIMTools\script\**\*.lua
  *
  * 为什么不挂在某一路串口上：脚本目录是整机一份，切到 COM5 看到的还是同一批
  * 文件。当前打开的是哪个、缓冲里是什么、有没有没写盘的改动，都只有一份，
  * 所以状态挂在页上（uv_page），而不是 uv_port。
  *
+ * 目录是多级的：脚本可以放在子目录里（协议/厂商、按设备分），选择器展开成树。
+ * 一个节点数组同时承担两件事——`nodes[]` 是扫盘结果（名字与相对路径，读写文件
+ * 都按相对路径拼），`tree[]` 是给 cui_tree_table 的父子/兄弟链。两者下标一一
+ * 对应，所以"选中项"就是一个下标，不用在树与列表之间来回换号。
+ *
+ * 扫描时的两条取舍：
+ *   · 目录里**没有 .lua** 的整个子树会被撤掉，选择器里不会出现空目录；
+ *   · 链接 / 挂载点（REPARSE_POINT）不钻，深度上限 UV_LUA_DEPTH_MAX，坏链与
+ *     自引用不会把扫描卡死。
+ *
  * 缓冲是定长 64 KB 的静态数组：cui_code_editor 的约定就是"文本归调用方，
  * 一个以 NUL 结尾的缓冲 + 容量"，超了它自己会拒绝编辑（r.refused），不会
  * 越界。64 KB 足够放几千行脚本，真要更大再调这个宏。 */
-#define UV_LUA_FILES_MAX   64
+#define UV_LUA_NODES_MAX   256
 #define UV_LUA_NAME_CAP    96
+#define UV_LUA_REL_CAP     192      /* 相对脚本根的路径，'\' 分隔（子目录不止一层） */
+#define UV_LUA_DEPTH_MAX   6        /* 再深就不是"脚本目录"了，也防自引用 */
+#define UV_LUA_DIR_MAX     64       /* 一个目录下最多列这么多项 */
 #define UV_LUA_SRC_CAP     (64 * 1024)
 #define UV_LUA_SAVE_DELAY  700      /* 停手这么久才写盘，见 uv_draw_lua */
 
+typedef struct uv_lua_node {
+    char name[UV_LUA_NAME_CAP];   /* 显示名：文件名或目录名（UTF-8） */
+    char rel[UV_LUA_REL_CAP];     /* 相对脚本根的路径，读、写、编辑器 id 都用它 */
+    char size[16];                /* 列表里"大小"那列，已经格式化好 */
+    char when[20];                /* "修改时间"，本地时间 */
+    char kind[16];                /* "类型" */
+    bool folder;
+} uv_lua_node;
+
 typedef struct uv_lua_state {
     bool scanned;                              /* 目录扫过了（扫描只在首帧与点刷新时做） */
-    int count;
-    char names[UV_LUA_FILES_MAX][UV_LUA_NAME_CAP];   /* 文件名（UTF-8，含 .lua） */
-    int sel;                                   /* 当前打开的下标，-1 = 没选 */
+    int count;                                 /* 节点数（含目录，前序：父在子前） */
+    int root;                                  /* 第一个顶层节点，空目录为 -1 */
+    uv_lua_node nodes[UV_LUA_NODES_MAX];
+    cui_tree_node tree[UV_LUA_NODES_MAX];      /* 父子/兄弟链 + CUI_TREE_* 标志 */
+    cui_path_select_item items[UV_LUA_NODES_MAX];   /* 选择器要的名字/图标/是不是目录 */
+    int sel;                                   /* 当前打开的**文件**节点下标，-1 = 没选 */
     bool loaded;                               /* src 里确实是这个文件的内容 */
     bool dirty;                                /* 有改动还没写盘 */
     ULONGLONG save_at;                         /* 到点就自动保存（去抖，0 = 不需要） */
@@ -4050,15 +4075,15 @@ static void uv_draw_split(cui_ctx *ui, uv_page *p, uv_port *a, float avail,
 /* ------------------------------------------------------------------------ */
 /* Lua 脚本页                                                                */
 /* ------------------------------------------------------------------------
- *      脚本 ⟳                  a.lua              [保存]
- *      ┌────────────┬─────────────────────────────────┐
- *      │ a.lua      │  1  local t = {}                │
- *      │ b.lua      │  2  function t.f()              │  ← cui_code_editor
- *      │ c.lua      │  3    return 1                  │     .lang = "lua"
- *      └────────────┴─────────────────────────────────┘
+ *      ┌ 📄 protocols\modbus.lua ⌄ ┐ ⟳   已保存 …                  [保存]
+ *      ├─────────────────────────────────────────────────────────────────┤
+ *      │  1  local t = {}                                                │
+ *      │  2  function t.f()                                              │  ← cui_code_editor
+ *      │  3    return 1                                                  │     .lang = "lua"
+ *      └─────────────────────────────────────────────────────────────────┘
  *        第 3 行, 第 5 列 · 12 行 · 已保存
  *
- *  文件来自 %LOCALAPPDATA%\CIMTools\script\*.lua（和 config.json 同一个目录，
+ *  文件来自 %LOCALAPPDATA%\CIMTools\script\**\*.lua（和 config.json 同一个目录，
  *  安装到 Program Files 时也可写）。扫描只在首帧与点刷新时做一次：脚本是用户
  *  拿外部编辑器改的，程序没必要每帧去问文件系统。
  *
@@ -4084,20 +4109,160 @@ static void uv_lua_note(uv_lua_state *s, const char *fmt, ...) {
     s->note_until = GetTickCount64() + 4000;
 }
 
-static int uv_lua_cmp(const void *a, const void *b) {
-    return strcmp((const char *)a, (const char *)b);
+/* 一个目录下的条目，先收集再排序：目录在前、名字不区分大小写，和资源管理器
+ * 一个顺序。收集时就要定下来，否则一边 FindNextFile 一边插节点，兄弟链的顺序
+ * 就跟着文件系统返回顺序走了。 */
+typedef struct uv_lua_ename {
+    wchar_t name[UV_LUA_NAME_CAP];
+    ULONGLONG size;
+    FILETIME mtime;
+    bool folder;
+} uv_lua_ename;
+
+static int uv_lua_ename_cmp(const void *a, const void *b) {
+    const uv_lua_ename *x = a, *y = b;
+    if (x->folder != y->folder) return x->folder ? -1 : 1;
+    return _wcsicmp(x->name, y->name);
 }
 
-/* 重扫目录。尽量停在原来那个文件上：刷新不该把正在编辑的文件切走。 */
+/* 字节数 → "812 B" / "1.4 KB" / "12.3 MB"。 */
+static void uv_lua_fmt_size(ULONGLONG n, char *out, size_t cap) {
+    if (n < 1024) snprintf(out, cap, "%llu B", (unsigned long long)n);
+    else if (n < 1024ull * 1024) snprintf(out, cap, "%.1f KB", (double)n / 1024.0);
+    else snprintf(out, cap, "%.1f MB", (double)n / (1024.0 * 1024.0));
+}
+
+/* FILETIME → 本地 "YYYY-MM-DD HH:MM"。时区交给系统：用户看到的是自己钟上的时间。 */
+static void uv_lua_fmt_time(const FILETIME *ft, char *out, size_t cap) {
+    FILETIME loc;
+    SYSTEMTIME st;
+    out[0] = 0;
+    if (!FileTimeToLocalFileTime(ft, &loc) || !FileTimeToSystemTime(&loc, &st)) return;
+    snprintf(out, cap, "%04d-%02d-%02d %02d:%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
+}
+
+/* 追加一个节点（不带链接）。满了返回 -1，调用方据此停下。
+ * parent 必须填对：tree_table 展开完子节点是靠 parent 回到上一层的，留 -1 会让
+ * 一个目录的第一个子节点之后整棵树"到此为止"。 */
+static int uv_lua_add(uv_lua_state *s, const char *name, const char *rel, int parent, bool folder) {
+    if (s->count >= UV_LUA_NODES_MAX) return -1;
+    int i = s->count++;
+    snprintf(s->nodes[i].name, sizeof s->nodes[i].name, "%s", name);
+    snprintf(s->nodes[i].rel, sizeof s->nodes[i].rel, "%s", rel);
+    s->nodes[i].size[0] = s->nodes[i].when[0] = s->nodes[i].kind[0] = 0;
+    s->nodes[i].folder = folder;
+    s->tree[i].parent = parent;
+    s->tree[i].first_child = -1;
+    s->tree[i].next_sibling = -1;
+    /* 目录先按"有子节点"标上：没有 .lua 的子树稍后整段撤销，留下的目录一定有子 */
+    s->tree[i].flags = folder ? CUI_TREE_OPEN | CUI_TREE_HAS_CHILDREN : 0;
+    return i;
+}
+
+/* 列一个目录并递归。full 是宽字符全路径；rel 是相对脚本根的 UTF-8 路径（顶层
+ * 空串）；parent 是这些节点的父下标（顶层 -1）；first/last 是该父下兄弟链的头尾。
+ * 返回这个目录（含其子目录）里有没有 .lua —— 没有的目录整个不要。 */
+static bool uv_lua_walk(uv_lua_state *s, const wchar_t *full, const char *rel,
+                        int parent, int *first, int *last, int depth) {
+    wchar_t pat[MAX_PATH];
+    WIN32_FIND_DATAW fd;
+    uv_lua_ename *ents = NULL;
+    int n = 0, cap = 0;
+    bool added_file = false;
+
+    if (depth > UV_LUA_DEPTH_MAX) return false;
+    if (_snwprintf(pat, MAX_PATH, L"%ls\\*", full) < 0) return false;
+    HANDLE h = FindFirstFileW(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    do {
+        if (fd.cFileName[0] == L'.') continue;                      /* . / .. / .git */
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) continue;   /* 链接、挂载点：不钻 */
+        bool dir = (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        if (!dir) {
+            size_t len = wcslen(fd.cFileName);
+            if (len < 4 || _wcsicmp(fd.cFileName + len - 4, L".lua")) continue;
+        }
+        if (n == cap) {
+            int nc = cap ? cap * 2 : 32;
+            if (nc > UV_LUA_DIR_MAX) nc = UV_LUA_DIR_MAX;
+            if (nc <= cap) break;                                   /* 一个目录项太多，其余不要了 */
+            uv_lua_ename *np = realloc(ents, sizeof *np * (size_t)nc);
+            if (!np) break;
+            ents = np;
+            cap = nc;
+        }
+        wcsncpy(ents[n].name, fd.cFileName, UV_LUA_NAME_CAP - 1);
+        ents[n].name[UV_LUA_NAME_CAP - 1] = 0;
+        ents[n].size = ((ULONGLONG)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+        ents[n].mtime = fd.ftLastWriteTime;
+        ents[n].folder = dir;
+        n++;
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    if (n > 1) qsort(ents, (size_t)n, sizeof *ents, uv_lua_ename_cmp);
+
+    for (int k = 0; k < n; k++) {
+        char name[UV_LUA_NAME_CAP * 3], crel[UV_LUA_REL_CAP];
+        if (!WideCharToMultiByte(CP_UTF8, 0, ents[k].name, -1, name, sizeof name, NULL, NULL)) continue;
+        if (rel[0]) snprintf(crel, sizeof crel, "%s\\%s", rel, name);
+        else snprintf(crel, sizeof crel, "%s", name);
+
+        int idx = uv_lua_add(s, name, crel, parent, ents[k].folder);
+        if (idx < 0) break;                                         /* 节点满了 */
+
+        /* 列表里那三列：目录空着大小与时间（和资源管理器一样），类型写字不给数字 */
+        if (ents[k].folder) {
+            snprintf(s->nodes[idx].kind, sizeof s->nodes[idx].kind, "文件夹");
+        } else {
+            uv_lua_fmt_size(ents[k].size, s->nodes[idx].size, sizeof s->nodes[idx].size);
+            uv_lua_fmt_time(&ents[k].mtime, s->nodes[idx].when, sizeof s->nodes[idx].when);
+            snprintf(s->nodes[idx].kind, sizeof s->nodes[idx].kind, "Lua 脚本");
+        }
+
+        if (ents[k].folder) {
+            wchar_t sub[MAX_PATH];
+            int cfirst = -1, clast = -1;
+            if (_snwprintf(sub, MAX_PATH, L"%ls\\%ls", full, ents[k].name) >= 0 &&
+                uv_lua_walk(s, sub, crel, idx, &cfirst, &clast, depth + 1) && cfirst >= 0) {
+                s->tree[idx].first_child = cfirst;
+            } else {
+                s->count = idx;                                     /* 空目录：连同子孙一起撤掉 */
+                continue;
+            }
+        } else {
+            added_file = true;
+        }
+
+        if (*last >= 0) s->tree[*last].next_sibling = idx;
+        else *first = idx;
+        *last = idx;
+    }
+    free(ents);
+    return added_file;
+}
+
+/* 第一个文件节点（前序第一个非目录），没有返回 -1。首屏自动打开它。 */
+static int uv_lua_first_file(const uv_lua_state *s) {
+    if (s->root < 0) return -1;
+    for (int i = 0; i < s->count; i++)
+        if (!s->nodes[i].folder) return i;
+    return -1;
+}
+
+/* 重扫目录。尽量停在原来那个文件上：刷新不该把正在编辑的文件切走。
+ * 目录默认全展开——选择器是用来挑文件的，一进来就能看到全部脚本比逐个点开省事；
+ * 折起来的状态用户自己点，重扫会重置。 */
 static void uv_lua_scan(uv_lua_state *s) {
-    wchar_t dir[MAX_PATH], pat[MAX_PATH];
-    char keep[UV_LUA_NAME_CAP];
+    wchar_t dir[MAX_PATH];
+    char keep[UV_LUA_REL_CAP];
+    int first = -1, last = -1;
 
     keep[0] = 0;
-    if (s->sel >= 0 && s->sel < s->count) snprintf(keep, sizeof keep, "%s", s->names[s->sel]);
+    if (s->sel >= 0 && s->sel < s->count) snprintf(keep, sizeof keep, "%s", s->nodes[s->sel].rel);
 
     s->scanned = true;
     s->count = 0;
+    s->root = -1;
     s->sel = -1;
 
     if (!uv_lua_dir(dir, MAX_PATH)) {
@@ -4106,32 +4271,32 @@ static void uv_lua_scan(uv_lua_state *s) {
     }
     CreateDirectoryW(dir, NULL);   /* 已存在返回 ERROR_ALREADY_EXISTS，不算错 */
 
-    if (_snwprintf(pat, MAX_PATH, L"%ls\\*.lua", dir) < 0) return;
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW(pat, &fd);
-    if (h != INVALID_HANDLE_VALUE) {
-        do {
-            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-            if (s->count >= UV_LUA_FILES_MAX) break;
-            if (!WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1,
-                                     s->names[s->count], UV_LUA_NAME_CAP, NULL, NULL))
-                continue;
-            s->count++;
-        } while (FindNextFileW(h, &fd));
-        FindClose(h);
+    uv_lua_walk(s, dir, "", -1, &first, &last, 0);
+    s->root = first;
+
+    /* 选择器要的几样：名字（树里的）、相对路径（胶囊上显示的）、是不是目录，
+     * 以及列表右侧那三列（大小 / 修改时间 / 类型） */
+    for (int i = 0; i < s->count; i++) {
+        s->items[i].name = s->nodes[i].name;
+        s->items[i].path = s->nodes[i].rel;
+        s->items[i].icon = NULL;
+        s->items[i].size = s->nodes[i].size;
+        s->items[i].modified = s->nodes[i].when;
+        s->items[i].kind = s->nodes[i].kind;
+        s->items[i].folder = s->nodes[i].folder;
     }
-    qsort(s->names, (size_t)s->count, sizeof s->names[0], uv_lua_cmp);
 
     if (keep[0])
         for (int i = 0; i < s->count; i++)
-            if (!strcmp(s->names[i], keep)) { s->sel = i; break; }
+            if (!s->nodes[i].folder && !strcmp(s->nodes[i].rel, keep)) { s->sel = i; break; }
 
     if (s->count == 0) uv_lua_note(s, "目录里还没有 .lua 文件（%s\\script）", cim_config_dir());
 }
 
-/* 读一个脚本进缓冲。返回 false 表示这次打开失败（note 里已有原因）。 */
-static bool uv_lua_read(uv_lua_state *s, const char *name) {
-    wchar_t dir[MAX_PATH], wname[UV_LUA_NAME_CAP], path[MAX_PATH + UV_LUA_NAME_CAP];
+/* 读一个脚本进缓冲。rel 是相对脚本根的路径。返回 false 表示这次打开失败
+ * （note 里已有原因）。 */
+static bool uv_lua_read(uv_lua_state *s, const char *rel) {
+    wchar_t dir[MAX_PATH], wrel[UV_LUA_REL_CAP], path[MAX_PATH + UV_LUA_REL_CAP];
     HANDLE h;
     LARGE_INTEGER sz;
     DWORD got = 0;
@@ -4140,21 +4305,21 @@ static bool uv_lua_read(uv_lua_state *s, const char *name) {
 
     s->src[0] = 0;
     if (!uv_lua_dir(dir, MAX_PATH)) return false;
-    if (!MultiByteToWideChar(CP_UTF8, 0, name, -1, wname, UV_LUA_NAME_CAP)) return false;
-    if (_snwprintf(path, sizeof path / sizeof path[0], L"%ls\\%ls", dir, wname) < 0) return false;
+    if (!MultiByteToWideChar(CP_UTF8, 0, rel, -1, wrel, UV_LUA_REL_CAP)) return false;
+    if (_snwprintf(path, sizeof path / sizeof path[0], L"%ls\\%ls", dir, wrel) < 0) return false;
 
     h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                     OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) {
-        uv_lua_note(s, "打不开 %s（系统错误 %lu）", name, (unsigned long)GetLastError());
+        uv_lua_note(s, "打不开 %s（系统错误 %lu）", rel, (unsigned long)GetLastError());
         return false;
     }
-    if (!GetFileSizeEx(h, &sz)) { CloseHandle(h); uv_lua_note(s, "读不到 %s 的大小", name); return false; }
+    if (!GetFileSizeEx(h, &sz)) { CloseHandle(h); uv_lua_note(s, "读不到 %s 的大小", rel); return false; }
     n = (size_t)sz.QuadPart;
     if (n > UV_LUA_SRC_CAP - 1) { n = UV_LUA_SRC_CAP - 1; clipped = true; }
     if (n && !ReadFile(h, s->src, (DWORD)n, &got, NULL)) {
         CloseHandle(h);
-        uv_lua_note(s, "读 %s 失败（系统错误 %lu）", name, (unsigned long)GetLastError());
+        uv_lua_note(s, "读 %s 失败（系统错误 %lu）", rel, (unsigned long)GetLastError());
         return false;
     }
     CloseHandle(h);
@@ -4168,29 +4333,29 @@ static bool uv_lua_read(uv_lua_state *s, const char *name) {
     }
     if (clipped)
         uv_lua_note(s, "%s 超过 %d KB，只载入了前 %d KB —— 此时保存会截断原文件，先备份",
-                    name, UV_LUA_SRC_CAP / 1024, UV_LUA_SRC_CAP / 1024);
+                    rel, UV_LUA_SRC_CAP / 1024, UV_LUA_SRC_CAP / 1024);
     return true;
 }
 
-static bool uv_lua_write(uv_lua_state *s, const char *name) {
-    wchar_t dir[MAX_PATH], wname[UV_LUA_NAME_CAP], path[MAX_PATH + UV_LUA_NAME_CAP];
+static bool uv_lua_write(uv_lua_state *s, const char *rel) {
+    wchar_t dir[MAX_PATH], wrel[UV_LUA_REL_CAP], path[MAX_PATH + UV_LUA_REL_CAP];
     HANDLE h;
     DWORD put = 0;
     size_t len = strlen(s->src);
 
     if (!uv_lua_dir(dir, MAX_PATH)) return false;
-    if (!MultiByteToWideChar(CP_UTF8, 0, name, -1, wname, UV_LUA_NAME_CAP)) return false;
-    if (_snwprintf(path, sizeof path / sizeof path[0], L"%ls\\%ls", dir, wname) < 0) return false;
+    if (!MultiByteToWideChar(CP_UTF8, 0, rel, -1, wrel, UV_LUA_REL_CAP)) return false;
+    if (_snwprintf(path, sizeof path / sizeof path[0], L"%ls\\%ls", dir, wrel) < 0) return false;
 
     h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
                     CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) {
-        uv_lua_note(s, "保存 %s 失败（系统错误 %lu）", name, (unsigned long)GetLastError());
+        uv_lua_note(s, "保存 %s 失败（系统错误 %lu）", rel, (unsigned long)GetLastError());
         return false;
     }
     if (len && !WriteFile(h, s->src, (DWORD)len, &put, NULL)) {
         CloseHandle(h);
-        uv_lua_note(s, "写 %s 失败（系统错误 %lu）", name, (unsigned long)GetLastError());
+        uv_lua_note(s, "写 %s 失败（系统错误 %lu）", rel, (unsigned long)GetLastError());
         return false;
     }
     CloseHandle(h);
@@ -4203,9 +4368,9 @@ static bool uv_lua_write(uv_lua_state *s, const char *name) {
 static bool uv_lua_save(uv_lua_state *s) {
     if (s->sel < 0 || s->sel >= s->count) { s->dirty = false; s->save_at = 0; return true; }
     s->save_at = 0;
-    if (uv_lua_write(s, s->names[s->sel])) {
+    if (uv_lua_write(s, s->nodes[s->sel].rel)) {
         s->dirty = false;
-        uv_lua_note(s, "已保存 %s", s->names[s->sel]);
+        uv_lua_note(s, "已保存 %s", s->nodes[s->sel].rel);
         return true;
     }
     s->dirty = true;
@@ -4219,16 +4384,16 @@ static void uv_lua_flush(uv_lua_state *s) {
     if (s->dirty && s->save_at && GetTickCount64() >= s->save_at) uv_lua_save(s);
 }
 
-/* 打开第 idx 个文件。当前有改动先存，再换缓冲；存不下去就干脆不换——把这个
- * 文件的改动丢掉、换成另一个文件的内容，是最不能接受的一种"成功"。 */
+/* 打开第 idx 个**文件**节点。当前有改动先存，再换缓冲；存不下去就干脆不换——
+ * 把这个文件的改动丢掉、换成另一个文件的内容，是最不能接受的一种"成功"。 */
 static void uv_lua_open(uv_lua_state *s, int idx) {
-    if (idx < 0 || idx >= s->count) return;
+    if (idx < 0 || idx >= s->count || s->nodes[idx].folder) return;
     if (idx == s->sel && s->loaded) return;
     if (s->dirty && !uv_lua_save(s)) return;
     s->sel = idx;
     s->dirty = false;
     s->save_at = 0;
-    s->loaded = uv_lua_read(s, s->names[idx]);
+    s->loaded = uv_lua_read(s, s->nodes[idx].rel);
 }
 
 static void uv_draw_lua(cui_ctx *ui, uv_page *p) {
@@ -4237,31 +4402,30 @@ static void uv_draw_lua(cui_ctx *ui, uv_page *p) {
     if (!s->scanned) {
         uv_lua_scan(s);
         /* 一进来就摆上第一个文件：空着右边一片黑反而是更差的首屏 */
-        if (s->sel < 0 && s->count > 0) uv_lua_open(s, 0);
+        if (s->sel < 0) uv_lua_open(s, uv_lua_first_file(s));
     }
 
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 4) {
         /* ── 顶栏：文件选择器（编辑区左上角）+ 刷新 + 提示 + 保存 ── */
         cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 6,
                 .align = CUI_ALIGN_CENTER) {
-            /* 选择器只吃指针数组，而 names 是二维字符数组：每帧铺一份指针表即可。
-             * 64 项 × 8 字节，栈上足够，也省得让组件认识 uv_lua_state。 */
-            const char *items[UV_LUA_FILES_MAX];
-            for (int i = 0; i < s->count; i++) items[i] = s->names[i];
             /* 传进去的是副本：保存失败时 uv_lua_open 会拒绝切换，而组件早已把选中项
              * 写进了下标——用副本，界面下一帧仍显示真正打开着的那个文件。 */
             int shown = s->sel;
             cui_path_select_result ps =
-                cui_path_select(ui, "uart.lua.pick", items, s->count, &shown,
-                                .width = CUI_PX(268), .size = CUI_SIZE_SM,
-                                .icon = CUI_CODICON_FILE_CODE,
-                                .placeholder = s->count ? "选择脚本" : "没有 .lua 文件");
+                cui_path_select_tree(ui, "uart.lua.pick", s->tree, s->count, s->root,
+                                     s->items, &shown,
+                                     .width = CUI_PX(268), .size = CUI_SIZE_SM,
+                                     .icon = CUI_CODICON_FILE_CODE,
+                                     .title = "脚本文件",
+                                     .details = true,
+                                     .placeholder = s->count ? "选择脚本" : "没有 .lua 文件");
             if (ps.picked >= 0) uv_lua_open(s, ps.picked);
 
             if (cui_icon_button(ui, CUI_CODICON_SYNC, .size = CUI_SIZE_SM,
-                                .tooltip = "重新扫描 %LOCALAPPDATA%\\CIMTools\\script")) {
+                                .tooltip = "重新扫描 %LOCALAPPDATA%\\CIMTools\\script（含子目录）")) {
                 uv_lua_scan(s);
-                if (s->sel < 0 && s->count > 0) uv_lua_open(s, 0);
+                if (s->sel < 0) uv_lua_open(s, uv_lua_first_file(s));
             }
             bool noting = s->note[0] && GetTickCount64() < s->note_until;
             cui_text(ui, noting ? s->note : "", .width = CUI_GROW(1), .size = 11,
@@ -4277,10 +4441,11 @@ static void uv_draw_lua(cui_ctx *ui, uv_page *p) {
                                   : "把 .lua 放进 %LOCALAPPDATA%\\CIMTools\\script 后点刷新",
                      .width = CUI_FILL, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
         } else {
-            /* id 带上文件名：换文件就是换一套编辑器状态（撤销栈、滚动位置、
-             * 光标），否则在 a.lua 里撤销两下会把 b.lua 的内容一起吃掉。 */
-            char eid[UV_LUA_NAME_CAP + 32];
-            snprintf(eid, sizeof eid, "uart.lua.edit.%s", s->names[s->sel]);
+            /* id 带上相对路径：换文件就是换一套编辑器状态（撤销栈、滚动位置、
+             * 光标），否则在 a.lua 里撤销两下会把 b.lua 的内容一起吃掉。子目录里
+             * 的同名文件靠路径区分。 */
+            char eid[UV_LUA_REL_CAP + 32];
+            snprintf(eid, sizeof eid, "uart.lua.edit.%s", s->nodes[s->sel].rel);
             cui_code_editor_result r =
                 cui_code_editor(ui, eid, s->src, sizeof s->src,
                                 .lang = "lua", .height = -1, .size = 12,
@@ -4326,7 +4491,7 @@ static void uv_draw_events(cui_ctx *ui, uv_page *p, uv_port *a) {
 static void uv_draw_functions(cui_ctx *ui, uv_page *p, uv_port *a) {
     static const char *const tabs[4] = { "单条发送", "多条发送", "输出日志", "Lua脚本" };
     static const char *const icons[4] = { CUI_CODICON_SEND, CUI_CODICON_LIST_UNORDERED,
-                                          CUI_CODICON_TERMINAL, CUI_CODICON_CODE };
+                                          CUI_CODICON_OUTPUT, CUI_CODICON_CODE };
     if (a->fn_tab < 0 || a->fn_tab > 3) a->fn_tab = 0;
 
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {

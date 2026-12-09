@@ -2,7 +2,11 @@
 #include "cui_internal.h"
 
 #define CUI__GRID_COLS 32
-#define CUI__GRID_HEAD 40.0f
+/* 表头高。上游是 40：那是给"一整页数据表"留的呼吸量；本工程只把 grid 用在
+ * cui_path_select 的下拉列表里，40 加上下文的内边距在 28 点行高旁边显得太胖。
+ * 收到 30 刚好把列名夹在一行行之间，再矮就开始压字。改这里要同步
+ * widget/cui_path_select.c 的 CUI__PS_HEAD（列表高度按它算账）。 */
+#define CUI__GRID_HEAD 28.0f
 #define CUI__GRID_CHECK 44.0f
 #define CUI__GRID_SCROLL 0x5C011u   /* salt of the scroll area's id */
 

@@ -46,7 +46,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `src/logview.c/.h` | 日志查看器页面、多标签、文件操作、共享规则入口 |
 | `src/uartview.c/.h` | 串口调试器页面、串口状态、接收线程、发送、共享日志规则 |
 | `src/lexer_settings.c/.h` | 设置菜单里的「词法渲染规则」抽屉：草稿列表、拖动排序、试编译后才落盘 |
-| `widget/` | 可复用 CUI 组件；`cui_logview*` 是日志引擎，`cui_status_ext` 是状态栏紧凑控件，`cui_path_select` 是路径栏式的文件选择器（`cui_path_bar` 的皮 + `cui_tree_table` 的列表） |
+| `widget/` | 可复用 CUI 组件；`cui_logview*` 是日志引擎，`cui_status_ext` 是状态栏紧凑控件，`cui_path_select` 是路径栏式的文件选择器（`cui_path_bar` 的皮 + `cui_tree_table` 的列表，支持多级目录与「大小/修改时间/类型」详情列） |
 | `serial/` | Windows SetupAPI 串口枚举、重叠 I/O 读写、设备通知 |
 | `cui/` | CUI 框架、Win32 平台、DirectWrite、示例和组件参考。**`cui/src` 是按需裁剪的**：`vcxproj` 只列用到的组件，用到新产品（例如 `cui_code_editor` 要 `cui_editor.c`、它依赖的语法表在 `cui_code.c`；`cui_tree_table` 要 `cui_treetable.c`，它建在数据网格上，所以还要 `cui_grid.c`）时，两处都得手动加进 `ClCompile`，否则 `--check` 单个文件能过、链接时才报 `LNK2019` |
 | `pcre2/` | 静态 PCRE2 源码 |
@@ -1228,14 +1228,17 @@ git -c user.name="DeepSeek-V4.1-Flash" \
   变粗变亮当把手，往上拖 8 点就展开——这是恢复唯一入口，别把那条线也一起藏了。
 - **「Lua脚本」页签是脚本目录的浏览器 + 编辑器**：顶栏左侧一个
   **`cui_path_select`**（`widget/cui_path_select.c`，皮照 `cui_path_bar`：图标 +
-  中字重文件名 + 翻转箭头），点开是一张 `cui_tree_table`——列出
-  `%LOCALAPPDATA%\CIMTools\script\*.lua`，选中即收起并换掉下方的
-  `cui_code_editor`（`.lang = "lua"`）。四件事要记住：
+  中字重相对路径 + 翻转箭头），点开是一张 `cui_tree_table`——把
+  `%LOCALAPPDATA%\CIMTools\script\**\*.lua` **按多级目录展开成树**，带「名称 /
+  大小 / 修改时间 / 类型」四列，选中文件即收起并换掉下方的 `cui_code_editor`
+  （`.lang = "lua"`）。四件事要记住：
   1. **状态挂在页上（`uv_page::lua`），不跟着串口走**。脚本目录是整机一份，切到
      COM5 看到的还是同一批文件；`fn_tab` 是每一路自己的，所以两路可以各停在不同
      页签，但打开的是同一个文件。
   2. **扫描只在首帧与点刷新时做**，不是每帧。脚本是用户拿外部编辑器改的，程序没
-     必要反复问文件系统。
+     必要反复问文件系统。`uv_lua_walk()` 递归列目录（深度上限 6、不钻 reparse
+     点、目录在前按名字排），**没有 .lua 的子树整段撤掉**——选择器里不会出现空
+     目录；节点上限 `UV_LUA_NODES_MAX`（256），满了就停。
   3. **写盘靠 `uv_lua_flush()`（在 `uartview_page_tick` 里每帧调）**，不在绘制里：
      编辑器每敲一个字都会 `changed`，所以标脏之后再等 700 ms（`UV_LUA_SAVE_DELAY`）
      才落盘；"切走页签、切到别的串口、面板收起"这些不画编辑器的情况也照样存。
@@ -1244,16 +1247,39 @@ git -c user.name="DeepSeek-V4.1-Flash" \
   4. **选择器传进去的是下标副本**（`int shown = s->sel`），不是 `&s->sel`：上一帧
      保存失败时 `uv_lua_open` 会拒绝切换，而控件早已把选中项写进了下标——用副本，
      界面下一帧仍显示真正打开着的那份文件，不会出现"标签写着 b.lua、内容还是 a.lua"。
-- 编辑器的 id 里带文件名（`uart.lua.edit.<name>`）：换文件就是换一套编辑器状态
-  （撤销栈、滚动位置、光标），否则在 a.lua 里撤销两下会把 b.lua 的内容一起吃掉。
-- `cui_path_select` 里有三个数是对着 `cui_tree_table` 算的，改列表高度前先看这里：
-  列表高 = 40（`data_grid` 的表头固定 40 点）+ 行数 × 28；而 `data_grid` 自身还有
-  **120 点最小高**（`cui_grid.c` 的 `on->min_h`），两项以内算出来 96、实际画 120。
-  组件已把这段夹进 `CUI__PS_LIST_MIN_H`，别按明面算式去追"多出来的 24 点"。选中
-  即收起接的是两条事件：`ev.activated`（双击 / Enter）与 `ev.selection_changed`
-  （单击换了行）——点当前那一行不会产生后者，那一格留给"再点触发器收起"。
+- 节点数组一份、两种角色：`uv_lua_node.nodes[]` 是扫盘结果（名字 / 相对路径 /
+  大小 / 时间 / 类型），`tree[]` 是给表格的父子兄弟链，下标一一对应，所以"选中
+  项"就是一个下标。**`parent` 必须填对**——`cui__tt_flatten` 展开完子节点是靠
+  parent 回到上一层的，留 -1 会让一个目录的第一个子节点之后"整棵树到此为止"
+  （表现是列表只画出前几行、下面一大片空白）。
+- 编辑器的 id 里带相对路径（`uart.lua.edit.<rel>`）：换文件就是换一套编辑器状态
+  （撤销栈、滚动位置、光标），否则在 a.lua 里撤销两下会把 b.lua 的内容一起吃掉；
+  子目录里的同名文件也靠它区分。
+- `cui_path_select` 里的数是**对着 `cui_tree_table` 算出来的**，改高度前先看这里：
+  列表高 = 28（表头 `CUI__GRID_HEAD`，本工程收到 28，见下）+ **可见**行数 × 28；
+  可见行数按"展开的目录才算子节点"数（`cui__ps_count_rows`），不数展开的话展开
+  一个目录列表不会长高、最后几行被裁。`data_grid` 自身还有 **120 点最小高**
+  （`cui_grid.c` 的 `on->min_h`），两项以内算出来 84、实际画 120。组件已把这段
+  夹进 `CUI__PS_LIST_MIN_H`，别按明面算式去追"多出来的点数"。
   `cui_tree_table_begin` 要在浮层的 id 作用域里调（`cui__popup_begin` 已 push 了
   浮层 id），展开那一帧把 `ui->focus` 交给表格的 id，收起时还回触发器。
+- **只有一层圆角框**：`data_grid` 自带边框与圆角，浮层若按普通面板画就是"两层框
+  套在一起"。组件用 `cui__popup_begin_ex(..., plain = true)` 让浮层只当"定位 +
+  收起 + 阴影"的壳（不画底、不画边、内边距 0），再把阴影补到浮层根上
+  （radius 取 `radius_control`、`elevation = FLOATING`）——看上去就是一张带阴影
+  的圆角列表。别把 `plain` 去掉，也别给根加 bg。
+- **列表不跟触发器同宽**：带详情列时自带 560 点下限（`CUI__PS_DETAIL_W`），三列
+  固定宽、名字列吃满剩下的；平铺版才是跟触发器同宽。
+- 树的交互语义：**目录**单击折/展、**不收起列表**；**文件**单击即选中并收起。
+  两条约束容易踩：① `by_mouse`（`mpressed || mreleased`）是必需的——上下键也会
+  写 `CUI_TREE_SELECTED`，不判鼠标的话方向键浏览经过一个文件就打开并关掉列表；
+  ② 折/展之后要把该目录的 `CUI_TREE_SELECTED` 清掉，否则再点同一行没有
+  `selection_changed`，那一行就成了死点。`ev.activated`（双击 / Enter）对目录
+  只做"展开"，不做翻转——第一下单击已经翻过一次，再翻一次会变成"双击没反应"。
+- 表头高是本工程对 CUI 的一处**有意偏离**：`cui/src/cui_grid.c` 的
+  `CUI__GRID_HEAD` 由上游的 40 收到 28（上游 40 是给整页数据表留的呼吸量，这里
+  只在 28 点行高的下拉列表里用，40 显得太胖）。改它要同步 `widget/cui_path_select.c`
+  的 `CUI__PS_HEAD`，两处必须一致。
 - `cui_code_editor` 的 Lua 支持在 `cui/src/cui_code.c`：`kw_lua` / `ty_lua` /
   `const_lua` 三张表 + `cui__lang::lua_brackets`。**这个位是为了 `--[[ ]]` 与
   `[[ ]]`**：块开必须判在 `line_comment` 之前，否则 `--[[` 整行被当行注释吃掉，
