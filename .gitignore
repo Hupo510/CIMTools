@@ -3,3 +3,5 @@ build
 .vscode
 obj
 *.obj
+.openidea
+msvc_env.bat
