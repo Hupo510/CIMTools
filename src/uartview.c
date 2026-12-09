@@ -90,6 +90,7 @@
 #include <cui/cui_icons.h>
 
 #include "cui_logview.h"
+#include "cui_path_select.h"
 #include "cui_status_ext.h"
 #include "logview.h"
 #include "uartview.h"
@@ -4239,81 +4240,62 @@ static void uv_draw_lua(cui_ctx *ui, uv_page *p) {
         if (s->sel < 0 && s->count > 0) uv_lua_open(s, 0);
     }
 
-    cui_row(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 8) {
-        /* ── 左：脚本列表 ── */
-        cui_column(ui, .width = CUI_PX(186), .height = CUI_FILL, .gap = 2) {
-            cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 2,
-                    .align = CUI_ALIGN_CENTER) {
-                cui_text(ui, "脚本", .width = CUI_GROW(1), .size = 11,
-                         .color = CUI_COLOR_TEXT_SECONDARY);
-                if (cui_icon_button(ui, CUI_CODICON_SYNC, .size = CUI_SIZE_SM,
-                                    .tooltip = "重新扫描 %LOCALAPPDATA%\\CIMTools\\script")) {
-                    uv_lua_scan(s);
-                    if (s->sel < 0 && s->count > 0) uv_lua_open(s, 0);
-                }
+    cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 4) {
+        /* ── 顶栏：文件选择器（编辑区左上角）+ 刷新 + 提示 + 保存 ── */
+        cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 6,
+                .align = CUI_ALIGN_CENTER) {
+            /* 选择器只吃指针数组，而 names 是二维字符数组：每帧铺一份指针表即可。
+             * 64 项 × 8 字节，栈上足够，也省得让组件认识 uv_lua_state。 */
+            const char *items[UV_LUA_FILES_MAX];
+            for (int i = 0; i < s->count; i++) items[i] = s->names[i];
+            /* 传进去的是副本：保存失败时 uv_lua_open 会拒绝切换，而组件早已把选中项
+             * 写进了下标——用副本，界面下一帧仍显示真正打开着的那个文件。 */
+            int shown = s->sel;
+            cui_path_select_result ps =
+                cui_path_select(ui, "uart.lua.pick", items, s->count, &shown,
+                                .width = CUI_PX(268), .size = CUI_SIZE_SM,
+                                .icon = CUI_CODICON_FILE_CODE,
+                                .placeholder = s->count ? "选择脚本" : "没有 .lua 文件");
+            if (ps.picked >= 0) uv_lua_open(s, ps.picked);
+
+            if (cui_icon_button(ui, CUI_CODICON_SYNC, .size = CUI_SIZE_SM,
+                                .tooltip = "重新扫描 %LOCALAPPDATA%\\CIMTools\\script")) {
+                uv_lua_scan(s);
+                if (s->sel < 0 && s->count > 0) uv_lua_open(s, 0);
             }
-            if (s->count == 0) {
-                cui_text(ui, "没有找到 .lua 文件", .width = CUI_FILL, .size = 11,
-                         .color = CUI_COLOR_TEXT_SECONDARY);
-                cui_text(ui, "把脚本放进 %LOCALAPPDATA%\\CIMTools\\script 后点刷新",
-                         .width = CUI_FILL, .size = 10, .color = CUI_COLOR_TEXT_SECONDARY);
-            } else {
-                /* 树本身不自带滚动，文件多了会顶出面板；叶节点没有展开位，
-                 * dummy 只是喂给 API 的形参。cui_tree 是"宏 + 花括号"的形式，
-                 * 节点建成之后用 cui_tree_clicked 问它这一帧有没有被点。 */
-                bool dummy = false;
-                cui_scroll(ui, .id = "uart.lua.tree", .width = CUI_FILL,
-                           .height = CUI_FILL, .gap = 0) {
-                    for (int i = 0; i < s->count; i++) {
-                        cui_tree(ui, s->names[i], &dummy, .leaf = true,
-                                 .icon = CUI_CODICON_FILE_CODE,
-                                 .selected = (i == s->sel)) {
-                        }
-                        if (cui_tree_clicked(ui)) uv_lua_open(s, i);
-                    }
-                }
-            }
+            bool noting = s->note[0] && GetTickCount64() < s->note_until;
+            cui_text(ui, noting ? s->note : "", .width = CUI_GROW(1), .size = 11,
+                     .color = CUI_COLOR_TEXT_SECONDARY);
+            if (cui_button(ui, "保存", .size = CUI_SIZE_SM,
+                           .icon = CUI_CODICON_SYNC,
+                           .disabled = (s->sel < 0 || !s->dirty)))
+                uv_lua_save(s);
         }
 
-        /* ── 右：编辑区 ── */
-        cui_column(ui, .width = CUI_GROW(1), .height = CUI_FILL, .gap = 2) {
-            cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 6,
-                    .align = CUI_ALIGN_CENTER) {
-                cui_text(ui, s->sel >= 0 ? s->names[s->sel] : "未选择脚本",
-                         .width = CUI_GROW(1), .size = 12);
-                if (s->note[0] && GetTickCount64() < s->note_until)
-                    cui_text(ui, s->note, .width = CUI_FIT, .size = 11,
-                             .color = CUI_COLOR_TEXT_SECONDARY);
-                if (cui_button(ui, "保存", .size = CUI_SIZE_SM,
-                               .icon = CUI_CODICON_SYNC,
-                               .disabled = (s->sel < 0 || !s->dirty)))
-                    uv_lua_save(s);
+        if (s->sel < 0) {
+            cui_text(ui, s->count ? "从左上角选一个脚本"
+                                  : "把 .lua 放进 %LOCALAPPDATA%\\CIMTools\\script 后点刷新",
+                     .width = CUI_FILL, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
+        } else {
+            /* id 带上文件名：换文件就是换一套编辑器状态（撤销栈、滚动位置、
+             * 光标），否则在 a.lua 里撤销两下会把 b.lua 的内容一起吃掉。 */
+            char eid[UV_LUA_NAME_CAP + 32];
+            snprintf(eid, sizeof eid, "uart.lua.edit.%s", s->names[s->sel]);
+            cui_code_editor_result r =
+                cui_code_editor(ui, eid, s->src, sizeof s->src,
+                                .lang = "lua", .height = -1, .size = 12,
+                                .tab_size = 4,
+                                .placeholder = "这个脚本是空的");
+            if (r.changed) {
+                s->dirty = true;
+                s->save_at = GetTickCount64() + UV_LUA_SAVE_DELAY;
             }
-
-            if (s->sel < 0) {
-                cui_text(ui, "左边选一个脚本；目录里没有的话，把 .lua 放进去再点刷新",
-                         .width = CUI_FILL, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
-            } else {
-                /* id 带上文件名：换文件就是换一套编辑器状态（撤销栈、滚动位置、
-                 * 光标），否则在 a.lua 里撤销两下会把 b.lua 的内容一起吃掉。 */
-                char eid[UV_LUA_NAME_CAP + 32];
-                snprintf(eid, sizeof eid, "uart.lua.edit.%s", s->names[s->sel]);
-                cui_code_editor_result r =
-                    cui_code_editor(ui, eid, s->src, sizeof s->src,
-                                    .lang = "lua", .height = -1, .size = 12,
-                                    .tab_size = 4,
-                                    .placeholder = "这个脚本是空的");
-                if (r.changed) {
-                    s->dirty = true;
-                    s->save_at = GetTickCount64() + UV_LUA_SAVE_DELAY;
-                }
-                char line[128];
-                snprintf(line, sizeof line, "第 %d 行, 第 %d 列 · %d 行 · %d 字节 · %s",
-                         r.line, r.column, r.line_count, r.length,
-                         s->dirty ? "有未保存的改动" : "已保存");
-                cui_text(ui, line, .width = CUI_FILL, .size = 10,
-                         .color = CUI_COLOR_TEXT_SECONDARY);
-            }
+            char line[128];
+            snprintf(line, sizeof line, "第 %d 行, 第 %d 列 · %d 行 · %d 字节 · %s",
+                     r.line, r.column, r.line_count, r.length,
+                     s->dirty ? "有未保存的改动" : "已保存");
+            cui_text(ui, line, .width = CUI_FILL, .size = 10,
+                     .color = CUI_COLOR_TEXT_SECONDARY);
         }
     }
 }

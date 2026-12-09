@@ -90,6 +90,8 @@
     <ClCompile Include="..\cui\src\cui_charts.c" />
     <ClCompile Include="..\cui\src\cui_code.c" />
     <ClCompile Include="..\cui\src\cui_editor.c" />
+    <ClCompile Include="..\cui\src\cui_grid.c" />
+    <ClCompile Include="..\cui\src\cui_treetable.c" />
     <ClCompile Include="..\cui\src\cui_actions.c" />
     <ClCompile Include="..\cui\src\cui_extras.c" />
     <ClCompile Include="..\cui\src\cui_controls.c" />
@@ -125,6 +127,7 @@
     <ClCompile Include="..\src\uartview.c" />
     <ClCompile Include="..\widget\cui_sidenav.c" />
     <ClCompile Include="..\widget\cui_status_ext.c" />
+    <ClCompile Include="..\widget\cui_path_select.c" />
     <ClCompile Include="..\widget\cui_logview_store.c" />
     <ClCompile Include="..\widget\cui_logview_scan.c" />
     <ClCompile Include="..\widget\cui_logview_layout.c" />
@@ -296,6 +299,7 @@
     <ClInclude Include="..\serial\win_serial.h" />
     <ClInclude Include="..\widget\cui_sidenav.h" />
     <ClInclude Include="..\widget\cui_status_ext.h" />
+    <ClInclude Include="..\widget\cui_path_select.h" />
     <ClInclude Include="..\widget\cui_logview.h" />
     <ClInclude Include="..\widget\cui_logview_internal.h" />
     <ClInclude Include="..\src\logview.h" />

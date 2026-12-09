@@ -46,9 +46,9 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `src/logview.c/.h` | 日志查看器页面、多标签、文件操作、共享规则入口 |
 | `src/uartview.c/.h` | 串口调试器页面、串口状态、接收线程、发送、共享日志规则 |
 | `src/lexer_settings.c/.h` | 设置菜单里的「词法渲染规则」抽屉：草稿列表、拖动排序、试编译后才落盘 |
-| `widget/` | 可复用 CUI 组件；`cui_logview*` 是日志引擎 |
+| `widget/` | 可复用 CUI 组件；`cui_logview*` 是日志引擎，`cui_status_ext` 是状态栏紧凑控件，`cui_path_select` 是路径栏式的文件选择器（`cui_path_bar` 的皮 + `cui_tree_table` 的列表） |
 | `serial/` | Windows SetupAPI 串口枚举、重叠 I/O 读写、设备通知 |
-| `cui/` | CUI 框架、Win32 平台、DirectWrite、示例和组件参考。**`cui/src` 是按需裁剪的**：`vcxproj` 只列用到的组件，用到新产品（例如 `cui_code_editor` 要 `cui_editor.c`、它依赖的语法表在 `cui_code.c`）时，两处都得手动加进 `ClCompile`，否则 `--check` 单个文件能过、链接时才报 `LNK2019` |
+| `cui/` | CUI 框架、Win32 平台、DirectWrite、示例和组件参考。**`cui/src` 是按需裁剪的**：`vcxproj` 只列用到的组件，用到新产品（例如 `cui_code_editor` 要 `cui_editor.c`、它依赖的语法表在 `cui_code.c`；`cui_tree_table` 要 `cui_treetable.c`，它建在数据网格上，所以还要 `cui_grid.c`）时，两处都得手动加进 `ClCompile`，否则 `--check` 单个文件能过、链接时才报 `LNK2019` |
 | `pcre2/` | 静态 PCRE2 源码 |
 | `jansson/` | 静态 Jansson 2.15.1 源码；`include/` 放公开头与 MSVC 配置头，`src/` 放内部实现 |
 | `lua/` | 静态 Lua 5.5.1 源码（`src/`）。**只编 32 个文件，`lua.c` / `luac.c` 必须排除**——那两个是解释器与编译器的 `main()`，链进 GUI 会撞 `mainCRTStartup`。运行时已链进 exe，但**目前没有调用点**：串口页的「Lua脚本」页签只做浏览、编辑与保存，执行链路（通道表 / 消息队列 / `head.lua`）还没接 |
@@ -1226,9 +1226,11 @@ git -c user.name="DeepSeek-V4.1-Flash" \
 - 页签行右端有一个收起按钮（`CUI_CODICON_CHROME_MINIMIZE`），点了把整块中段折到
   0 高；往下拖分隔条压过最小高度 28 点也会收起来。收起后分隔条留在状态栏上方、
   变粗变亮当把手，往上拖 8 点就展开——这是恢复唯一入口，别把那条线也一起藏了。
-- **「Lua脚本」页签是脚本目录的浏览器 + 编辑器**：左边 `cui_tree`（叶节点）列出
-  `%LOCALAPPDATA%\CIMTools\script\*.lua`，右边 `cui_code_editor` 打开选中的那份，
-  `.lang = "lua"`。三件事要记住：
+- **「Lua脚本」页签是脚本目录的浏览器 + 编辑器**：顶栏左侧一个
+  **`cui_path_select`**（`widget/cui_path_select.c`，皮照 `cui_path_bar`：图标 +
+  中字重文件名 + 翻转箭头），点开是一张 `cui_tree_table`——列出
+  `%LOCALAPPDATA%\CIMTools\script\*.lua`，选中即收起并换掉下方的
+  `cui_code_editor`（`.lang = "lua"`）。四件事要记住：
   1. **状态挂在页上（`uv_page::lua`），不跟着串口走**。脚本目录是整机一份，切到
      COM5 看到的还是同一批文件；`fn_tab` 是每一路自己的，所以两路可以各停在不同
      页签，但打开的是同一个文件。
@@ -1239,8 +1241,19 @@ git -c user.name="DeepSeek-V4.1-Flash" \
      才落盘；"切走页签、切到别的串口、面板收起"这些不画编辑器的情况也照样存。
      保存失败**不丢脏位**，2 秒后重试，且此时点别的文件不会切——宁可不动，也不能
      把改动换成另一个文件的内容。
+  4. **选择器传进去的是下标副本**（`int shown = s->sel`），不是 `&s->sel`：上一帧
+     保存失败时 `uv_lua_open` 会拒绝切换，而控件早已把选中项写进了下标——用副本，
+     界面下一帧仍显示真正打开着的那份文件，不会出现"标签写着 b.lua、内容还是 a.lua"。
 - 编辑器的 id 里带文件名（`uart.lua.edit.<name>`）：换文件就是换一套编辑器状态
   （撤销栈、滚动位置、光标），否则在 a.lua 里撤销两下会把 b.lua 的内容一起吃掉。
+- `cui_path_select` 里有三个数是对着 `cui_tree_table` 算的，改列表高度前先看这里：
+  列表高 = 40（`data_grid` 的表头固定 40 点）+ 行数 × 28；而 `data_grid` 自身还有
+  **120 点最小高**（`cui_grid.c` 的 `on->min_h`），两项以内算出来 96、实际画 120。
+  组件已把这段夹进 `CUI__PS_LIST_MIN_H`，别按明面算式去追"多出来的 24 点"。选中
+  即收起接的是两条事件：`ev.activated`（双击 / Enter）与 `ev.selection_changed`
+  （单击换了行）——点当前那一行不会产生后者，那一格留给"再点触发器收起"。
+  `cui_tree_table_begin` 要在浮层的 id 作用域里调（`cui__popup_begin` 已 push 了
+  浮层 id），展开那一帧把 `ui->focus` 交给表格的 id，收起时还回触发器。
 - `cui_code_editor` 的 Lua 支持在 `cui/src/cui_code.c`：`kw_lua` / `ty_lua` /
   `const_lua` 三张表 + `cui__lang::lua_brackets`。**这个位是为了 `--[[ ]]` 与
   `[[ ]]`**：块开必须判在 `line_comment` 之前，否则 `--[[` 整行被当行注释吃掉，

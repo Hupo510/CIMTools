@@ -567,13 +567,13 @@ static void cui__paint_editor(cui_ctx *ui, cui_node *n, void *data) {
     /* scrollbars */
     if (p->bar_t > 0.01f) {
         if (p->max_sy > 0) {
-            float at, len, w = p->bar_big == 1 ? 8 : 6;
+            float at, len, w = p->bar_big == 1 ? 8.f : 6.f;
             cui__ed_thumb(r.h - 6, r.h, p->max_sy, p->sy, &at, &len);
             cui_draw_rect(ui, (cui_rect){ r.x + r.w - w - 3, r.y + 3 + at, w, len }, CUI_CORNERS(w * 0.5f),
                           cui_alpha(p->bar, (p->bar_big == 1 ? 0.38f : 0.26f) * p->bar_t));
         }
         if (p->max_sx > 0) {
-            float at, len, h = p->bar_big == 2 ? 8 : 6, track = code.w - 6 - (p->max_sy > 0 ? CUI__ED_BAR : 0);
+            float at, len, h = p->bar_big == 2 ? 8.f : 6.f, track = code.w - 6 - (p->max_sy > 0 ? CUI__ED_BAR : 0);
             cui__ed_thumb(track, code.w, p->max_sx, p->sx, &at, &len);
             cui_draw_rect(ui, (cui_rect){ gx + 3 + at, r.y + r.h - h - 3, len, h }, CUI_CORNERS(h * 0.5f),
                           cui_alpha(p->bar, (p->bar_big == 2 ? 0.38f : 0.26f) * p->bar_t));
