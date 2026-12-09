@@ -287,7 +287,6 @@ typedef struct uv_baud {
 #define UV_LUA_DEPTH_MAX   6        /* 再深就不是"脚本目录"了，也防自引用 */
 #define UV_LUA_DIR_MAX     64       /* 一个目录下最多列这么多项 */
 #define UV_LUA_SRC_CAP     (64 * 1024)
-#define UV_LUA_SAVE_DELAY  700      /* 停手这么久才写盘，见 uv_draw_lua */
 #define UV_LUA_ICON_PX     16       /* 顶栏那排图标按钮的图标边长（codicon 的设计尺寸） */
 
 typedef struct uv_lua_node {
@@ -308,12 +307,12 @@ typedef struct uv_lua_state {
     cui_path_select_item items[UV_LUA_NODES_MAX];   /* 选择器要的名字/图标/是不是目录 */
     int sel;                                   /* 当前打开的**文件**节点下标，-1 = 没选 */
     bool loaded;                               /* src 里确实是这个文件的内容 */
-    bool dirty;                                /* 有改动还没写盘 */
+    bool dirty;                                /* 有改动还没写盘（只有保存按钮 / Ctrl+S 清掉） */
     bool running;                              /* 运行按钮的切换态：暂时只是个占位开关，
                                                 * 执行链路（通道表 + 队列 + head.lua）还没接 */
-    ULONGLONG save_at;                         /* 到点就自动保存（去抖，0 = 不需要） */
     char note[192];                            /* 页内提示：保存成功/失败、截断警告 */
     ULONGLONG note_until;
+    char info[160];                            /* 顶栏中间的状态行：行列/行数/字节/存没存 */
     char src[UV_LUA_SRC_CAP];                  /* 编辑缓冲，UTF-8，NUL 结尾 */
 } uv_lua_state;
 
@@ -4078,22 +4077,26 @@ static void uv_draw_split(cui_ctx *ui, uv_page *p, uv_port *a, float avail,
 /* ------------------------------------------------------------------------ */
 /* Lua 脚本页                                                                */
 /* ------------------------------------------------------------------------
- *      ┌ 📄 protocols\modbus.lua ⌄ ┐ ⟳   已保存 …                  [保存]
+ *      ┌ 📄 protocols\modbus.lua ⌄ ┐ ⟳ 📂 第 3 行, 第 5 列 · 12 行 … [保存] [▶]
  *      ├─────────────────────────────────────────────────────────────────┤
  *      │  1  local t = {}                                                │
  *      │  2  function t.f()                                              │  ← cui_code_editor
  *      │  3    return 1                                                  │     .lang = "lua"
  *      └─────────────────────────────────────────────────────────────────┘
- *        第 3 行, 第 5 列 · 12 行 · 已保存
+ *
+ *  顶栏中间那一格是这一页唯一的提示区：光标行列/行数/字节/存没存（每帧由编辑器
+ *  回报，存进 info 供下一帧顶栏用），以及刚做完某个动作的那句 note。编辑框下面
+ *  不再挂一行灰字——那条会挤掉正文一行、还要和滚动条抢视线。
  *
  *  文件来自 %LOCALAPPDATA%\CIMTools\script\**\*.lua（和 config.json 同一个目录，
  *  安装到 Program Files 时也可写）。扫描只在首帧与点刷新时做一次：脚本是用户
  *  拿外部编辑器改的，程序没必要每帧去问文件系统。
  *
- *  写盘时机：停手 700ms 自动存（编辑器每敲一个字符都会 changed，每个键都
- *  CreateFile 一次太浪费），另外切文件、切页签、切串口、关窗口前都会先存。
- *  真正的落地由 uartview_page_tick 与本文件顶端的 uv_lua_flush 负责，绘制这
- *  一侧只标脏，不碰磁盘。
+ *  写盘时机：**只由用户显式触发**——顶栏的保存按钮，或焦点在页内时按 Ctrl+S。
+ *  编辑器每敲一个字符都会 changed，这里只标脏，绝不自己 CreateFile：脚本是用户
+ *  的源码，什么时候落盘应该由他说了算（改了又想撤回、拿外部编辑器对着改，都
+ *  不该被后台的自动保存抢先写掉）。
+ *  代价是"脏着切文件/关窗口"要有个说法，见 uv_lua_open 与 uartview_page_destroy。
  * ==========================================================================*/
 
 /* 脚本目录（宽字符，不含结尾反斜杠）。取不到 LOCALAPPDATA 时返回 false。 */
@@ -4109,7 +4112,7 @@ static void uv_lua_note(uv_lua_state *s, const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(s->note, sizeof s->note, fmt, ap);
     va_end(ap);
-    s->note_until = GetTickCount64() + 4000;
+    s->note_until = GetTickCount64() + 2000;   /* 顶栏只有一格：别让 note 占着行列不还 */
 }
 
 /* 一个目录下的条目，先收集再排序：目录在前、名字不区分大小写，和资源管理器
@@ -4294,6 +4297,10 @@ static void uv_lua_scan(uv_lua_state *s) {
             if (!s->nodes[i].folder && !strcmp(s->nodes[i].rel, keep)) { s->sel = i; break; }
 
     if (s->count == 0) uv_lua_note(s, "目录里还没有 .lua 文件（%s\\script）", cim_config_dir());
+    /* 重扫把 sel 清了、又没按路径找回来：说明正在编的文件被外部删/改名了。
+     * 改动还在内存里，但已经没有了写盘的目标，只能如实说一句。 */
+    else if (s->dirty && s->sel < 0)
+        uv_lua_note(s, "有未保存的改动，但对应文件已不在目录里（改动只留在内存）");
 }
 
 /* 读一个脚本进缓冲。rel 是相对脚本根的路径。返回 false 表示这次打开失败
@@ -4365,32 +4372,24 @@ static bool uv_lua_write(uv_lua_state *s, const char *rel) {
     return true;
 }
 
-/* 存盘。返回是否已经落盘（没脏也算成功）。失败时把脏位放回去，并排一次重试：
- * 磁盘满、文件被别的编辑器独占、U 盘刚拔，这几种都会自己好，不能因为一次写
- * 失败就把用户的改动"忘掉"。 */
+/* 存盘。返回是否已经落盘（没脏也算成功）。这是**唯一**的写盘出口，只由保存
+ * 按钮与 Ctrl+S 调用；失败时脏位留着，等用户再按一次——不排定时重试，否则就
+ * 又变回了用户没要求的自动保存。 */
 static bool uv_lua_save(uv_lua_state *s) {
-    if (s->sel < 0 || s->sel >= s->count) { s->dirty = false; s->save_at = 0; return true; }
-    s->save_at = 0;
+    if (s->sel < 0 || s->sel >= s->count) { s->dirty = false; return true; }
     if (uv_lua_write(s, s->nodes[s->sel].rel)) {
         s->dirty = false;
         uv_lua_note(s, "已保存 %s", s->nodes[s->sel].rel);
         return true;
     }
     s->dirty = true;
-    s->save_at = GetTickCount64() + 2000;
     return false;
 }
 
-/* 到点就写。由 uartview_page_tick 每帧调一次：脏位在"切走页签"之后仍然会
- * 被这里收掉，所以不需要在每个切换点各写一遍保存逻辑。 */
-static void uv_lua_flush(uv_lua_state *s) {
-    if (s->dirty && s->save_at && GetTickCount64() >= s->save_at) uv_lua_save(s);
-}
-
-/* 在资源管理器中定位当前脚本。先把改动存了再跳：资源管理器显示的是磁盘上的
- * 那一份，不存就出现"刚改完的文件在那边还是旧大小"，比不跳更让人怀疑自己。
- * 存失败也照样跳（note 里已有原因），没选文件就打开脚本根目录——点了没反应
- * 是最糟的反馈。 */
+/* 在资源管理器中定位当前脚本。**不顺手存盘**：定位是查看动作，不是提交动作，
+ * 拿它当保存的副作用会让人以为"只要没跳资源管理器，改动就还在草稿里"。脏着
+ * 的时候在提示里说清楚：那边看到的是磁盘上的旧版本。存失败也照样跳，点了没
+ * 反应是最糟的反馈；没选文件就打开脚本根目录。 */
 static void uv_lua_reveal(uv_lua_state *s) {
     wchar_t dir[MAX_PATH], wrel[UV_LUA_REL_CAP], path[MAX_PATH + UV_LUA_REL_CAP];
 
@@ -4402,7 +4401,6 @@ static void uv_lua_reveal(uv_lua_state *s) {
         uv_lua_note(s, "已打开脚本目录");
         return;
     }
-    if (s->dirty) uv_lua_save(s);
     if (!MultiByteToWideChar(CP_UTF8, 0, s->nodes[s->sel].rel, -1, wrel, UV_LUA_REL_CAP)) {
         uv_reveal_path(dir);
         return;
@@ -4412,18 +4410,24 @@ static void uv_lua_reveal(uv_lua_state *s) {
         return;
     }
     uv_reveal_path(path);
-    uv_lua_note(s, "已在资源管理器中定位 %s", s->nodes[s->sel].rel);
+    if (s->dirty)
+        uv_lua_note(s, "已定位 %s（有未保存的改动，磁盘上还是旧版本）", s->nodes[s->sel].rel);
+    else
+        uv_lua_note(s, "已在资源管理器中定位 %s", s->nodes[s->sel].rel);
 }
 
-/* 打开第 idx 个**文件**节点。当前有改动先存，再换缓冲；存不下去就干脆不换——
- * 把这个文件的改动丢掉、换成另一个文件的内容，是最不能接受的一种"成功"。 */
+/* 打开第 idx 个**文件**节点。当前有未保存的改动就**拒绝切换**并说清楚原因：
+ * 自动保存已经取消了，能选的只有"丢掉"或"不给换"，而把这个文件的改动悄悄
+ * 丢掉、换成另一个文件的内容，是最不能接受的一种"成功"。 */
 static void uv_lua_open(uv_lua_state *s, int idx) {
     if (idx < 0 || idx >= s->count || s->nodes[idx].folder) return;
     if (idx == s->sel && s->loaded) return;
-    if (s->dirty && !uv_lua_save(s)) return;
+    if (s->dirty) {
+        uv_lua_note(s, "%s 有未保存的改动：先按 Ctrl+S 或点保存按钮再换文件",
+                    (s->sel >= 0 && s->sel < s->count) ? s->nodes[s->sel].rel : "当前脚本");
+        return;
+    }
     s->sel = idx;
-    s->dirty = false;
-    s->save_at = 0;
     s->loaded = uv_lua_read(s, s->nodes[idx].rel);
 }
 
@@ -4467,15 +4471,19 @@ static void uv_draw_lua(cui_ctx *ui, uv_page *p) {
                                 .tooltip = "在文件资源管理器中显示"))
                 uv_lua_reveal(s);
 
+            /* 顶栏中间是这一页唯一的提示区：光标位置/行数/字节/存没存，以及刚
+             * 做完某个动作的那句 note（保存成功、失败原因、定位结果…）。note 优先，
+             * 到期后回落到状态行，两者不叠着显示，字都往同一处看。 */
             bool noting = s->note[0] && GetTickCount64() < s->note_until;
-            cui_text(ui, noting ? s->note : "", .width = CUI_GROW(1), .size = 11,
-                     .color = CUI_COLOR_TEXT_SECONDARY);
+            cui_text(ui, noting ? s->note : s->info, .width = CUI_GROW(1), .size = 11,
+                     .color = (!noting && s->dirty) ? CUI_COLOR_ACCENT
+                                                    : CUI_COLOR_TEXT_SECONDARY);
 
             /* 右端两个动作按钮都用纯图标，和左边那排工具图标一致；保存要能一眼
              * 看出"还有没有没存的东西"，所以脏的时候用强调色，存完变回常态。 */
             if (cui_icon_button(ui, CUI_ICON_SAVE, .size = CUI_SIZE_SM,
                                 .icon_size = UV_LUA_ICON_PX,
-                                .tooltip = "保存到磁盘",
+                                .tooltip = "保存到磁盘（Ctrl+S）",
                                 .disabled = (s->sel < 0 || !s->dirty),
                                 .color = s->dirty ? CUI_COLOR_ACCENT : CUI_COLOR_FOREGROUND))
                 uv_lua_save(s);
@@ -4497,6 +4505,7 @@ static void uv_draw_lua(cui_ctx *ui, uv_page *p) {
         }
 
         if (s->sel < 0) {
+            s->info[0] = 0;   /* 没有打开的文件就没有状态行，别让旧读数留在顶栏 */
             cui_text(ui, s->count ? "从左上角选一个脚本"
                                   : "把 .lua 放进 %LOCALAPPDATA%\\CIMTools\\script 后点刷新",
                      .width = CUI_FILL, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
@@ -4511,16 +4520,19 @@ static void uv_draw_lua(cui_ctx *ui, uv_page *p) {
                                 .lang = "lua", .height = -1, .size = 12,
                                 .tab_size = 4,
                                 .placeholder = "这个脚本是空的");
-            if (r.changed) {
-                s->dirty = true;
-                s->save_at = GetTickCount64() + UV_LUA_SAVE_DELAY;
-            }
-            char line[128];
-            snprintf(line, sizeof line, "第 %d 行, 第 %d 列 · %d 行 · %d 字节 · %s",
+            if (r.changed) s->dirty = true;
+
+            /* 快捷键放在编辑器之后：这一帧的输入已经进了缓冲，按 Ctrl+S 存下来
+             * 的就是眼前看到的内容。编辑器不吞 Ctrl+S（它只管自己的编辑键），
+             * 焦点在正文里也能收到。 */
+            if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_S)) uv_lua_save(s);
+
+            /* 状态行不画在编辑框下面，只把文本备好：下一帧由顶栏中间那一格显示。
+             * 顶栏这一帧已经排过了，读数晚一帧（16 ms）比在正文下面再压一条
+             * 灰字（挤高度、和滚动条抢视线）划算。 */
+            snprintf(s->info, sizeof s->info, "第 %d 行, 第 %d 列 · %d 行 · %d 字节 · %s",
                      r.line, r.column, r.line_count, r.length,
-                     s->dirty ? "有未保存的改动" : "已保存");
-            cui_text(ui, line, .width = CUI_FILL, .size = 10,
-                     .color = CUI_COLOR_TEXT_SECONDARY);
+                     s->dirty ? "有未保存的改动（Ctrl+S 保存）" : "已保存");
         }
     }
 }
@@ -4940,10 +4952,8 @@ uv_page *uartview_page_create(cui_ctx *ui, bool light) {    if (!ui) return NULL
 void uartview_page_tick(cui_ctx *ui, uv_page *p) {
     if (!p) return;
 
-    /* Lua 脚本页：到点就把改动写盘。放在 tick 而不是绘制里，是为了让"切走
-     * 页签、切到别的串口、面板被收起"这几种情况也照样落盘——那时候本来就不
-     * 画编辑器，绘制路径根本不会进来。 */
-    uv_lua_flush(&p->lua);
+    /* 这里**没有**Lua 脚本的落盘：写盘只由保存按钮 / Ctrl+S 触发，见 uv_lua_save。
+     * 以前这里有个去抖自动保存，用户在外部编辑器里对着改的时候会被程序抢先写掉。 */
 
     /* 设备列表不再定时重枚举：插拔由系统通知直接改（见 uv_device_msg），
      * 只有"睡眠期间可能错过通知"这一种情况才整表重查一次。 */
@@ -5276,8 +5286,10 @@ void uartview_page_set_light(uv_page *p, bool light) {
 
 void uartview_page_destroy(uv_page *p) {
     if (!p) return;
-    /* 还有没写盘的脚本改动？关窗口前先落一次，下次打开还是改过的样子。 */
-    if (p->lua.dirty) uv_lua_save(&p->lua);    /* 设备通知挂在窗口上：窗口还在（销毁顺序里页面先于 cui_app），先摘干净，
+    /* 未保存的脚本改动直接丢掉，不在关窗口时替用户按下保存：这里静默写盘等于
+     * 又把自动保存装了回来，而且是在用户最看不到的时候。uv_lua_state 是纯内存
+     * 草稿，丢掉没有别的副作用（磁盘上那份文件原样保留）。 */
+    /* 设备通知挂在窗口上：窗口还在（销毁顺序里页面先于 cui_app），先摘干净，
      * 免得句柄随页面一起消失。宿主显式调过 unwatch 也没关系，函数是幂等的。 */
     uartview_page_unwatch_devices(p, p->dev_app);
     /* 先摘掉叫醒回调，再停线程：线程那边会在持有回指指针的情况下调用它，
