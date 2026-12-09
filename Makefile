@@ -41,7 +41,8 @@ $(ENVFILE): $(GENBAT)
 	@call "$(GENBAT)" -gen "$(ENVFILE)"
 
 all: $(ENVFILE)
-	$(AT)$(LOADENV) msbuild "$(PROJ)" $(MSBFLAGS) && copy /Y "$(OUTDIR)\$(TARGET)" "$(TARGET)"
+	$(AT)$(LOADENV) msbuild "$(PROJ)" $(MSBFLAGS)
+	$(AT)copy /Y "$(OUTDIR)\$(TARGET)" "$(TARGET)" || (echo [make] copy failed: "$(TARGET)" is locked, close it and retry & exit /b 1)
 
 clean: $(ENVFILE)
 	$(AT)$(LOADENV) msbuild "$(PROJ)" $(MSBFLAGS) /t:Clean
