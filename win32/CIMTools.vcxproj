@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|x64">
@@ -54,7 +54,7 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>WIN32;_WINDOWS;_DEBUG;_CRT_SECURE_NO_WARNINGS;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;HAVE_CONFIG_H;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\src;..\widget;..\pcre2\include;..\pcre2\src;..\jansson\include;..\jansson\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\src;..\widget;..\pcre2\include;..\pcre2\src;..\jansson\include;..\jansson\src;..\lua\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <LanguageStandard_C>stdc17</LanguageStandard_C>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
@@ -74,7 +74,7 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>WIN32;_WINDOWS;NDEBUG;_CRT_SECURE_NO_WARNINGS;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;HAVE_CONFIG_H;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\src;..\widget;..\pcre2\include;..\pcre2\src;..\jansson\include;..\jansson\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\src;..\widget;..\pcre2\include;..\pcre2\src;..\jansson\include;..\jansson\src;..\lua\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <LanguageStandard_C>stdc17</LanguageStandard_C>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
@@ -175,6 +175,102 @@
     <ClCompile Include="..\jansson\src\utf.c" />
     <ClCompile Include="..\jansson\src\value.c" />
     <ClCompile Include="..\jansson\src\version.c" />
+    <ClCompile Include="..\lua\src\lapi.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\lauxlib.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\lbaselib.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\lcode.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\lcorolib.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\lctype.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\ldblib.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\ldebug.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\ldo.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\ldump.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\lfunc.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\lgc.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\linit.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\liolib.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\llex.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\lmathlib.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\lmem.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\loadlib.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\lobject.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\lopcodes.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\loslib.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\lparser.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\lstate.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\lstring.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\lstrlib.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\ltable.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\ltablib.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\ltm.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\lundump.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\lutf8lib.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\lvm.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
+    <ClCompile Include="..\lua\src\lzio.c">
+      <WarningLevel>TurnOff</WarningLevel>
+    </ClCompile>
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\cui\include\cui\cui.h" />
@@ -222,6 +318,33 @@
     <ClInclude Include="..\jansson\src\lookup3.h" />
     <ClInclude Include="..\jansson\src\strbuffer.h" />
     <ClInclude Include="..\jansson\src\utf.h" />
+    <ClInclude Include="..\lua\src\lapi.h" />
+    <ClInclude Include="..\lua\src\lauxlib.h" />
+    <ClInclude Include="..\lua\src\lcode.h" />
+    <ClInclude Include="..\lua\src\lctype.h" />
+    <ClInclude Include="..\lua\src\ldebug.h" />
+    <ClInclude Include="..\lua\src\ldo.h" />
+    <ClInclude Include="..\lua\src\lfunc.h" />
+    <ClInclude Include="..\lua\src\lgc.h" />
+    <ClInclude Include="..\lua\src\ljumptab.h" />
+    <ClInclude Include="..\lua\src\llex.h" />
+    <ClInclude Include="..\lua\src\llimits.h" />
+    <ClInclude Include="..\lua\src\lmem.h" />
+    <ClInclude Include="..\lua\src\lobject.h" />
+    <ClInclude Include="..\lua\src\lopcodes.h" />
+    <ClInclude Include="..\lua\src\lopnames.h" />
+    <ClInclude Include="..\lua\src\lparser.h" />
+    <ClInclude Include="..\lua\src\lprefix.h" />
+    <ClInclude Include="..\lua\src\lstate.h" />
+    <ClInclude Include="..\lua\src\lstring.h" />
+    <ClInclude Include="..\lua\src\ltable.h" />
+    <ClInclude Include="..\lua\src\ltm.h" />
+    <ClInclude Include="..\lua\src\lua.h" />
+    <ClInclude Include="..\lua\src\luaconf.h" />
+    <ClInclude Include="..\lua\src\lualib.h" />
+    <ClInclude Include="..\lua\src\lundump.h" />
+    <ClInclude Include="..\lua\src\lvm.h" />
+    <ClInclude Include="..\lua\src\lzio.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
