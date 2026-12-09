@@ -662,6 +662,10 @@ typedef struct cui_button_opts {
     /* 高度（点）。0 用 size 对应的 control_sm/md/lg。把按钮压到和旁边输入框
      * 一样高时用它——CUI_SIZE_SM 是 30，而面板里那排控件是 24。 */
     float height;
+    /* 图标边长（点）。0 用 size 的默认值（sm 14 / md 16 / lg 18）。纯图标按钮
+     * 想要"图标 16 点但外框还是 sm 的 30 见方"时用它，别为了图标把整个按钮
+     * 升到 md——那样旁边那排控件会矮一截。 */
+    float icon_size;
 } cui_button_opts;
 
 CUI_API bool cui_button_ex(cui_ctx *ui, const char *label, const cui_button_opts *opts);

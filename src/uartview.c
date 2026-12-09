@@ -288,6 +288,7 @@ typedef struct uv_baud {
 #define UV_LUA_DIR_MAX     64       /* 一个目录下最多列这么多项 */
 #define UV_LUA_SRC_CAP     (64 * 1024)
 #define UV_LUA_SAVE_DELAY  700      /* 停手这么久才写盘，见 uv_draw_lua */
+#define UV_LUA_ICON_PX     16       /* 顶栏那排图标按钮的图标边长（codicon 的设计尺寸） */
 
 typedef struct uv_lua_node {
     char name[UV_LUA_NAME_CAP];   /* 显示名：文件名或目录名（UTF-8） */
@@ -308,6 +309,8 @@ typedef struct uv_lua_state {
     int sel;                                   /* 当前打开的**文件**节点下标，-1 = 没选 */
     bool loaded;                               /* src 里确实是这个文件的内容 */
     bool dirty;                                /* 有改动还没写盘 */
+    bool running;                              /* 运行按钮的切换态：暂时只是个占位开关，
+                                                * 执行链路（通道表 + 队列 + head.lua）还没接 */
     ULONGLONG save_at;                         /* 到点就自动保存（去抖，0 = 不需要） */
     char note[192];                            /* 页内提示：保存成功/失败、截断警告 */
     ULONGLONG note_until;
@@ -4384,6 +4387,34 @@ static void uv_lua_flush(uv_lua_state *s) {
     if (s->dirty && s->save_at && GetTickCount64() >= s->save_at) uv_lua_save(s);
 }
 
+/* 在资源管理器中定位当前脚本。先把改动存了再跳：资源管理器显示的是磁盘上的
+ * 那一份，不存就出现"刚改完的文件在那边还是旧大小"，比不跳更让人怀疑自己。
+ * 存失败也照样跳（note 里已有原因），没选文件就打开脚本根目录——点了没反应
+ * 是最糟的反馈。 */
+static void uv_lua_reveal(uv_lua_state *s) {
+    wchar_t dir[MAX_PATH], wrel[UV_LUA_REL_CAP], path[MAX_PATH + UV_LUA_REL_CAP];
+
+    if (!uv_lua_dir(dir, MAX_PATH)) { uv_lua_note(s, "取不到脚本目录，无法定位文件"); return; }
+    CreateDirectoryW(dir, NULL);   /* 第一次点的时候目录可能还没建 */
+
+    if (s->sel < 0 || s->sel >= s->count || s->nodes[s->sel].folder) {
+        uv_reveal_path(dir);
+        uv_lua_note(s, "已打开脚本目录");
+        return;
+    }
+    if (s->dirty) uv_lua_save(s);
+    if (!MultiByteToWideChar(CP_UTF8, 0, s->nodes[s->sel].rel, -1, wrel, UV_LUA_REL_CAP)) {
+        uv_reveal_path(dir);
+        return;
+    }
+    if (_snwprintf(path, sizeof path / sizeof path[0], L"%ls\\%ls", dir, wrel) < 0) {
+        uv_reveal_path(dir);
+        return;
+    }
+    uv_reveal_path(path);
+    uv_lua_note(s, "已在资源管理器中定位 %s", s->nodes[s->sel].rel);
+}
+
 /* 打开第 idx 个**文件**节点。当前有改动先存，再换缓冲；存不下去就干脆不换——
  * 把这个文件的改动丢掉、换成另一个文件的内容，是最不能接受的一种"成功"。 */
 static void uv_lua_open(uv_lua_state *s, int idx) {
@@ -4406,7 +4437,7 @@ static void uv_draw_lua(cui_ctx *ui, uv_page *p) {
     }
 
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 4) {
-        /* ── 顶栏：文件选择器（编辑区左上角）+ 刷新 + 提示 + 保存 ── */
+        /* ── 顶栏：[选择器] [重扫] [定位] 提示… [保存] [运行] ── */
         cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 6,
                 .align = CUI_ALIGN_CENTER) {
             /* 传进去的是副本：保存失败时 uv_lua_open 会拒绝切换，而组件早已把选中项
@@ -4422,18 +4453,47 @@ static void uv_draw_lua(cui_ctx *ui, uv_page *p) {
                                      .placeholder = s->count ? "选择脚本" : "没有 .lua 文件");
             if (ps.picked >= 0) uv_lua_open(s, ps.picked);
 
+            /* 这一排图标按钮统一 16 点图标 + sm 的外框（30 见方）：codicon 在 16
+             * 点是它自己的设计尺寸，比 sm 默认的 14 更清楚；外框不跟着变，顶栏
+             * 高度才和选择器一致。 */
             if (cui_icon_button(ui, CUI_CODICON_SYNC, .size = CUI_SIZE_SM,
+                                .icon_size = UV_LUA_ICON_PX,
                                 .tooltip = "重新扫描 %LOCALAPPDATA%\\CIMTools\\script（含子目录）")) {
                 uv_lua_scan(s);
                 if (s->sel < 0) uv_lua_open(s, uv_lua_first_file(s));
             }
+            if (cui_icon_button(ui, CUI_CODICON_FOLDER_OPENED, .size = CUI_SIZE_SM,
+                                .icon_size = UV_LUA_ICON_PX,
+                                .tooltip = "在文件资源管理器中显示"))
+                uv_lua_reveal(s);
+
             bool noting = s->note[0] && GetTickCount64() < s->note_until;
             cui_text(ui, noting ? s->note : "", .width = CUI_GROW(1), .size = 11,
                      .color = CUI_COLOR_TEXT_SECONDARY);
-            if (cui_button(ui, "保存", .size = CUI_SIZE_SM,
-                           .icon = CUI_CODICON_SYNC,
-                           .disabled = (s->sel < 0 || !s->dirty)))
+
+            /* 右端两个动作按钮都用纯图标，和左边那排工具图标一致；保存要能一眼
+             * 看出"还有没有没存的东西"，所以脏的时候用强调色，存完变回常态。 */
+            if (cui_icon_button(ui, CUI_ICON_SAVE, .size = CUI_SIZE_SM,
+                                .icon_size = UV_LUA_ICON_PX,
+                                .tooltip = "保存到磁盘",
+                                .disabled = (s->sel < 0 || !s->dirty),
+                                .color = s->dirty ? CUI_COLOR_ACCENT : CUI_COLOR_FOREGROUND))
                 uv_lua_save(s);
+
+            /* 运行 / 停止是同一个按钮来回翻：不运行显示 Play，运行中显示 Pause。
+             * 执行链路还没接上，这里只翻图标 + 给一句提示，别让人以为点了没反应。 */
+            if (cui_icon_button(ui, s->running ? CUI_ICON_PAUSE : CUI_ICON_PLAY,
+                                .size = CUI_SIZE_SM,
+                                .icon_size = UV_LUA_ICON_PX,
+                                .tooltip = s->running ? "停止脚本" : "运行脚本",
+                                .variant = s->running ? CUI_BUTTON_SECONDARY : CUI_BUTTON_GHOST,
+                                .disabled = (s->sel < 0))) {
+                s->running = !s->running;
+                if (s->running)
+                    uv_lua_note(s, "已就绪：脚本执行（通道表 / 消息队列）还没接入");
+                else
+                    uv_lua_note(s, "已停止");
+            }
         }
 
         if (s->sel < 0) {

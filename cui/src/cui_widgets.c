@@ -369,6 +369,7 @@ static bool cui__button_impl(cui_ctx *ui, cui_id id, const char *label, const ch
     float h = o->height > 0 ? o->height : cui__control_height(ui, o->size);
     float fs = o->size == CUI_SIZE_SM ? ui->theme.text_sm : o->size == CUI_SIZE_LG ? ui->theme.text_lg - 1 : ui->theme.text_body;
     float icon_size = o->size == CUI_SIZE_SM ? 14.f : o->size == CUI_SIZE_LG ? 18.f : 16.f;
+    if (o->icon_size > 0) icon_size = o->icon_size;
     float ipad = o->pad > 0 ? o->pad
                             : (o->size == CUI_SIZE_SM ? 11.f : o->size == CUI_SIZE_LG ? 18.f : 14.f);
     if (o->pad <= 0 && v == CUI_BUTTON_LINK) ipad = 2;

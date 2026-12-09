@@ -1247,6 +1247,17 @@ git -c user.name="DeepSeek-V4.1-Flash" \
   4. **选择器传进去的是下标副本**（`int shown = s->sel`），不是 `&s->sel`：上一帧
      保存失败时 `uv_lua_open` 会拒绝切换，而控件早已把选中项写进了下标——用副本，
      界面下一帧仍显示真正打开着的那份文件，不会出现"标签写着 b.lua、内容还是 a.lua"。
+  5. **顶栏那一排纯图标按钮**：`CUI_CODICON_SYNC`（重扫）后面是
+     `CUI_CODICON_FOLDER_OPENED`（"在文件资源管理器中显示"，走 `uv_lua_reveal` +
+     已有的 `uv_reveal_path()`：**先存盘再跳**，否则资源管理器显示的是旧大小；
+     `/select,` 定位，文件没了退化成打开目录）；右端是 `CUI_CODICON_SAVE`（脏了才
+     可用、脏时用 `CUI_COLOR_ACCENT`，存完转灰）与运行开关
+     （`CUI_ICON_PLAY` ↔ `CUI_ICON_PAUSE`，运行态套 `CUI_BUTTON_SECONDARY` 底）。
+     `uv_lua_state::running` **目前只是切换态**，执行链路没接，点开只给一句提示。
+     四个按钮都写 `.size = CUI_SIZE_SM` + `.icon_size = UV_LUA_ICON_PX`（16）：
+     codicon 的设计尺寸就是 16，比 sm 默认的 14 清楚，而外框仍是 30 见方，
+     顶栏高度才和左边的选择器齐平。`icon_size` 是本工程给 `cui_button_opts`
+     加的字段（0 = 用 size 默认值），别为了放大图标把 `size` 升到 md。
 - 节点数组一份、两种角色：`uv_lua_node.nodes[]` 是扫盘结果（名字 / 相对路径 /
   大小 / 时间 / 类型），`tree[]` 是给表格的父子兄弟链，下标一一对应，所以"选中
   项"就是一个下标。**`parent` 必须填对**——`cui__tt_flatten` 展开完子节点是靠
