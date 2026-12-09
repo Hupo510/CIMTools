@@ -258,6 +258,36 @@ typedef struct uv_baud {
     char text[16];   /* 下拉的自定义值缓冲（控件回车时写入） */
 } uv_baud;
 
+/* ── Lua 脚本页的状态 ────────────────────────────────────────────────────
+ * 功能面板第 4 个页签：左边是本机脚本目录里的 .lua 文件，右边是代码编辑器。
+ *
+ *     %LOCALAPPDATA%\CIMTools\script\*.lua
+ *
+ * 为什么不挂在某一路串口上：脚本目录是整机一份，切到 COM5 看到的还是同一批
+ * 文件。当前打开的是哪个、缓冲里是什么、有没有没写盘的改动，都只有一份，
+ * 所以状态挂在页上（uv_page），而不是 uv_port。
+ *
+ * 缓冲是定长 64 KB 的静态数组：cui_code_editor 的约定就是"文本归调用方，
+ * 一个以 NUL 结尾的缓冲 + 容量"，超了它自己会拒绝编辑（r.refused），不会
+ * 越界。64 KB 足够放几千行脚本，真要更大再调这个宏。 */
+#define UV_LUA_FILES_MAX   64
+#define UV_LUA_NAME_CAP    96
+#define UV_LUA_SRC_CAP     (64 * 1024)
+#define UV_LUA_SAVE_DELAY  700      /* 停手这么久才写盘，见 uv_draw_lua */
+
+typedef struct uv_lua_state {
+    bool scanned;                              /* 目录扫过了（扫描只在首帧与点刷新时做） */
+    int count;
+    char names[UV_LUA_FILES_MAX][UV_LUA_NAME_CAP];   /* 文件名（UTF-8，含 .lua） */
+    int sel;                                   /* 当前打开的下标，-1 = 没选 */
+    bool loaded;                               /* src 里确实是这个文件的内容 */
+    bool dirty;                                /* 有改动还没写盘 */
+    ULONGLONG save_at;                         /* 到点就自动保存（去抖，0 = 不需要） */
+    char note[192];                            /* 页内提示：保存成功/失败、截断警告 */
+    ULONGLONG note_until;
+    char src[UV_LUA_SRC_CAP];                  /* 编辑缓冲，UTF-8，NUL 结尾 */
+} uv_lua_state;
+
 /* 一路串口。缓冲区与临界区跟着槽位走（关掉再开不重新申请 1 MB），
  * 其余字段每次打开时重置。 */
 struct uv_page;   /* 收包线程要回指所属页面，先声明 */
@@ -435,6 +465,9 @@ struct uv_page {
     bool multi_del_open;
     int multi_del_slot;
     int multi_del_at;
+
+    /* Lua 脚本页（功能面板第 4 个页签）。整机一份，不跟着串口走。 */
+    uv_lua_state lua;
 
     uv_port slots[UV_MAX_PORTS];
     int active_slot;                 /* 选中的那个标签页：-1 表示停在主页 */
@@ -4013,6 +4046,278 @@ static void uv_draw_split(cui_ctx *ui, uv_page *p, uv_port *a, float avail,
  * 页签条走**紧凑**一档（CUI_SIZE_SM + 收窄的内边距与间距），也不画那条下缘基线：
  * 它上不接日志区、下就是内容区，基线在这里只是凭空多一道灰线，还让标题条比正文
  * 更"重"。分界交给面板自己的边框去说。 */
+/* ------------------------------------------------------------------------ */
+/* Lua 脚本页                                                                */
+/* ------------------------------------------------------------------------
+ *      脚本 ⟳                  a.lua              [保存]
+ *      ┌────────────┬─────────────────────────────────┐
+ *      │ a.lua      │  1  local t = {}                │
+ *      │ b.lua      │  2  function t.f()              │  ← cui_code_editor
+ *      │ c.lua      │  3    return 1                  │     .lang = "lua"
+ *      └────────────┴─────────────────────────────────┘
+ *        第 3 行, 第 5 列 · 12 行 · 已保存
+ *
+ *  文件来自 %LOCALAPPDATA%\CIMTools\script\*.lua（和 config.json 同一个目录，
+ *  安装到 Program Files 时也可写）。扫描只在首帧与点刷新时做一次：脚本是用户
+ *  拿外部编辑器改的，程序没必要每帧去问文件系统。
+ *
+ *  写盘时机：停手 700ms 自动存（编辑器每敲一个字符都会 changed，每个键都
+ *  CreateFile 一次太浪费），另外切文件、切页签、切串口、关窗口前都会先存。
+ *  真正的落地由 uartview_page_tick 与本文件顶端的 uv_lua_flush 负责，绘制这
+ *  一侧只标脏，不碰磁盘。
+ * ==========================================================================*/
+
+/* 脚本目录（宽字符，不含结尾反斜杠）。取不到 LOCALAPPDATA 时返回 false。 */
+static bool uv_lua_dir(wchar_t *out, size_t cap) {
+    const wchar_t *base = cim_config_dir_w();
+    if (!base || !base[0]) { out[0] = 0; return false; }
+    if (_snwprintf(out, cap, L"%ls\\script", base) < 0) { out[0] = 0; return false; }
+    return true;
+}
+
+static void uv_lua_note(uv_lua_state *s, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(s->note, sizeof s->note, fmt, ap);
+    va_end(ap);
+    s->note_until = GetTickCount64() + 4000;
+}
+
+static int uv_lua_cmp(const void *a, const void *b) {
+    return strcmp((const char *)a, (const char *)b);
+}
+
+/* 重扫目录。尽量停在原来那个文件上：刷新不该把正在编辑的文件切走。 */
+static void uv_lua_scan(uv_lua_state *s) {
+    wchar_t dir[MAX_PATH], pat[MAX_PATH];
+    char keep[UV_LUA_NAME_CAP];
+
+    keep[0] = 0;
+    if (s->sel >= 0 && s->sel < s->count) snprintf(keep, sizeof keep, "%s", s->names[s->sel]);
+
+    s->scanned = true;
+    s->count = 0;
+    s->sel = -1;
+
+    if (!uv_lua_dir(dir, MAX_PATH)) {
+        uv_lua_note(s, "取不到 LOCALAPPDATA，脚本目录不可用");
+        return;
+    }
+    CreateDirectoryW(dir, NULL);   /* 已存在返回 ERROR_ALREADY_EXISTS，不算错 */
+
+    if (_snwprintf(pat, MAX_PATH, L"%ls\\*.lua", dir) < 0) return;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pat, &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+            if (s->count >= UV_LUA_FILES_MAX) break;
+            if (!WideCharToMultiByte(CP_UTF8, 0, fd.cFileName, -1,
+                                     s->names[s->count], UV_LUA_NAME_CAP, NULL, NULL))
+                continue;
+            s->count++;
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    qsort(s->names, (size_t)s->count, sizeof s->names[0], uv_lua_cmp);
+
+    if (keep[0])
+        for (int i = 0; i < s->count; i++)
+            if (!strcmp(s->names[i], keep)) { s->sel = i; break; }
+
+    if (s->count == 0) uv_lua_note(s, "目录里还没有 .lua 文件（%s\\script）", cim_config_dir());
+}
+
+/* 读一个脚本进缓冲。返回 false 表示这次打开失败（note 里已有原因）。 */
+static bool uv_lua_read(uv_lua_state *s, const char *name) {
+    wchar_t dir[MAX_PATH], wname[UV_LUA_NAME_CAP], path[MAX_PATH + UV_LUA_NAME_CAP];
+    HANDLE h;
+    LARGE_INTEGER sz;
+    DWORD got = 0;
+    size_t n;
+    bool clipped = false;
+
+    s->src[0] = 0;
+    if (!uv_lua_dir(dir, MAX_PATH)) return false;
+    if (!MultiByteToWideChar(CP_UTF8, 0, name, -1, wname, UV_LUA_NAME_CAP)) return false;
+    if (_snwprintf(path, sizeof path / sizeof path[0], L"%ls\\%ls", dir, wname) < 0) return false;
+
+    h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        uv_lua_note(s, "打不开 %s（系统错误 %lu）", name, (unsigned long)GetLastError());
+        return false;
+    }
+    if (!GetFileSizeEx(h, &sz)) { CloseHandle(h); uv_lua_note(s, "读不到 %s 的大小", name); return false; }
+    n = (size_t)sz.QuadPart;
+    if (n > UV_LUA_SRC_CAP - 1) { n = UV_LUA_SRC_CAP - 1; clipped = true; }
+    if (n && !ReadFile(h, s->src, (DWORD)n, &got, NULL)) {
+        CloseHandle(h);
+        uv_lua_note(s, "读 %s 失败（系统错误 %lu）", name, (unsigned long)GetLastError());
+        return false;
+    }
+    CloseHandle(h);
+    s->src[got] = 0;
+
+    /* 去 UTF-8 BOM：编辑器里看到 BOM 会当成正文的第一个字符，光标停位就错了 */
+    if (got >= 3 && (unsigned char)s->src[0] == 0xEF && (unsigned char)s->src[1] == 0xBB &&
+        (unsigned char)s->src[2] == 0xBF) {
+        memmove(s->src, s->src + 3, got - 3 + 1);
+        got -= 3;
+    }
+    if (clipped)
+        uv_lua_note(s, "%s 超过 %d KB，只载入了前 %d KB —— 此时保存会截断原文件，先备份",
+                    name, UV_LUA_SRC_CAP / 1024, UV_LUA_SRC_CAP / 1024);
+    return true;
+}
+
+static bool uv_lua_write(uv_lua_state *s, const char *name) {
+    wchar_t dir[MAX_PATH], wname[UV_LUA_NAME_CAP], path[MAX_PATH + UV_LUA_NAME_CAP];
+    HANDLE h;
+    DWORD put = 0;
+    size_t len = strlen(s->src);
+
+    if (!uv_lua_dir(dir, MAX_PATH)) return false;
+    if (!MultiByteToWideChar(CP_UTF8, 0, name, -1, wname, UV_LUA_NAME_CAP)) return false;
+    if (_snwprintf(path, sizeof path / sizeof path[0], L"%ls\\%ls", dir, wname) < 0) return false;
+
+    h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                    CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        uv_lua_note(s, "保存 %s 失败（系统错误 %lu）", name, (unsigned long)GetLastError());
+        return false;
+    }
+    if (len && !WriteFile(h, s->src, (DWORD)len, &put, NULL)) {
+        CloseHandle(h);
+        uv_lua_note(s, "写 %s 失败（系统错误 %lu）", name, (unsigned long)GetLastError());
+        return false;
+    }
+    CloseHandle(h);
+    return true;
+}
+
+/* 存盘。返回是否已经落盘（没脏也算成功）。失败时把脏位放回去，并排一次重试：
+ * 磁盘满、文件被别的编辑器独占、U 盘刚拔，这几种都会自己好，不能因为一次写
+ * 失败就把用户的改动"忘掉"。 */
+static bool uv_lua_save(uv_lua_state *s) {
+    if (s->sel < 0 || s->sel >= s->count) { s->dirty = false; s->save_at = 0; return true; }
+    s->save_at = 0;
+    if (uv_lua_write(s, s->names[s->sel])) {
+        s->dirty = false;
+        uv_lua_note(s, "已保存 %s", s->names[s->sel]);
+        return true;
+    }
+    s->dirty = true;
+    s->save_at = GetTickCount64() + 2000;
+    return false;
+}
+
+/* 到点就写。由 uartview_page_tick 每帧调一次：脏位在"切走页签"之后仍然会
+ * 被这里收掉，所以不需要在每个切换点各写一遍保存逻辑。 */
+static void uv_lua_flush(uv_lua_state *s) {
+    if (s->dirty && s->save_at && GetTickCount64() >= s->save_at) uv_lua_save(s);
+}
+
+/* 打开第 idx 个文件。当前有改动先存，再换缓冲；存不下去就干脆不换——把这个
+ * 文件的改动丢掉、换成另一个文件的内容，是最不能接受的一种"成功"。 */
+static void uv_lua_open(uv_lua_state *s, int idx) {
+    if (idx < 0 || idx >= s->count) return;
+    if (idx == s->sel && s->loaded) return;
+    if (s->dirty && !uv_lua_save(s)) return;
+    s->sel = idx;
+    s->dirty = false;
+    s->save_at = 0;
+    s->loaded = uv_lua_read(s, s->names[idx]);
+}
+
+static void uv_draw_lua(cui_ctx *ui, uv_page *p) {
+    uv_lua_state *s = &p->lua;
+
+    if (!s->scanned) {
+        uv_lua_scan(s);
+        /* 一进来就摆上第一个文件：空着右边一片黑反而是更差的首屏 */
+        if (s->sel < 0 && s->count > 0) uv_lua_open(s, 0);
+    }
+
+    cui_row(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 8) {
+        /* ── 左：脚本列表 ── */
+        cui_column(ui, .width = CUI_PX(186), .height = CUI_FILL, .gap = 2) {
+            cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 2,
+                    .align = CUI_ALIGN_CENTER) {
+                cui_text(ui, "脚本", .width = CUI_GROW(1), .size = 11,
+                         .color = CUI_COLOR_TEXT_SECONDARY);
+                if (cui_icon_button(ui, CUI_CODICON_SYNC, .size = CUI_SIZE_SM,
+                                    .tooltip = "重新扫描 %LOCALAPPDATA%\\CIMTools\\script")) {
+                    uv_lua_scan(s);
+                    if (s->sel < 0 && s->count > 0) uv_lua_open(s, 0);
+                }
+            }
+            if (s->count == 0) {
+                cui_text(ui, "没有找到 .lua 文件", .width = CUI_FILL, .size = 11,
+                         .color = CUI_COLOR_TEXT_SECONDARY);
+                cui_text(ui, "把脚本放进 %LOCALAPPDATA%\\CIMTools\\script 后点刷新",
+                         .width = CUI_FILL, .size = 10, .color = CUI_COLOR_TEXT_SECONDARY);
+            } else {
+                /* 树本身不自带滚动，文件多了会顶出面板；叶节点没有展开位，
+                 * dummy 只是喂给 API 的形参。cui_tree 是"宏 + 花括号"的形式，
+                 * 节点建成之后用 cui_tree_clicked 问它这一帧有没有被点。 */
+                bool dummy = false;
+                cui_scroll(ui, .id = "uart.lua.tree", .width = CUI_FILL,
+                           .height = CUI_FILL, .gap = 0) {
+                    for (int i = 0; i < s->count; i++) {
+                        cui_tree(ui, s->names[i], &dummy, .leaf = true,
+                                 .icon = CUI_CODICON_FILE_CODE,
+                                 .selected = (i == s->sel)) {
+                        }
+                        if (cui_tree_clicked(ui)) uv_lua_open(s, i);
+                    }
+                }
+            }
+        }
+
+        /* ── 右：编辑区 ── */
+        cui_column(ui, .width = CUI_GROW(1), .height = CUI_FILL, .gap = 2) {
+            cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 6,
+                    .align = CUI_ALIGN_CENTER) {
+                cui_text(ui, s->sel >= 0 ? s->names[s->sel] : "未选择脚本",
+                         .width = CUI_GROW(1), .size = 12);
+                if (s->note[0] && GetTickCount64() < s->note_until)
+                    cui_text(ui, s->note, .width = CUI_FIT, .size = 11,
+                             .color = CUI_COLOR_TEXT_SECONDARY);
+                if (cui_button(ui, "保存", .size = CUI_SIZE_SM,
+                               .icon = CUI_CODICON_SYNC,
+                               .disabled = (s->sel < 0 || !s->dirty)))
+                    uv_lua_save(s);
+            }
+
+            if (s->sel < 0) {
+                cui_text(ui, "左边选一个脚本；目录里没有的话，把 .lua 放进去再点刷新",
+                         .width = CUI_FILL, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
+            } else {
+                /* id 带上文件名：换文件就是换一套编辑器状态（撤销栈、滚动位置、
+                 * 光标），否则在 a.lua 里撤销两下会把 b.lua 的内容一起吃掉。 */
+                char eid[UV_LUA_NAME_CAP + 32];
+                snprintf(eid, sizeof eid, "uart.lua.edit.%s", s->names[s->sel]);
+                cui_code_editor_result r =
+                    cui_code_editor(ui, eid, s->src, sizeof s->src,
+                                    .lang = "lua", .height = -1, .size = 12,
+                                    .tab_size = 4,
+                                    .placeholder = "这个脚本是空的");
+                if (r.changed) {
+                    s->dirty = true;
+                    s->save_at = GetTickCount64() + UV_LUA_SAVE_DELAY;
+                }
+                char line[128];
+                snprintf(line, sizeof line, "第 %d 行, 第 %d 列 · %d 行 · %d 字节 · %s",
+                         r.line, r.column, r.line_count, r.length,
+                         s->dirty ? "有未保存的改动" : "已保存");
+                cui_text(ui, line, .width = CUI_FILL, .size = 10,
+                         .color = CUI_COLOR_TEXT_SECONDARY);
+            }
+        }
+    }
+}
+
 /* 输出日志：这一路的事件流水。正文是内存控制台（cui_log_buffer + cui_log_view），
  * 与接收区那个文件背书的日志视图不是一回事：事件量小、要的是一眼扫过去，
  * 不需要索引、搜索线程与磁盘。
@@ -4037,10 +4342,10 @@ static void uv_draw_events(cui_ctx *ui, uv_page *p, uv_port *a) {
 }
 
 static void uv_draw_functions(cui_ctx *ui, uv_page *p, uv_port *a) {
-    static const char *const tabs[3] = { "单条发送", "多条发送", "输出日志" };
-    static const char *const icons[3] = { CUI_CODICON_SEND, CUI_CODICON_LIST_UNORDERED,
-                                          CUI_CODICON_TERMINAL };
-    if (a->fn_tab < 0 || a->fn_tab > 2) a->fn_tab = 0;
+    static const char *const tabs[4] = { "单条发送", "多条发送", "输出日志", "Lua脚本" };
+    static const char *const icons[4] = { CUI_CODICON_SEND, CUI_CODICON_LIST_UNORDERED,
+                                          CUI_CODICON_TERMINAL, CUI_CODICON_CODE };
+    if (a->fn_tab < 0 || a->fn_tab > 3) a->fn_tab = 0;
 
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
         /* 页签条这一行：左边页签、右边工具按钮。 */
@@ -4048,7 +4353,7 @@ static void uv_draw_functions(cui_ctx *ui, uv_page *p, uv_port *a) {
                 .align = CUI_ALIGN_CENTER) {
             /* 页签吃掉剩余宽度，工具区才被挤到右端 */
             cui_row(ui, .width = CUI_GROW(1), .height = CUI_FIT, .gap = 0) {
-                cui_tabs(ui, "uart.fn.tabs", tabs, 3, &a->fn_tab, .icons = icons,
+                cui_tabs(ui, "uart.fn.tabs", tabs, 4, &a->fn_tab, .icons = icons,
                          .size = CUI_SIZE_SM, .pad = 8, .gap = 2, .no_rule = true);
             }
             /* 右侧工具区。以后要加的（清屏、复制、更多…）都往这个 row 里排，
@@ -4071,7 +4376,8 @@ static void uv_draw_functions(cui_ctx *ui, uv_page *p, uv_port *a) {
          * 只剩框了。 */
         cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .pad_x = 4, .pad_y = 2,
                    .gap = 2) {
-            if (a->fn_tab == 2) uv_draw_events(ui, p, a);
+            if (a->fn_tab == 3) uv_draw_lua(ui, p);
+            else if (a->fn_tab == 2) uv_draw_events(ui, p, a);
             else if (a->fn_tab == 1) uv_draw_multi_send(ui, p, a);
             else uv_draw_single_send(ui, p, a);
         }
@@ -4427,6 +4733,11 @@ uv_page *uartview_page_create(cui_ctx *ui, bool light) {    if (!ui) return NULL
 void uartview_page_tick(cui_ctx *ui, uv_page *p) {
     if (!p) return;
 
+    /* Lua 脚本页：到点就把改动写盘。放在 tick 而不是绘制里，是为了让"切走
+     * 页签、切到别的串口、面板被收起"这几种情况也照样落盘——那时候本来就不
+     * 画编辑器，绘制路径根本不会进来。 */
+    uv_lua_flush(&p->lua);
+
     /* 设备列表不再定时重枚举：插拔由系统通知直接改（见 uv_device_msg），
      * 只有"睡眠期间可能错过通知"这一种情况才整表重查一次。 */
     if (p->ports_stale) {
@@ -4758,7 +5069,8 @@ void uartview_page_set_light(uv_page *p, bool light) {
 
 void uartview_page_destroy(uv_page *p) {
     if (!p) return;
-    /* 设备通知挂在窗口上：窗口还在（销毁顺序里页面先于 cui_app），先摘干净，
+    /* 还有没写盘的脚本改动？关窗口前先落一次，下次打开还是改过的样子。 */
+    if (p->lua.dirty) uv_lua_save(&p->lua);    /* 设备通知挂在窗口上：窗口还在（销毁顺序里页面先于 cui_app），先摘干净，
      * 免得句柄随页面一起消失。宿主显式调过 unwatch 也没关系，函数是幂等的。 */
     uartview_page_unwatch_devices(p, p->dev_app);
     /* 先摘掉叫醒回调，再停线程：线程那边会在持有回指指针的情况下调用它，

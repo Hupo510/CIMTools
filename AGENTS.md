@@ -48,10 +48,10 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `src/lexer_settings.c/.h` | 设置菜单里的「词法渲染规则」抽屉：草稿列表、拖动排序、试编译后才落盘 |
 | `widget/` | 可复用 CUI 组件；`cui_logview*` 是日志引擎 |
 | `serial/` | Windows SetupAPI 串口枚举、重叠 I/O 读写、设备通知 |
-| `cui/` | CUI 框架、Win32 平台、DirectWrite、示例和组件参考 |
+| `cui/` | CUI 框架、Win32 平台、DirectWrite、示例和组件参考。**`cui/src` 是按需裁剪的**：`vcxproj` 只列用到的组件，用到新产品（例如 `cui_code_editor` 要 `cui_editor.c`、它依赖的语法表在 `cui_code.c`）时，两处都得手动加进 `ClCompile`，否则 `--check` 单个文件能过、链接时才报 `LNK2019` |
 | `pcre2/` | 静态 PCRE2 源码 |
 | `jansson/` | 静态 Jansson 2.15.1 源码；`include/` 放公开头与 MSVC 配置头，`src/` 放内部实现 |
-| `lua/` | 静态 Lua 5.5.1 源码（`src/`）。**只编 32 个文件，`lua.c` / `luac.c` 必须排除**——那两个是解释器与编译器的 `main()`，链进 GUI 会撞 `mainCRTStartup` |
+| `lua/` | 静态 Lua 5.5.1 源码（`src/`）。**只编 32 个文件，`lua.c` / `luac.c` 必须排除**——那两个是解释器与编译器的 `main()`，链进 GUI 会撞 `mainCRTStartup`。运行时已链进 exe，但**目前没有调用点**：串口页的「Lua脚本」页签只做浏览、编辑与保存，执行链路（通道表 / 消息队列 / `head.lua`）还没接 |
 | `assets/fonts/` | 应用字体和图标字体 |
 | `win32/CIMTools.vcxproj` | VS2022 主工程和显式源文件清单 |
 | `tools/build_app.sh` | 命令行全量构建（cl/link 直编），中间物一律进 `build/` |
@@ -1132,7 +1132,7 @@ git -c user.name="DeepSeek-V4.1-Flash" \
 - 功能区的比例随配置走（`uart.fn_split` = 1000 × 功能区 / 串口页总高度，0 = 收起）：
   松手 / 收起 / 展开时落盘，重启后按它恢复；新开的一路串口也用这个值，收起状态
   同样是"上次退出时什么样，这次就什么样"。
-- 功能面板用 `cui_tabs` 分「单条发送」「多条发送」「输出日志」：单条 = 等宽多行输入框 + 一行
+- 功能面板用 `cui_tabs` 分「单条发送」「多条发送」「输出日志」「Lua脚本」：单条 = 等宽多行输入框 + 一行
   选项（Hex编码 / Esc转义 / 追加 CRLF·LF·CR·无 / 定时发送 + 周期 ms / Tx 字节数 /
   RTS / DTR / 发送）。中间那一格 `Tx:` 撑开并居中，左右两组各靠一边；「追加」是
   状态栏族的紧凑下拉（标签与值同一个底）；发送按钮是带状态的 28 点按钮，点下转圈
@@ -1226,5 +1226,26 @@ git -c user.name="DeepSeek-V4.1-Flash" \
 - 页签行右端有一个收起按钮（`CUI_CODICON_CHROME_MINIMIZE`），点了把整块中段折到
   0 高；往下拖分隔条压过最小高度 28 点也会收起来。收起后分隔条留在状态栏上方、
   变粗变亮当把手，往上拖 8 点就展开——这是恢复唯一入口，别把那条线也一起藏了。
+- **「Lua脚本」页签是脚本目录的浏览器 + 编辑器**：左边 `cui_tree`（叶节点）列出
+  `%LOCALAPPDATA%\CIMTools\script\*.lua`，右边 `cui_code_editor` 打开选中的那份，
+  `.lang = "lua"`。三件事要记住：
+  1. **状态挂在页上（`uv_page::lua`），不跟着串口走**。脚本目录是整机一份，切到
+     COM5 看到的还是同一批文件；`fn_tab` 是每一路自己的，所以两路可以各停在不同
+     页签，但打开的是同一个文件。
+  2. **扫描只在首帧与点刷新时做**，不是每帧。脚本是用户拿外部编辑器改的，程序没
+     必要反复问文件系统。
+  3. **写盘靠 `uv_lua_flush()`（在 `uartview_page_tick` 里每帧调）**，不在绘制里：
+     编辑器每敲一个字都会 `changed`，所以标脏之后再等 700 ms（`UV_LUA_SAVE_DELAY`）
+     才落盘；"切走页签、切到别的串口、面板收起"这些不画编辑器的情况也照样存。
+     保存失败**不丢脏位**，2 秒后重试，且此时点别的文件不会切——宁可不动，也不能
+     把改动换成另一个文件的内容。
+- 编辑器的 id 里带文件名（`uart.lua.edit.<name>`）：换文件就是换一套编辑器状态
+  （撤销栈、滚动位置、光标），否则在 a.lua 里撤销两下会把 b.lua 的内容一起吃掉。
+- `cui_code_editor` 的 Lua 支持在 `cui/src/cui_code.c`：`kw_lua` / `ty_lua` /
+  `const_lua` 三张表 + `cui__lang::lua_brackets`。**这个位是为了 `--[[ ]]` 与
+  `[[ ]]`**：块开必须判在 `line_comment` 之前，否则 `--[[` 整行被当行注释吃掉，
+  跨行的后半截再也不会被认成注释。`*in_block` 只有一位，所以**跨行的长字符串按
+  注释色画**（`cui__ed_scan_lua` 在编辑器侧同样按 `]]` 收尾）——脚本里跨行长字符
+  串极少，不值得再加字段。
 - 定时发送、循环发送在 `uartview_page_tick()` 里驱动，切到别的标签照常发；周期
   10–600000 ms（写坏了按 1000 处理），串口关掉只停计时、开关保留。

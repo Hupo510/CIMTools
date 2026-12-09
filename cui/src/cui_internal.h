@@ -966,6 +966,9 @@ typedef struct {
     bool block_comments, hash_preproc, backtick, no_caps_types, plain;
     bool fold_case;                    /* 关键字、类型与常量不区分大小写匹配（SQL） */
     const char *const *consts;         /* 更多按常量着色的词，或 NULL */
+    /* Lua：块注释与长字符串都以双括号起、双括号收（--[[ ... ]]），与 C 的
+     * 斜杠星号不同。这一位让 tokenize 与编辑器的块状态扫描改按 [[ ]] 找。 */
+    bool lua_brackets;
 } cui__lang;
 typedef struct { int start, len; uint8_t kind; } cui__tok;
 #define CUI__TK_COUNT 10   /* token 类型；颜色来自 cui__syntax_colors */

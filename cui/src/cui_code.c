@@ -54,6 +54,14 @@ static const char *const ty_sql[] = { "integer", "int", "smallint", "bigint", "t
                                       "time", "timestamp", "timestamptz", "interval", "uuid", "json", "jsonb", "blob", "bytea",
                                       "serial", "bigserial", "money", "xml", "array", "map", "struct", NULL };
 static const char *const const_sql[] = { "null", "true", "false", NULL };
+/* Lua 5.4 的关键字（不含 true/false/nil，它们走常量表）。 */
+static const char *const kw_lua[] = { "and", "break", "do", "else", "elseif", "end", "for", "function", "goto", "if",
+                                      "in", "local", "not", "or", "repeat", "return", "then", "until", "while", NULL };
+/* 标准库是「名字后面跟点」而不是跟括号，落不进 TK_FUNC 那条判据，列成类型。
+ * 宿主（CIMTools）注入的 apiSend / apiSetCb 之类后面跟括号，自动按函数着色。 */
+static const char *const ty_lua[] = { "string", "table", "math", "io", "os", "coroutine", "debug", "utf8", "package",
+                                      "self", "_G", "_ENV", NULL };
+static const char *const const_lua[] = { "true", "false", "nil", NULL };
 static const char *const none[] = { NULL };
 
 cui__lang cui__lang_for(const char *lang) {
@@ -74,6 +82,8 @@ cui__lang cui__lang_for(const char *lang) {
     } else if (!strcmp(lang, "sql")) {
         l.kw = kw_sql; l.types = ty_sql; l.consts = const_sql; l.line_comment = "--"; l.block_comments = true;
         l.no_caps_types = true; l.fold_case = true;
+    } else if (!strcmp(lang, "lua")) {
+        l.kw = kw_lua; l.types = ty_lua; l.consts = const_lua; l.line_comment = "--"; l.lua_brackets = true;
     } else if (!strcmp(lang, "text") || !strcmp(lang, "plain")) {
         l.plain = true;
     }
@@ -106,13 +116,36 @@ int cui__tokenize(const cui__lang *L, bool json, const char *s, int n, bool *in_
     while (i < n) {
         if (*in_block) {
             int st = i;
-            while (i < n && !(s[i] == '*' && i + 1 < n && s[i + 1] == '/')) i++;
-            if (i < n) { i += 2; *in_block = false; }
+            /* 块里找谁收尾：C 系找星号加斜杠，Lua 找两个右方括号。*in_block 只有
+             * 一位，所以跨行的长字符串与块注释共用一个状态（都按注释色画）——
+             * 脚本里跨行长字符串极少，这个降级不值得再加一个字段。 */
+            if (L->lua_brackets) {
+                while (i < n && !(s[i] == ']' && i + 1 < n && s[i + 1] == ']')) i++;
+                if (i < n) { i += 2; *in_block = false; }
+            } else {
+                while (i < n && !(s[i] == '*' && i + 1 < n && s[i + 1] == '/')) i++;
+                if (i < n) { i += 2; *in_block = false; }
+            }
             EMIT(st, i - st, TK_COMMENT);
             continue;
         }
         char c = s[i];
         if (c == ' ' || c == '\t') { int st = i; while (i < n && (s[i] == ' ' || s[i] == '\t')) i++; EMIT(st, i - st, TK_TEXT); continue; }
+        /* Lua 的块开是 --[[，必须先于行注释判断：否则 --[[ 整行被吃掉，跨行的
+         * 后半截就再也不会被认成注释了。 */
+        if (L->lua_brackets && c == '-' && i + 3 < n && s[i + 1] == '-' && s[i + 2] == '[' && s[i + 3] == '[') {
+            *in_block = true;
+            continue;
+        }
+        /* Lua 长字符串 [[ ... ]]：本行闭合就当字符串，跨行退化成注释色 */
+        if (L->lua_brackets && c == '[' && i + 1 < n && s[i + 1] == '[') {
+            int st = i;
+            i += 2;
+            while (i < n && !(s[i] == ']' && i + 1 < n && s[i + 1] == ']')) i++;
+            if (i < n) { i += 2; EMIT(st, i - st, TK_STRING); }
+            else { EMIT(st, n - st, TK_STRING); *in_block = true; }
+            continue;
+        }
         if (L->line_comment && strncmp(s + i, L->line_comment, strlen(L->line_comment)) == 0) { EMIT(i, n - i, TK_COMMENT); break; }
         if (L->block_comments && c == '/' && i + 1 < n && s[i + 1] == '*') { *in_block = true; continue; }
         if (L->hash_preproc && c == '#') {

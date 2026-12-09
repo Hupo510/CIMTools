@@ -69,6 +69,12 @@
     <ClCompile Include="..\cui\src\cui_charts.c">
       <Filter>源文件\cui</Filter>
     </ClCompile>
+    <ClCompile Include="..\cui\src\cui_code.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_editor.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
     <ClCompile Include="..\cui\src\cui_controls.c">
       <Filter>源文件\cui</Filter>
     </ClCompile>

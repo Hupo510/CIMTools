@@ -88,6 +88,8 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="..\cui\src\cui_charts.c" />
+    <ClCompile Include="..\cui\src\cui_code.c" />
+    <ClCompile Include="..\cui\src\cui_editor.c" />
     <ClCompile Include="..\cui\src\cui_actions.c" />
     <ClCompile Include="..\cui\src\cui_extras.c" />
     <ClCompile Include="..\cui\src\cui_controls.c" />

@@ -335,10 +335,42 @@ static void cui__ed_type(cui__ed *E, const char *text, int n, int lang_kind) {
     cui__ed_replace(E, s0, s1, text, n, s1 > s0 ? 3 : 1);
 }
 
+/* Lua：--[[ ... ]] 跨行时的块状态。与 C 的扫描同构，只是收尾改成两个右方括号，
+ * 行注释改成两个减号，另外要跳过 [[ ]] 长字符串（它里面的 ]] 会误判成块闭）。 */
+static bool cui__ed_scan_lua(const char *s, int i, int e, bool in) {
+    while (i < e) {
+        if (in) {
+            while (i < e && !(s[i] == ']' && i + 1 < e && s[i + 1] == ']')) i++;
+            if (i < e) { i += 2; in = false; }
+            continue;
+        }
+        char c = s[i];
+        if (c == '-' && i + 1 < e && s[i + 1] == '-') {
+            if (i + 3 < e && s[i + 2] == '[' && s[i + 3] == '[') { in = true; i += 4; continue; }
+            break;                            /* 行注释：这一行后面不会再有块开 */
+        }
+        if (c == '[' && i + 1 < e && s[i + 1] == '[') {
+            i += 2;
+            while (i < e && !(s[i] == ']' && i + 1 < e && s[i + 1] == ']')) i++;
+            if (i < e) i += 2;
+            continue;
+        }
+        if (c == '"' || c == '\'') {
+            i++;
+            while (i < e && s[i] != c) { if (s[i] == '\\' && i + 1 < e) i++; i++; }
+            if (i < e) i++;
+            continue;
+        }
+        i++;
+    }
+    return in;
+}
+
 /* Whether a block comment is open after s[i, e) when one was open before
  * (in): a quick scan that follows the tokenizer (strings end at the line
  * end; a line without a '/' cannot open one). */
 static bool cui__ed_scan_line(const cui__lang *L, const char *s, int i, int e, bool in) {
+    if (L->lua_brackets) return cui__ed_scan_lua(s, i, e, in);
     if (!in && !memchr(s + i, '/', (size_t)(e - i))) return false;
     size_t lc = L->line_comment ? strlen(L->line_comment) : 0;
     while (i < e) {
@@ -363,7 +395,7 @@ static bool cui__ed_scan_line(const cui__lang *L, const char *s, int i, int e, b
 
 /* Block comment open at the start of line `upto`. */
 static bool cui__ed_block_state(const cui__ed *E, const cui__lang *L, int upto) {
-    if (!L->block_comments) return false;
+    if (!L->block_comments && !L->lua_brackets) return false;
     bool in = false;
     for (int line = 0; line < upto; line++) in = cui__ed_scan_line(L, E->buf, E->ls[line], cui__ed_end(E, line), in);
     return in;
@@ -518,7 +550,7 @@ static void cui__paint_editor(cui_ctx *ui, cui_node *n, void *data) {
             cui__ed_run(ui, p, s, a, b, ca, x0, y + ty, p->colors[toks[t].kind]);
         }
         /* a block comment opened past the columns in view still carries on */
-        if (stop < le && p->lang.block_comments) block = cui__ed_scan_line(&p->lang, s, ls, le, was_block);
+        if (stop < le && (p->lang.block_comments || p->lang.lua_brackets)) block = cui__ed_scan_line(&p->lang, s, ls, le, was_block);
     }
     /* placeholder */
     if (p->empty && p->placeholder)
