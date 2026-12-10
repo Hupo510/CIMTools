@@ -18,9 +18,14 @@
  *
  *  二、为什么用 Jansson
  * ----------------------------------------------------------------------------
- *  配置里全是嵌套结构（规则是数组、每条又是对象），自己拼文本既要转义又要
- *  兼容旧版本缺字段，容易写成半吊子解析器。Jansson 已随工程静态编译，直接
- *  用 json_loadb / json_dumpb 就行；它负责转义、类型和错误位置。
+ *  配置里嵌套很多（规则表是一层键名 + 一层二维值、收藏卡是几列标量），自己拼
+ *  文本既要转义又要处理手改坏的输入，容易写成半吊子解析器。Jansson 已随工程
+ *  静态编译，直接用 json_loadb / json_dumpb 就行；它负责转义、类型和错误位置。
+ *
+ *  大表统一按**列式**存（`{"keys":[...], "values":[[...],...]}`），键名只写一次。
+ *  规则表的 11 个键名重复 11 遍就是一千多字节，占整个文件三分之一——这一项
+ *  改造把 config.json 从 7.9 KB 压到 5 KB 上下。读写走 cfg_cols_open /
+ *  cfg_cols_at / cfg_cols_pack，只认这一种形态，没有双格式兼容层。
  *
  *  三、写盘为什么"临时文件 + 改名"
  * ----------------------------------------------------------------------------
@@ -327,10 +332,85 @@ static void cfg_make_path(void) {
 /* ============================================================================
  *  五、读
  * ==========================================================================*/
-/* 从 JSON 里取整数，类型不对就保留默认。 */
-static bool cfg_get_int(json_t *obj, const char *key, int *out) {
-    if (!json_is_object(obj)) return false;
-    json_t *v = json_object_get(obj, key);
+/* ---- 对象数组的"列式"存储 ------------------------------------------------
+ *
+ * 大表（高亮规则、查找历史、收藏卡、多条发送的指令）原来写成
+ * `[{键:值, ...}, ...]`，每条都把键名重复一遍：11 条规则 × 11 个键，光键名
+ * 就一千多字节；查找历史 100 条 × 4 个键又是一千多。键名在同一张表里是常量，
+ * 重复它没有任何信息量，手改时还得一行行对齐。
+ *
+ * 现在只存列式：键名只出现一次，值按列名顺序逐行排。
+ *
+ *     "rules": { "keys": ["pattern", "regex", ...],
+ *                "values": [["ERR", false, ...], ...] }
+ *
+ * 只认这一种形态（现阶段不做旧格式迁移）：解析不到 `keys` + `values` 就当这张
+ * 表不存在，调用方回默认值。少一条兼容分支，读和写的规则都只有一套。
+ * ------------------------------------------------------------------------ */
+typedef struct {
+    const json_t *keys;   /* 列名数组 */
+    const json_t *rows;   /* 行数组 */
+    size_t n;             /* 行数 */
+} cfg_cols;
+
+/* 打开 holder[key] 这张表。返回 false 表示这个键不是一张可用的表。 */
+static bool cfg_cols_open(const json_t *holder, const char *key, cfg_cols *c) {
+    memset(c, 0, sizeof *c);
+    if (!json_is_object(holder)) return false;
+    const json_t *v = json_object_get(holder, key);
+    if (!json_is_object(v)) return false;
+    const json_t *keys = json_object_get(v, "keys");
+    const json_t *rows = json_object_get(v, "values");
+    if (!json_is_array(keys) || !json_is_array(rows)) return false;
+    c->keys = keys;
+    c->rows = rows;
+    c->n = json_array_size(rows);
+    return true;
+}
+
+/* 第 row 行是不是一个数组：手改坏了（写成字符串、数字）就整行跳过，
+ * 而不是拿一堆 NULL 拼出个空条目。 */
+static bool cfg_cols_row_ok(const cfg_cols *c, size_t row) {
+    if (!c || row >= c->n) return false;
+    return json_is_array(json_array_get(c->rows, row));
+}
+
+/* 取第 row 行、名为 key 的字段。没有（短行、列名没声明、值类型不对）返回 NULL，
+ * 调用方按"字段缺失"处理。
+ *
+ * 列名是线性查找：一张表最多 11 列、最多 100 行，合计也就千把次 strcmp，比起
+ * 读盘和解析 JSON 可以忽略，不值得为它维护索引缓存。 */
+static json_t *cfg_cols_at(const cfg_cols *c, size_t row, const char *key) {
+    if (!c || row >= c->n) return NULL;
+    const json_t *vals = json_array_get(c->rows, row);
+    if (!json_is_array(vals)) return NULL;
+    size_t nk = json_array_size(c->keys);
+    for (size_t k = 0; k < nk; k++) {
+        const json_t *name = json_array_get(c->keys, k);
+        if (json_is_string(name) && !strcmp(json_string_value(name), key))
+            return json_array_get(vals, k);   /* 短行取不到就是 NULL，符合预期 */
+    }
+    return NULL;
+}
+
+/* 写：把"列名 + 行值"包成 {"keys": [...], "values": [...]}，两个参数的所有权
+ * 都转移进来。 */
+static json_t *cfg_cols_pack(json_t *keys, json_t *rows) {
+    json_t *o = json_object();
+    json_object_set_new(o, "keys", keys);
+    json_object_set_new(o, "values", rows);
+    return o;
+}
+
+static json_t *cfg_keys_json(const char *const *names, size_t n) {
+    json_t *a = json_array();
+    for (size_t i = 0; i < n; i++) json_array_append_new(a, json_string(names[i]));
+    return a;
+}
+
+/* 列式版本取整数：第 row 行名为 key 的字段，类型不对或越界就保留原值。 */
+static bool cfg_cols_int(const cfg_cols *c, size_t row, const char *key, int *out) {
+    json_t *v = cfg_cols_at(c, row, key);
     if (!json_is_integer(v)) return false;
     json_int_t n = json_integer_value(v);
     if (n < INT_MIN || n > INT_MAX) return false;
@@ -338,42 +418,32 @@ static bool cfg_get_int(json_t *obj, const char *key, int *out) {
     return true;
 }
 
-/* 把 JSON 数组解析成规则表（pattern 指向 Jansson 内部存储，拷贝由调用方做）。
- * 任何一条不合法就整张表作废：宁可回到默认规则，也不要一半新一半旧。 */
-static bool cfg_parse_rules(json_t *list, cui_logview_rule *out, size_t cap, size_t *count) {
+/* 把 lexer.rules 解析成规则表（pattern 指向 Jansson 内部存储，拷贝由调用方做）。
+ * 任何一条不合法就整表作废：宁可回到默认规则，也不要一半新一半旧。 */
+static bool cfg_parse_rules(const json_t *lexer, cui_logview_rule *out, size_t cap, size_t *count) {
     *count = 0;
-    if (!json_is_array(list)) return false;
-    size_t n = json_array_size(list);
+    cfg_cols cols;
+    if (!cfg_cols_open(lexer, "rules", &cols)) return false;
+    size_t n = cols.n;
     if (!n || n > cap) return false;
     for (size_t i = 0; i < n; i++) {
-        json_t *item = json_array_get(list, i);
-        if (!json_is_object(item)) return false;
-        json_t *pattern = json_object_get(item, "pattern");
+        json_t *pattern = cfg_cols_at(&cols, i, "pattern");
         if (!json_is_string(pattern) || !json_string_length(pattern)) return false;
         if (strlen(json_string_value(pattern)) >= CIM_CONFIG_PATTERN_CAP) return false;
         cui_logview_rule *r = &out[i];
         memset(r, 0, sizeof *r);
         r->pattern = json_string_value(pattern);
-        r->regex = json_is_true(json_object_get(item, "regex"));
+        r->regex = json_is_true(cfg_cols_at(&cols, i, "regex"));
         int value = 0;
-        if (cfg_get_int(item, "foreground", &value)) r->foreground = (unsigned)value;
-        if (cfg_get_int(item, "background", &value)) r->background = (unsigned)value;
-        r->bold = json_is_true(json_object_get(item, "bold"));
-        r->italic = json_is_true(json_object_get(item, "italic"));
-        r->underline = json_is_true(json_object_get(item, "underline"));
-        r->background_set = json_is_true(json_object_get(item, "background_set"));
-        r->fixed_background = json_is_true(json_object_get(item, "fixed_background"));
-        /* 新键 case_sensitive（true = 区分大小写，默认 false = 不区分）。
-         * 老配置里是反义键 ignore_case，读到时取反迁移，免得升级后所有规则的
-         * 大小写敏感度悄悄翻一遍。 */
-        json_t *cs = json_object_get(item, "case_sensitive");
-        if (json_is_boolean(cs)) {
-            r->case_sensitive = json_is_true(cs);
-        } else {
-            json_t *legacy = json_object_get(item, "ignore_case");
-            r->case_sensitive = json_is_boolean(legacy) ? !json_is_true(legacy) : false;
-        }
-        r->whole_word = json_is_true(json_object_get(item, "whole_word"));
+        if (cfg_cols_int(&cols, i, "foreground", &value)) r->foreground = (unsigned)value;
+        if (cfg_cols_int(&cols, i, "background", &value)) r->background = (unsigned)value;
+        r->bold = json_is_true(cfg_cols_at(&cols, i, "bold"));
+        r->italic = json_is_true(cfg_cols_at(&cols, i, "italic"));
+        r->underline = json_is_true(cfg_cols_at(&cols, i, "underline"));
+        r->background_set = json_is_true(cfg_cols_at(&cols, i, "background_set"));
+        r->fixed_background = json_is_true(cfg_cols_at(&cols, i, "fixed_background"));
+        r->case_sensitive = json_is_true(cfg_cols_at(&cols, i, "case_sensitive"));
+        r->whole_word = json_is_true(cfg_cols_at(&cols, i, "whole_word"));
         /* 互斥由写入口保证；文件是手改的也可能出现"正则 + 整词"，
          * 这种组合本身不矛盾（正则里包边界），照收。 */
     }
@@ -381,13 +451,12 @@ static bool cfg_parse_rules(json_t *list, cui_logview_rule *out, size_t cap, siz
     return true;
 }
 
-/* 规则表：文件是权威的，缺字段/任何一条不合法都整张表回默认（不能留半张）。 */
+/* 规则表：文件是权威的，缺字段/任何一条不合法都整表回默认（不能留半张）。 */
 static void cfg_apply_rules(const json_t *root) {
-    json_t *lexer = json_object_get(root, "lexer");
-    json_t *list = lexer ? json_object_get(lexer, "rules") : NULL;
+    const json_t *lexer = json_object_get(root, "lexer");
     cui_logview_rule tmp[CIM_CONFIG_RULE_MAX];
     size_t count = 0;
-    if (cfg_parse_rules(list, tmp, CIM_CONFIG_RULE_MAX, &count) && cfg_copy_rules(tmp, count)) return;
+    if (cfg_parse_rules(lexer, tmp, CIM_CONFIG_RULE_MAX, &count) && cfg_copy_rules(tmp, count)) return;
     cfg_copy_rules(k_default_rules, CFG_DEFAULT_RULE_COUNT);
 }
 
@@ -395,24 +464,23 @@ static void cfg_apply_rules(const json_t *root) {
  * replace 就地改内容，不能新建对象。 */
 static void cfg_apply_history(const json_t *root) {
     if (!g.history) return;
-    json_t *list = json_object_get(json_object_get(root, "find"), "history");
+    cfg_cols cols;
+    bool have = cfg_cols_open(json_object_get(root, "find"), "history", &cols);
     cui_logview_history_replace(g.history, NULL, 0);
-    if (!json_is_array(list)) return;
-    size_t n = json_array_size(list);
+    if (!have) return;
+    size_t n = cols.n;
     if (n > CUI_LOGVIEW_HISTORY_MAX) n = CUI_LOGVIEW_HISTORY_MAX;
     /* 文件里 0 号是"最近使用"。倒着 push，先压最旧的，最后压最新的，
      * 于是它正好落在 0 位——和 MRU 的构造顺序一致。 */
     for (size_t i = n; i > 0; i--) {
-        json_t *item = json_array_get(list, i - 1);
-        if (!json_is_object(item)) continue;
-        json_t *text = json_object_get(item, "text");
+        json_t *text = cfg_cols_at(&cols, i - 1, "text");
         if (!json_is_string(text) || !json_string_length(text)) continue;
         cui_logview_search_rule rule;
         memset(&rule, 0, sizeof rule);
         rule.text = json_string_value(text);
-        rule.case_sensitive = json_is_true(json_object_get(item, "case"));
-        rule.whole_word = json_is_true(json_object_get(item, "whole"));
-        rule.regex = json_is_true(json_object_get(item, "regex"));
+        rule.case_sensitive = json_is_true(cfg_cols_at(&cols, i - 1, "case"));
+        rule.whole_word = json_is_true(cfg_cols_at(&cols, i - 1, "whole"));
+        rule.regex = json_is_true(cfg_cols_at(&cols, i - 1, "regex"));
         rule.enabled = true;
         cui_logview_history_push(g.history, &rule);
     }
@@ -499,20 +567,18 @@ static void cfg_apply_uart_state(const json_t *root) {
  * 卡片是"点一下就能用"的东西，宁可少一张，也不要放一张点了会写出非法 DCB 的卡。 */
 static void cfg_apply_favorites(const json_t *root) {
     g.favorite_count = 0;
-    json_t *list = json_object_get(json_object_get(root, "uart"), "favorites");
-    if (!json_is_array(list)) return;
-    size_t n = json_array_size(list);
+    cfg_cols cols;
+    if (!cfg_cols_open(json_object_get(root, "uart"), "favorites", &cols)) return;
+    size_t n = cols.n;
     for (size_t i = 0; i < n && g.favorite_count < CIM_CONFIG_FAVORITE_MAX; i++) {
-        json_t *item = json_array_get(list, i);
-        if (!json_is_object(item)) continue;
-        json_t *desc = json_object_get(item, "desc");
-        json_t *baud = json_object_get(item, "baud");
+        json_t *desc = cfg_cols_at(&cols, i, "desc");
+        json_t *baud = cfg_cols_at(&cols, i, "baud");
         if (!json_is_string(desc) || !json_string_length(desc)) continue;
         if (!json_is_integer(baud)) continue;
         json_int_t rate = json_integer_value(baud);
-        json_int_t db = json_integer_value(json_object_get(item, "data_bits"));
-        json_int_t sb = json_integer_value(json_object_get(item, "stop_bits"));
-        json_int_t par = json_integer_value(json_object_get(item, "parity"));
+        json_int_t db = json_integer_value(cfg_cols_at(&cols, i, "data_bits"));
+        json_int_t sb = json_integer_value(cfg_cols_at(&cols, i, "stop_bits"));
+        json_int_t par = json_integer_value(cfg_cols_at(&cols, i, "parity"));
         if (rate < 50 || rate > 4000000) continue;
         if (db < 5 || db > 8) continue;
         if (sb < 0 || sb > 2) continue;
@@ -557,36 +623,35 @@ static void cfg_apply_send_shared(const json_t *root) {
             json_int_t v = json_integer_value(period);
             if (v >= CFG_SEND_PERIOD_MIN && v <= CFG_SEND_PERIOD_MAX) g.multi.period_ms = (int)v;
         }
-        json_t *items = json_object_get(multi, "items");
-        if (json_is_array(items)) {
-            size_t n = json_array_size(items);
+        cfg_cols cols;
+        if (cfg_cols_open(multi, "items", &cols)) {
+            size_t n = cols.n;
             if (n > CIM_CONFIG_SEND_ITEM_MAX) n = CIM_CONFIG_SEND_ITEM_MAX;
             for (size_t i = 0; i < n; i++) {
-                json_t *it = json_array_get(items, i);
-                if (!json_is_object(it)) continue;
+                if (!cfg_cols_row_ok(&cols, i)) continue;
                 cim_send_item *d = &g.multi.items[g.multi.count];
                 memset(d, 0, sizeof *d);
-                json_t *text = json_object_get(it, "text");
+                json_t *text = cfg_cols_at(&cols, i, "text");
                 if (json_is_string(text)) {
                     const char *v = json_string_value(text);
                     snprintf(d->text, sizeof d->text, "%s", v ? v : "");
                 }
-                json_t *note = json_object_get(it, "note");
+                json_t *note = cfg_cols_at(&cols, i, "note");
                 if (json_is_string(note)) {
                     const char *v = json_string_value(note);
                     snprintf(d->note, sizeof d->note, "%s", v ? v : "");
                 }
-                json_t *enc = json_object_get(it, "enc");
+                json_t *enc = cfg_cols_at(&cols, i, "enc");
                 if (json_is_integer(enc)) {
                     json_int_t v = json_integer_value(enc);
                     if (v >= 0 && v <= 2) d->enc = (int)v;
                 }
-                json_t *cr = json_object_get(it, "append");
+                json_t *cr = cfg_cols_at(&cols, i, "append");
                 if (json_is_integer(cr)) {
                     json_int_t v = json_integer_value(cr);
                     if (v >= 0 && v <= 3) d->cr = (int)v;
                 }
-                d->on = json_is_true(json_object_get(it, "on"));
+                d->on = json_is_true(cfg_cols_at(&cols, i, "on"));
                 g.multi.count++;
             }
         }
@@ -797,22 +862,129 @@ static unsigned long long cfg_stat_now(const wchar_t *path) {
     return t ^ ((unsigned long long)attr.nFileSizeLow << 1);
 }
 
+/* ---- 序列化：自己排版，让"一行标量"的数组保持单行 ------------------------
+ *
+ * Jansson 的 JSON_INDENT(2) 对所有数组一视同仁：每个元素占一行。列式存储的
+ * values 是"行 × 列"的二维数组，一个元素一行的话，光缩进就比省下的键名还贵
+ * （实测只省 16%，等于白改）。所以这里自己做一遍排版，规则只有两条：
+ *
+ *   ① 元素全是标量的数组写成一行：["ERR", false, 4294901760, ...]
+ *      —— keys、values 的每一行、bauds、ports 都属于这种；
+ *   ② 其余结构照 JSON_INDENT(2) 的样子换行缩进。
+ *
+ * 转义、数字格式、非 ASCII 的 \u 处理仍然全部交给 Jansson（对子树做紧凑 dump
+ * 再嵌进来），这里只决定"在哪儿换行"，不碰任何字符串内容。自己写转义是这条
+ * 路径上唯一真正危险的事，所以一行都不写。
+ * ------------------------------------------------------------------------ */
+typedef struct {
+    char *p;
+    size_t n, cap;
+} cfg_buf;
+
+static bool cfg_buf_reserve(cfg_buf *b, size_t extra) {
+    if (b->n + extra + 1 <= b->cap) return true;
+    size_t cap = b->cap ? b->cap : 1024;
+    while (cap < b->n + extra + 1) cap *= 2;
+    char *p = (char *)realloc(b->p, cap);
+    if (!p) return false;
+    b->p = p;
+    b->cap = cap;
+    return true;
+}
+
+static bool cfg_buf_put(cfg_buf *b, const char *s, size_t n) {
+    if (!cfg_buf_reserve(b, n)) return false;
+    if (n) memcpy(b->p + b->n, s, n);
+    b->n += n;
+    b->p[b->n] = 0;
+    return true;
+}
+
+static bool cfg_buf_str(cfg_buf *b, const char *s) {
+    return cfg_buf_put(b, s, strlen(s));
+}
+
+static bool cfg_buf_ch(cfg_buf *b, char c) {
+    return cfg_buf_put(b, &c, 1);
+}
+
+static bool cfg_buf_indent(cfg_buf *b, int depth) {
+    for (int i = 0; i < depth * 2; i++) if (!cfg_buf_ch(b, ' ')) return false;
+    return true;
+}
+
+/* 交给 Jansson 紧凑输出一个子树（转义、数字、嵌套全归它管）。
+ * JSON_ENCODE_ANY 是必须的：Jansson 默认只肯把对象/数组当成一整份文档，
+ * 单独 dump 一个字符串（键名）或一个数字（数组里的值）会直接返回 0。 */
+static bool cfg_buf_compact(cfg_buf *b, const json_t *v) {
+    const size_t flags = JSON_COMPACT | JSON_ENSURE_ASCII | JSON_ENCODE_ANY;
+    size_t need = json_dumpb(v, NULL, 0, flags);
+    if (!need || !cfg_buf_reserve(b, need)) return false;
+    size_t got = json_dumpb(v, b->p + b->n, b->cap - b->n, flags);
+    if (!got) return false;
+    b->n += got;
+    b->p[b->n] = 0;
+    return true;
+}
+
+static bool cfg_buf_json(cfg_buf *b, const json_t *v, int depth) {
+    if (json_is_object(v)) {
+        size_t n = json_object_size(v);
+        if (!n) return cfg_buf_str(b, "{}");
+        if (!cfg_buf_str(b, "{\n")) return false;
+        const char *key;
+        json_t *val;
+        size_t i = 0;
+        json_object_foreach((json_t *)v, key, val) {
+            if (!cfg_buf_indent(b, depth + 1)) return false;
+            /* 键名也走 Jansson：键是手改的，可能带引号或反斜杠 */
+            json_t *kj = json_string(key);
+            bool ok = kj && cfg_buf_compact(b, kj);
+            if (kj) json_decref(kj);
+            if (!ok || !cfg_buf_str(b, ": ") || !cfg_buf_json(b, val, depth + 1)) return false;
+            if (++i < n && !cfg_buf_ch(b, ',')) return false;
+            if (!cfg_buf_ch(b, '\n')) return false;
+        }
+        if (!cfg_buf_indent(b, depth)) return false;
+        return cfg_buf_ch(b, '}');
+    }
+    if (json_is_array(v)) {
+        size_t n = json_array_size(v);
+        if (!n) return cfg_buf_str(b, "[]");
+        bool flat = true;
+        for (size_t i = 0; i < n; i++) {
+            const json_t *item = json_array_get(v, i);
+            if (json_is_object(item) || json_is_array(item)) { flat = false; break; }
+        }
+        if (flat) return cfg_buf_compact(b, v);
+        if (!cfg_buf_str(b, "[\n")) return false;
+        for (size_t i = 0; i < n; i++) {
+            if (!cfg_buf_indent(b, depth + 1)) return false;
+            if (!cfg_buf_json(b, json_array_get(v, i), depth + 1)) return false;
+            if (i + 1 < n && !cfg_buf_ch(b, ',')) return false;
+            if (!cfg_buf_ch(b, '\n')) return false;
+        }
+        if (!cfg_buf_indent(b, depth)) return false;
+        return cfg_buf_ch(b, ']');
+    }
+    return cfg_buf_compact(b, v);
+}
+
 /* 序列化整棵 root 并原子落盘。out_hash / out_sig 不为 NULL 时写入"这次写下的
  * 字节哈希"与"写完后的文件 stat"——监听线程看到自己这次写入时，靠它认出
  * "是我写的"，不至于自己触发自己重载（state.json 不监听，所以传 NULL）。 */
 static bool cfg_write_json(const json_t *root, const wchar_t *path,
                            unsigned long long *out_hash, unsigned long long *out_sig) {
     if (!path || !path[0]) return false;
-    const size_t flags = JSON_INDENT(2) | JSON_ENSURE_ASCII;
     /* JSON_ENSURE_ASCII：非 ASCII 一律 \u 转义，文件本身永远是纯 ASCII，
-     * 用什么编码打开都不会乱码；JSON_INDENT 只为手改时能看懂。 */
-    size_t need = json_dumpb(root, NULL, 0, flags);
-    if (!need) { cfg_warn("dump failed", path); return false; }
-    char *buf = (char *)malloc(need + 1);
-    if (!buf) return false;
-    size_t n = json_dumpb(root, buf, need, flags);
-    if (!n || n > need) { free(buf); cfg_warn("dump truncated", path); return false; }
-    buf[n++] = '\n';      /* 收尾换行：编辑器打开时不会把最后一行并上来 */
+     * 用什么编码打开都不会乱码。换行由 cfg_buf_json 决定，只为手改时看得懂。 */
+    cfg_buf b;
+    memset(&b, 0, sizeof b);
+    if (!cfg_buf_json(&b, root, 0) || !cfg_buf_ch(&b, '\n')) {
+        free(b.p);
+        cfg_warn("dump failed", path);
+        return false;
+    }
 
     wchar_t tmp[720];
     _snwprintf(tmp, sizeof tmp / sizeof tmp[0], L"%ls.tmp", path);
@@ -820,10 +992,10 @@ static bool cfg_write_json(const json_t *root, const wchar_t *path,
     FILE *f = _wfopen(tmp, L"wb");
     if (!f) {
         cfg_warn("open temp failed", tmp);
-        free(buf);
+        free(b.p);
         return false;
     }
-    ok = fwrite(buf, 1, n, f) == n;
+    ok = fwrite(b.p, 1, b.n, f) == b.n;
     if (fflush(f) != 0) ok = false;
     if (fclose(f) != 0) ok = false;
     if (ok) {
@@ -833,10 +1005,10 @@ static bool cfg_write_json(const json_t *root, const wchar_t *path,
     }
     if (!ok) _wremove(tmp);
     else {
-        if (out_hash) *out_hash = cfg_hash(buf, n);
+        if (out_hash) *out_hash = cfg_hash(b.p, b.n);
         if (out_sig) *out_sig = cfg_stat_now(path);
     }
-    free(buf);
+    free(b.p);
     return ok;
 }
 
@@ -875,25 +1047,32 @@ static void cfg_lock_release(HANDLE h) {
 /* ============================================================================
  *  九、写：补丁式（读-改-写）
  * ==========================================================================*/
+/* 规则表的列顺序。**改了这里就必须同步改 cfg_rules_json 里 append 的顺序**，
+ * 两者是一张表的两半，对不上就会把 foreground 读成 bold。 */
+static const char *const k_rule_keys[] = {
+    "pattern", "regex", "foreground", "background", "bold", "italic",
+    "underline", "background_set", "fixed_background", "case_sensitive", "whole_word",
+};
+
 static json_t *cfg_rules_json(void) {
-    json_t *list = json_array();
+    json_t *rows = json_array();
     for (size_t i = 0; i < g.rule_count; i++) {
         const cui_logview_rule *r = &g.rules[i];
-        json_t *item = json_object();
-        json_object_set_new(item, "pattern", json_string(r->pattern ? r->pattern : ""));
-        json_object_set_new(item, "regex", json_boolean(r->regex));
-        json_object_set_new(item, "foreground", json_integer((json_int_t)r->foreground));
-        json_object_set_new(item, "background", json_integer((json_int_t)r->background));
-        json_object_set_new(item, "bold", json_boolean(r->bold));
-        json_object_set_new(item, "italic", json_boolean(r->italic));
-        json_object_set_new(item, "underline", json_boolean(r->underline));
-        json_object_set_new(item, "background_set", json_boolean(r->background_set));
-        json_object_set_new(item, "fixed_background", json_boolean(r->fixed_background));
-        json_object_set_new(item, "case_sensitive", json_boolean(r->case_sensitive));
-        json_object_set_new(item, "whole_word", json_boolean(r->whole_word));
-        json_array_append_new(list, item);
+        json_t *row = json_array();
+        json_array_append_new(row, json_string(r->pattern ? r->pattern : ""));
+        json_array_append_new(row, json_boolean(r->regex));
+        json_array_append_new(row, json_integer((json_int_t)r->foreground));
+        json_array_append_new(row, json_integer((json_int_t)r->background));
+        json_array_append_new(row, json_boolean(r->bold));
+        json_array_append_new(row, json_boolean(r->italic));
+        json_array_append_new(row, json_boolean(r->underline));
+        json_array_append_new(row, json_boolean(r->background_set));
+        json_array_append_new(row, json_boolean(r->fixed_background));
+        json_array_append_new(row, json_boolean(r->case_sensitive));
+        json_array_append_new(row, json_boolean(r->whole_word));
+        json_array_append_new(rows, row);
     }
-    return list;
+    return cfg_cols_pack(cfg_keys_json(k_rule_keys, sizeof k_rule_keys / sizeof k_rule_keys[0]), rows);
 }
 
 /* 并集提示：把盘上数组里我们还没有的项接到本地表尾部。
@@ -923,19 +1102,17 @@ static void cfg_patch_history(json_t *root) {
         count++;
     }
     /* ② 盘上有、本地没有的接在后面（另一个实例刚搜过的词） */
-    json_t *list = json_object_get(json_object_get(root, "find"), "history");
-    if (json_is_array(list)) {
-        size_t n = json_array_size(list);
+    cfg_cols cols;
+    if (cfg_cols_open(json_object_get(root, "find"), "history", &cols)) {
+        size_t n = cols.n;
         for (size_t i = 0; i < n && count < CUI_LOGVIEW_HISTORY_MAX; i++) {
-            json_t *item = json_array_get(list, i);
-            if (!json_is_object(item)) continue;
-            json_t *text = json_object_get(item, "text");
+            json_t *text = cfg_cols_at(&cols, i, "text");
             if (!json_is_string(text) || !json_string_length(text)) continue;
             const char *s = json_string_value(text);
             if (strlen(s) >= sizeof items[0].text) continue;
-            bool cs = json_is_true(json_object_get(item, "case"));
-            bool ww = json_is_true(json_object_get(item, "whole"));
-            bool re = json_is_true(json_object_get(item, "regex"));
+            bool cs = json_is_true(cfg_cols_at(&cols, i, "case"));
+            bool ww = json_is_true(cfg_cols_at(&cols, i, "whole"));
+            bool re = json_is_true(cfg_cols_at(&cols, i, "regex"));
             bool dup = false;
             for (int k = 0; k < count; k++)
                 if (!strcmp(items[k].text, s) && items[k].case_sensitive == cs
@@ -949,16 +1126,17 @@ static void cfg_patch_history(json_t *root) {
         }
     }
 
-    /* ③ 写回 JSON 的 find.history */
-    json_t *out = json_array();
+    /* ③ 写回 JSON 的 find.history（列式：text / case / whole / regex） */
+    static const char *const k_hist_keys[] = { "text", "case", "whole", "regex" };
+    json_t *rows = json_array();
     cui_logview_search_rule merged[CUI_LOGVIEW_HISTORY_MAX];
     for (int i = 0; i < count; i++) {
-        json_t *item = json_object();
-        json_object_set_new(item, "text", json_string(items[i].text));
-        json_object_set_new(item, "case", json_boolean(items[i].case_sensitive));
-        json_object_set_new(item, "whole", json_boolean(items[i].whole_word));
-        json_object_set_new(item, "regex", json_boolean(items[i].regex));
-        json_array_append_new(out, item);
+        json_t *row = json_array();
+        json_array_append_new(row, json_string(items[i].text));
+        json_array_append_new(row, json_boolean(items[i].case_sensitive));
+        json_array_append_new(row, json_boolean(items[i].whole_word));
+        json_array_append_new(row, json_boolean(items[i].regex));
+        json_array_append_new(rows, row);
         memset(&merged[i], 0, sizeof merged[i]);
         merged[i].text = items[i].text;
         merged[i].case_sensitive = items[i].case_sensitive;
@@ -966,6 +1144,7 @@ static void cfg_patch_history(json_t *root) {
         merged[i].regex = items[i].regex;
         merged[i].enabled = true;
     }
+    json_t *out = cfg_cols_pack(cfg_keys_json(k_hist_keys, 4), rows);
     json_t *find = json_object_get(root, "find");
     if (!json_is_object(find)) {
         find = json_object();
@@ -1095,6 +1274,7 @@ static void cfg_patch_state(json_t *root) {
 
 /* 多条发送的指令表 + 周期（共享设置）。整表覆盖（顺序即语义，没有"并集"）。 */
 static void cfg_patch_send_multi(json_t *root) {
+    static const char *const k_item_keys[] = { "text", "note", "enc", "append", "on" };
     json_t *send = json_object_get(root, "send");
     if (!json_is_object(send)) {
         send = json_object();
@@ -1102,41 +1282,42 @@ static void cfg_patch_send_multi(json_t *root) {
     }
     json_t *multi = json_object();
     json_object_set_new(multi, "period_ms", json_integer(g.multi.period_ms));
-    json_t *items = json_array();
+    json_t *rows = json_array();
     for (int i = 0; i < g.multi.count; i++) {
         const cim_send_item *it = &g.multi.items[i];
-        json_t *o = json_object();
-        json_object_set_new(o, "text", json_string(it->text));
-        json_object_set_new(o, "note", json_string(it->note));
-        json_object_set_new(o, "enc", json_integer(it->enc));
-        json_object_set_new(o, "append", json_integer(it->cr));
-        json_object_set_new(o, "on", json_boolean(it->on));
-        json_array_append_new(items, o);
+        json_t *row = json_array();
+        json_array_append_new(row, json_string(it->text));
+        json_array_append_new(row, json_string(it->note));
+        json_array_append_new(row, json_integer(it->enc));
+        json_array_append_new(row, json_integer(it->cr));
+        json_array_append_new(row, json_boolean(it->on));
+        json_array_append_new(rows, row);
     }
-    json_object_set_new(multi, "items", items);
+    json_object_set_new(multi, "items", cfg_cols_pack(cfg_keys_json(k_item_keys, 5), rows));
     json_object_set_new(send, "multi", multi);
 }
 
-/* 收藏卡：整张表覆盖（顺序即语义，没有"并集"可言）。写在 uart 下面：
+/* 收藏卡：整表覆盖（顺序即语义，没有"并集"可言）。写在 uart 下面：
  * 它和 bauds 一样属于串口参数，放一起看顺。 */
 static void cfg_patch_favorites(json_t *root) {
-    json_t *out = json_array();
+    static const char *const k_fav_keys[] = { "desc", "baud", "data_bits", "stop_bits", "parity" };
+    json_t *rows = json_array();
     for (int i = 0; i < g.favorite_count; i++) {
         const cim_favorite *f = &g.favorites[i];
-        json_t *item = json_object();
-        json_object_set_new(item, "desc", json_string(f->desc));
-        json_object_set_new(item, "baud", json_integer(f->baud));
-        json_object_set_new(item, "data_bits", json_integer(f->data_bits));
-        json_object_set_new(item, "stop_bits", json_integer(f->stop_bits));
-        json_object_set_new(item, "parity", json_integer(f->parity));
-        json_array_append_new(out, item);
+        json_t *row = json_array();
+        json_array_append_new(row, json_string(f->desc));
+        json_array_append_new(row, json_integer(f->baud));
+        json_array_append_new(row, json_integer(f->data_bits));
+        json_array_append_new(row, json_integer(f->stop_bits));
+        json_array_append_new(row, json_integer(f->parity));
+        json_array_append_new(rows, row);
     }
     json_t *uart = json_object_get(root, "uart");
     if (!json_is_object(uart)) {
         uart = json_object();
         json_object_set_new(root, "uart", uart);
     }
-    json_object_set_new(uart, "favorites", out);
+    json_object_set_new(uart, "favorites", cfg_cols_pack(cfg_keys_json(k_fav_keys, 5), rows));
 }
 
 /* 把本次 dirty 的那几块覆盖到盘上那份 JSON 上。没改的部分（包括别的实例刚写的、

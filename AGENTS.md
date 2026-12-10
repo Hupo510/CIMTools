@@ -672,6 +672,22 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   判据是"另一个窗口改了，这边该不该跟着变"：主题、规则、收藏是用户对这台机器的偏好，
   必须一致；"上次开哪个串口""输入框里那段命令"只是上一个动作的残留，同步它只会互相
   打断（A 正在打字，B 启动把草稿换成自己的）。**加新字段时先回答这个问题再决定放哪**。
+- **四张"键名相同的对象列表"按列式存**：`{"keys": [...], "values": [[...], ...]}`，
+  即 `lexer.rules`、`find.history`、`uart.favorites`、`send.multi.items`。键名只写
+  一次，值按列序逐行摆。这么做纯粹为体积：对象数组把 11 个键名重复 11 遍，光键名就
+  一千多字节，占整个文件三分之一。读写统一走 `cfg_cols_open` / `cfg_cols_at`（按列名
+  查，不依赖列序）/ `cfg_cols_pack`。
+  **只认这一种形态，没有旧格式兼容层**：碰到对象数组就当这张表不存在、回默认值
+  （`cfg_cols_open` 只认 `keys` + `values`）。新增同类表时照这四张写，**keys 数组的
+  顺序必须与写值时 append 的顺序一一对应**，对不上就是把 foreground 读成 bold。
+  短行按"字段缺失"处理（`cfg_cols_at` 越界返回 NULL），整行写成非数组则跳过该行
+  （`cfg_cols_row_ok`）——手改坏了不该让程序崩。
+- **排版自己做（`cfg_buf_json`），不要用 `JSON_INDENT`**：Jansson 对数组一视同仁
+  "每个元素一行"，列式的 values 会被打回原形（实测只省 16%，等于白改）。规则两条：
+  元素全是标量的数组写成一行（`["ERR",false,...]`），其余照缩进两格换行。转义、数字、
+  非 ASCII 的 `\u` 仍然全部交给 Jansson（对子树用 `JSON_COMPACT | JSON_ENCODE_ANY`
+  紧凑 dump 嵌进来）——**别在这条路径上手写引号/反斜杠转义**。`JSON_ENCODE_ANY`
+  是必须的，少了它 dump 一个字符串键名会直接返回 0、整份配置写不出来。
 - 目录：`%LOCALAPPDATA%\<CIMTOOLS_APP_NAME>\`，目录名由 `appconfig.h` 的
   `CIMTOOLS_APP_NAME` 宏决定（当前 `CIMTools`）。两份文件各自在第一次运行时整份写出
   （含默认值），方便手改。
