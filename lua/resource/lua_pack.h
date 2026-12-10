@@ -9,11 +9,11 @@
  *    · 文件不存在          → 写入；
  *    · 内容与包里一致      → 不动（不刷修改时间）；
  *    · 内容是上次部署的旧版 → 覆盖成新版；
- *    · 内容被用户改过      → **保留用户的**，不再覆盖（记录在 .cimtools-pack.txt）。
+ *    · 内容被用户改过      → **保留用户的**，不再覆盖（记录在 .lua-pack.txt）。
  *  这条规则让"示例脚本"既能随程序升级，又不会把用户的改动吃掉。
  */
-#ifndef CIM_LUA_PACK_H
-#define CIM_LUA_PACK_H
+#ifndef LUA_PACK_H
+#define LUA_PACK_H
 
 #ifdef __cplusplus
 extern "C" {
@@ -28,4 +28,4 @@ int lua_pack_deploy(void);
 }
 #endif
 
-#endif /* CIM_LUA_PACK_H */
+#endif /* LUA_PACK_H */

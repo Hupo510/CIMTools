@@ -8,7 +8,7 @@
 
 格式（小端）：
 
-    0   "CIMLUA1\\n"        8 字节魔数
+    0   "LUAPACK\\n"        8 字节魔数
     8   u32 total_raw       所有条目解压后的总字节数（只是个参考值）
     12  u32 count           条目数
     16  条目 × count
@@ -64,7 +64,7 @@ def deflate(raw):
 
 
 def build(items):
-    out = bytearray(b"CIMLUA1\n")
+    out = bytearray(b"LUAPACK\n")
     out += struct.pack("<II", sum(len(d) for _, d in items), len(items))
     for rel, raw in items:
         name = rel.encode("utf-8")

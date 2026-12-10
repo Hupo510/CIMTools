@@ -8,8 +8,8 @@
  *  不直接进 Lua——它只往环形缓冲里写，界面线程每帧搬进虚拟机（lua_ext_feed_rx）。
  *  这样虚拟机里永远只有一个执行者，协程调度、主题表都不用加锁。
  */
-#ifndef CIM_LUA_EXT_H
-#define CIM_LUA_EXT_H
+#ifndef LUA_EXT_H
+#define LUA_EXT_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -78,4 +78,4 @@ void lua_ext_clear_error(lua_ext_vm *vm);
 }
 #endif
 
-#endif /* CIM_LUA_EXT_H */
+#endif /* LUA_EXT_H */

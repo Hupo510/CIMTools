@@ -10,6 +10,7 @@ lua/ext/
     lua_ext_internal.h   虚拟机结构、总线内部接口
     lua_sys.c            sys 模块 + 消息总线 + 协程调度
     lua_serial.c         serial 主题通道（tx / rx / rts / dtr）
+    lua_bytes.c          bytes 模块：可写字节缓冲 + 二进制打包/解包 + hex / base64
 ```
 
 脚本文件在 `%LOCALAPPDATA%\CIMTools\script\`（含子目录）。在串口页的「Lua脚本」
@@ -199,7 +200,93 @@ sys.task(boot)
 
 ---
 
-## 四、脚本输出与日志视图
+## 四、`bytes` 模块
+
+组帧和拆帧用的。`string.pack` 只能对不可变字符串操作，每拼一次复制一次；`bytes`
+给的是一只**可增长缓冲**：`pack` / `write` 往里追加，`unpack` 直接在字节上读，
+中间不产生临时字符串。完整的接口说明（含每个参数）见 `script\api\bytes.lua`。
+
+和 `string.pack` 的分工（本机实测）：一次性组帧两者都快（`bytes.pack` 0.083 µs、
+`string.pack` 0.110 µs）；**逐段追加**到一帧时 bytes 快 6 倍（拼 8 KB：153 对
+929 µs，字符串每步全量复制）；流式解帧只有 bytes 能做（`partial` + `pos` +
+`drop`）；hex / base64 标准库没有，16 字节快 11 倍。**只在需要"能改的缓冲"时才
+用 bytes**，单次打包用哪个都行。
+
+```lua
+local b = bytes.new()                 -- 空缓冲（不分配内存）
+b:pack(">HH", 0xAA55, 3):write("abc"):pack("b", 0x28)
+sys.publish("serial/tx", b:str())     -- 追加、链式、最后转字符串发出去
+
+local s = bytes.pack(">HHI", 0xAA55, 2, 100)   -- 一次性组帧，直接得字符串
+```
+
+| 写法 | 说明 |
+| --- | --- |
+| `bytes.new([init])` | `nil` 空、数字当预留容量、字符串当内容、bytes 当副本 |
+| `bytes.fromhex(s)` / `bytes.frombase64(s)` | 解成新的 bytes |
+| `bytes.pack(fmt, ...)` | 打包成**字符串** |
+| `bytes.unpack(s, fmt[, pos[, partial]])` | 拆开，返回 `值…, 下一个位置` |
+| `bytes.is(v)` | 是不是 bytes 对象 |
+| `b:write(...)` | 追加：字节数 / 字符串 / bytes / 字节表（可嵌套），返回自己 |
+| `b:pack(fmt, ...)` / `b:unpack(fmt[, pos[, partial]])` | 同模块函数，`pack` 追加到自身 |
+| `b:hex([opt])` | `opt` = `true`（大写）/ `" "`（分隔符）/ `{upper=, sep=, width=}` |
+| `b:base64([urlsafe])` | `urlsafe` = 用 `-_` 且不加 `=` |
+| `b:str()` | 标准 Lua 字符串（二进制安全） |
+| `b:len()` / `#b` / `b:cap()` | 长度 / 容量 |
+| `b:slice([i[, j]])` / `b:byte([i[, j]])` | 取一段（字符串）/ 取字节值 |
+| `b:set(i, v)` / `b[i]` / `b[i] = v` | 读写的另一种写法 |
+| `b:drop(n)` / `b:clear()` / `b:reserve(n)` | 丢前缀 / 清空（留容量）/ 预留容量 |
+
+**格式码**（`<` 小端、`>` 大端、`!` 网络序、`=` 本机序，切换后一直有效）：
+
+| 码 | 含义 | 字节 |
+| --- | --- | --- |
+| `b` / `c` | 无符号 / 有符号 8 位 | 1 |
+| `h` / `H` | int16 / uint16 | 2 |
+| `i` / `I` | int32 / uint32（`l` / `L` 同义，Windows 的 long 就是 4 字节） | 4 |
+| `j` / `J` | int64 / uint64 | 8 |
+| `f` / `d` / `n` | float / double / lua_Number | 4 / 8 / 8 |
+| `A` / `A10` | 字符串：不带数字 = 原样整段（unpack 取剩下全部）；带数字 = 定长 | — |
+| `z` | 以 `\0` 结尾的字符串 | 变长 |
+| `p` / `P` / `a` | 长度前缀 + 内容（前缀 1 / 2 / 4 字节） | 1/2/4 + n |
+| `x` | 填充 0 字节（`x4` = 4 个） | n |
+
+**数字是重复次数，不是字节数**——`>I3` 等于 `>III`（3 个 uint32）。这是和
+`string.pack` 唯一没法兼容的地方（`i4` 在那边是"4 字节的整数"），因为旧脚本的
+`>IIHA10` 里既有重复也有长度，两种含义没法共存。`A` 的数字是字节数，例外。
+
+其它差异：`unpack` 返回 `值…, 下一个位置`（与 `string.unpack` 一致，老 lpack 是
+"已消费字节数"在最前面）；数据不够时**报错**，传 `partial = true` 则返回
+`nil, 缺多少字节`——流式解帧就用它判断"这帧还没收全"：
+
+```lua
+sys.subscribe("serial/rx", function(_, data)
+    rx:write(data)
+    while true do
+        local magic, len, nextpos = rx:unpack(">HH", 1, true)
+        if magic == nil then return end          -- 帧头还没收全
+        if magic ~= 0xAA55 then rx:drop(1)       -- 对不上，往后挪一字节再找
+        else
+            if #rx < nextpos + len then return end
+            local body, sum = rx:unpack(">A" .. len .. "b", nextpos)
+            -- … 校验、处理 …
+            rx:drop(nextpos + len + 1)
+        end
+    end
+end)
+```
+
+缓冲的内存**只增不减**：`clear()` / `drop()` 只改长度，容量留给下一帧（一只
+长驻的 `rx` 缓冲跑一整天也只分配最初的几次）。内存走 Lua 的分配器，算在虚拟机的
+账上；对象被回收时一起还回去。
+
+`drop()` 每次都要把后面的字节往前搬。缓冲里只剩几帧时无所谓；**积压很多帧**
+（比如一次收到 8 KB）时别每帧 drop——用 `pos` 一路往后解，全部解完再 `drop(pos-1)`
+一次，省掉 O(n²) 的搬运。
+
+---
+
+## 五、脚本输出与日志视图
 
 * 脚本运行期间，这一路串口收到的数据**不显示**在日志视图里（数据只走
   `serial/rx`）。屏幕上看到的只有脚本自己的 `print`；
@@ -212,7 +299,7 @@ sys.task(boot)
 
 ---
 
-## 五、生命周期与线程
+## 六、生命周期与线程
 
 * **每路串口一个虚拟机**：`uv_port::lua_vm`。切到别的串口页，这一路的脚本照常在
   跑（后台串口的数据仍然投给它的 `serial/rx`）。
@@ -232,7 +319,7 @@ sys.task(boot)
 
 ---
 
-## 六、上限与已知限制
+## 七、上限与已知限制
 
 | 项目 | 上限 | 超出时 |
 | --- | --- | --- |

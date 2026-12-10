@@ -9,7 +9,7 @@
  *      内容是上次部署的旧版本 → 覆盖成新版
  *      内容被用户改过         → 保留用户的，不再覆盖
  *
- *  怎么认出"上次部署的旧版本"：script\.cimtools-pack.txt 记着每个文件上次部署时
+ *  怎么认出"上次部署的旧版本"：script\.lua-pack.txt 记着每个文件上次部署时
  *  的 FNV-1a 哈希。当前盘上的哈希 == 记录值 → 说明用户没动过，可以安全升级；
  *  不相等 → 用户改过，写盘会把他的改动吃掉，所以只在记录里更新成"用户版本"。
  *  记录文件以 '.' 开头，脚本扫描本来就会跳过点文件，不会出现在选择器里。
@@ -32,12 +32,15 @@
 extern const unsigned char lua_pack_data[];
 extern const unsigned int lua_pack_data_len;
 
-#define PACK_MAGIC       "CIMLUA1\n"
+#define PACK_MAGIC       "LUAPACK\n"
 #define PACK_HEAD        16u          /* 魔数 8 + total_raw 4 + count 4 */
 #define PACK_MAX_ENTRIES 512u
 #define PACK_MAX_FILE    (4u * 1024u * 1024u)   /* 单条解压上限：资源包只放脚本 */
 #define PACK_MAX_REL     192
-#define MANIFEST_NAME    L".cimtools-pack.txt"
+#define MANIFEST_NAME    L".lua-pack.txt"
+/* 旧版本的清单名。改名后第一次启动时把老清单搬过来，否则"没有记录"会被当成
+ * 头一次部署，把用户改过的脚本覆盖掉。 */
+#define MANIFEST_OLD     L".cimtools-pack.txt"
 
 /* ------------------------------------------------------------------------ */
 /* 小工具                                                                    */
@@ -262,6 +265,16 @@ int lua_pack_deploy(void) {
     if (_snwprintf(mpath, MAX_PATH, L"%ls\\%ls", base, MANIFEST_NAME) < 0) mpath[0] = 0;
     if (mpath[0]) {
         old_text = pk_read(mpath, &old_len);
+        if (!old_text) {                      /* 新名字没有：看看老名字还在不在 */
+            wchar_t opath[MAX_PATH];
+            if (_snwprintf(opath, MAX_PATH, L"%ls\\%ls", base, MANIFEST_OLD) > 0) {
+                old_text = pk_read(opath, &old_len);
+                if (old_text) {               /* 搬到新名字，内容原样（哈希都还认得） */
+                    pk_write(mpath, old_text, old_len);
+                    DeleteFileW(opath);
+                }
+            }
+        }
         if (old_text) nrecs = pk_rec_parse((const char *)old_text, old_len, recs, (int)count);
     }
 
@@ -358,7 +371,7 @@ int lua_pack_deploy(void) {
 
     if (wrote) {
         char msg[128];
-        snprintf(msg, sizeof msg, "CIMTools: script 资源已更新 %d 个文件（共 %u 字节）\n", wrote, raw_total);
+        snprintf(msg, sizeof msg, "lua 脚本资源已更新 %d 个文件（共 %u 字节）\n", wrote, raw_total);
         OutputDebugStringA(msg);
     }
     return wrote;

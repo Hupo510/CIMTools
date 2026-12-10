@@ -509,6 +509,7 @@ lua_ext_vm *lua_ext_open(const lua_ext_host *host) {
     lua_setglobal(vm->L, "sys");
 
     lex_serial_register(vm);
+    lex_bytes_register(vm);
     return vm;
 }
 

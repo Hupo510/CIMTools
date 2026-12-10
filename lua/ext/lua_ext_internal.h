@@ -5,8 +5,8 @@
  *  上挂几条"主题通道"。两边都要看到 vm 与这几个函数，但外面（uartview.c）只
  *  需要 lua_ext.h，所以这层是内部头，不要 include 到宿主里。
  */
-#ifndef CIM_LUA_EXT_INTERNAL_H
-#define CIM_LUA_EXT_INTERNAL_H
+#ifndef LUA_EXT_INTERNAL_H
+#define LUA_EXT_INTERNAL_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -112,4 +112,7 @@ void lex_fail(lua_ext_vm *vm, const char *fmt, ...);
 /* ---- serial 通道（lua_serial.c） ---- */
 void lex_serial_register(lua_ext_vm *vm);
 
-#endif /* CIM_LUA_EXT_INTERNAL_H */
+/* ---- bytes 模块（lua_bytes.c） ---- */
+void lex_bytes_register(lua_ext_vm *vm);
+
+#endif /* LUA_EXT_INTERNAL_H */

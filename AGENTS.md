@@ -52,10 +52,10 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `pcre2/` | 静态 PCRE2 源码 |
 | `jansson/` | 静态 Jansson 2.15.1 源码；`include/` 放公开头与 MSVC 配置头，`src/` 放内部实现 |
 | `lua/` | 静态 Lua 5.5.1 源码（`src/`）。**只编 32 个文件，`lua.c` / `luac.c` 必须排除**——那两个是解释器与编译器的 `main()`，链进 GUI 会撞 `mainCRTStartup`。运行时已链进 exe，调用点是串口页的「Lua脚本」页签（经 `lua/ext/`，见下） |
-| `lua/ext/` | 脚本扩展：`lua_sys.c`（`sys` 模块 + MQTT 风格主题总线 + 协程调度）、`lua_serial.c`（`serial/tx`、`serial/rx`、`serial/rts/*`、`serial/dtr/*` 主题通道）、`lua_ext.h`（宿主接口）、`README.md`（接口与主题的完整说明）。**一个串口一个虚拟机** |
+| `lua/ext/` | 脚本扩展：`lua_sys.c`（`sys` 模块 + MQTT 风格主题总线 + 协程调度）、`lua_serial.c`（`serial/tx`、`serial/rx`、`serial/rts/*`、`serial/dtr/*` 主题通道）、`lua_bytes.c`（`bytes` 模块：可写字节缓冲 + 二进制 pack/unpack + hex/base64）、`lua_ext.h`（宿主接口）、`README.md`（接口与主题的完整说明）。**一个串口一个虚拟机** |
 | `lua/api/` | **C 侧 Lua 接口的声明存根**（LuaLS `---@meta` 格式：`---@class` + `---@param` + `---@return` + 结尾 `return`）。一个 C 模块一个文件（`sys.lua` / `serial.lua` / `globals.lua`）。**每新增一个 C 实现的 Lua 接口，必须在对应文件里补声明**，否则外部编辑器里全是红线 |
 | `lua/examples/` | **接口说明对应的测试脚本**，一个主题一个文件（回显、总线、request 超时、RTS/DTR、发字节帧）。要求能独立跑、头注释写清用途与接口，新手直接打开就能学着用。写作约定见 `lua/api/README.md` |
-| `lua/resource/` | **随 exe 打包的脚本文档资源**：`make_pack.py`（把 `lua/api` + `lua/examples` 压成 raw DEFLATE，产出 `lua_pack_data.c`）、`lua_pack.c/.h`（启动时解密并**按文件增量**部署到 `%LOCALAPPDATA%\CIMTools\script\`，清单是 `script\.cimtools-pack.txt`）。改了 `lua/api` 或 `lua/examples` 就要重跑 `make_pack.py`（构建脚本有 python3 时会自动跑） |
+| `lua/resource/` | **随 exe 打包的脚本文档资源**：`make_pack.py`（把 `lua/api` + `lua/examples` 压成 raw DEFLATE，产出 `lua_pack_data.c`）、`lua_pack.c/.h`（启动时解密并**按文件增量**部署到 `%LOCALAPPDATA%\CIMTools\script\`，清单是 `script\.lua-pack.txt`）。改了 `lua/api` 或 `lua/examples` 就要重跑 `make_pack.py`（构建脚本有 python3 时会自动跑） |
 | `assets/fonts/` | 应用字体和图标字体 |
 | `win32/CIMTools.vcxproj` | VS2022 主工程和显式源文件清单 |
 | `tools/build_app.sh` | 命令行全量构建（cl/link 直编），中间物一律进 `build/` |
@@ -1497,7 +1497,7 @@ git -c user.name="DeepSeek-V4.1-Flash" \
   `lua_pack_data.c` 的 `unsigned char lua_pack_data[]`；`lua_pack.c` 在
   `cim_config_load()` 之后把它解到 `%LOCALAPPDATA%\CIMTools\script\`。四条规矩：
   1. **按文件增量，不全量覆盖**：每个条目先算 FNV-1a 64，与盘上同名文件、清单
-     `script\.cimtools-pack.txt` 三方比对，只有"盘上没有"或"盘上还是包里的旧版本"
+     `script\.lua-pack.txt` 三方比对，只有"盘上没有"或"盘上还是包里的旧版本"
      才写；`d`（deployed）表示这份可随包升级，`k`（kept）表示**用户改过**，以后
      永不覆盖。用户把示例改花了，宁可留着他的版本。
   2. **清单是唯一判断依据，不能只看哈希**：没有清单时盘上的同名文件一律当"用户的"
