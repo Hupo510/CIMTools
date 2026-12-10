@@ -19,12 +19,21 @@
 extern "C" {
 #endif
 
-/* 宿主能力：脚本的"外面"就是这几个函数，全部由 uartview.c 实现。
+/* 宿主能力：脚本的"外面"就是这几个函数，全部由 src/uartview/uv_lua.c 实现。
  *
  *  write 返回真正写出的字节数，<0 表示失败（串口没开、写错误）。脚本侧的
- *  sys.publish("serial/tx", …) 最终落到这里；失败时脚本不会崩，只是数据没发出去。
+ *  sys.publish("serial/tx", …) 与 serial.write() 最终都落到这里；失败时脚本不会崩，
+ *  只是数据没发出去。
  *  print 是 Lua 的 print 与脚本内错误的去处：宿主把它按"接收数据"一样排版，
  *  于是状态栏的"显示时间"对脚本输出同样有效。
+ *
+ *  port 交出**当前**这一路的 win_serial_handle（类型 void *，免得这个头把 lua/ext
+ *  绑到 Windows 上；lua_serial.c 那边自己转）。必须每次现取，不能缓存返回值：
+ *  状态栏的电源开关、拔线重连都会换一个新句柄。串口没开时返回 NULL。
+ *
+ *  cfg_sync 在脚本改完线路参数（波特率 / 数据位 / 校验 / 停止位）后调用一次，
+ *  宿主据此把界面上的下拉、状态栏、RTS/DTR 勾选与驱动里的真值对齐——否则会
+ *  出现"状态栏写着 115200、实际跑 9600"。可以留 NULL（控制台宿主不需要）。
  */
 typedef struct lua_ext_host {
     void *user;                                        /* 宿主自己的上下文（uv_port *） */
@@ -35,6 +44,8 @@ typedef struct lua_ext_host {
     int (*dtr_set)(void *user, int on);
     void (*print)(void *user, const char *text, size_t len);
     const char *port_name;                             /* "COM3"，暴露给脚本的 serial.name */
+    void *(*port)(void *user);                         /* 当前 win_serial_handle，可为 NULL */
+    void (*cfg_sync)(void *user);                      /* 线路参数被脚本改过 */
 } lua_ext_host;
 
 typedef struct lua_ext_vm lua_ext_vm;

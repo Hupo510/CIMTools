@@ -48,6 +48,68 @@ int uv_lua_host_dtr_set(void *user, int on) {
     return win_serial_write_dtr(a->serial, on ? TRUE : FALSE) ? 0 : -1;
 }
 
+/* 当前这一路的串口句柄。**每次现取，不缓存**：临时关闭再打开、拔线重连都会
+ * 换一个新对象，脚本侧要是存着旧指针就是野指针。没开时返回 NULL，脚本里的
+ * serial.* 会统一报"串口未打开"。 */
+void *uv_lua_host_port(void *user) {
+    uv_port *a = (uv_port *)user;
+    return a->serial;
+}
+
+/* 脚本用 serial.baud(9600) 这类调用改线路参数：win_serial 已经把新值写进 DCB，
+ * 这里把界面上的那份状态一起对齐。不同步的话，状态栏与参数面板会一直显示旧值，
+ * 更糟的是用户下一次从下拉里改参数时，会拿旧值把脚本刚改的覆盖回去。 */
+void uv_lua_host_cfg_sync(void *user) {
+    uv_port *a = (uv_port *)user;
+    if (!a->serial) return;
+
+    int rate = (int)a->serial->baud_rate;
+    if (rate > 0) {
+        a->baud.rate = rate;
+        snprintf(a->baud.text, sizeof a->baud.text, "%d", rate);
+        a->applied_baud = a->baud;
+        /* 自定义速率也进候选表：与用户在界面上改参数时一样，下次展开下拉
+         * 就能直接选回这一档，而不是停在"自定义"里还要再输一遍。 */
+        if (!uv_baud_is_builtin(rate)) cim_config_baud_add(rate);
+        uv_baud_intern(rate);
+    }
+    /* 数据位 5..8 正好是 k_data_bits 的下标 + 5；停止位与校验按枚举顺序对齐
+     * k_stop_bits / k_parities（见 uv_params.c，两边顺序必须一致）。 */
+    int db = (int)a->serial->byte_size;
+    if (db >= 5 && db <= 8) {
+        a->data_bits_index = db - 5;
+        a->applied_data_bits = a->data_bits_index;
+    }
+    switch (a->serial->stop_bits) {
+        case WIN_SERIAL_ONE_STOP_BIT:             a->stop_bits_index = 0; break;
+        case WIN_SERIAL_ONE_POINT_FIVE_STOP_BITS: a->stop_bits_index = 1; break;
+        case WIN_SERIAL_TWO_STOP_BITS:            a->stop_bits_index = 2; break;
+        default: break;
+    }
+    a->applied_stop_bits = a->stop_bits_index;
+    switch (a->serial->parity) {
+        case WIN_SERIAL_NO_PARITY:    a->parity_index = 0; break;
+        case WIN_SERIAL_ODD_PARITY:   a->parity_index = 1; break;
+        case WIN_SERIAL_EVEN_PARITY:  a->parity_index = 2; break;
+        case WIN_SERIAL_MARK_PARITY:  a->parity_index = 3; break;
+        case WIN_SERIAL_SPACE_PARITY: a->parity_index = 4; break;
+        default: break;
+    }
+    a->applied_parity = a->parity_index;
+
+    /* 脚本也可能刚动过 RTS/DTR（serial.rts(true)）：界面上的勾选框读的是
+     * 这两个缓存，不同步就会"电平变了、勾还在原处"。 */
+    a->rts = win_serial_read_rts(a->serial) ? true : false;
+    a->dtr = win_serial_read_dtr(a->serial) ? true : false;
+
+    /* 留一条事件：脚本改参数和用户自己改参数一样，都该在流水里可查，
+     * 否则复盘时"参数什么时候变成 9600 的"找不到出处。 */
+    char line[64];
+    uv_format_line(&a->baud, a->data_bits_index, a->stop_bits_index, a->parity_index,
+                   line, sizeof line);
+    uv_evt(a, UV_LVL_INFO, UV_CAT_CFG, "脚本把线路参数改为 %s", line);
+}
+
 /* 脚本的 print / 运行时错误：按"接收数据"排版（ASCII 视图原样，开了"显示时间"
  * 就在行首补时间戳），所以脚本输出和串口数据看起来是一路的。 */
 void uv_lua_host_print(void *user, const char *text, size_t len) {
@@ -740,6 +802,8 @@ void uv_lua_run_toggle(uv_page *p, uv_port *a) {
     h.dtr_set = uv_lua_host_dtr_set;
     h.print = uv_lua_host_print;
     h.port_name = a->name;
+    h.port = uv_lua_host_port;
+    h.cfg_sync = uv_lua_host_cfg_sync;
 
     lua_ext_vm *vm = lua_ext_open(&h);
     if (!vm) {
