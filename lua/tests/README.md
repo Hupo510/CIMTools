@@ -11,13 +11,38 @@
 → 点 ▶，输出在日志视图。`tests/` 不在内嵌资源包里，需要先把文件拷到
 `%LOCALAPPDATA%\CIMTools\script\tests\`（或任意子目录）再在页签里选中。
 
-**在控制台跑**（改 C 代码时最方便，不用开图形界面）：把 `lua/src`、`lua/ext`、
-`jansson/src`、`pcre2/src` 编成一个控制台程序，`main()` 里调 `lua_ext_open` →
-`lua_ext_run` → 循环 `lua_ext_pump` 推协程，再把目标 `.lua` 的路径传进去。仓库里的
-`tools/build_app.sh --harness` 就是这套的入口。
+**在控制台跑**（改 C 代码时最方便，不用开图形界面）：自己拼一个几十行的控制台程序，
+把 `lua/src`（排除 `lua.c` / `luac.c`）、`lua/ext`、`jansson/src`、`pcre2/src` 和下面
+这段 `main` 一起编译链接即可（`-I` 要带上 `jansson/include`、`pcre2/include`、
+`pcre2/src`，宏 `PCRE2_CODE_UNIT_WIDTH=8 PCRE2_STATIC HAVE_CONFIG_H`）：
 
-两边的差别只有宿主：控制台没有真串口，`serial` 的写和控制线是空操作；`sys` 相关
-的等待要靠 `lua_ext_pump` 推进，把时钟按 `lua_ext_next_due` 往前跳就能瞬间跑完
+```c
+/* 跑完脚本后把协程推到空；时钟是虚拟的，sys.wait(5000) 不会真等 5 秒 */
+int main(int argc, char **argv) {
+    lua_ext_host host = {0};
+    host.print = my_print;                 /* 把输出打到 stdout */
+    lua_ext_vm *vm = lua_ext_open(&host);
+    char err[512];
+    if (!lua_ext_run(vm, argv[1], src_of(argv[1]), 1000, err, sizeof err)) {
+        printf("[ERR] %s\n", err); return 1;
+    }
+    uint64_t now = 1000;
+    for (int i = 0; i < 100000; i++) {
+        lua_ext_pump(vm, now);
+        uint64_t due = lua_ext_next_due(vm);
+        if (!due) break;                   /* 没有会自己醒的任务了 */
+        now = due;
+    }
+    lua_ext_close(vm);
+    return 0;
+}
+```
+
+`lua_ext.h` 是唯一的宿主头（`uartview.c` 也只看它）。注意 `--harness` 构建**不是**
+这个用途：那是 GUI + 点击注入器，用来做自动化界面测试。
+
+两边唯一的差别是宿主：控制台没有真串口，`serial` 的写和控制线是空操作；`sys` 的
+等待要靠 `lua_ext_pump` 推进，把时钟按 `lua_ext_next_due` 往前跳就能瞬间跑完
 `sys.wait(5000)`。
 
 ## 文件
