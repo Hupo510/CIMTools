@@ -1,9 +1,9 @@
-# lua/ext —— 脚本里的 `sys`、`serial` 与数据格式
+# lua/ext —— 脚本里的 `sys`、`serial`、`http` 与数据格式
 
 这一层把「串口页 · Lua 脚本」接上真正的执行能力：消息总线（照 MQTT 的主题订阅/发布）、
-一个把 `serial/win_serial.h` 包了一圈的 `serial` 模块、以及 bytes / json / regex 三个
-数据格式模块。**每个串口各有一个独立的 Lua 虚拟机**：COM3 上跑的脚本收不到 COM5 的
-字节，两路的主题、协程、订阅互不相干。
+一个把 `serial/win_serial.h` 包了一圈的 `serial` 模块、一个基于 curl/ext/httpx 的
+`http` 模块、以及 bytes / json / regex 三个数据格式模块。**每个串口各有一个独立的
+Lua 虚拟机**：COM3 上跑的脚本收不到 COM5 的字节，两路的主题、协程、订阅互不相干。
 
 ```
 lua/ext/
@@ -14,6 +14,7 @@ lua/ext/
     lua_bytes.c          bytes 模块：可写字节缓冲 + 二进制打包/解包 + hex / base64
     lua_json.c           json 模块：jansson 包装（编码 / 解码 / 校验）
     lua_regex.c          regex 模块：pcre2 包装（编译一次、反复匹配）
+    lua_http.c           http 模块：curl/ext/httpx 包装（协程里同步写、后台异步跑）
 ```
 
 脚本文件在 `%LOCALAPPDATA%\CIMTools\script\`（含子目录）。在串口页的「Lua脚本」
@@ -23,8 +24,8 @@ lua/ext/
 
 ```
 lua/api/        接口说明（LuaLS 的 ---@meta 存根，给编辑器补全/跳定义）
-lua/examples/   入门示例脚本（echo / 总线 / 超时 / RTS-DTR / 发帧 / JSON / 正则）
-lua/tests/      自测脚本（bytes / json / regex / sys / serial，跑完打 ALL OK）
+lua/examples/   入门示例脚本（echo / 总线 / 超时 / RTS-DTR / 发帧 / JSON / 正则 / HTTP）
+lua/tests/      自测脚本（bytes / json / regex / sys / serial / http，跑完打 ALL OK）
 lua/resource/   内嵌资源包：make_pack.py 打包，lua_pack.c 在启动时按文件更新
 ```
 
@@ -486,7 +487,123 @@ sys.publish("serial/tx", re:gsub("temp=25", "${k}: ${v}"))
 
 ---
 
-## 七、脚本输出与日志视图
+## 七、`http` 模块
+
+脚本里唯一一个"要等外面世界"的模块。写法是**同步的**，执行是**异步的**：
+
+```lua
+sys.task(function()
+    local res, err = http.get("https://example.com/")
+    if not res then print("失败：" .. err); return end
+    print(res.status, #res.body)
+end)
+```
+
+`http.get` 返回时结果已经在手上；但在等网络的这段时间里，当前协程已经让出去了——
+同一帧里的其它协程、`sys.wait` 的定时任务、订阅回调照常跑，界面也不卡。**所以它
+只能在 `sys.task` 创建的任务或订阅回调里调用**（脚本顶层没有"暂停"这回事，在那里
+调用会报错，和 `sys.wait` 一样）。
+
+实现是"一个出口、两条线程"：
+
+```
+脚本协程（界面线程）            httpx 客户端（后台线程）
+  http.get(...)
+    翻译参数 → curl/ext/httpx
+    挂起（LEX_TASK_WAIT_HTTP）  ──> curl_multi + uv_poll 干活
+    ……别的协程接着跑……              结果进完成队列，PostMessage 叫醒界面
+    结果搬回协程（lua_ext_pump）<──
+```
+
+* 后台线程只跑 libcurl 与 libuv，一次都不碰 Lua；
+* 完成回调在 `lua_ext_pump` 里执行，也就是**界面线程**，所以往栈上 push 值、拿
+  registry 引用都是安全的；
+* 结果回来时 `host.wake` 把帧循环敲一下（`uv_lua_host_wake` → `PostMessage`）：
+  不敲的话界面闲着时帧循环睡在消息循环里，`http.get` 要等到用户动鼠标才返回；
+* 客户端**懒建**：脚本一次都不发请求就不起后台线程。关了脚本（或关串口页）时先
+  free 客户端再删任务，在途请求按"静默丢弃、不回调"处理——这条顺序反了就是
+  use-after-free。
+
+### `http.get(url[, opts])` / `http.post(url, body[, opts])` / `http.request(opts)`
+
+| 入口 | 方法与用途 |
+| --- | --- |
+| `http.get(url[, opts])` | 永远是 GET（`opts.method` 不看：写着 get 却发 POST 只会让读代码的人困惑） |
+| `http.post(url, body[, opts])` | 永远是 POST；`body` 二进制安全；没写 `Content-Type` 时补 `application/x-www-form-urlencoded` |
+| `http.request(opts)` | 全字段可控：`PUT` / `DELETE` / 自定义方法，或把参数集中放在一张表里 |
+
+`opts` 全部可选（`http.request` 里 `url` 必填）：
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `method` | `GET` | 给了 `body` 又没给 `method` 时按 `POST`（仅 `http.request` / `http.post`） |
+| `body` | 无 | 请求体，二进制安全 |
+| `headers` | 无 | 数组 `{ "Accept: application/json" }` 或映射 `{ ["Accept"] = "…" }`；混写只认数组部分；最多 32 条 |
+| `timeout` | 30000 | 总超时（毫秒），含连接、TLS、等响应 |
+| `connect_timeout` | 10000 | 连接阶段超时（毫秒） |
+| `follow` | `true` | 是否跟随 3xx |
+| `max_redirects` | 5 | 最多跟几次 |
+| `verify` | `true` | 校验证书与主机名 |
+| `max_body` | 8 MiB | 响应体上限，超过按"响应过大"失败 |
+| `user_agent` | `CIMTools/1.0` | |
+
+### 返回值
+
+成功（**含 4xx / 5xx**）：
+
+```lua
+res = {
+  status  = 200,      -- HTTP 状态码；没拿到响应头时是 0
+  body    = "…",      -- 二进制安全，可能含 \0
+  headers = "HTTP/1.1 200 OK\r\nServer: …\r\n\r\n",   -- 原始响应头（最后一次响应的）
+  ok      = true,     -- 200 <= status < 300
+}
+```
+
+失败只有一类：**没拿到响应**（连不上、超时、证书、响应过大）。返回 `nil, err`，
+`err` 以"哪一类错"开头，脚本里要分支就比这个前缀——别去认 curl 的英文原文
+（Schannel 的报错文案会变）：
+
+| 前缀 | 含义 |
+| --- | --- |
+| `URL 不合法` | 不是 `http://` / `https://`，或地址里有 curl 拒绝的字符 |
+| `连接失败` | DNS、拒绝连接、证书校验失败 |
+| `超时` | 超过 `timeout` / `connect_timeout` |
+| `响应过大` | 超过 `max_body`（或响应头的内部上限） |
+| `已取消` / `请求失败` | 关闭脚本时的中止，及其它 |
+
+HTTP 404 **不是**失败：它照样有响应头和响应体，`res.ok = false`。判"业务成功"
+用 `res.ok`，判"网络通不通"用 `res` 是否为 nil。
+
+### 并发与让出
+
+* 每个任务各等各的：10 个任务同时 `http.get`，谁先回来谁先继续跑；
+* 请求数与协程数同阶（一个协程同时只能等一个请求），上限就是 `sys.task` 的 64；
+* 结果最多晚一帧落到脚本里（帧循环 60 Hz 时约 16 ms）；
+* `http.pending()` 是在途请求数——排查"脚本好像卡住了"很有用：大于 0 说明在等
+  网络，等于 0 说明是别的地方堵了。
+
+### 没做的接口（刻意）
+
+| 接口 | 为什么不做 |
+| --- | --- |
+| `http.get(url, on_done)` 回调式 | 能 yield 的协程已经把"异步"表达完了。要"发完就不管"，写 `sys.task(function() http.post(…) end)` 即可，语义一样清楚，还少一条要维护的路径 |
+| `http.cancel()` | 取消的语义是"协程还要继续往下跑"，而脚本里没有"终止这个任务"的手段；关脚本时统一中止就够了 |
+| 连接池 / keep-alive 旋钮 | curl multi 自己管连接复用；脚本要的是"发一个请求拿一个结果"，多一组旋钮只会让人调错 |
+| 强制 HTTP/2 | 现在固定 HTTP/1.1（`CURLOPT_HTTP_VERSION`）：多数串口调试场景对面就是个小设备，1.1 足够，少一层排障变量 |
+
+### 注意
+
+* `https://` 走 Windows 自带的 Schannel，证书用**系统证书库**校验，不随程序带 CA。
+  自签证书的调试服务要显式 `verify = false`；
+* 响应头是原样字符串，没做解析：要取某个字段自己按 `\r\n` 切，头名大小写不敏感；
+* 有跳转时 `body` / `headers` 是**最后一次**响应的；
+* 请求头只发给本机之外的服务时要注意别把 `X-Token` 之类的凭据打进日志（`print`
+  的就是日志）。
+
+---
+
+## 八、脚本输出与日志视图
 
 * 脚本运行期间，这一路串口收到的数据**不显示**在日志视图里（数据只走
   `serial/rx`）。屏幕上看到的只有脚本自己的 `print`；
@@ -499,7 +616,7 @@ sys.publish("serial/tx", re:gsub("temp=25", "${k}: ${v}"))
 
 ---
 
-## 八、生命周期与线程
+## 九、生命周期与线程
 
 * **每路串口一个虚拟机**：`uv_port::lua_vm`。切到别的串口页，这一路的脚本照常在
   跑（后台串口的数据仍然投给它的 `serial/rx`）。
@@ -516,10 +633,14 @@ sys.publish("serial/tx", re:gsub("temp=25", "${k}: ${v}"))
   不会卡死（代价是脚本自身变慢）。
 * 界面静止时帧循环会睡，`sys.wait` 的到期时刻会被排进唤醒时间，所以长时间等待
   也能按时回来。
+* **HTTP 有一条例外线程**：`http` 客户端（libuv 事件循环 + curl multi）跑在自己的
+  后台线程上，Lua 侧仍然只有界面线程一个执行者——结果经 `lua_ext_pump` 搬进协程。
+  客户端是懒建的，脚本不发请求就不会有这条线程；关脚本时 join 之后再释放虚拟机，
+  在途请求静默丢弃。
 
 ---
 
-## 九、上限与已知限制
+## 十、上限与已知限制
 
 | 项目 | 上限 | 超出时 |
 | --- | --- | --- |
@@ -531,6 +652,8 @@ sys.publish("serial/tx", re:gsub("temp=25", "${k}: ${v}"))
 | 主题处理者 | 16 / 虚拟机 | 内部注册，正常不会到上限 |
 | 正则模式长度 | 8192 字节 | `regex.new` 报错；括号嵌套上限 64 层 |
 | JSON 嵌套深度 | 100 层 | 编码/解码报错（`depth` 可调） |
+| 请求头条数 | 32 | `http.*` 报错（提交前，不会发半个请求出去） |
+| 响应体 | 8 MiB（`max_body` 可调） | 按"响应过大"失败，半截数据不会当成功返回 |
 
 其它已知限制：
 
