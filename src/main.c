@@ -277,7 +277,11 @@ static void draw(app_state *s, cui_ctx *ui) {
     /* ---- ⓪ 跨实例同步：别的实例（或用户手工）刚改了配置，先把新值吸收进来 ----
      * tick 放帧首是有意的：本帧下面所有绘制都用最新值，不会出现"这一帧还是旧的、
      * 下一帧才变。它同时负责把上一帧组件侧攒下的查找历史写回盘（见 appconfig.c）。
-     * 返回的是"真的变了的部分"，没变的不用白推一遍。 */
+     * 返回的是"真的变了的部分"，没变的不用白推一遍。
+     *
+     * 只有**共享设置**会出现在这里（theme / lexer / history / bauds / favorites）。
+     * 分栏比例、默认波特率、最近串口在 state.json 里，属于"本机这一次的状态"，
+     * 别的实例改了也不会推过来——那是设计意图，不是漏了。 */
     cim_config_changes chg = cim_config_tick();
     if (chg.theme) {
         /* 主题以配置为准：另一个实例切了浅色，这边跟着切。light_push 让帧首那段
@@ -292,10 +296,8 @@ static void draw(app_state *s, cui_ctx *ui) {
         logview_page_reload_rules(ui, s->logview);
         uartview_page_reload_rules(ui, s->uartview);
     }
-    if (chg.bauds || chg.baud_last) uartview_page_sync_bauds();
-    /* 别的实例拖过（或收起了）串口页的功能区：已开的那几路跟着让位。
-     * 正在本窗口拖的时候不跟，免得手底下的线被别人的值拽走。 */
-    if (chg.fn_split) uartview_page_apply_fn_split(s->uartview);
+    /* 自定义波特率表变了：候选下拉要补上新档（默认波特率是状态，不会从这儿来） */
+    if (chg.bauds) uartview_page_sync_bauds();
 
     /* ---- ① 数据泵：先把收到的字节搬进日志，再看主题与绘制 ----
      * 放在这里而不是 uartview_page_draw 里：接收缓冲只有 1 MB，满了会丢数据，

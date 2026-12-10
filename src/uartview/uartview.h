@@ -81,13 +81,12 @@ void uartview_page_reload_rules(cui_ctx *ui, uv_page *page);
 /* 自定义波特率表变了：把配置里新出现的速率补进候选表（按数值大小插入）。
  * 主循环在 cim_config_tick() 报 bauds 变化时调一次。
  * 主页预填的那个波特率不用管：它每帧和配置里的"上次用过的速率"对齐
- * （见 uv_draw_setup 开头的 uv_setup_baud_sync）。 */
+ * （见 uv_draw_setup 开头的 uv_setup_baud_sync）。
+ *
+ * 注意这里**只**有波特率表：它在 config.json（共享设置）。分栏比例、默认波特率、
+ * 最近串口在 state.json 里，别的实例改了不会推过来，所以没有对应的"同步"入口——
+ * 以前那个 uartview_page_apply_fn_split 就是为此删掉的。 */
 void uartview_page_sync_bauds(void);
-
-/* 功能区的分栏比例变了（别的实例拖过或收起了，配置里的 uart.fn_split 变了）：
- * 把已打开的那几路调过去。本窗口正在拖时不跟，拖完松手会自己写回去。
- * 主循环在 cim_config_tick() 报 fn_split 变化时调一次。 */
-void uartview_page_apply_fn_split(uv_page *page);
 
 #ifdef __cplusplus
 }

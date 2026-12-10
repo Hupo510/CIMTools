@@ -352,19 +352,6 @@ void uartview_page_draw(cui_ctx *ui, uv_page *p) {
     uv_multi_delete_dialog(ui, p);
 }
 
-/* 别的实例改了功能区分栏比例（`uart.fn_split`）：把已经在的那几路调过去。
- * 收起态（0）在内存里换成默认比例 + fn_fold，与"新开一路"的落法一致。 */
-void uartview_page_apply_fn_split(uv_page *p) {
-    if (!p || p->sep_drag) return;   /* 手底下的线不动：拖完松手会自己写回去 */
-    int v = cim_config_fn_split();
-    for (int i = 0; i < UV_MAX_PORTS; i++) {
-        uv_port *a = &p->slots[i];
-        if (!a->used) continue;
-        a->fn_fold = v <= 0;
-        a->fn_permille = v > 0 ? v : CIM_CONFIG_FN_SPLIT_DEF;
-    }
-}
-
 void uartview_page_set_light(uv_page *p, bool light) {
     if (!p || p->light == light) return;
     p->light = light;

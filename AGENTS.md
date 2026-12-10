@@ -42,7 +42,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | 路径 | 职责 |
 |---|---|
 | `src/main.c` | 应用外壳、侧栏导航、页面路由、主题同步、页面生命周期 |
-| `src/appconfig.c/.h` | **全部程序配置**的读写与多实例同步：主题/强调色、词法规则、查找历史、自定义波特率、最近串口、串口参数收藏 |
+| `src/appconfig.c/.h` | **全部程序配置**的读写与多实例同步，分两份文件：`config.json`（共享设置：主题/强调色、词法规则、查找历史、自定义波特率、串口参数收藏、多条发送）实时同步；`state.json`（本机状态：分栏比例、默认波特率、最近串口、单条发送、Lua 上次脚本）只在启动读一次 |
 | `src/logview.c/.h` | 日志查看器页面、多标签、文件操作、共享规则入口 |
 | `src/uartview/` | 串口调试器页面。**一个导航模块一个目录**：`uartview.c`（页面骨架与生命周期 + 对外 API）、`uartview.h`（对外头，外部只 include 它）、`uartview_internal.h`（内部头：常量、`uv_port`/`uv_page`、跨文件静态表与函数原型）。功能按页面分区拆成 `uv_setup.c`（主页与收藏）、`uv_logview.c`（接收日志页与右键菜单）、`uv_send.c` / `uv_send_multi.c`（两个发送页签）、`uv_event.c`（输出日志页签）、`uv_lua.c`（Lua 页签 + 脚本宿主）、`uv_status.c`（底部状态栏）、`uv_layout.c`（分栏与中段骨架）、`uv_tabs.c`（标签条）、`uv_port.c`（串口生命周期与收包）、`uv_device.c`（枚举与插拔）、`uv_params.c`（参数取值）、`uv_common.c`（消息/格式化等小工具） |
 | `src/lexer_settings.c/.h` | 设置菜单里的「词法渲染规则」抽屉：草稿列表、拖动排序、试编译后才落盘 |
@@ -72,13 +72,13 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 
 ```text
 main()
-  -> cim_config_load()           读配置（顺带启动目录监听线程）
+  -> cim_config_load()           读两份配置（config.json + state.json，顺带起监听线程）
   -> lua_pack_deploy()           把内置的 api/examples 增量部署到 script\（清单去重）
   -> cui_app_create()
   -> cim_config_attach_window()  把 HWND 交给监听线程（用来唤醒主循环）
   -> logview_page_create()
   -> uartview_page_create()
-  -> cui_app_frame() 循环        draw() 开头调 cim_config_tick() 吸收外部改动
+  -> cui_app_frame() 循环        draw() 开头调 cim_config_tick() 吸收共享配置的外部改动
   -> uartview_page_destroy()
   -> logview_page_destroy()
   -> cui_app_destroy()
@@ -438,9 +438,11 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   内存里的 `fn_permille` 仍留着上次的比例，拖回来时先落到最小高度再按新手势走。
   新开一路串口时从配置取初值（`uv_slot_alloc`），0 则先收着，且
   `fn_permille` 补成 `CIM_CONFIG_FN_SPLIT_DEF`，否则展开那一帧要从 0 高度算钳位。
-- 别的实例拖过（`cim_config_changes::fn_split`）由
-  `uartview_page_apply_fn_split()` 推给已开的那几路；**本窗口正在拖时不跟**
-  （`uv_page::sep_drag`），手底下的线突然跳走是最难解释的一种抖动。
+- 别的实例拖过**不会**推过来：分栏比例在 `state.json`（本机状态），不参与多开同步。
+  以前有个 `uartview_page_apply_fn_split()` 专门做这件事，随拆分一起删了——
+  `uv_page::sep_drag` 那个"本窗口正在拖时不跟"的判断也就没用了。
+- 换法则是：想让两个窗口一起变的，放 `config.json`；只描述"本机这次"的，放
+  `state.json`。分栏比例属于后者：两个窗口各看各的比例，拖谁的不影响另一个。
 - `avail` 从**视口**算：`cui_viewport_size().y - stack.y - 状态栏高`（`stack.y` 是
   上半页容器 `UV_STACK_ID` 上一帧的 y，页面顶上若还有标签条已经被它扣掉；状态栏高
   取 `UV_STATUS_ID` 上一帧的 h，没有就按 28 兜底）。**不要拿 stack 自己的上一帧
@@ -549,16 +551,18 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   - 气泡里的"保存/取消"**不能在气泡内部 `cui_popover_close`**：`cui_popover` 把
     自己的 id 压进了作用域，同一个字符串会算成另一个 id，气泡关不掉。做法是
     `uv_fav_dialog` 返回动作码，由调用点（星标的同一层作用域）关闭并发轻提示。
-- **单条发送面板的状态存在配置里**（`config.json` 的 `send.single`：text / append /
-  period_ms / hex / esc / rts / dtr），`uv_send_restore` 在分配槽位时铺回来，
+- **单条发送面板的状态存在 `state.json` 里**（`send.single`：text / append / hex /
+  esc / rts / dtr，**没有 period_ms**），`uv_send_restore` 在分配槽位时铺回来，
   `uv_send_persist` 每帧推一次（`cim_config_set_send_single` 自己逐字节比对，
-  变了才置 pending，配置模块去抖 0.6 秒再落盘）。**定时/循环的开关不存**：一启动
-  就往串口上自动发数据不是用户想要的。
-- **多条发送的指令条也存在配置里**（`send.multi.items[]`：text / note / enc /
-  append / on），顺序即数组顺序。周期是**一份**：`send.single.period_ms` 与
-  `send.multi.period_ms` 在配置模块里互相跟随（两个页签说的是同一个"每隔多久发
-  一次"，分开存只会让用户看到两个数字）；设置栏每帧只调 `cim_config_set_send_period`，
-  别顺手把整张表写一遍。
+  变了才置 pending，配置模块去抖 0.6 秒再落盘）。它在状态文件里，所以多开时
+  两个窗口各记各的草稿。**定时/循环的开关不存**：一启动就往串口上自动发数据
+  不是用户想要的。
+- **多条发送的指令条存在 `config.json` 里**（`send.multi.items[]`：text / note /
+  enc / append / on），顺序即数组顺序；**它参与多开同步**，别的实例改了条目这边
+  跟着变。周期是**一份**：`send.multi.period_ms`（config.json）是唯一落盘的地方，
+  内存里的 `cim_send_state.period_ms` 是镜像；在单条页签改周期也会写
+  `config.json`（因为它本来就是共享的那个数）。设置栏每帧只调
+  `cim_config_set_send_period`，别顺手把整张表写一遍。
 - **RTS/DTR 在每次打开串口（含临时关掉再接回、拔插后自动重连）后从串口读回来**：
   `win_serial_read_rts/read_dtr` 读 DCB 的 `fRtsControl`/`fDtrControl`。以前是反
   过来的——把界面记着的值硬写进线路，等于用上次的界面状态盖掉设备现在的状态；
@@ -660,12 +664,30 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
 
 - **只有一个配置入口：`src/appconfig.c/.h`**。界面代码不碰文件、不拼 JSON，只调
   getter / setter；新增配置项就在这里加字段（读、写、默认值三处一起改）。
-- 存放位置：`%LOCALAPPDATA%\<CIMTOOLS_APP_NAME>\config.json`，目录名由
-  `appconfig.h` 的 `CIMTOOLS_APP_NAME` 宏决定（当前 `CIMTools`）。第一次运行会把
-  默认值整份写出来，方便手改。
-- 写盘时机是"改了就写"：setter 立刻序列化到 `config.json.tmp`，`fflush` 之后用
+- **配置分成两份文件，按"要不要多开同步"划分**（这是最容易加错的地方）：
+  | 文件 | 语义 | 存什么 |
+  |---|---|---|
+  | `config.json` | 共享设置，**实时同步** | theme、accent、lexer.rules、find.history、uart.bauds、uart.favorites、send.multi（含 period_ms） |
+  | `state.json` | 本机状态，**只启动时读一次** | uart.fn_split、uart.last_baud、uart.ports、uart.lua_script、send.single（文本/编码/追加/RTS/DTR） |
+  判据是"另一个窗口改了，这边该不该跟着变"：主题、规则、收藏是用户对这台机器的偏好，
+  必须一致；"上次开哪个串口""输入框里那段命令"只是上一个动作的残留，同步它只会互相
+  打断（A 正在打字，B 启动把草稿换成自己的）。**加新字段时先回答这个问题再决定放哪**。
+- 目录：`%LOCALAPPDATA%\<CIMTOOLS_APP_NAME>\`，目录名由 `appconfig.h` 的
+  `CIMTOOLS_APP_NAME` 宏决定（当前 `CIMTools`）。两份文件各自在第一次运行时整份写出
+  （含默认值），方便手改。
+- 写盘时机是"改了就写"，但两份的写法不同：`config.json` 是**读-改-写**（拿
+  `config.lock` → 重新读盘 → 只覆盖本次改的子树 → 原子替换），`state.json` 是
+  **整份覆盖**（它没有别人的字段要保）。都走 `xxx.json.tmp` +
   `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING)` 原子替换。不要改成"退出时统一写"，
   用户会以为设置没保存。
+- 老版本（单文件）升级：`state.json` 不存在时，从 `config.json` 里把状态字段读进内存、
+  写进 `state.json`，再把它们从 `config.json` 删掉（`cfg_patch_shared` 末尾的 prune，
+  无条件执行）。所以**别在 `config.json` 里重新加回那些字段**——会被下一次写盘删掉，
+  而且 loader 也不会读。
+- 发送面板的**周期只有一个数**（两个页签说的是同一件事），它跟着 `send.multi` 存在
+  `config.json` 里；`state.json` 的 `send.single` 没有 `period_ms`，内存里的
+  `cim_send_state.period_ms` 只是镜像。改这条规则要同时改 `cfg_apply_send_shared` /
+  `cfg_apply_send_state` / 三个 setter，四处必须一致。
 - 不落盘就得靠每帧 tick 的唯一一项是**查找历史**：它由组件在"导航到结果"那一刻
   维护，宿主拿不到回调。主循环每帧调 `cim_config_tick()`，比一次 revision 整数，
   变了才写。加其它"组件侧被动变化"的配置时照这个模式做。
@@ -697,52 +719,60 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   `cim_config_set_baud_last()`），与上面的候选表不是一回事：候选表是"能选的档"，
   这个只有一个值，是主页「打开串口」预填的那个。**每次成功打开/调整速率都写一次**
   （内置档也写），主页在 `uv_draw_setup()` 开头调 `uv_setup_baud_sync()` 每帧对齐
-  它——所以别的实例连上设备后，这边还没打开串口的主页就已经显示新速率了。
-  编辑中的下拉不动（`cui_focused_id` 比对 `UV_SETUP_BAUD_ID`）。
+  它。它在 `state.json` 里，所以**别的实例连上设备后这边不会跟着变**——这是拆分之
+  后的有意行为（以前是共享的）。编辑中的下拉不动（`cui_focused_id` 比对
+  `UV_SETUP_BAUD_ID`）。
 - 最近串口是 MRU 列表（`cim_config_port_add()`，`ports[0]` 即上次打开的那个）；
-  首页在"当前没有选中项"时用它做默认值，设备不在了才退回列表第一项。
+  首页在"当前没有选中项"时用它做默认值，设备不在了才退回列表第一项。同样在
+  `state.json`，不同步。
 
 ### 多开：同一台机器跑多个实例
 
-程序支持多开（没有单实例互斥），多个实例**共享同一份** `config.json`。为此
-`appconfig.c` 做三件事，改这块代码前必须先理解它们：
+程序支持多开（没有单实例互斥）。**同一台机器上有两份文件，但只有 `config.json`
+参与多开协调**；`state.json` 各写各的（启动读一次、之后只写不读）。改这块代码前
+必须先理解下面几条：
 
-1. **写盘是"读-改-写"，不是"整份倒出去"**。`cfg_commit()` 的流程是：拿锁 →
-   重新读盘上的 JSON → 只覆盖本次 dirty 的那几个子树（`theme`/`accent`、
-   `lexer`、`find.history`、`uart.bauds`、`uart.last_baud`、`uart.ports`、
-   `uart.favorites`、`uart.fn_split`、`uart.lua_script`）→
-   临时文件 + 原子替换 → 放锁。所以另一个实例（或用户手工）写的字段、以及将来
-   版本新增的未知字段都不会被抹掉。**新增配置项时要同时加一个 `CFG_DIRTY_*` 位和
-   对应的 `cfg_patch_*`**，不要图省事把整个 root 重新生成一遍。
+1. **共享配置的写盘是"读-改-写"，不是"整份倒出去"**。`cfg_commit_shared()` 的流程
+   是：拿 `config.lock` → 重新读盘上的 JSON → 只覆盖本次 dirty 的那几个子树
+   （`theme`/`accent`、`lexer`、`find.history`、`uart.bauds`、`uart.favorites`、
+   `send.multi`）→ 临时文件 + 原子替换 → 放锁。所以另一个实例（或用户手工）写的
+   字段、以及将来版本新增的未知字段都不会被抹掉。**新增共享项时要同时加一个
+   `CFG_DIRTY_*` 位和对应的 `cfg_patch_*`**，不要图省事把整个 root 重新生成一遍。
+   新增**状态**项则写进 `cfg_patch_state()`（它不看位，整份覆盖写）。
 2. **互斥用锁文件** `%LOCALAPPDATA%\<APP>\config.lock`（`CreateFileW` 共享模式 0
    独占打开），不是命名互斥量：`Local\` 命名空间按会话隔离（同用户两个会话会拿
    到两把不冲突的锁，等于没锁），`Global\` 又要权限；文件锁还能在进程崩溃时由
    系统自动释放。等锁上限 200 ms，等不到就跳过、dirty 留着下一帧再试——配置晚
-   一帧落地没关系，卡住界面才是大事。
-3. **列表型配置写入时做并集**（`cfg_patch_history/bauds/ports`）：本地 MRU 顺序
-   在前，盘上有而本地没有的接在后面。并发下顺序只能近似，但一条都不能丢。
+   一帧落地没关系，卡住界面才是大事。`state.lock` 同样存在，但它只解决"两个进程
+   同时替换同一个文件"的竞争，不承担任何一致性职责。
+3. **列表型配置写入时做并集**（`cfg_patch_history/bauds`）：本地 MRU 顺序在前，
+   盘上有而本地没有的接在后面。并发下顺序只能近似，但一条都不能丢。
    因此目前**没有删除操作**——真要支持"删掉某一档波特率"，得再加墓碑标记。
    例外是**收藏**（`cfg_patch_favorites`，整表覆盖）：它有明确的删除动作，并集会让
    删掉的卡从盘上"复活"；写入又只发生在用户显式增删/置顶那一下，冲突窗口极小。
-   别的实例改了收藏由 `cfg_reload` 整份吸收（`cim_config_changes::favorites`）。
+   别的实例改了收藏由 `cfg_reload_shared()` 整份吸收
+   （`cim_config_changes::favorites`）。`uart.ports` 以前也在并集里，现在归状态文件，
+   直接整表覆盖。
 
 同步进来的一半：
 
 - 后台线程（`cfg_watch_proc`）用 `ReadDirectoryChangesW` 盯住配置目录，只认
-  `config.json`（`.tmp`/`.lock` 一律不理）；命中就置标志并
-  `PostMessage(hwnd, WM_NULL)` 把睡在消息循环里的主循环叫醒。窗口句柄由
-  `cim_config_attach_window()` 在 `cui_app_create()` 之后交给它。
+  `config.json`（`state.json` / `.tmp` / `.lock` 一律不理，否则自己写状态会把自己
+  叫醒）；命中就置标志并 `PostMessage(hwnd, WM_NULL)` 把睡在消息循环里的主循环
+  叫醒。窗口句柄由 `cim_config_attach_window()` 在 `cui_app_create()` 之后交给它。
 - 主循环在 `draw()` 的**最前面**调 `cim_config_tick()`（早于任何绘制，本帧就用
-  最新值）。它按顺序做三件事：补写上一帧没写成的 → 把组件侧的新查找历史落盘 →
-  盘上内容哈希与"自己上次写下的字节"不同就整份吸收，并返回 `cim_config_changes`。
+  最新值）。它按顺序做三件事：补写上一帧没写成的（两份都补）→ 把组件侧的新查找
+  历史落盘 → 盘上内容哈希与"自己上次写下的字节"不同就整份吸收，并返回
+  `cim_config_changes`。
 - `cim_config_changes` 只报"真的变了的部分"，`main.c` 据此增量刷新：
   `theme` → 改 `s->light` + `cui_set_accent`；`lexer` →
   `logview_page_reload_rules()` + `uartview_page_reload_rules()`；
-  `bauds` / `baud_last` → `uartview_page_sync_bauds()`。`history` 不用管（共享
-  对象就地替换，视图手里的指针一直有效）；`ports` 只在下次选默认值时用到；
-  `baud_last` 其实也由主页每帧自对齐，这里调一下只是为了顺手把新速率插进候选表。
-- 标量型配置（`theme`、`uart.last_baud`）没有并集语义：后写的就是最新值。别给它们
-  套 MRU 那套合并逻辑，否则"上次用的速率"会因为另一个实例的旧值被拽回去。
+  `bauds` → `uartview_page_sync_bauds()`。`history` 不用管（共享对象就地替换，
+  视图手里的指针一直有效）；`favorites` 由卡片区每帧从配置读。
+  **结构体里没有 `baud_last` / `ports` / `fn_split`**——它们在状态文件里，不会从
+  别人的改动里来，`uartview_page_apply_fn_split` 就是为此删掉的。
+- 标量型配置（`theme`）没有并集语义：后写的就是最新值。别给它们套 MRU 那套合并
+  逻辑。
 - 兜底：`ReadDirectoryChangesW` 在网络盘或某些安全软件下会丢通知，所以 tick 里
   每 1 秒还会 `GetFileAttributesExW` 一次（只比 mtime + 尺寸），丢了最迟 1 秒也能同步。
 - 换词法规则必须**先接新表、后放旧表**：视图里存的是 `cui_logview_rules*` 裸指针
@@ -942,6 +972,12 @@ python3 .agent/skills/cui-component-dev/scripts/measure_png.py build/verify/b.pn
 `$D/config.json`（改 `theme`、改某条规则颜色、或往 `uart.bauds` 里加一档），
 再截图看界面跟着变、状态栏出现"高亮规则已按配置更新"。**只改一个字段**还能
 顺带验证补丁写：写回之后文件里其它字段（尤其是手加的未知字段）必须原样还在。
+
+验收"`state.json` **不**被同步"要用同一个套路反着做：实例跑起来之后改
+`$D/state.json` 的 `uart.last_baud`（主页「打开串口」预填的就是它），再截图——
+**数值必须还是原来那个**；然后重启一次，同一张图应变成新值。注意每一次外部改动
+都要敲一下主循环才会出帧（`touch` 一下文件即可，watcher 会 `PostMessage` 唤醒），
+否则截图拍到的是改动之前的那一帧。
 
 ## 调试
 
@@ -1147,17 +1183,20 @@ git -c user.name="DeepSeek-V4.1-Flash" \
 - 波特率支持自定义输入（主页配置卡片与状态栏两处），选择器末项为「自定义…」，
   双击触发器也可直接编辑；确认后按数值大小插回候选表，展开时它就在列表里。
 - 主页「打开串口」预填的波特率是"上次真正用过的速率"（`uart.last_baud`）：打开
-  成功、实时调整成功、或在主页改了速率都会立刻记下来，重启后仍是它；别的实例
-  改了也会同步过来（运行中就能看到主页的数值变）。
+  成功、实时调整成功、或在主页改了速率都会立刻记下来，重启后仍是它。它在
+  `state.json` 里，**不会**被别的实例的改动推过来（以前会，拆分配置时改掉了）。
 - 状态栏的串口选择与主页卡片同格式 `COMx:设备描述`，切换串口时按冒号取端口名。
-- 配置持久化到 `%LOCALAPPDATA%\CIMTools\config.json`（宏 `CIMTOOLS_APP_NAME`）：
-  主题/强调色、11 条高亮规则、查找历史（全局共用，100 条 MRU）、自定义波特率、
-  默认波特率（`uart.last_baud`）、最近打开过的串口（MRU）、串口参数收藏、
-  功能区分栏比例（`uart.fn_split`）、Lua 页签上次打开的文件（`uart.lua_script`，
-  相对 script 根）。改一处写一次，见「配置与 JSON 持久化」。
-- 程序支持多开，多个实例共享同一份配置且实时同步：谁改了主题/规则/波特率，
+- 配置持久化到 `%LOCALAPPDATA%\CIMTools\`，**两份文件**（宏 `CIMTOOLS_APP_NAME`）：
+  - `config.json`（共享、实时同步）：主题/强调色、11 条高亮规则、查找历史
+    （全局共用，100 条 MRU）、自定义波特率、串口参数收藏、多条发送的指令表与周期；
+  - `state.json`（本机状态、只在启动时读）：默认波特率（`uart.last_baud`）、最近打开
+    过的串口（`uart.ports`）、功能区分栏比例（`uart.fn_split`）、Lua 页签上次打开的
+    文件（`uart.lua_script`，相对 script 根）、单条发送面板（`send.single`）。
+  改一处写一次，见「配置与 JSON 持久化」。
+- 程序支持多开：`config.json` 里的那些实时同步——谁改了主题/规则/波特率/收藏，
   其它实例下一次出帧（静止时由监听线程唤醒）就跟着变；写盘串行化在
-  `config.lock` 上，不会互相覆盖丢字段，见「多开：同一台机器跑多个实例」。
+  `config.lock` 上，不会互相覆盖丢字段。`state.json` 不同步，见「多开：同一台机器
+  跑多个实例」。
 - 首页在启动时默认选中上次打开过的串口；那个设备不在了（或没有记录）就用列表第一项。
 - 查找历史在标签页与串口面板之间共用：任意一处搜过的词，另一处按 Ctrl+F 就能捡回来。
 - 串口页是三段布局：接收日志 / 功能面板 / 状态栏，前两段之间的分隔条可拖拽调比例
@@ -1314,12 +1353,12 @@ git -c user.name="DeepSeek-V4.1-Flash" \
      "卡住了"，得有一行字说明白为什么。**重扫也要一起禁**——它会重建节点数组并
      重选文件，跑着的那个一旦落单，就成了"顶栏空着、虚拟机里还在跑"。
   8. **首帧恢复上次打开的文件**：`uv_lua_open` 读盘成功后记一笔
-     `cim_config_set_lua_script(rel)`（相对 script 根，落在 `config.json` 的
+     `cim_config_set_lua_script(rel)`（相对 script 根，落在 `state.json` 的
      `uart.lua_script`；只在**读到内容**时记，打不开的文件不该成为"下次要恢复的那个"）。
      `uv_lua_scan` 选谁有三级次序：原来那个 → 上次那个 → 第一个文件，后两级只在
      **没有未保存改动**时走（都等于换一份内容进缓冲，脏着换就是丢草稿）。记录的文件
      被删/改名自然回落到第一个，并把配置改写过去。**只在扫描时读一次**，别的实例
-     改这个字段不会把正在编辑的缓冲切走。
+     改这个字段不会把正在编辑的缓冲切走（它在状态文件里，本来也不同步）。
   9. **编辑缓冲是 1 MB 的定长数组**（`UV_LUA_SRC_CAP`）：`cui_code_editor` 本身
      **没有容量上限**（行列、分词、滚动全按 int，且只对视图内的行分词），"能编多大"
      完全由这个宏决定；原来的 64 KB 只是当时的保守取值。代价在这里列清楚：每页多占

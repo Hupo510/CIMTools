@@ -3,7 +3,13 @@
  * ----------------------------------------------------------------------------
  *  一、文件在哪
  * ----------------------------------------------------------------------------
- *      %LOCALAPPDATA%\CIMTools\config.json
+ *      %LOCALAPPDATA%\CIMTools\config.json    共享设置，多开时同步
+ *      %LOCALAPPDATA%\CIMTools\state.json     本机状态，只在启动时读一次
+ *
+ *  为什么拆成两份：前者是"用户对这台机器的偏好"（主题、规则、收藏），两个窗口
+ *  看到的必须一样；后者是"上一个动作的残留"（上次开的串口、输入框里的命令），
+ *  多开时同步它只会互相打断——A 窗口正在打字，B 窗口启动把草稿换成它自己的。
+ *  字段清单见 appconfig.h 文件头。
  *
  *  用 LOCALAPPDATA 而不是程序目录：安装到 Program Files 时那里通常不可写，
  *  而"每个用户一套配置"本来就更合理。目录不存在就建（只建一层）。
@@ -20,37 +26,51 @@
  * ----------------------------------------------------------------------------
  *  直接覆写正式文件时，如果进程在写到一半崩溃（或断电），留下的是半个 JSON：
  *  下次启动解析失败，用户的主题、历史、波特率全都回到默认值。先写
- *  `config.json.tmp`，写完再 MoveFileExW 原子替换，任何时刻正式文件要么是旧的
+ *  `xxx.json.tmp`，写完再 MoveFileExW 原子替换，任何时刻正式文件要么是旧的
  *  完整版、要么是新的完整版。
  *
  *  四、多开（同一台机器同时跑多个实例）—— 这是本文件最需小心的地方
  * ----------------------------------------------------------------------------
- *  ① 写盘不是"把内存里的整份模型倒出去"，而是**读-改-写**：拿锁 → 重新读盘上
- *     那份 JSON → 只覆盖本次真正改过的那几个子树（theme/accent、lexer、find、
- *     uart.bauds、uart.ports）→ 原子替换 → 放锁。别的实例写的字段原样留在盘上，
- *     不会因为我这份内存旧就被抹掉。代价是每次写多一次读盘 + 解析，配置只有
- *     几十 KB，而且写盘是用户操作触发的（点主题、加波特率），完全值得。
+ *  **只有 config.json 需要协调**，state.json 各写各的：
+ *  ① config.json 的写盘不是"把内存里的整份模型倒出去"，而是**读-改-写**：拿锁 →
+ *     重新读盘上那份 JSON → 只覆盖本次真正改过的那几个子树（theme/accent、
+ *     lexer、find、uart.bauds、uart.favorites、send.multi）→ 原子替换 → 放锁。
+ *     别的实例写的字段原样留在盘上，不会因为我这份内存旧就被抹掉。代价是每次写
+ *     多一次读盘 + 解析，配置只有几十 KB，而且写盘是用户操作触发的（点主题、
+ *     加波特率），完全值得。
  *  ② 互斥用**锁文件**（独占打开 `config.lock`）而不是命名互斥量：跨会话可用、
  *     进程崩了由系统自动释放、不需要任何权限。等锁最多 200 ms（正常写一次是
  *     毫秒级，等不到就说明撞上了一个很慢的对手），跳过这次写盘、dirty 位留着，
  *     下一帧 tick 再试——配置晚一帧落地没关系，卡住界面才是大事。
- *  ③ 列表型配置（波特率 / 最近串口 / 查找历史）写入时做**并集**：本地顺序在前，
- *     盘上有而本地没有的接在后面。并发下 MRU 的精确顺序无法保证，但一条都不能丢。
+ *  ③ 列表型配置（波特率 / 查找历史）写入时做**并集**：本地顺序在前，盘上有而
+ *     本地没有的接在后面。并发下 MRU 的精确顺序无法保证，但一条都不能丢。
  *  ④ 监听别人的改动：后台线程 ReadDirectoryChangesW 盯住配置目录，只认
- *     `config.json`（`.tmp`、`.lock` 一律不理）；命中就置标志 + PostMessage 敲一下
- *     主循环（界面静止时它睡在消息循环里，不敲不会出帧，也就不会有人去同步）。
+ *     `config.json`（`state.json`、`.tmp`、`.lock` 一律不理）；命中就置标志 +
+ *     PostMessage 敲一下主循环（界面静止时它睡在消息循环里，不敲不会出帧，
+ *     也就不会有人去同步）。
  *  ⑤ 主循环每帧 tick 一次：盘上内容的哈希与"我自己上次写下的字节"不同，才整份
  *     吸收；相同就说明是自己刚写的，什么都不做（否则自己的写会触发自己重载）。
  *  ⑥ 兜底：ReadDirectoryChangesW 在网络盘、某些安全软件下面会丢通知，所以 tick
  *     里每秒还会 stat 一次（只比 mtime + 尺寸）。丢了通知最迟 1 秒也能同步。
+ *  ⑦ state.json 走另一条路：不监听、不吸收、不比对。写的时候拿 `state.lock`
+ *     只是防止两个实例同时替换同一个文件（否则可能一个的 tmp 被另一个 rename
+ *     掉），写完就放，谁写的算谁的。
  *
- *  五、字段缺失 / 类型不对怎么办
+ *  五、首次升级（只有老的单文件配置）
+ * ----------------------------------------------------------------------------
+ *  老版本把状态也写在 config.json 里。启动时如果 state.json 不存在，就把这些
+ *  字段从 config.json 读到内存、整份写进 state.json，再把它们从 config.json
+ *  删掉（`cfg_patch` 末尾的 prune）。判定条件是"state.json 不存在"而不是
+ *  "config.json 里有没有那些键"：用户可能把 state.json 删了想重置状态，这时
+ *  重新从老字段迁移一次是符合他预期的。
+ *
+ *  六、字段缺失 / 类型不对怎么办
  * ----------------------------------------------------------------------------
  *  一律"回默认值"（不是"保留上一份"）。这样加字段不需要写迁移代码，用户手改坏了
  *  某个字段也只影响那一个字段。唯一的例外是整份文件解析失败：这时保留当前内存里
  *  的设置不动（多半是用户正在编辑器里改到一半），等他存好下一份干净的再吸收。
  *
- *  六、监听线程里能用什么
+ *  七、监听线程里能用什么
  * ----------------------------------------------------------------------------
  *  只用 Win32 API（CreateFile / ReadDirectoryChangesW / PostMessage /
  *  InterlockedExchange），不碰 CRT，也不碰 g 里除 `watch_hit` / `wake` 之外的字段。
@@ -123,19 +143,32 @@ static const char *const k_accent_names[] = {
 };
 #define CFG_ACCENT_COUNT ((int)(sizeof k_accent_names / sizeof k_accent_names[0]))
 
-/* 待写盘的子树。setter 只置位，真正落盘由 cfg_commit() 统一做：一次用户操作
- * 可能同时改好几处，攒在一个事务里只写一次文件。 */
-#define CFG_DIRTY_THEME   0x01u
-#define CFG_DIRTY_LEXER   0x02u
-#define CFG_DIRTY_HISTORY 0x04u
-#define CFG_DIRTY_BAUD    0x08u
-#define CFG_DIRTY_PORTS   0x10u
-#define CFG_DIRTY_DEFBAUD 0x20u
-#define CFG_DIRTY_SEND    0x40u
-#define CFG_DIRTY_FAV     0x80u
-#define CFG_DIRTY_FNSPLIT 0x100u
-#define CFG_DIRTY_LUASCRIPT 0x200u
-#define CFG_DIRTY_ALL     0x3FFu
+/* 待写盘的子树。setter 只置位，真正落盘由 cfg_commit_shared() / cfg_commit_state()
+ * 统一做：一次用户操作可能同时改好几处，攒在一个事务里只写一次文件。
+ *
+ * 分两组，对应两个文件——这是本文件里最容易搞混的地方，改字段前先确认它属于
+ * 哪一组（字段归属见 appconfig.h 文件头的那张表）。 */
+#define CFG_DIRTY_THEME    0x001u   /* config.json */
+#define CFG_DIRTY_LEXER    0x002u
+#define CFG_DIRTY_HISTORY  0x004u
+#define CFG_DIRTY_BAUD     0x008u
+#define CFG_DIRTY_FAV      0x010u
+#define CFG_DIRTY_SEND     0x020u   /* send.multi：指令表 + 周期 */
+#define CFG_DIRTY_PRUNE    0x040u   /* 只是把老的单文件字段从 config.json 里删掉 */
+#define CFG_DIRTY_ALL      0x07Fu
+
+#define CFG_SDIRTY_FNSPLIT  0x01u   /* state.json */
+#define CFG_SDIRTY_DEFBAUD  0x02u
+#define CFG_SDIRTY_PORTS    0x04u
+#define CFG_SDIRTY_SEND     0x08u   /* send.single：文本/编码/追加/RTS/DTR */
+#define CFG_SDIRTY_LUASCRIPT 0x10u
+#define CFG_SDIRTY_ALL      0x1Fu
+
+/* 老版本写进 config.json 的状态字段。迁移时从这里搬到 state.json，之后只要
+ * config.json 被写一次就把它们删掉（见 cfg_patch）。 */
+static const char *const k_legacy_uart_keys[] = {
+    "fn_split", "last_baud", "ports", "lua_script"
+};
 
 /* FNV-1a 64：比 CRC32 少一层查表，用来判断"盘上这份内容是不是我自己写的"。 */
 static unsigned long long cfg_hash(const void *data, size_t len) {
@@ -150,15 +183,18 @@ static unsigned long long cfg_hash(const void *data, size_t len) {
  * ==========================================================================*/
 typedef struct {
     bool ready;                 /* 已经尝试过 load（成功与否都算） */
-    bool loaded_ok;             /* 这次确实读到了可用文件 */
+    bool loaded_ok;             /* 这次确实读到了至少一份可用文件 */
 
     bool light;                 /* false = 深色（与旧版默认一致） */
     int accent;                 /* cui_accent，默认 CUI_ACCENT_BLUE */
 
     wchar_t dir_w[512];
-    wchar_t path_w[640];
-    wchar_t lock_w[700];
+    wchar_t path_w[640];        /* config.json（共享） */
+    wchar_t lock_w[700];        /* config.lock */
+    wchar_t state_w[640];       /* state.json（状态） */
+    wchar_t state_lock_w[700];  /* state.lock */
     char path_u8[1024];
+    char state_u8[1024];
     char dir_u8[512];
 
     /* 词法规则：pattern 深拷贝到下面的二维数组，rules[i].pattern 指过来 */
@@ -189,19 +225,23 @@ typedef struct {
 
     /* 单条发送面板：界面每帧把当前值推过来（cim_config_set_send_single），
      * 变了才置 pending，去抖 0.6 秒再落盘——文本框每敲一个字都要写盘的话
-     * 磁盘和锁都受不了。 */
+     * 磁盘和锁都受不了。落到 state.json；period_ms 是共享那份的镜像。 */
     cim_send_state send;
-    /* 多条发送的指令条：与单条共用 period_ms，条目各自带编码/追加/勾选。 */
+    /* 多条发送的指令条：与单条共用 period_ms，条目各自带编码/追加/勾选。
+     * 落到 config.json（数组也是"共享设置"，见 appconfig.h）。 */
     cim_send_multi multi;
     bool send_pending;
     unsigned long long send_at;
 
-    /* ---- 多实例同步 ---- */
-    unsigned dirty;                      /* 待写盘的 CFG_DIRTY_* 位 */
+    /* ---- 多实例同步（只对 config.json）---- */
+    unsigned dirty;                      /* 待写 config.json 的 CFG_DIRTY_* 位 */
     unsigned long long disk_hash;        /* 盘上那份内容的哈希（自己写的/刚读的） */
     unsigned long long bad_hash;         /* 解析失败的那份内容，避免每帧重试同一个坏文件 */
     unsigned long long file_sig;         /* stat 兜底用：mtime + 尺寸 */
     unsigned long long poll_at;          /* 上次 stat 的时刻（GetTickCount64） */
+
+    /* ---- 本机状态（state.json）：只写不读、不与别人比对 ---- */
+    unsigned sdirty;                     /* 待写 state.json 的 CFG_SDIRTY_* 位 */
 
     HANDLE watch_thread;
     HANDLE watch_stop;
@@ -271,12 +311,17 @@ static void cfg_make_path(void) {
 
     _snwprintf(g.path_w, sizeof g.path_w / sizeof g.path_w[0], L"%ls\\config.json", g.dir_w);
     _snwprintf(g.lock_w, sizeof g.lock_w / sizeof g.lock_w[0], L"%ls\\config.lock", g.dir_w);
+    _snwprintf(g.state_w, sizeof g.state_w / sizeof g.state_w[0], L"%ls\\state.json", g.dir_w);
+    _snwprintf(g.state_lock_w, sizeof g.state_lock_w / sizeof g.state_lock_w[0],
+               L"%ls\\state.lock", g.dir_w);
     /* 目录不存在就建；已存在时 CreateDirectory 返回 FALSE + ERROR_ALREADY_EXISTS，
      * 这种情况不需要处理。这里只管一层，与 LOCALAPPDATA 一定存在的前提一致。 */
     CreateDirectoryW(g.dir_w, NULL);
 
     if (!WideCharToMultiByte(CP_UTF8, 0, g.path_w, -1, g.path_u8, (int)sizeof g.path_u8, NULL, NULL))
         g.path_u8[0] = 0;
+    if (!WideCharToMultiByte(CP_UTF8, 0, g.state_w, -1, g.state_u8, (int)sizeof g.state_u8, NULL, NULL))
+        g.state_u8[0] = 0;
 }
 
 /* ============================================================================
@@ -373,8 +418,33 @@ static void cfg_apply_history(const json_t *root) {
     }
 }
 
-static void cfg_apply_uart(const json_t *root) {
+/* 自定义波特率表（共享设置）。状态那几项在同目录的 cfg_apply_uart_state 里——
+ * 拆两半是因为它们写进两个不同的文件，重载时也只该动属于自己的那一份。 */
+static void cfg_apply_uart_shared(const json_t *root) {
     g.baud_count = 0;
+    json_t *uart = json_object_get(root, "uart");
+    if (!json_is_object(uart)) return;
+
+    json_t *list = json_object_get(uart, "bauds");
+    if (json_is_array(list)) {
+        size_t n = json_array_size(list);
+        for (size_t i = 0; i < n && g.baud_count < CIM_CONFIG_BAUD_MAX; i++) {
+            json_t *item = json_array_get(list, i);
+            if (!json_is_integer(item)) continue;
+            json_int_t v = json_integer_value(item);
+            if (v < 50 || v > 4000000) continue;
+            /* 去重：同一个速率出现两次（用户手改过）时只留第一个 */
+            bool dup = false;
+            for (int k = 0; k < g.baud_count; k++) if (g.baud[k] == (int)v) dup = true;
+            if (!dup) g.baud[g.baud_count++] = (int)v;
+        }
+    }
+}
+
+/* 串口相关的本机状态：分栏比例、默认波特率、最近串口、Lua 上次打开的脚本。
+ * 布局与老的单文件配置完全一致（同一个 uart 子树），所以迁移时把老 root 直接
+ * 传进来就能读出来。 */
+static void cfg_apply_uart_state(const json_t *root) {
     g.port_count = 0;
     g.baud_last = 0;
     g.fn_split = CIM_CONFIG_FN_SPLIT_DEF;
@@ -408,20 +478,6 @@ static void cfg_apply_uart(const json_t *root) {
         if (v >= 50 && v <= 4000000) g.baud_last = (int)v;
     }
 
-    json_t *list = json_object_get(uart, "bauds");
-    if (json_is_array(list)) {
-        size_t n = json_array_size(list);
-        for (size_t i = 0; i < n && g.baud_count < CIM_CONFIG_BAUD_MAX; i++) {
-            json_t *item = json_array_get(list, i);
-            if (!json_is_integer(item)) continue;
-            json_int_t v = json_integer_value(item);
-            if (v < 50 || v > 4000000) continue;
-            /* 去重：同一个速率出现两次（用户手改过）时只留第一个 */
-            bool dup = false;
-            for (int k = 0; k < g.baud_count; k++) if (g.baud[k] == (int)v) dup = true;
-            if (!dup) g.baud[g.baud_count++] = (int)v;
-        }
-    }
     json_t *ports = json_object_get(uart, "ports");
     if (json_is_array(ports)) {
         size_t n = json_array_size(ports);
@@ -482,49 +538,24 @@ static void cfg_apply_favorites(const json_t *root) {
  * 动作，停手 0.6 秒后写一次。比"每帧写"省掉成百次 JSON 序列化 + 文件替换。 */
 #define CFG_SEND_DEBOUNCE_MS 600
 
-static void cfg_apply_send(const json_t *root) {
-    if (g.send_pending) return;   /* 本地刚改过：盘上那份是旧的，别拿它盖掉用户正在打的字 */
-    memset(&g.send, 0, sizeof g.send);
-    g.send.cr_index = 0;                       /* CRLF */
-    g.send.period_ms = CFG_SEND_PERIOD_DEF;
+/* 多条发送（共享设置）。整表 + 周期都在这儿；周期是"一份"——两个页签说的是
+ * 同一个"每隔多久发一次"，所以单条面板那份只是镜像，由本函数末尾同步过去。 */
+static void cfg_apply_send_shared(const json_t *root) {
+    /* 本地刚改过、还没写盘：盘上那份是旧的，别拿它盖掉用户正在打的字。
+     * 判据用 dirty 位而不是 send_pending——pending 只管去抖计时，而"脏"才是
+     * "这份内存比盘上新"的准确说法。 */
+    if (g.dirty & CFG_DIRTY_SEND) return;
+
     memset(&g.multi, 0, sizeof g.multi);
     g.multi.period_ms = CFG_SEND_PERIOD_DEF;
 
     json_t *send = json_object_get(root, "send");
-    json_t *single = json_object_get(send, "single");
-    if (json_is_object(single)) {
-        json_t *text = json_object_get(single, "text");
-        if (json_is_string(text)) {
-            const char *v = json_string_value(text);
-            snprintf(g.send.text, sizeof g.send.text, "%s", v ? v : "");
-        }
-        json_t *cr = json_object_get(single, "append");
-        if (json_is_integer(cr)) {
-            json_int_t v = json_integer_value(cr);
-            if (v >= 0 && v <= 3) g.send.cr_index = (int)v;
-        }
-        json_t *period = json_object_get(single, "period_ms");
-        if (json_is_integer(period)) {
-            json_int_t v = json_integer_value(period);
-            if (v >= CFG_SEND_PERIOD_MIN && v <= CFG_SEND_PERIOD_MAX) g.send.period_ms = (int)v;
-        }
-        g.send.hex = json_is_true(json_object_get(single, "hex"));
-        g.send.esc = json_is_true(json_object_get(single, "esc"));
-        g.send.rts = json_is_true(json_object_get(single, "rts"));
-        g.send.dtr = json_is_true(json_object_get(single, "dtr"));
-    }
-
-    /* 多条发送：{"period_ms": n, "items": [{text,note,enc,append,on}, ...]} */
-    bool have_multi_period = false;
     json_t *multi = json_object_get(send, "multi");
     if (json_is_object(multi)) {
         json_t *period = json_object_get(multi, "period_ms");
         if (json_is_integer(period)) {
             json_int_t v = json_integer_value(period);
-            if (v >= CFG_SEND_PERIOD_MIN && v <= CFG_SEND_PERIOD_MAX) {
-                g.multi.period_ms = (int)v;
-                have_multi_period = true;
-            }
+            if (v >= CFG_SEND_PERIOD_MIN && v <= CFG_SEND_PERIOD_MAX) g.multi.period_ms = (int)v;
         }
         json_t *items = json_object_get(multi, "items");
         if (json_is_array(items)) {
@@ -560,15 +591,42 @@ static void cfg_apply_send(const json_t *root) {
             }
         }
     }
-    /* 周期是**一份**：两个页签说的是同一个"每隔多久发一次"，分开存只会让用户
-     * 在两个页签里看到两个数字。谁在盘上有值就以谁为准，另一个跟着它走。 */
-    if (have_multi_period) g.send.period_ms = g.multi.period_ms;
-    else g.multi.period_ms = g.send.period_ms;
+    /* 周期只有一份，以本条表里的为准；单条面板那份跟着走（它不写进 state.json）。 */
+    if (!(g.sdirty & CFG_SDIRTY_SEND)) g.send.period_ms = g.multi.period_ms;
 }
 
-/* 整份应用（root 为 NULL 就是"全用默认值"）。文件是权威的：缺什么就回什么默认，
- * 不保留上一份的残值——否则用户把某个字段删掉之后界面不会有任何变化。 */
-static void cfg_apply(const json_t *root) {
+/* 单条发送面板（本机状态）：文本、编码、追加、RTS/DTR。
+ * period_ms 在文件里**没有**（它跟着多条的周期走），所以这里不读它，只在最后
+ * 把共享那份的值同步过来。 */
+static void cfg_apply_send_state(const json_t *root) {
+    if (g.sdirty & CFG_SDIRTY_SEND) return;   /* 本地有没写盘的草稿，别覆盖 */
+
+    memset(&g.send, 0, sizeof g.send);
+    g.send.cr_index = 0;                       /* CRLF */
+    g.send.period_ms = g.multi.period_ms;
+
+    json_t *single = json_object_get(json_object_get(root, "send"), "single");
+    if (json_is_object(single)) {
+        json_t *text = json_object_get(single, "text");
+        if (json_is_string(text)) {
+            const char *v = json_string_value(text);
+            snprintf(g.send.text, sizeof g.send.text, "%s", v ? v : "");
+        }
+        json_t *cr = json_object_get(single, "append");
+        if (json_is_integer(cr)) {
+            json_int_t v = json_integer_value(cr);
+            if (v >= 0 && v <= 3) g.send.cr_index = (int)v;
+        }
+        g.send.hex = json_is_true(json_object_get(single, "hex"));
+        g.send.esc = json_is_true(json_object_get(single, "esc"));
+        g.send.rts = json_is_true(json_object_get(single, "rts"));
+        g.send.dtr = json_is_true(json_object_get(single, "dtr"));
+    }
+}
+
+/* 整份应用共享设置（root 为 NULL 就是"全用默认值"）。文件是权威的：缺什么就回
+ * 什么默认，不保留上一份的残值——否则用户把某个字段删掉之后界面不会有任何变化。 */
+static void cfg_apply_shared(const json_t *root) {
     g.light = false;                         /* 深色优先，见 main.c 的注释 */
     g.accent = CUI_ACCENT_BLUE;
 
@@ -586,9 +644,16 @@ static void cfg_apply(const json_t *root) {
     }
     cfg_apply_rules(root);
     cfg_apply_history(root);
-    cfg_apply_uart(root);
+    cfg_apply_uart_shared(root);
     cfg_apply_favorites(root);
-    cfg_apply_send(root);
+    cfg_apply_send_shared(root);
+}
+
+/* 整份应用本机状态。**只在启动时调一次**（以及迁移时）；运行期不吸收——
+ * state.json 不参与多实例同步。root 传老的单文件配置也能读（布局一致）。 */
+static void cfg_apply_state(const json_t *root) {
+    cfg_apply_uart_state(root);
+    cfg_apply_send_state(root);
 }
 
 /* ============================================================================
@@ -597,6 +662,8 @@ static void cfg_apply(const json_t *root) {
  *  吸收外部改动时，界面只该被推"真的变了"的那几块：主题变了才切主题，规则变了
  *  才重编规则。逐字段比对太啰嗦，这里给每块算一个 64 位指纹，应用前后各算一次，
  *  不相等就是变了。碰撞概率 2^-64，对"要不要刷新界面"这种判断完全够用。
+ *
+ *  只有**共享设置**需要指纹：state.json 压根不重载，没有"变没变"可问。
  * ==========================================================================*/
 static unsigned long long cfg_sig_theme(void) {
     unsigned v[2] = { g.light ? 1u : 0u, (unsigned)g.accent };
@@ -646,19 +713,6 @@ static unsigned long long cfg_sig_bauds(void) {
     return cfg_hash(g.baud, sizeof g.baud[0] * (size_t)g.baud_count) ^ h;
 }
 
-/* 默认波特率只是一个整数，直接比；与 bauds 分开算，因为两者独立变化
- * （列表可能没变，只有"上次用的那个"变了，界面只需改预填值）。 */
-static unsigned long long cfg_sig_defbaud(void) {
-    return (unsigned long long)(unsigned)g.baud_last;
-}
-
-static unsigned long long cfg_sig_ports(void) {
-    unsigned long long h = 1469598103934665603ULL ^ (unsigned long long)g.port_count;
-    for (int i = 0; i < g.port_count; i++)
-        for (const char *c = g.ports[i]; *c; c++) { h ^= (unsigned char)*c; h *= 1099511628211ULL; }
-    return h;
-}
-
 /* 收藏表：顺序也是内容的一部分（0 号是卡片区最前），所以按位置逐字段算，
  * 不能排序后再比。 */
 static unsigned long long cfg_sig_favorites(void) {
@@ -673,11 +727,6 @@ static unsigned long long cfg_sig_favorites(void) {
     return h;
 }
 
-/* 分栏比例：一个整数，直接比（同默认波特率）。 */
-static unsigned long long cfg_sig_fnsplit(void) {
-    return (unsigned long long)(unsigned)g.fn_split;
-}
-
 /* ============================================================================
  *  七、文件读写
  * ==========================================================================*/
@@ -687,10 +736,10 @@ static unsigned long long cfg_sig_fnsplit(void) {
  * 共享模式特意带上 FILE_SHARE_DELETE：CRT 的 fopen 默认不带它，只要我们正在读，
  * 另一个实例的 MoveFileEx 替换就会失败。这里读的是几 KB，删掉这个限制省掉一整类
  * "写盘偶发失败"。 */
-static char *cfg_read_file(size_t *out_len) {
+static char *cfg_read_file(const wchar_t *path, size_t *out_len) {
     *out_len = 0;
-    if (!g.path_w[0]) return NULL;
-    HANDLE h = CreateFileW(g.path_w, GENERIC_READ,
+    if (!path || !path[0]) return NULL;
+    HANDLE h = CreateFileW(path, GENERIC_READ,
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) return NULL;
@@ -715,9 +764,9 @@ static char *cfg_read_file(size_t *out_len) {
 
 /* 读盘上的 JSON。文件不存在或解析失败都返回 NULL——调用方当作"从空白开始"，
  * 也就是下一次写盘会重建一份完整文件。 */
-static json_t *cfg_read_root(void) {
+static json_t *cfg_read_root(const wchar_t *path) {
     size_t len = 0;
-    char *bytes = cfg_read_file(&len);
+    char *bytes = cfg_read_file(path, &len);
     if (!bytes) return NULL;
     json_t *root = json_loadb(bytes, len, 0, NULL);
     free(bytes);
@@ -737,33 +786,36 @@ static bool cfg_replace_file(const wchar_t *tmp, const wchar_t *dst) {
     return false;
 }
 
-/* 当前文件的 stat 指纹（mtime + 尺寸）。读不到（文件不存在）返回 0。 */
-static unsigned long long cfg_stat_now(void) {
+/* 文件的 stat 指纹（mtime + 尺寸）。读不到（文件不存在）返回 0。
+ * 只有 config.json 用得到：state.json 不靠 stat 判断任何事。 */
+static unsigned long long cfg_stat_now(const wchar_t *path) {
     WIN32_FILE_ATTRIBUTE_DATA attr;
-    if (!g.path_w[0]) return 0;
-    if (!GetFileAttributesExW(g.path_w, GetFileExInfoStandard, &attr)) return 0;
+    if (!path || !path[0]) return 0;
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &attr)) return 0;
     unsigned long long t = ((unsigned long long)attr.ftLastWriteTime.dwHighDateTime << 32)
                          | attr.ftLastWriteTime.dwLowDateTime;
     return t ^ ((unsigned long long)attr.nFileSizeLow << 1);
 }
 
-/* 序列化整棵 root 并原子落盘。成功后记住这串字节的哈希——监听线程看到自己这次
- * 写入时，靠它认出"是我写的"，不至于自己触发自己重载。 */
-static bool cfg_write_root(const json_t *root) {
-    if (!g.path_w[0]) return false;
+/* 序列化整棵 root 并原子落盘。out_hash / out_sig 不为 NULL 时写入"这次写下的
+ * 字节哈希"与"写完后的文件 stat"——监听线程看到自己这次写入时，靠它认出
+ * "是我写的"，不至于自己触发自己重载（state.json 不监听，所以传 NULL）。 */
+static bool cfg_write_json(const json_t *root, const wchar_t *path,
+                           unsigned long long *out_hash, unsigned long long *out_sig) {
+    if (!path || !path[0]) return false;
     const size_t flags = JSON_INDENT(2) | JSON_ENSURE_ASCII;
     /* JSON_ENSURE_ASCII：非 ASCII 一律 \u 转义，文件本身永远是纯 ASCII，
      * 用什么编码打开都不会乱码；JSON_INDENT 只为手改时能看懂。 */
     size_t need = json_dumpb(root, NULL, 0, flags);
-    if (!need) { cfg_warn("dump failed", g.path_w); return false; }
+    if (!need) { cfg_warn("dump failed", path); return false; }
     char *buf = (char *)malloc(need + 1);
     if (!buf) return false;
     size_t n = json_dumpb(root, buf, need, flags);
-    if (!n || n > need) { free(buf); cfg_warn("dump truncated", g.path_w); return false; }
+    if (!n || n > need) { free(buf); cfg_warn("dump truncated", path); return false; }
     buf[n++] = '\n';      /* 收尾换行：编辑器打开时不会把最后一行并上来 */
 
     wchar_t tmp[720];
-    _snwprintf(tmp, sizeof tmp / sizeof tmp[0], L"%ls.tmp", g.path_w);
+    _snwprintf(tmp, sizeof tmp / sizeof tmp[0], L"%ls.tmp", path);
     bool ok = false;
     FILE *f = _wfopen(tmp, L"wb");
     if (!f) {
@@ -776,14 +828,13 @@ static bool cfg_write_root(const json_t *root) {
     if (fclose(f) != 0) ok = false;
     if (ok) {
         /* 原子替换：要么旧文件完整，要么新文件完整，不存在半截 JSON。 */
-        ok = cfg_replace_file(tmp, g.path_w);
-        if (!ok) cfg_warn("replace failed", g.path_w);
+        ok = cfg_replace_file(tmp, path);
+        if (!ok) cfg_warn("replace failed", path);
     }
     if (!ok) _wremove(tmp);
     else {
-        g.disk_hash = cfg_hash(buf, n);
-        g.file_sig = cfg_stat_now();
-        g.poll_at = GetTickCount64();
+        if (out_hash) *out_hash = cfg_hash(buf, n);
+        if (out_sig) *out_sig = cfg_stat_now(path);
     }
     free(buf);
     return ok;
@@ -803,10 +854,10 @@ static bool cfg_write_root(const json_t *root) {
 #define CFG_LOCK_TRIES 20
 #define CFG_LOCK_WAIT_MS 10
 
-static HANDLE cfg_lock_acquire(void) {
-    if (!g.lock_w[0]) return NULL;
+static HANDLE cfg_lock_acquire(const wchar_t *path) {
+    if (!path || !path[0]) return NULL;
     for (int i = 0; i < CFG_LOCK_TRIES; i++) {
-        HANDLE h = CreateFileW(g.lock_w, GENERIC_READ | GENERIC_WRITE,
+        HANDLE h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE,
                                0 /* 独占：共享模式为 0 就是别的进程打不开 */, NULL,
                                OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
         if (h != INVALID_HANDLE_VALUE) return h;
@@ -961,7 +1012,11 @@ static void cfg_patch_bauds(json_t *root) {
     json_object_set_new(uart, "bauds", out);
 }
 
-/* 功能区分栏比例：同样是标量，后写的就是最新的（谁刚拖过就是谁的）。 */
+/* ---- 以下这批 patch 写的都是 state.json（本机状态）----
+ * 布局刻意与老的单文件配置保持一致（同样的 uart / send 子树），于是迁移时
+ * 把老 config.json 的 root 直接交给 cfg_apply_state 就能读出来，不用第二套解析。 */
+
+/* 功能区分栏比例：标量，后写的就是最新的（谁刚拖过就是谁的）。 */
 static void cfg_patch_fnsplit(json_t *root) {
     json_t *uart = json_object_get(root, "uart");
     if (!json_is_object(uart)) {
@@ -972,8 +1027,7 @@ static void cfg_patch_fnsplit(json_t *root) {
 }
 
 /* Lua 页签上次打开的文件：标量，后写的就是最新的——它记录的是**这台机器上
- * 最近一次在这里打开的文件**，没有"并集"可谈（两个实例各开一个脚本，最后
- * 写的那个是下次启动要恢复的）。空串就写空串，不删键：字段存在与否不该成为
+ * 最近一次在这里打开的文件**。空串就写空串，不删键：字段存在与否不该成为
  * "用户清过记录"和"从没记录过"的两种状态。 */
 static void cfg_patch_luascript(json_t *root) {
     json_t *uart = json_object_get(root, "uart");
@@ -995,32 +1049,12 @@ static void cfg_patch_defbaud(json_t *root) {
     json_object_set_new(uart, "last_baud", json_integer(g.baud_last));
 }
 
-static void cfg_patch_ports(json_t *root) {    char merged[CIM_CONFIG_PORT_MAX][CIM_CONFIG_PORT_CAP];
-    int n = g.port_count;
-    if (n > CIM_CONFIG_PORT_MAX) n = CIM_CONFIG_PORT_MAX;
-    memcpy(merged, g.ports, sizeof merged[0] * (size_t)n);
-
-    json_t *uart = json_object_get(root, "uart");
-    json_t *list = json_is_object(uart) ? json_object_get(uart, "ports") : NULL;
-    if (json_is_array(list)) {
-        size_t cnt = json_array_size(list);
-        for (size_t i = 0; i < cnt && n < CIM_CONFIG_PORT_MAX; i++) {
-            json_t *item = json_array_get(list, i);
-            if (!json_is_string(item) || !json_string_length(item)) continue;
-            const char *name = json_string_value(item);
-            if (strlen(name) >= CIM_CONFIG_PORT_CAP) continue;
-            bool dup = false;
-            for (int k = 0; k < n; k++) if (!strcmp(merged[k], name)) dup = true;
-            if (dup) continue;
-            snprintf(merged[n], sizeof merged[0], "%s", name);
-            n++;
-        }
-    }
-    memcpy(g.ports, merged, sizeof merged[0] * (size_t)n);
-    g.port_count = n;
-
+/* 最近打开的串口：整表覆盖。它是"我上次开的是哪一路"，没有跟别人并集的必要
+ * （并集只在共享设置里有意义；这里多开本来就各记各的）。 */
+static void cfg_patch_ports(json_t *root) {
     json_t *out = json_array();
-    for (int i = 0; i < n; i++) json_array_append_new(out, json_string(merged[i]));
+    for (int i = 0; i < g.port_count; i++) json_array_append_new(out, json_string(g.ports[i]));
+    json_t *uart = json_object_get(root, "uart");
     if (!json_is_object(uart)) {
         uart = json_object();
         json_object_set_new(root, "uart", uart);
@@ -1028,9 +1062,10 @@ static void cfg_patch_ports(json_t *root) {    char merged[CIM_CONFIG_PORT_MAX][
     json_object_set_new(uart, "ports", out);
 }
 
-/* 发送面板。整棵 "send.single" / "send.multi" 覆盖（这是"最后一次用过的样子"，
- * 没有并集可言）。 */
-static void cfg_patch_send(json_t *root) {
+/* 单条发送面板：整棵 "send.single" 覆盖（这是"最后一次用过的样子"）。
+ * period_ms 不写：周期只有一份，属于多条的指令表（config.json 里的
+ * send.multi.period_ms），这里再存一份就是两个真相。 */
+static void cfg_patch_send_single(json_t *root) {
     json_t *send = json_object_get(root, "send");
     if (!json_is_object(send)) {
         send = json_object();
@@ -1039,13 +1074,32 @@ static void cfg_patch_send(json_t *root) {
     json_t *single = json_object();
     json_object_set_new(single, "text", json_string(g.send.text));
     json_object_set_new(single, "append", json_integer(g.send.cr_index));
-    json_object_set_new(single, "period_ms", json_integer(g.send.period_ms));
     json_object_set_new(single, "hex", json_boolean(g.send.hex));
     json_object_set_new(single, "esc", json_boolean(g.send.esc));
     json_object_set_new(single, "rts", json_boolean(g.send.rts));
     json_object_set_new(single, "dtr", json_boolean(g.send.dtr));
     json_object_set_new(send, "single", single);
+}
 
+/* state.json 是整份覆盖写的，所以这里不看 sdirty：把当前状态全部摆一遍。
+ * 字段总量固定（几个整数 + 一段文本），dump 出来几百字节，比读盘再合并省事。 */
+static void cfg_patch_state(json_t *root) {
+    if (!json_is_integer(json_object_get(root, "version")))
+        json_object_set_new(root, "version", json_integer(1));
+    cfg_patch_fnsplit(root);
+    cfg_patch_luascript(root);
+    cfg_patch_defbaud(root);
+    cfg_patch_ports(root);
+    cfg_patch_send_single(root);
+}
+
+/* 多条发送的指令表 + 周期（共享设置）。整表覆盖（顺序即语义，没有"并集"）。 */
+static void cfg_patch_send_multi(json_t *root) {
+    json_t *send = json_object_get(root, "send");
+    if (!json_is_object(send)) {
+        send = json_object();
+        json_object_set_new(root, "send", send);
+    }
     json_t *multi = json_object();
     json_object_set_new(multi, "period_ms", json_integer(g.multi.period_ms));
     json_t *items = json_array();
@@ -1064,7 +1118,7 @@ static void cfg_patch_send(json_t *root) {
 }
 
 /* 收藏卡：整张表覆盖（顺序即语义，没有"并集"可言）。写在 uart 下面：
- * 它和 bauds / ports 一样属于串口参数，放一起看顺。 */
+ * 它和 bauds 一样属于串口参数，放一起看顺。 */
 static void cfg_patch_favorites(json_t *root) {
     json_t *out = json_array();
     for (int i = 0; i < g.favorite_count; i++) {
@@ -1086,8 +1140,12 @@ static void cfg_patch_favorites(json_t *root) {
 }
 
 /* 把本次 dirty 的那几块覆盖到盘上那份 JSON 上。没改的部分（包括别的实例刚写的、
- * 以及将来版本新增的字段）一个字节都不动。 */
-static void cfg_patch(json_t *root, unsigned dirty) {
+ * 以及将来版本新增的字段）一个字节都不动。
+ *
+ * 末尾那段 prune 是无条件的（不看 dirty 位）：老版本往这棵树上写过状态字段，
+ * 只要这份文件被写一次就顺手清掉，免得用户打开 config.json 看到
+ * "uart.fn_split" 还在、以为自己改它有作用。删不存在的键是空操作。 */
+static void cfg_patch_shared(json_t *root, unsigned dirty) {
     if (!json_is_integer(json_object_get(root, "version")))
         json_object_set_new(root, "version", json_integer(1));
 
@@ -1104,31 +1162,58 @@ static void cfg_patch(json_t *root, unsigned dirty) {
     }
     if (dirty & CFG_DIRTY_HISTORY) cfg_patch_history(root);
     if (dirty & CFG_DIRTY_BAUD) cfg_patch_bauds(root);
-    if (dirty & CFG_DIRTY_DEFBAUD) cfg_patch_defbaud(root);
-    if (dirty & CFG_DIRTY_PORTS) cfg_patch_ports(root);
-    if (dirty & CFG_DIRTY_SEND) cfg_patch_send(root);
+    if (dirty & CFG_DIRTY_SEND) cfg_patch_send_multi(root);
     if (dirty & CFG_DIRTY_FAV) cfg_patch_favorites(root);
-    if (dirty & CFG_DIRTY_FNSPLIT) cfg_patch_fnsplit(root);
-    if (dirty & CFG_DIRTY_LUASCRIPT) cfg_patch_luascript(root);
+
+    /* 老字段清理（见函数头）。state.json 里已有这些值时它们是多余的；
+     * 没有时（用户刚升级、还没迁移）迁移那一步会先把值搬走再调这里。 */
+    json_t *uart = json_object_get(root, "uart");
+    if (json_is_object(uart)) {
+        for (size_t i = 0; i < sizeof k_legacy_uart_keys / sizeof k_legacy_uart_keys[0]; i++)
+            json_object_del(uart, k_legacy_uart_keys[i]);
+    }
+    json_t *send = json_object_get(root, "send");
+    if (json_is_object(send)) json_object_del(send, "single");
 }
 
-/* 拿锁 → 读盘 → 打补丁 → 原子落盘 → 放锁。
+/* 拿锁 → 读盘 → 打补丁 → 原子落盘 → 放锁（共享配置）。
  * 拿不到锁就什么都不动，dirty 留着下一次 tick 再试（最多等 200 ms，不会把界面冻住）。 */
-static void cfg_commit(void) {
+static void cfg_commit_shared(void) {
     if (!g.dirty || !g.path_w[0]) return;
-    HANDLE lock = cfg_lock_acquire();
+    HANDLE lock = cfg_lock_acquire(g.lock_w);
     if (!lock) {
         cfg_warn("lock timeout, retry next frame", g.lock_w);
         return;
     }
     unsigned dirty = g.dirty;
-    json_t *root = cfg_read_root();
+    json_t *root = cfg_read_root(g.path_w);
     if (!root) root = json_object();
     if (root) {
-        cfg_patch(root, dirty);
-        if (cfg_write_root(root)) g.dirty &= ~dirty;
+        cfg_patch_shared(root, dirty);
+        if (cfg_write_json(root, g.path_w, &g.disk_hash, &g.file_sig)) {
+            g.dirty &= ~dirty;
+            g.poll_at = GetTickCount64();
+        }
         json_decref(root);
     }
+    cfg_lock_release(lock);
+}
+
+/* state.json：整份覆盖写。**不读盘、不合并、不比对**——它就是"上一次的状态"，
+ * 没有别的实例的字段需要保住，两个实例各写各的、最后写的那个算。
+ * 拿 `state.lock` 只是为了不让两个进程同时替换同一个文件（否则可能一个的
+ * `.tmp` 被另一个 rename 掉、或者替换撞上共享冲突）。 */
+static void cfg_commit_state(void) {
+    if (!g.sdirty || !g.state_w[0]) return;
+    HANDLE lock = cfg_lock_acquire(g.state_lock_w);
+    if (!lock) {
+        cfg_warn("state lock timeout, retry next frame", g.state_lock_w);
+        return;
+    }
+    json_t *root = json_object();
+    cfg_patch_state(root);
+    if (cfg_write_json(root, g.state_w, NULL, NULL)) g.sdirty = 0;
+    json_decref(root);
     cfg_lock_release(lock);
 }
 
@@ -1240,17 +1325,20 @@ static bool cfg_disk_touched(void) {
     unsigned long long now = GetTickCount64();
     if (now - g.poll_at < interval) return false;
     g.poll_at = now;
-    return cfg_stat_now() != g.file_sig;
+    return cfg_stat_now(g.path_w) != g.file_sig;
 }
 
-/* 吸收盘上的内容。返回"哪些部分真的变了"，界面据此增量刷新。 */
-static cim_config_changes cfg_reload(void) {
+/* 吸收盘上共享配置的内容。返回"哪些部分真的变了"，界面据此增量刷新。
+ *
+ * 只处理 config.json：state.json 不在同步范围内（那是"我这台、我这次"的状态，
+ * 别人的不该覆盖我的），所以这里没有分栏比例/默认波特率/最近串口的变化位。 */
+static cim_config_changes cfg_reload_shared(void) {
     cim_config_changes chg;
     memset(&chg, 0, sizeof chg);
 
     size_t len = 0;
-    char *bytes = cfg_read_file(&len);
-    g.file_sig = cfg_stat_now();
+    char *bytes = cfg_read_file(g.path_w, &len);
+    g.file_sig = cfg_stat_now(g.path_w);
     /* 文件暂时读不到：多半正卡在"我们或别人做替换"的那一瞬间，下一帧再说。
      * 注意不能把 file_sig 清成 0，否则会每帧都来试一次。 */
     if (!bytes) return chg;
@@ -1276,18 +1364,13 @@ static cim_config_changes cfg_reload(void) {
     g.disk_hash = h;
 
     unsigned long long t0 = cfg_sig_theme(), l0 = cfg_sig_lexer(), h0 = cfg_sig_history();
-    unsigned long long b0 = cfg_sig_bauds(), p0 = cfg_sig_ports(), d0 = cfg_sig_defbaud();
-    unsigned long long f0 = cfg_sig_favorites();
-    unsigned long long n0 = cfg_sig_fnsplit();
-    cfg_apply(root);
+    unsigned long long b0 = cfg_sig_bauds(), f0 = cfg_sig_favorites();
+    cfg_apply_shared(root);
     chg.theme   = cfg_sig_theme() != t0;
     chg.lexer   = cfg_sig_lexer() != l0;
     chg.history = cfg_sig_history() != h0;
     chg.bauds   = cfg_sig_bauds() != b0;
-    chg.baud_last = cfg_sig_defbaud() != d0;
-    chg.ports   = cfg_sig_ports() != p0;
     chg.favorites = cfg_sig_favorites() != f0;
-    chg.fn_split = cfg_sig_fnsplit() != n0;
     /* 吸收进来的历史就是盘上的历史，版本号对齐，免得下帧又被当成"新变化"写回去。 */
     g.history_rev = cui_logview_history_revision(g.history);
 
@@ -1308,39 +1391,71 @@ bool cim_config_load(void) {
     cfg_make_path();
 
     /* 先按默认值铺一遍：读不到文件时这就是最终状态，不用到处判空。 */
-    cfg_apply(NULL);
+    cfg_apply_shared(NULL);
+    cfg_apply_state(NULL);
 
+    /* ---- ① 共享配置（config.json）---- */
+    bool have_shared = false;
+    json_t *shared = NULL;          /* 迁移时还要用，所以留到状态读完再释放 */
     if (g.path_w[0]) {
         size_t len = 0;
-        char *bytes = cfg_read_file(&len);
+        char *bytes = cfg_read_file(g.path_w, &len);
         if (bytes) {
             json_error_t error;
-            json_t *root = json_loadb(bytes, len, 0, &error);
-            if (json_is_object(root)) {
-                cfg_apply(root);
-                g.loaded_ok = true;
+            shared = json_loadb(bytes, len, 0, &error);
+            if (json_is_object(shared)) {
+                cfg_apply_shared(shared);
+                have_shared = true;
                 g.disk_hash = cfg_hash(bytes, len);
-                g.file_sig = cfg_stat_now();
+                g.file_sig = cfg_stat_now(g.path_w);
             } else {
                 /* 解析失败：保留默认值。下一次写盘会把这份坏文件覆盖掉，
                  * 这里只报位置，方便排查手改错误。 */
                 fprintf(stderr, "[config] parse error at line %d column %d: %s\n",
                         error.line, error.column, error.text);
+                json_decref(shared);
+                shared = NULL;
             }
-            json_decref(root);
             free(bytes);
         }
     }
+
+    /* ---- ② 本机状态（state.json）----
+     * 有就读它；没有而共享配置在，就把老的单文件配置当状态来源迁移一次
+     * （两边的子树布局完全一致，直接复用同一套解析）。 */
+    bool have_state = false;
+    bool migrate = false;
+    if (g.state_w[0]) {
+        json_t *state = cfg_read_root(g.state_w);
+        if (state) {
+            cfg_apply_state(state);
+            have_state = true;
+            json_decref(state);
+        } else if (have_shared) {
+            cfg_apply_state(shared);
+            migrate = true;
+        }
+    }
+
+    g.loaded_ok = have_shared || have_state;
     /* 历史是组件侧维护的，初始版本号以加载完为准，避免启动第一帧就写一次盘。 */
     g.history_rev = cui_logview_history_revision(g.history);
     g.poll_at = GetTickCount64();
 
-    /* 第一次运行（没有文件，或文件坏了）：把默认值整份落盘。这样用户打开
-     * config.json 就能看到有哪些字段、默认值长什么样，也能直接改。 */
-    if (!g.loaded_ok) {
-        g.dirty = CFG_DIRTY_ALL;
-        cfg_commit();
+    /* ---- ③ 补齐缺的那份 ----
+     * 不做这一步的话，第一次运行（或只删了其中一个文件）会留着一个"半个配置"
+     * 的状态，用户打开目录看不到文件、也不知道默认值长什么样。 */
+    if (!have_shared) g.dirty |= CFG_DIRTY_ALL;
+    if (!have_state) g.sdirty |= CFG_SDIRTY_ALL;
+    if (migrate) {
+        /* 值已经搬进内存了：整份写进 state.json，再把老字段从 config.json 删掉
+         * （CFG_DIRTY_PRUNE 只为一个目的存在——让下面那次提交发生）。 */
+        g.sdirty |= CFG_SDIRTY_ALL;
+        g.dirty |= CFG_DIRTY_PRUNE;
     }
+    if (g.dirty) cfg_commit_shared();
+    if (g.sdirty) cfg_commit_state();
+    if (shared) json_decref(shared);
 
     /* 监听线程放在最后：它只认"盘上变了"，启动期间的写盘不用它管。 */
     cfg_watch_start();
@@ -1355,12 +1470,14 @@ void cim_config_shutdown(void) {
         g.history_rev = cui_logview_history_revision(g.history);
         g.dirty |= CFG_DIRTY_HISTORY;
     }
-    /* 发送面板同理：打完字立刻关窗，那 0.6 秒的去抖等不到了 */
+    /* 发送面板同理：打完字立刻关窗，那 0.6 秒的去抖等不到了。两份都可能脏：
+     * 文本在 state.json，周期在 config.json。 */
     if (g.send_pending) {
         g.send_pending = false;
-        g.dirty |= CFG_DIRTY_SEND;
+        g.sdirty |= CFG_SDIRTY_SEND;
     }
-    if (g.ready && g.dirty) cfg_commit();
+    if (g.ready && g.dirty) cfg_commit_shared();
+    if (g.ready && g.sdirty) cfg_commit_state();
     cfg_watch_stop();
     if (g.history) cui_logview_history_destroy(g.history);
     g.history = NULL;
@@ -1374,6 +1491,11 @@ void cim_config_attach_window(void *hwnd) {
 const char *cim_config_path(void) {
     cim_config_load();
     return g.path_u8;
+}
+
+const char *cim_config_state_path(void) {
+    cim_config_load();
+    return g.state_u8;
 }
 
 /* 配置目录本身。串口原始日志落在它下面的 logs\ 里：整机只有一份配置，
@@ -1395,7 +1517,9 @@ const wchar_t *cim_config_dir_w(void) {
 void cim_config_save(void) {
     cim_config_load();
     g.dirty |= CFG_DIRTY_ALL;
-    cfg_commit();
+    g.sdirty |= CFG_SDIRTY_ALL;
+    cfg_commit_shared();
+    cfg_commit_state();
 }
 
 cim_config_changes cim_config_tick(void) {
@@ -1403,26 +1527,29 @@ cim_config_changes cim_config_tick(void) {
     memset(&chg, 0, sizeof chg);
     cim_config_load();
 
-    /* ① 上一帧没写成的（拿不到锁）：先补写，免得下面吸收外部改动把它顶掉 */
-    if (g.dirty) cfg_commit();
+    /* ① 上一帧没写成的（拿不到锁）：先补写，免得下面吸收外部改动把它顶掉。
+     *    state.json 也补：它可能卡在 state.lock 上。 */
+    if (g.dirty) cfg_commit_shared();
+    if (g.sdirty) cfg_commit_state();
 
     /* ② 组件侧的变化：查找历史由组件在"导航到结果"那一刻写，宿主拿不到回调，
      *    只能每帧比一次版本号（两个整数）。 */
     if (g.history && cui_logview_history_revision(g.history) != g.history_rev) {
         g.history_rev = cui_logview_history_revision(g.history);
         g.dirty |= CFG_DIRTY_HISTORY;
-        cfg_commit();
+        cfg_commit_shared();
     }
 
-    /* ②' 单条发送面板：界面每帧把当前值推过来，这里只负责"停手了再写" */
+    /* ②' 发送面板：界面每帧把当前值推过来，这里只负责"停手了再写"。
+     *    单条的文本进 state.json，周期（若有变化）进 config.json。 */
     if (g.send_pending && GetTickCount64() - g.send_at >= CFG_SEND_DEBOUNCE_MS) {
         g.send_pending = false;
-        g.dirty |= CFG_DIRTY_SEND;
-        cfg_commit();
+        if (g.dirty) cfg_commit_shared();
+        if (g.sdirty) cfg_commit_state();
     }
 
-    /* ③ 别的实例（或手工编辑）改了盘上的配置：整份吸收并回报差异 */
-    if (cfg_disk_touched()) chg = cfg_reload();
+    /* ③ 别的实例（或手工编辑）改了盘上的共享配置：整份吸收并回报差异 */
+    if (cfg_disk_touched()) chg = cfg_reload_shared();
     return chg;
 }
 
@@ -1437,7 +1564,7 @@ void cim_config_set_light(bool light) {
     if (g.light == light) return;
     g.light = light;
     g.dirty |= CFG_DIRTY_THEME;
-    cfg_commit();
+    cfg_commit_shared();
 }
 
 int cim_config_accent(void) {
@@ -1450,7 +1577,7 @@ void cim_config_set_accent(int accent) {
     if (accent < 0 || accent >= CFG_ACCENT_COUNT || g.accent == accent) return;
     g.accent = accent;
     g.dirty |= CFG_DIRTY_THEME;
-    cfg_commit();
+    cfg_commit_shared();
 }
 
 /* ---- 词法规则 ---- */
@@ -1464,7 +1591,7 @@ bool cim_config_set_rules(const cui_logview_rule *rules, size_t count) {
     cim_config_load();
     if (!cfg_copy_rules(rules, count)) return false;
     g.dirty |= CFG_DIRTY_LEXER;
-    cfg_commit();
+    cfg_commit_shared();
     return true;
 }
 
@@ -1504,7 +1631,7 @@ bool cim_config_baud_add(int rate) {
     }
     g.baud[0] = rate;
     g.dirty |= CFG_DIRTY_BAUD;
-    cfg_commit();
+    cfg_commit_shared();
     return true;
 }
 
@@ -1519,8 +1646,8 @@ bool cim_config_set_baud_last(int rate) {
     if (rate < 50 || rate > 4000000 || !g.path_w[0]) return false;
     if (g.baud_last == rate) return false;
     g.baud_last = rate;
-    g.dirty |= CFG_DIRTY_DEFBAUD;
-    cfg_commit();
+    g.sdirty |= CFG_SDIRTY_DEFBAUD;
+    cfg_commit_state();
     return true;
 }
 
@@ -1555,8 +1682,8 @@ bool cim_config_port_add(const char *name) {
         if (g.port_count < CIM_CONFIG_PORT_MAX) g.port_count++;
     }
     snprintf(g.ports[0], sizeof g.ports[0], "%s", name);
-    g.dirty |= CFG_DIRTY_PORTS;
-    cfg_commit();
+    g.sdirty |= CFG_SDIRTY_PORTS;
+    cfg_commit_state();
     return true;
 }
 
@@ -1580,8 +1707,13 @@ bool cim_config_set_send_single(const cim_send_state *s) {
     v.hex = s->hex; v.esc = s->esc; v.rts = s->rts; v.dtr = s->dtr;
 
     if (!memcmp(&g.send, &v, sizeof v)) return false;   /* 逐字节比：全是 POD */
+    /* 周期是共享的一份（存在多条的指令表里，见 cfg_apply_send_shared）。
+     * 只有它真的变了才动 config.json；改文本不会牵连共享配置。 */
+    bool period_changed = (g.multi.period_ms != v.period_ms);
     g.send = v;
-    g.multi.period_ms = v.period_ms;    /* 周期是一份，见 cfg_apply_send 末尾 */
+    g.multi.period_ms = v.period_ms;
+    g.sdirty |= CFG_SDIRTY_SEND;
+    if (period_changed) g.dirty |= CFG_DIRTY_SEND;
     g.send_pending = true;
     g.send_at = GetTickCount64();
     return true;
@@ -1614,8 +1746,12 @@ bool cim_config_set_send_multi(const cim_send_multi *m) {
         d->on = s->on;
     }
     if (!memcmp(&g.multi, &v, sizeof v)) return false;   /* 逐字节比：全是 POD */
+    /* 这张表在 config.json 里；单条面板的周期镜像跟着它走（周期只有一份）。 */
+    bool period_changed = (g.send.period_ms != v.period_ms);
     g.multi = v;
-    g.send.period_ms = v.period_ms;     /* 周期是一份，见 cfg_apply_send 末尾 */
+    g.send.period_ms = v.period_ms;
+    g.dirty |= CFG_DIRTY_SEND;
+    if (period_changed) g.sdirty |= CFG_SDIRTY_SEND;
     g.send_pending = true;
     g.send_at = GetTickCount64();
     return true;
@@ -1628,6 +1764,9 @@ bool cim_config_set_send_period(int period_ms) {
     if (g.send.period_ms == v && g.multi.period_ms == v) return false;
     g.send.period_ms = v;
     g.multi.period_ms = v;
+    /* 周期落在 config.json（send.multi.period_ms）。state.json 里没有这个字段，
+     * 所以这里不用碰 sdirty。 */
+    g.dirty |= CFG_DIRTY_SEND;
     g.send_pending = true;
     g.send_at = GetTickCount64();
     return true;
@@ -1682,7 +1821,7 @@ bool cim_config_favorite_add(const cim_favorite *f) {
     }
     g.favorites[0] = v;
     g.dirty |= CFG_DIRTY_FAV;
-    cfg_commit();
+    cfg_commit_shared();
     return true;
 }
 
@@ -1693,7 +1832,7 @@ bool cim_config_favorite_remove(int index) {
             sizeof g.favorites[0] * (size_t)(g.favorite_count - index - 1));
     g.favorite_count--;
     g.dirty |= CFG_DIRTY_FAV;
-    cfg_commit();
+    cfg_commit_shared();
     return true;
 }
 
@@ -1704,7 +1843,7 @@ bool cim_config_favorite_promote(int index) {
     memmove(g.favorites + 1, g.favorites, sizeof g.favorites[0] * (size_t)index);
     g.favorites[0] = v;
     g.dirty |= CFG_DIRTY_FAV;
-    cfg_commit();
+    cfg_commit_shared();
     return true;
 }
 
@@ -1730,8 +1869,8 @@ bool cim_config_set_fn_split(int permille) {
     if (permille > CIM_CONFIG_FN_SPLIT_MAX) permille = CIM_CONFIG_FN_SPLIT_MAX;
     if (!g.path_w[0] || g.fn_split == permille) return false;
     g.fn_split = permille;
-    g.dirty |= CFG_DIRTY_FNSPLIT;
-    cfg_commit();
+    g.sdirty |= CFG_SDIRTY_FNSPLIT;
+    cfg_commit_state();
     return true;
 }
 
@@ -1747,7 +1886,7 @@ bool cim_config_set_lua_script(const char *rel) {
     if (strlen(rel) >= CIM_CONFIG_LUA_SCRIPT_CAP) return false;
     if (!g.path_w[0] || !strcmp(g.lua_script, rel)) return false;
     snprintf(g.lua_script, sizeof g.lua_script, "%s", rel);
-    g.dirty |= CFG_DIRTY_LUASCRIPT;
-    cfg_commit();
+    g.sdirty |= CFG_SDIRTY_LUASCRIPT;
+    cfg_commit_state();
     return true;
 }
