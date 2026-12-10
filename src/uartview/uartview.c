@@ -350,6 +350,7 @@ void uartview_page_draw(cui_ctx *ui, uv_page *p) {
     uv_status(ui, p);
     /* 模态浮层最后画（它是浮动层，位置与调用点无关；放这里只是让"谁压谁"一眼可读） */
     uv_multi_delete_dialog(ui, p);
+    uv_lua_new_dialog(ui, p);
 }
 
 void uartview_page_set_light(uv_page *p, bool light) {

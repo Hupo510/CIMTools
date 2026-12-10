@@ -517,6 +517,164 @@ void uv_lua_reveal(uv_lua_state *s) {
         uv_lua_note(s, "已在资源管理器中定位 %s", s->nodes[s->sel].rel);
 }
 
+/* 新建脚本的落地目录：script\user。和随程序发布的 api\、examples\ 分开——
+ * 那两份由打包清单管着（升级会覆盖、手改过的按 k 保留），用户自己的脚本混在
+ * 里面，哪天清单规则一调整就容易误伤。单独一个 user\ 也让列表里一眼分得出
+ * "哪些是我写的"。 */
+bool uv_lua_user_dir(wchar_t *out, size_t cap) {
+    wchar_t dir[MAX_PATH];
+    if (!uv_lua_dir(dir, MAX_PATH)) { out[0] = 0; return false; }
+    if (_snwprintf(out, cap, L"%ls\\user", dir) < 0) { out[0] = 0; return false; }
+    return true;
+}
+
+/* 校验用户敲进来的文件名，out 里给出**最终要用**的名字（补好 .lua）。失败时
+ * err 是可以直接摆到输入框下方的一句话，返回 false。
+ *
+ * 只收文件名、不收路径：对话框的位置就是 script\user，想放进别的子目录用资源
+ * 管理器——在输入框里解析相对路径只会多出一堆"..\ 算不算越界"的规则。 */
+bool uv_lua_name_check(const char *in, char *out, size_t cap, char *err, size_t errcap) {
+    static const char *const k_bad = "\\/:*?\"<>|";
+    char tmp[UV_LUA_NAME_CAP];
+    size_t len;
+
+    out[0] = 0;
+    err[0] = 0;
+    /* 两头空白去掉：文本框里留个尾随空格，建出来的名字和看到的不一样，而资源
+     * 管理器不显示那个空格——用户会以为文件"建到别处去了"。 */
+    while (*in == ' ' || *in == '\t') in++;
+    len = strlen(in);
+    while (len && (in[len - 1] == ' ' || in[len - 1] == '\t')) len--;
+    if (!len) { snprintf(err, errcap, "文件名不能为空"); return false; }
+    if (len >= sizeof tmp) {
+        snprintf(err, errcap, "名字太长（最多 %d 字节）", (int)(sizeof tmp - 5));
+        return false;
+    }
+    memcpy(tmp, in, len);
+    tmp[len] = 0;
+
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)tmp[i];
+        if (c < 0x20 || strchr(k_bad, (int)c)) {
+            snprintf(err, errcap, "名字里不能有 \\ / : * ? \" < > | 和控制字符");
+            return false;
+        }
+    }
+    if (!strcmp(tmp, ".") || !strcmp(tmp, "..")) { snprintf(err, errcap, "这个名字不能用"); return false; }
+    /* 以句点结尾的名字 Windows 会悄悄去掉那个点，建出来的文件名和输入的不一致 */
+    if (tmp[len - 1] == '.') { snprintf(err, errcap, "名字不能以句点结尾"); return false; }
+
+    /* 没写 .lua 就补上：脚本页只列 .lua 文件，不补的话建完从列表里看不见，
+     * 看起来就像"新建失败了"。 */
+    if (len < 4 || _stricmp(tmp + len - 4, ".lua")) {
+        if (len + 4 >= cap) { snprintf(err, errcap, "名字太长"); return false; }
+        memcpy(tmp + len, ".lua", 5);
+        len += 4;
+    }
+    if (len == 4) { snprintf(err, errcap, "文件名不能为空"); return false; }   /* 只写了 ".lua" */
+
+    snprintf(out, cap, "%s", tmp);
+    return true;
+}
+
+/* 新建一个脚本：校验 → 在 script\user 下**独占创建**（CREATE_NEW）→ 重扫 →
+ * 切到它。返回 false 时原因在 s->new_err 里，调用方把对话框留着让用户改。
+ *
+ * 同名文件**不覆盖**：用户很可能只是想打开那个文件，覆盖等于把他的代码清空；
+ * 真要重建，自己改名或先删。
+ * 建完主动重扫一次：新文件得能立刻出现在选择器里，不该还要用户再点一下重扫。 */
+bool uv_lua_create(uv_lua_state *s, const char *name) {
+    wchar_t root[MAX_PATH], user[MAX_PATH], wname[UV_LUA_NAME_CAP];
+    wchar_t path[MAX_PATH + UV_LUA_NAME_CAP];
+    char fixed[UV_LUA_NAME_CAP], rel[UV_LUA_REL_CAP], body[512];
+    HANDLE h;
+    DWORD put = 0;
+    int n;
+
+    s->new_err[0] = 0;
+    if (!uv_lua_name_check(name, fixed, sizeof fixed, s->new_err, sizeof s->new_err))
+        return false;
+    if (!uv_lua_user_dir(user, MAX_PATH)) {
+        snprintf(s->new_err, sizeof s->new_err, "取不到 LOCALAPPDATA，脚本目录不可用");
+        return false;
+    }
+    /* 逐级建：script 本身可能还没有（用户第一次用、还没往目录里放过脚本），
+     * 直接建 user 会失败。已存在的返回 ERROR_ALREADY_EXISTS，不算错。 */
+    if (uv_lua_dir(root, MAX_PATH)) CreateDirectoryW(root, NULL);
+    CreateDirectoryW(user, NULL);
+
+    if (!MultiByteToWideChar(CP_UTF8, 0, fixed, -1, wname, UV_LUA_NAME_CAP)) {
+        snprintf(s->new_err, sizeof s->new_err, "名字里有无法保存的字符");
+        return false;
+    }
+    if (_snwprintf(path, sizeof path / sizeof path[0], L"%ls\\%ls", user, wname) < 0) {
+        snprintf(s->new_err, sizeof s->new_err, "路径太长");
+        return false;
+    }
+    h = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+        if (e == ERROR_FILE_EXISTS || e == ERROR_ALREADY_EXISTS)
+            snprintf(s->new_err, sizeof s->new_err, "user\\%s 已经存在，换一个名字", fixed);
+        else
+            snprintf(s->new_err, sizeof s->new_err, "创建失败（系统错误 %lu）", (unsigned long)e);
+        return false;
+    }
+    /* 先写一段头注释：新建的文件至少有一行"这是干什么的"，打开时不是一张白纸。
+     * 写失败（磁盘满）也不拦着——文件已经在那儿了，用户照样能编辑保存。 */
+    n = snprintf(body, sizeof body,
+                 "-- %s\n"
+                 "--\n"
+                 "-- 在这里写 Lua 脚本。print() 的输出直接进接收日志；\n"
+                 "-- 串口收发与 RTS/DTR 的写法见 script\\api\\serial.lua 与 script\\examples。\n",
+                 fixed);
+    if (n > 0) WriteFile(h, body, (DWORD)n, &put, NULL);
+    CloseHandle(h);
+
+    snprintf(rel, sizeof rel, "user\\%s", fixed);
+    uv_lua_scan(s);
+    /* 有草稿就不切过去：和点列表换文件同一条规矩，不替用户丢掉改动。文件已经
+     * 建好了，所以提示里得跟上"下一步干什么"，否则用户只会看到顶栏还写着旧文件名。 */
+    if (s->dirty) {
+        uv_lua_note(s, "已新建 %s；当前脚本有未保存的改动，存了再打开它", rel);
+        return true;
+    }
+    uv_lua_note(s, "已新建 %s", rel);
+    for (int i = 0; i < s->count; i++)
+        if (!s->nodes[i].folder && !strcmp(s->nodes[i].rel, rel)) { uv_lua_open(s, i); break; }
+    return true;
+}
+
+/* 「新建脚本」对话框。画在页这一层（和 uv_multi_delete_dialog 同一处调用），
+ * 因为它是模态浮层，不该被功能区那个裁剪盒切掉。
+ *
+ * 只问名字、不问目录：位置固定是 script\user，多一步选目录就把"开个空文件试两
+ * 行"变成了一次文件系统操作。回车等同于点「新建」。 */
+void uv_lua_new_dialog(cui_ctx *ui, uv_page *p) {
+    uv_lua_state *s = &p->lua;
+
+    if (!s->new_open) return;
+    cui_dialog(ui, "新建脚本", &s->new_open,
+               .description = "创建在 %LOCALAPPDATA%\\CIMTools\\script\\user 下；"
+                              "只写文件名，没写 .lua 会自动补上。",
+               .width = 460) {
+        int r = cui_input(ui, "uart.lua.new.name", s->new_name, sizeof s->new_name,
+                          .label = "文件名", .placeholder = "my-script.lua",
+                          .icon = CUI_CODICON_NEW_FILE,
+                          .autofocus = true,
+                          .error = s->new_err[0] ? s->new_err : NULL);
+        /* 一改名字就把上一轮的红字清掉：那句"已经存在"说的是旧名字，留着只会
+         * 让人以为新名字也不行。 */
+        if (r & CUI_CHANGED) s->new_err[0] = 0;
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, "取消")) s->new_open = false;
+            bool go = (r & CUI_SUBMITTED) != 0;
+            if (cui_button(ui, "新建", .variant = CUI_BUTTON_PRIMARY)) go = true;
+            if (go && uv_lua_create(s, s->new_name)) s->new_open = false;
+        }
+    }
+}
+
 /* 打开第 idx 个**文件**节点。当前有未保存的改动就**拒绝切换**并说清楚原因：
  * 自动保存已经取消了，能选的只有"丢掉"或"不给换"，而把这个文件的改动悄悄
  * 丢掉、换成另一个文件的内容，是最不能接受的一种"成功"。
@@ -664,6 +822,19 @@ void uv_draw_lua(cui_ctx *ui, uv_page *p, uv_port *a) {
                                 .icon_size = UV_LUA_ICON_PX,
                                 .tooltip = "在文件资源管理器中显示"))
                 uv_lua_reveal(s);
+            /* 新建：落 script\user\，只问名字。运行期间禁用——建完会切到新文件，
+             * 而"跑着的那个"必须还是列表里选中的那个（见文件头第 7 条）。
+             * 每次打开都把上次的名字清掉：这里要的是"新起一个"，不是"再建一个
+             * 同名的"（那样只会撞上"已经存在"）。 */
+            if (cui_icon_button(ui, CUI_CODICON_NEW_FILE, .size = CUI_SIZE_SM,
+                                .icon_size = UV_LUA_ICON_PX,
+                                .disabled = running,
+                                .tooltip = running ? "脚本运行中：先停止再新建"
+                                                   : "新建脚本（%LOCALAPPDATA%\\CIMTools\\script\\user）")) {
+                s->new_name[0] = 0;
+                s->new_err[0] = 0;
+                s->new_open = true;
+            }
 
             /* 顶栏中间是这一页唯一的提示区：光标位置/行数/字节/存没存，以及刚
              * 做完某个动作的那句 note（保存成功、失败原因、定位结果…）。note 优先，
@@ -698,7 +869,7 @@ void uv_draw_lua(cui_ctx *ui, uv_page *p, uv_port *a) {
         if (s->sel < 0) {
             s->info[0] = 0;   /* 没有打开的文件就没有状态行，别让旧读数留在顶栏 */
             cui_text(ui, s->count ? "从左上角选一个脚本"
-                                  : "把 .lua 放进 %LOCALAPPDATA%\\CIMTools\\script 后点刷新",
+                                  : "点上方「新建」按钮建一个，或把 .lua 放进 %LOCALAPPDATA%\\CIMTools\\script 后点刷新",
                      .width = CUI_FILL, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
         } else {
             /* id 带上相对路径：换文件就是换一套编辑器状态（撤销栈、滚动位置、

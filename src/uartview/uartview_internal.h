@@ -262,6 +262,12 @@ typedef struct uv_lua_state {
     ULONGLONG next_probe;                      /* 下一次 stat 的时刻；每帧问文件系统太浪费 */
     char note[192];                            /* 页内提示：保存成功/失败、超容量只读 */
     ULONGLONG note_until;
+    /* 新建脚本的对话框（uv_lua_new_dialog）。状态放页上而不是函数里的 static：
+     * 界面每帧重画，输入框要拿得到上一次敲的字，关掉再打开还得清干净。
+     * new_err 是校验/创建失败的那一句，显示在输入框下方，一改名字就清掉。 */
+    bool new_open;
+    char new_name[UV_LUA_NAME_CAP];
+    char new_err[128];
     char info[176];                            /* 顶栏中间的状态行：行列/行数/字节/存没存 */
     char src[UV_LUA_SRC_CAP];                  /* 编辑缓冲，UTF-8，NUL 结尾 */
 } uv_lua_state;
@@ -708,6 +714,10 @@ void uv_lua_sync(uv_lua_state *s, bool running);
 bool uv_lua_write(uv_lua_state *s, const char *rel);
 bool uv_lua_save(uv_lua_state *s);
 void uv_lua_reveal(uv_lua_state *s);
+bool uv_lua_user_dir(wchar_t *out, size_t cap);
+bool uv_lua_create(uv_lua_state *s, const char *name);
+bool uv_lua_name_check(const char *in, char *out, size_t cap, char *err, size_t errcap);
+void uv_lua_new_dialog(cui_ctx *ui, uv_page *p);
 void uv_lua_open(uv_lua_state *s, int idx);
 void uv_lua_run_toggle(uv_page *p, uv_port *a);
 void uv_draw_lua(cui_ctx *ui, uv_page *p, uv_port *a);

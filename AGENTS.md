@@ -1324,7 +1324,7 @@ git -c user.name="DeepSeek-V4.1-Flash" \
   中字重相对路径 + 翻转箭头），点开是一张 `cui_tree_table`——把
   `%LOCALAPPDATA%\CIMTools\script\**\*.lua` **按多级目录展开成树**，带「名称 /
   大小 / 修改时间 / 类型」四列，选中文件即收起并换掉下方的 `cui_code_editor`
-  （`.lang = "lua"`）。十件事要记住：
+  （`.lang = "lua"`）。十一件事要记住：
   1. **状态挂在页上（`uv_page::lua`），不跟着串口走**。脚本目录是整机一份，切到
      COM5 看到的还是同一批文件；`fn_tab` 是每一路自己的，所以两路可以各停在不同
      页签，但打开的是同一个文件。
@@ -1353,7 +1353,8 @@ git -c user.name="DeepSeek-V4.1-Flash" \
   6. **顶栏那一排纯图标按钮**：`CUI_CODICON_SYNC`（重扫）后面是
      `CUI_CODICON_FOLDER_OPENED`（"在文件资源管理器中显示"，走 `uv_lua_reveal` +
      已有的 `uv_reveal_path()`：`/select,` 定位，文件没了退化成打开目录；**不再先存盘**，
-     脏的时候在提示里说明磁盘上是旧版本）；右端是 `CUI_CODICON_SAVE`（脏了才
+     脏的时候在提示里说明磁盘上是旧版本）、`CUI_CODICON_NEW_FILE`（新建脚本，见第 11 条）；
+     右端是 `CUI_CODICON_SAVE`（脏了才
      可用、脏时用 `CUI_COLOR_ACCENT`，存完转灰，tip 带 Ctrl+S）与运行开关
      （`CUI_ICON_PLAY` ↔ `CUI_ICON_PAUSE`，运行态套 `CUI_BUTTON_SECONDARY` 底）。
      运行按钮接的是真执行：`uv_lua_run_toggle` 用**编辑器缓冲里的内容**在**当前这一路
@@ -1401,6 +1402,14 @@ git -c user.name="DeepSeek-V4.1-Flash" \
      存盘 / 重新打开都会刷新 `disk_*` 基准，否则自己写的那次会被当成"外部改动"。
      `oversize` 也是靠这条链路自愈的：外部编辑器把文件改小，下一轮 stat 就发现、
      重量、清 `oversize`，编辑器当场恢复可编辑。
+  11. **新建脚本落在 `script\user\`**（`uv_lua_create` + `uv_lua_new_dialog`）：顶栏
+     `CUI_CODICON_NEW_FILE` 打开一个只问文件名的模态框（`cui_input` 回车即提交），
+     名字由 `uv_lua_name_check` 校验——去两头空白、拒 `\ / : * ? " < > |` 与控制字符、
+     拒句点结尾、**没写 .lua 自动补上**（脚本页只列 .lua，不补就等于建完看不见）。
+     写盘用 `CREATE_NEW` 独占创建，**同名不覆盖**（用户多半只是想打开那个文件）；
+     建完写一段头注释，然后 `uv_lua_scan()` 重扫并切到新文件——但**脏着不切**
+     （同 `uv_lua_open` 那条规矩）。目录专门分 `user\`：`api\`、`examples\` 归打包清单
+     管，用户脚本混进去早晚被升级规则误伤。运行中该按钮禁用（建完要切文件）。
 - **脚本执行走 `lua/ext/`**（接口与主题的完整说明见 `lua/ext/README.md`）：
   **一个串口一个虚拟机**（`uv_port::lua_vm`），全部在界面线程执行；收包线程只往
   环形缓冲写，`uv_port_drain` 每帧搬进虚拟机，所以 Lua 侧不需要任何锁。
