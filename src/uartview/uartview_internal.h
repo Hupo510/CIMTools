@@ -383,6 +383,9 @@ typedef struct uv_port {
      * 脚本里的 sys 主题、协程、serial/rx 订阅都是这一路的，另一路 COM5 不会
      * 收到 COM3 的字节，也不共享任务表。 */
     lua_ext_vm *lua_vm;
+    /* 这一路正在跑哪个脚本（相对脚本根的路径）。运行按钮、日志里的"脚本退出"
+     * 都要说得清是哪一个；虚拟机一关就清空，留着会让下一条消息认错人。 */
+    char lua_script[UV_LUA_REL_CAP];
 
     struct uv_page *owner;           /* 所属页面：收包线程借它叫醒界面 */
     ULONGLONG last_wake;             /* 上次叫醒的时刻，用来节流 */
@@ -390,6 +393,9 @@ typedef struct uv_port {
 
 struct uv_page {
     bool light;
+    /* 页面正在销毁 = 程序退出。uv_port_stop 借此把"脚本为什么没了"分成两种说法：
+     * 关掉标签是"串口已关闭"，退程序是"程序退出"。只影响日志措辞。 */
+    bool exiting;
 
     /* 收包线程叫醒界面用（可以为 NULL）：界面静止时帧循环在无限等待，
      * 没人叫醒它就不会有帧，泵也不会跑，环形缓冲迟早溢出。 */
@@ -582,6 +588,9 @@ int uv_lua_host_rts_set(void *user, int on);
 int uv_lua_host_dtr_get(void *user);
 int uv_lua_host_dtr_set(void *user, int on);
 void uv_lua_host_print(void *user, const char *text, size_t len);
+/* 往接收日志里补一行"脚本自己的事"（启动 / 停止 / 随程序退出）。走接收数据那条
+ * 排版路径，所以"显示时间"开关对这条同样有效。视图没建起来时静默丢弃。 */
+void uv_lua_log(uv_port *a, const char *fmt, ...);
 void uv_port_drain(uv_port *a);
 void uv_port_stop(uv_page *p, uv_port *a, bool announce);
 bool uv_switch_port(cui_ctx *ui, uv_page *p, uv_port *a, const char *name);

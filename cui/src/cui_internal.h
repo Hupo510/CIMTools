@@ -107,6 +107,10 @@ int cui__utf8_encode(uint32_t cp, char *out);
 int cui__utf8_prev(const char *s, int pos);
 int cui__utf8_next(const char *s, int len, int pos);
 int cui__display_len(const char *label);                      /* "##" 之前的长度 */
+/* 码点在等宽网格上占几格：汉字/假名/全角/扩展区占 2 格，其余 1 格。绘制
+ * （cui_text.c 的 cell 推进）与编辑器的列模型必须用同一套判定，否则中英混排
+ * 的光标会一格一格地漂。 */
+int cui__text_cells(uint32_t cp);
 static inline int cui__ascii_lower(int c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
 bool cui__contains_ci(const char *hay, const char *needle);   /* ASCII 大小写不敏感的子串查找；空 needle 也匹配 */
 

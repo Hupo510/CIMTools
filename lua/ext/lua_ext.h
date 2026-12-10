@@ -48,8 +48,14 @@ void lua_ext_close(lua_ext_vm *vm);
 
 /* 编译并执行一段脚本（chunkname 只用于报错，可以是文件名）。
  * 成功返回 true；失败返回 false 并把带行号的消息写进 err。
- * 脚本里的顶层代码立即执行；sys.task 建出来的任务由 lua_ext_pump 推进。 */
-bool lua_ext_run(lua_ext_vm *vm, const char *chunkname, const char *src, char *err, size_t errcap);
+ * 脚本里的顶层代码立即执行；sys.task 建出来的任务由 lua_ext_pump 推进。
+ *
+ * now_ms 是宿主此刻的时钟（与 lua_ext_pump 同一个，通常是 GetTickCount64）。
+ * 必须传：顶层代码里 sys.task 一建好就跑到第一次挂起，那时算 sys.wait 与
+ * sys.request 超时的起点只能是这个值——不传的话 vm 的钟还停在 0，第一次
+ * pump 会以为所有超时都已经过期，全都当场醒。 */
+bool lua_ext_run(lua_ext_vm *vm, const char *chunkname, const char *src,
+                 uint64_t now_ms, char *err, size_t errcap);
 
 /* 每帧调一次：唤醒到期的 sys.wait、跑就绪的协程/回调。
  * now_ms 是宿主时钟（GetTickCount64），要单调。 */

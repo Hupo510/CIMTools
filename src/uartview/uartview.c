@@ -384,6 +384,8 @@ void uartview_page_destroy(uv_page *p) {
      * 而这个回调背后是 cui_app，销毁顺序不容出错。 */
     p->wake = NULL;
     p->wake_user = NULL;
+    /* 这一位只用来改 uv_port_stop 里那句日志的措辞（程序退出 / 串口已关闭）。 */
+    p->exiting = true;
     for (int i = 0; i < UV_MAX_PORTS; i++) {
         uv_port *a = &p->slots[i];
         if (a->used) uv_port_stop(p, a, false);

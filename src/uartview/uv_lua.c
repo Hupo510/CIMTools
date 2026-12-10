@@ -58,6 +58,26 @@ void uv_lua_host_print(void *user, const char *text, size_t len) {
     uv_flush_log(a);
 }
 
+/* 脚本生命周期的几条消息（启动 / 停止 / 随程序退出）也走接收日志，和 print 同一
+ * 条排版路径：时间戳、ASCII 视图、自动换行都一致。这样"脚本什么时候没的"在日志
+ * 里有一行可查，而不是只闪一下顶栏提示。 */
+void uv_lua_log(uv_port *a, const char *fmt, ...) {
+    char buf[384];
+    va_list ap;
+    int n;
+
+    if (!a || !a->view) return;
+    va_start(ap, fmt);
+    n = vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    size_t len = (size_t)n;
+    if (len > sizeof buf - 2) len = sizeof buf - 2;
+    buf[len++] = '\n';         /* 一条一行：接收视图按 '\n' 断行、按行补时间戳 */
+    uv_rx_format(a, (const unsigned char *)buf, len);
+    uv_flush_log(a);
+}
+
 /* ------------------------------------------------------------------------ */
 /* Lua 脚本页                                                                */
 /* ------------------------------------------------------------------------
@@ -425,8 +445,10 @@ void uv_lua_run_toggle(uv_page *p, uv_port *a) {
     uv_lua_state *s = &p->lua;
 
     if (a->lua_vm) {
+        uv_lua_log(a, "脚本 %s 已退出", a->lua_script[0] ? a->lua_script : "(已卸载)");
         lua_ext_close(a->lua_vm);
         a->lua_vm = NULL;
+        a->lua_script[0] = 0;
         uv_lua_note(s, "已停止 %s 上的脚本", a->name);
         return;
     }
@@ -451,11 +473,19 @@ void uv_lua_run_toggle(uv_page *p, uv_port *a) {
         uv_lua_note(s, "创建 Lua 虚拟机失败（内存不足）");
         return;
     }
-    /* 先给虚拟机一个时间基准，脚本顶层的 sys.wait 才算得出到期时刻 */
-    lua_ext_pump(vm, GetTickCount64());
+    /* 启动行要在 run 之前写：顶层代码里的 print 会立刻进日志，先写启动行才
+     * 读得顺（"在 X 上运行脚本" → 脚本自己说的话）。跑失败时紧跟一行失败原因，
+     * 日志里也是一对完整的开始/结束。 */
+    snprintf(a->lua_script, sizeof a->lua_script, "%s", s->nodes[s->sel].rel);
+    uv_lua_log(a, "脚本 %s 已在 %s 上运行", a->lua_script, a->name);
 
+    /* run 会把宿主时钟一起带进去：顶层的 sys.task 一建好就跑到第一次挂起，
+     * sys.wait / sys.request 的超时从那一刻起算。 */
     char err[512];
-    if (!lua_ext_run(vm, s->nodes[s->sel].rel, s->src, err, sizeof err)) {
+    if (!lua_ext_run(vm, s->nodes[s->sel].rel, s->src, GetTickCount64(),
+                     err, sizeof err)) {
+        uv_lua_log(a, "脚本 %s 启动失败：%s", a->lua_script, err);
+        a->lua_script[0] = 0;
         lua_ext_close(vm);
         uv_lua_note(s, "脚本启动失败：%s", err);
         return;

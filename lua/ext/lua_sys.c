@@ -5,7 +5,8 @@
  *
  *      sys.publish(topic, data)      发布
  *      sys.subscribe(topic, func)    订阅，回调签名 func(topic, data)
- *      sys.request(topic)            取当前值（有就立刻返回，没有就等下一次发布）
+ *      sys.request(topic[, ms])      取当前值（有就立刻返回，没有就等下一次发布；
+ *                                    ms 是超时，省略 = 永久等，超时返回 nil）
  *      sys.task(func, ...)           建协程并立即启动
  *      sys.wait(ms)                  协程里等 ms 毫秒
  *
@@ -175,6 +176,27 @@ static lex_task *lex_task_add(lua_ext_vm *vm, lua_State *co, int ref, int narg) 
     return t;
 }
 
+/* 扫一遍任务表：到期的等待转成就绪，顺便算出下一个到期时刻。
+ *
+ * 两种等待都看 due：
+ *   WAIT_MS     —— sys.wait，到点继续跑；
+ *   WAIT_TOPIC  —— sys.request 带了超时，到点按"没等到"继续跑（不想给值，
+ *                   resume 时实参个数为 0，脚本侧拿到 nil）。
+ * WAIT_TOPIC 的 due == 0 表示"永久等"，它不算进 deadline——否则宿主会以为
+ * 有个早就该醒的定时器，每帧被叫醒空转。 */
+static void lex_task_refresh(lua_ext_vm *vm, uint64_t now_ms) {
+    vm->deadline = 0;
+    for (lex_task *t = vm->tasks; t; t = t->next) {
+        if (t->state == LEX_TASK_WAIT_MS) {
+            if (t->due <= now_ms) t->state = LEX_TASK_READY;
+            else if (!vm->deadline || t->due < vm->deadline) vm->deadline = t->due;
+        } else if (t->state == LEX_TASK_WAIT_TOPIC && t->due) {
+            if (t->due <= now_ms) { t->due = 0; t->state = LEX_TASK_READY; }
+            else if (!vm->deadline || t->due < vm->deadline) vm->deadline = t->due;
+        }
+    }
+}
+
 /* 把协程推进到下一次挂起（或结束）。挂起后的状态由 sys.wait / sys.request 写；
  * 返回后仍是 RUNNING 说明脚本自己调了 coroutine.yield —— 这种协程没人唤醒，
  * 直接判死并报一句，免得任务表里躺一个永远不动的僵尸。 */
@@ -256,13 +278,15 @@ void lex_bus_publish(lua_ext_vm *vm, lua_State *L, const char *topic,
             lex_spawn_callback(vm, vm->subs[i].fn_ref, topic, data, len);
     }
 
-    /* 等主题的 request：每个等待者都要一份独立的字符串（registry 引用） */
+    /* 等主题的 request：每个等待者都要一份独立的字符串（registry 引用）。
+     * 等到了就把超时时刻清掉：task_refresh 不会再用它判超时。 */
     for (lex_task *t = vm->tasks; t; t = t->next) {
         if (t->state != LEX_TASK_WAIT_TOPIC) continue;
         if (!lex_topic_match(t->topic, topic)) continue;
         if (t->value_ref != LUA_NOREF) luaL_unref(L, LUA_REGISTRYINDEX, t->value_ref);
         lua_pushlstring(L, data, len);
         t->value_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+        t->due = 0;
         t->state = LEX_TASK_READY;
     }
 
@@ -363,6 +387,8 @@ static int lex_l_subscribe(lua_State *L) {
 static int lex_l_request(lua_State *L) {
     lua_ext_vm *vm = lex_vm(L);
     const char *topic = luaL_checkstring(L, 1);
+    /* 超时：省略或负数 = 永久等（老行为）；0 = 不等，没有就当场给 nil */
+    lua_Integer ms = luaL_optinteger(L, 2, -1);
 
     /* ① 有处理者（serial/rts/get 这类）：当场取当前值，不用挂起 */
     lex_prov *p = lex_prov_find(vm, topic);
@@ -376,13 +402,15 @@ static int lex_l_request(lua_State *L) {
         lua_pushlstring(L, r->data, r->len);
         return 1;
     }
-    /* ③ 没值可给：在协程里就等下一次发布；顶层没有"下一次"可等，只能给 nil */
-    if (!vm->running) {
+    /* ③ 没值可给：在协程里就等下一次发布（或超时）；顶层没有"下一次"可等 */
+    if (!vm->running || ms == 0) {
         lua_pushnil(L);
         return 1;
     }
     snprintf(vm->running->topic, sizeof vm->running->topic, "%s", topic);
     vm->running->state = LEX_TASK_WAIT_TOPIC;
+    /* due == 0 表示永久等；>0 是超时时刻，到点由 lex_task_refresh 唤醒给 nil */
+    vm->running->due = ms > 0 ? vm->now + (uint64_t)ms : 0;
     return lua_yield(L, 0);            /* 唤醒时发布的 data 作为返回值 */
 }
 
@@ -497,8 +525,11 @@ void lua_ext_close(lua_ext_vm *vm) {
 }
 
 bool lua_ext_run(lua_ext_vm *vm, const char *chunkname, const char *src,
-                 char *err, size_t errcap) {
+                 uint64_t now_ms, char *err, size_t errcap) {
     if (!vm || !vm->L) return false;
+    /* 先把钟对好再跑：sys.task 的任务在顶层执行期间就会跑到第一次挂起，
+     * sys.wait / sys.request 的到期时刻是从这里起算的（见 lua_ext.h）。 */
+    vm->now = now_ms;
     int st = luaL_loadbufferx(vm->L, src, strlen(src),
                               chunkname && chunkname[0] ? chunkname : "=script", "t");
     if (st != LUA_OK) {
@@ -522,14 +553,8 @@ void lua_ext_pump(lua_ext_vm *vm, uint64_t now_ms) {
     if (!vm || !vm->L) return;
     vm->now = now_ms;
 
-    /* 到期的 sys.wait 转成就绪；顺便算出下一个到期时刻 */
-    vm->deadline = 0;
-    for (lex_task *t = vm->tasks; t; t = t->next) {
-        if (t->state == LEX_TASK_WAIT_MS) {
-            if (t->due <= now_ms) t->state = LEX_TASK_READY;
-            else if (!vm->deadline || t->due < vm->deadline) vm->deadline = t->due;
-        }
-    }
+    /* 到期的 sys.wait / sys.request 超时转成就绪；顺便算出下一个到期时刻 */
+    lex_task_refresh(vm, now_ms);
 
     /* 每帧的 resume 次数封顶：脚本里写死循环（sys.wait(0) 的空转）也只是
      * 每帧占这 64 次，界面不会卡死；下一次 pump 接着跑。 */
@@ -541,10 +566,7 @@ void lua_ext_pump(lua_ext_vm *vm, uint64_t now_ms) {
         lex_task_resume(vm, t);
         if (t->state == LEX_TASK_DEAD) lex_task_remove(vm, t);
         /* 到期表可能被新任务改变，重算一次，保证 next_due 准确 */
-        vm->deadline = 0;
-        for (lex_task *q = vm->tasks; q; q = q->next)
-            if (q->state == LEX_TASK_WAIT_MS && (!vm->deadline || q->due < vm->deadline))
-                vm->deadline = q->due;
+        lex_task_refresh(vm, now_ms);
     }
 }
 

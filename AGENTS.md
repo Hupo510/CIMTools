@@ -1301,9 +1301,13 @@ git -c user.name="DeepSeek-V4.1-Flash" \
   **一个串口一个虚拟机**（`uv_port::lua_vm`），全部在界面线程执行；收包线程只往
   环形缓冲写，`uv_port_drain` 每帧搬进虚拟机，所以 Lua 侧不需要任何锁。
   - `sys` 是 MQTT 风格的主题总线：`publish` / `subscribe`（`+` 一段、`#` 剩余全部）
-    / `request` / `task` / `wait`。`request` 有三种结果：主题自带取值函数
-    （`serial/rts/get`）→ 当场返回；有缓存（retained）→ 返回最近一次发布；
-    都没有 → **挂起协程**等下一次发布。
+    / `request` / `task` / `wait`。`request(topic[, ms])` 有三种结果：主题自带取值
+    函数（`serial/rts/get`）→ 当场返回；有缓存（retained）→ 返回最近一次发布；
+    都没有 → **挂起协程**等下一次发布。`ms` 是超时：省略 / 负数 = 永久等，
+    0 = 不等（当场 nil），>0 = 最多等这么久，超时返回 nil 不抛错。**超时也走
+    `lex_task` 的 `due`**（`WAIT_TOPIC` + `due != 0`），`due == 0` 才是永久等；
+    `lex_task_refresh` 统一处理两种到期，并排除永久等待，否则宿主会每帧被一个
+    "永不到期"的定时器叫醒空转。
   - `serial/tx` 的处理者就是 `uv_lua_host_write`（写串口）；`serial/rx` 由 drain 在
     脚本运行中**只投虚拟机、不刷日志视图**；`print` 反过来走 `uv_rx_format`，
     所以脚本输出与接收数据同一套排版（"显示时间"开关对它同样有效）。
@@ -1316,6 +1320,14 @@ git -c user.name="DeepSeek-V4.1-Flash" \
   - 生命周期：▶ `lua_ext_open` + `lua_ext_run`（跑编辑器缓冲，不是磁盘那份）、
     ❚❚ `lua_ext_close`；关闭这一路串口时一起关（`uv_port_stop`），**临时关闭/拔线
     重连不关**（脚本常驻，重连后接着收发）。
+  - 启动 / 停止 / 关标签 / 程序退出各往**接收日志**补一行（`uv_lua_log`：走
+    `uv_rx_format`，所以"显示时间"对它生效）。正在跑哪个脚本记在
+    `uv_port::lua_script`（相对路径），关虚拟机时清空——下一条消息不该认成别人。
+    - 启动行写在 `lua_ext_run` **之前**：脚本顶层的 `print` 会立刻进日志，先写
+      "在 X 上运行" 才读得顺；跑失败紧跟一行带 Lua 报错的"启动失败"。
+    - 程序退出与关标签这两条在 `uv_port_stop` 里，靠 `uv_page::exiting` 分措辞
+      （"程序退出，…" / "串口已关闭，…"）。**必须在销毁日志视图之前写**——顺序
+      反了就没地方写了。
 - 节点数组一份、两种角色：`uv_lua_node.nodes[]` 是扫盘结果（名字 / 相对路径 /
   大小 / 时间 / 类型），`tree[]` 是给表格的父子兄弟链，下标一一对应，所以"选中
   项"就是一个下标。**`parent` 必须填对**——`cui__tt_flatten` 展开完子节点是靠
@@ -1349,6 +1361,14 @@ git -c user.name="DeepSeek-V4.1-Flash" \
   `CUI__GRID_HEAD` 由上游的 40 收到 28（上游 40 是给整页数据表留的呼吸量，这里
   只在 28 点行高的下拉列表里用，40 显得太胖）。改它要同步 `widget/cui_path_select.c`
   的 `CUI__PS_HEAD`，两处必须一致。
+- **编辑器按"格"数数，不按码点数**：`cui_text.c` 的等宽网格把 CJK 画成两格
+  （`cui__iter_next` 里 `cell * (CJK ? 2 : 1)`），所以编辑器的列模型也必须用
+  `cui__text_cells()`（`cui_editor.c` 的 `cui__ed_cells` 套了一层）+ 以列计的
+  `maxcol`（横向滚动上限）。以前按"一个码点一格"算，每遇到一个汉字文本就比光标
+  多走一格，中英混排越往后偏得越多，点选和 `Home`/`End` 的落点也跟着错。改这块
+  时记住三处要一致：`cui__ed_adv`（字节→列）、`cui__ed_at_col`（像素→字节，宽字
+  按两格中点分界）、`cui__ed_run`（按列切片绘制）。判定范围的唯一来源是
+  `cui__text_cells`，别在编辑器里另写一份。
 - `cui_code_editor` 的 Lua 支持在 `cui/src/cui_code.c`：`kw_lua` / `ty_lua` /
   `const_lua` 三张表 + `cui__lang::lua_brackets`。**这个位是为了 `--[[ ]]` 与
   `[[ ]]`**：块开必须判在 `line_comment` 之前，否则 `--[[` 整行被当行注释吃掉，

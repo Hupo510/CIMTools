@@ -484,10 +484,26 @@ cui_font cui_font_load_system(cui_ctx *ui,const char *family,int weight,bool mon
  * @return 落在 CJK 范围返回 true，否则 false
  */
 static bool cui__dw_cjk(uint32_t cp) {
-    return (cp >= 0x2e80 && cp <= 0x9fff) || (cp >= 0xf900 && cp <= 0xfaff) ||
-           (cp >= 0xff01 && cp <= 0xff60) || (cp >= 0x20000 && cp <= 0x323af);
+    return cui__text_cells(cp) == 2;
 }
 #endif
+
+/**
+ * @brief 码点在等宽网格上占几格。
+ *
+ * 与绘制侧的统一网格（`cui__iter_next` 里 `cell * (CJK ? 2 : 1)`）用同一张
+ * 范围表：汉字、假名、部首、兼容表意、全角标点与扩展 B–H 都占两格。
+ * 编辑器的列模型（光标、选区、命中、横向滚动）必须调这里，不能按"一个
+ * 码点一格"数——否则每遇到一个汉字就比画出来的文本少一格，中英混排越往后
+ * 偏得越多。
+ *
+ * @param cp Unicode 码点
+ * @return 2（宽字）或 1（其余；组合符与零宽字符在统一网格里也占一格）
+ */
+int cui__text_cells(uint32_t cp) {
+    return ((cp >= 0x2e80 && cp <= 0x9fff) || (cp >= 0xf900 && cp <= 0xfaff) ||
+            (cp >= 0xff01 && cp <= 0xff60) || (cp >= 0x20000 && cp <= 0x323af)) ? 2 : 1;
+}
 
 #ifdef CUI_WIN_TEXT
 

@@ -37,7 +37,7 @@ typedef struct {
     char *buf;
     size_t cap;
     int len;
-    int *ls, nl, maxlen;        /* line starts (ls[nl] = len + 1), count, longest line in bytes */
+    int *ls, nl, maxcol;        /* line starts (ls[nl] = len + 1), count, longest line in columns */
     int tab;
     bool use_tabs, ro;
     bool changed, refused, reveal, center;
@@ -45,22 +45,43 @@ typedef struct {
 
 /* ---- text model ---- */
 
+/* Columns taken by the code point at s[i] (1 or 2): a CJK glyph is drawn on two
+ * cells by cui_text.c's mono grid, so the editor's column model has to count two
+ * as well. Counting one per code point is what used to make the caret and the
+ * selection drift left, a cell per Chinese character, in mixed text. */
+static int cui__ed_cells(const char *s, int i, int e) {
+    uint32_t cp = 0;
+    if (i < 0 || i >= e) return 1;
+    cui__utf8_decode(s + i, e - i, &cp);
+    return cui__text_cells(cp);
+}
+
 static void cui__ed_index(cui__ed *E) {
     const char *b = E->buf, *end = b + E->len, *p = b;
     int n = 1;
     while ((p = memchr(p, '\n', (size_t)(end - p))) != NULL) { n++; p++; }
     E->ls = cui__frame_alloc(E->ui, sizeof(int) * (size_t)(n + 1));
-    int k = 1, maxlen = 0;
+    /* Column count in the same pass: the horizontal scroll limit needs columns,
+     * not bytes (a Chinese line is 3 bytes per cell). Tabs expand to the next stop. */
+    int k = 1, col = 0, maxcol = 0;
+    int tab = E->tab > 0 ? E->tab : 4;   /* 调用方都先设过 tab，这里只防除零 */
     E->ls[0] = 0;
-    for (p = b; (p = memchr(p, '\n', (size_t)(end - p))) != NULL; p++) {
-        int at = (int)(p - b);
-        if (at - E->ls[k - 1] > maxlen) maxlen = at - E->ls[k - 1];
-        E->ls[k++] = at + 1;
+    for (int i = 0;;) {
+        if (i >= E->len || b[i] == '\n') {
+            if (col > maxcol) maxcol = col;
+            if (i >= E->len) break;
+            E->ls[k++] = i + 1;
+            col = 0;
+            i++;
+            continue;
+        }
+        if (b[i] == '\t') { col = (col / tab + 1) * tab; i++; continue; }
+        col += cui__ed_cells(b, i, E->len);
+        i = cui__utf8_next(b, E->len, i);
     }
-    if (E->len - E->ls[n - 1] > maxlen) maxlen = E->len - E->ls[n - 1];
     E->ls[n] = E->len + 1;
     E->nl = n;
-    E->maxlen = maxlen;
+    E->maxcol = maxcol;
 }
 
 static int cui__ed_end(const cui__ed *E, int line) { return E->ls[line + 1] - 1; }
@@ -75,23 +96,30 @@ static int cui__ed_line_of(const cui__ed *E, int pos) {
 }
 
 /* Column after s[a, b) when it starts at column c: tabs go to the next stop,
- * every code point is one column. */
+ * every code point takes its grid width (1, or 2 for CJK). */
 static int cui__ed_adv(const char *s, int a, int b, int tab, int c) {
-    for (int i = a; i < b; i++) {
+    for (int i = a; i < b;) {
         unsigned char ch = (unsigned char)s[i];
-        if (ch == '\t') c = (c / tab + 1) * tab;
-        else if ((ch & 0xC0) != 0x80) c++;
+        if (ch == '\t') { c = (c / tab + 1) * tab; i++; continue; }
+        if ((ch & 0xC0) != 0x80) {
+            c += cui__ed_cells(s, i, b);
+            i = cui__utf8_next(s, b, i);
+        } else {
+            i++;                    /* stray continuation byte: occupies no cell */
+        }
     }
     return c;
 }
 /* Column of byte b in the line that starts at a. */
 static int cui__ed_col(const char *s, int a, int b, int tab) { return cui__ed_adv(s, a, b, tab, 0); }
 
-/* The byte boundary in [a, e) nearest to column x. */
+/* The byte boundary in [a, e) nearest to column x. A wide glyph's click zone is
+ * its two cells split at the middle: the left half puts the caret before it, the
+ * right half after it. */
 static int cui__ed_at_col(const char *s, int a, int e, float x, int tab) {
     int c = 0, i = a;
     while (i < e) {
-        int nc = s[i] == '\t' ? (c / tab + 1) * tab : c + 1;
+        int nc = s[i] == '\t' ? (c / tab + 1) * tab : c + cui__ed_cells(s, i, e);
         if (x < (float)(c + nc) * 0.5f) break;
         c = nc;
         i = cui__utf8_next(s, e, i);
@@ -426,18 +454,19 @@ typedef struct {
     int vc0, vc1;               /* columns in view */
 } cui__ed_paint;
 
-/* Draws s[a, b) from column col; tabs expand; only the columns in view. */
+/* Draws s[a, b) from column col; tabs expand; wide glyphs take two cells; only
+ * the columns in view. */
 static void cui__ed_run(cui_ctx *ui, const cui__ed_paint *p, const char *s, int a, int b, int col, float x0, float y, cui_color c) {
     int i = a;
     while (i < b && col < p->vc1) {
         if (s[i] == '\t') { col = (col / p->tab + 1) * p->tab; i++; continue; }
         int j = i, cj = col;
-        while (j < b && s[j] != '\t') { if (((unsigned char)s[j] & 0xC0) != 0x80) cj++; j++; }
+        while (j < b && s[j] != '\t') { cj += cui__ed_cells(s, j, b); j = cui__utf8_next(s, b, j); }
         if (cj > p->vc0) {
             int i2 = i, c2 = col;
-            while (c2 < p->vc0 && i2 < j) { i2 = cui__utf8_next(s, j, i2); c2++; }
+            while (c2 < p->vc0 && i2 < j) { c2 += cui__ed_cells(s, i2, j); i2 = cui__utf8_next(s, j, i2); }
             int j2 = i2, c3 = c2;
-            while (j2 < j && c3 < p->vc1) { j2 = cui__utf8_next(s, j, j2); c3++; }
+            while (j2 < j && c3 < p->vc1) { c3 += cui__ed_cells(s, j2, j); j2 = cui__utf8_next(s, j, j2); }
             if (j2 > i2) cui__draw_text_line(ui, CUI_FONT_MONO, p->size, x0 + (float)c2 * p->cw, y, c, s + i2, j2 - i2, true);
         }
         col = cj;
@@ -816,7 +845,7 @@ static void cui__edf_pointer(cui__edf *f) {
     f->gx = br.x + f->gutter;
     float x0 = f->gx + CUI__ED_GAP - st->sx, y0 = br.y + CUI__ED_INSET - (float)st->sy;
     f->over_vbar = f->known && f->max_sy > 0 && ui->mx >= br.x + br.w - CUI__ED_BAR;
-    f->max_sx = CUI_MAX(0.0f, (float)CUI_MAX(E->maxlen, 1) * f->cw + CUI__ED_GAP + 24 - f->code_w);
+    f->max_sx = CUI_MAX(0.0f, (float)CUI_MAX(E->maxcol, 1) * f->cw + CUI__ED_GAP + 24 - f->code_w);
     f->over_hbar = f->known && f->max_sx > 0 && ui->my >= br.y + br.h - CUI__ED_BAR && ui->mx >= f->gx && !f->over_vbar;
     if (f->lr.hovered) cui__set_cursor(ui, (f->over_vbar || f->over_hbar || ui->mx < f->gx) ? CUI_CURSOR_ARROW : CUI_CURSOR_TEXT);
     if (f->known) {
@@ -1100,7 +1129,7 @@ static void cui__edf_follow_caret(cui__edf *f) {
     if (E->changed) {
         f->content_h = (double)E->nl * lh;
         f->max_sy = CUI_MAX(0.0, f->content_h - view_h);
-        f->max_sx = CUI_MAX(0.0f, (float)CUI_MAX(E->maxlen, 1) * cw + CUI__ED_GAP + 24 - code_w);
+        f->max_sx = CUI_MAX(0.0f, (float)CUI_MAX(E->maxcol, 1) * cw + CUI__ED_GAP + 24 - code_w);
     }
     f->caret_line = cui__ed_line_of(E, e->cursor);
     f->caret_col = cui__ed_col(E->buf, E->ls[f->caret_line], e->cursor, E->tab);
