@@ -142,6 +142,8 @@ static void lex_task_remove(lua_ext_vm *vm, lex_task *target) {
             *pp = target->next;
             if (target->value_ref != LUA_NOREF)
                 luaL_unref(vm->L, LUA_REGISTRYINDEX, target->value_ref);
+            if (target->value2_ref != LUA_NOREF)
+                luaL_unref(vm->L, LUA_REGISTRYINDEX, target->value2_ref);
             luaL_unref(vm->L, LUA_REGISTRYINDEX, target->ref);
             free(target);
             vm->task_count--;
@@ -168,6 +170,7 @@ static lex_task *lex_task_add(lua_ext_vm *vm, lua_State *co, int ref, int narg) 
     t->state = LEX_TASK_READY;
     t->narg = narg;
     t->value_ref = LUA_NOREF;
+    t->value2_ref = LUA_NOREF;
     /* 尾插：调度顺序就是创建顺序，先建的任务先跑，脚本行为可预期 */
     lex_task **pp = &vm->tasks;
     while (*pp) pp = &(*pp)->next;
@@ -183,7 +186,10 @@ static lex_task *lex_task_add(lua_ext_vm *vm, lua_State *co, int ref, int narg) 
  *   WAIT_TOPIC  —— sys.request 带了超时，到点按"没等到"继续跑（不想给值，
  *                   resume 时实参个数为 0，脚本侧拿到 nil）。
  * WAIT_TOPIC 的 due == 0 表示"永久等"，它不算进 deadline——否则宿主会以为
- * 有个早就该醒的定时器，每帧被叫醒空转。 */
+ * 有个早就该醒的定时器，每帧被叫醒空转。
+ *
+ * WAIT_HTTP 不在这里处理：请求什么时候回来是网络说了算，预约不了。它的唤醒
+ * 在完成回调里（见 lua_http.c 的 on_http_done），due 也不参与 deadline。 */
 static void lex_task_refresh(lua_ext_vm *vm, uint64_t now_ms) {
     vm->deadline = 0;
     for (lex_task *t = vm->tasks; t; t = t->next) {
@@ -205,11 +211,25 @@ static void lex_task_resume(lua_ext_vm *vm, lex_task *t) {
     lua_State *co = t->co;
 
     if (t->value_ref != LUA_NOREF) {
-        lua_rawgeti(L, LUA_REGISTRYINDEX, t->value_ref);
+        /* LUA_REFNIL 表示"这个位置的值就是 nil"（http 失败时返回 nil, err）：
+         * nil 在 registry 里没有实体，只能这样单独交代一句，不能指望
+         * lua_rawgeti(LUA_REFNIL) 恰好取到 nil。 */
+        if (t->value_ref == LUA_REFNIL) lua_pushnil(L);
+        else lua_rawgeti(L, LUA_REGISTRYINDEX, t->value_ref);
         lua_xmove(L, co, 1);
-        luaL_unref(L, LUA_REGISTRYINDEX, t->value_ref);
+        if (t->value_ref != LUA_REFNIL)
+            luaL_unref(L, LUA_REGISTRYINDEX, t->value_ref);
         t->value_ref = LUA_NOREF;
         t->narg = 1;              /* 作为 yield 的返回值交回去 */
+    }
+    /* 第二个返回值：目前只有 http（失败时是 nil, err）。没有就不压，
+     * narg 保持 1/0 —— 交回去的个数必须与实际压进去的一致。 */
+    if (t->value2_ref != LUA_NOREF) {
+        lua_rawgeti(L, LUA_REGISTRYINDEX, t->value2_ref);
+        lua_xmove(L, co, 1);
+        luaL_unref(L, LUA_REGISTRYINDEX, t->value2_ref);
+        t->value2_ref = LUA_NOREF;
+        t->narg = 2;
     }
     t->state = LEX_TASK_RUNNING;
     /* 存下外层正在跑的协程再恢复：resume 是可以嵌套的——任务里 sys.publish
@@ -538,13 +558,18 @@ lua_ext_vm *lua_ext_open(const lua_ext_host *host) {
     lex_bytes_register(vm);
     lex_json_register(vm);
     lex_regex_register(vm);
+    lex_http_register(vm);
     return vm;
 }
 
 void lua_ext_close(lua_ext_vm *vm) {
     if (!vm) return;
     if (vm->L) {
-        /* 先解掉任务与订阅（它们持有 registry 引用），再关状态机 */
+        /* HTTP 必须先拆：客户端在途的请求里挂着指向任务的作业记录，free 的语义
+         * 是"丢弃、不回调"，所以之后的 lex_task_remove 不会踩到已释放的堆。
+         * 顺序反了就是 use-after-free（回调去写已经 free 掉的 lex_task）。 */
+        lex_http_shutdown(vm);
+        /* 再解掉任务与订阅（它们持有 registry 引用），最后关状态机 */
         while (vm->tasks) lex_task_remove(vm, vm->tasks);
         lex_bus_cleanup(vm);
         lua_close(vm->L);
@@ -581,6 +606,11 @@ bool lua_ext_run(lua_ext_vm *vm, const char *chunkname, const char *src,
 void lua_ext_pump(lua_ext_vm *vm, uint64_t now_ms) {
     if (!vm || !vm->L) return;
     vm->now = now_ms;
+
+    /* 先把已经回来的 HTTP 结果搬给等着的协程：这一步会把任务标成 READY，
+     * 下面同一个 pump 里就能接着把它跑起来，结果不用多等一帧。
+     * 放在 refresh 之前是因为 refresh 只认时间，与网络无关。 */
+    lex_http_pump(vm);
 
     /* 到期的 sys.wait / sys.request 超时转成就绪；顺便算出下一个到期时刻 */
     lex_task_refresh(vm, now_ms);

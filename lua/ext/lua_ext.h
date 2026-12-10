@@ -34,7 +34,10 @@ extern "C" {
  *  cfg_sync 在脚本改完线路参数（波特率 / 数据位 / 校验 / 停止位）后调用一次，
  *  宿主据此把界面上的下拉、状态栏、RTS/DTR 勾选与驱动里的真值对齐——否则会
  *  出现"状态栏写着 115200、实际跑 9600"。可以留 NULL（控制台宿主不需要）。
- */
+ *
+ *  wake 是"脚本的 HTTP 请求有结果了，赶紧跑一帧"，**由后台线程调用**，所以必须
+ *  线程安全（界面宿主里就是往窗口 PostMessage 一条空消息）。不实现也能跑，只是
+ *  结果要等到下一次自然出帧才送到脚本——界面闲着时会拖到鼠标动为止。 */
 typedef struct lua_ext_host {
     void *user;                                        /* 宿主自己的上下文（uv_port *） */
     int (*write)(void *user, const char *data, size_t len);
@@ -46,6 +49,7 @@ typedef struct lua_ext_host {
     const char *port_name;                             /* "COM3"，暴露给脚本的 serial.name */
     void *(*port)(void *user);                         /* 当前 win_serial_handle，可为 NULL */
     void (*cfg_sync)(void *user);                      /* 线路参数被脚本改过 */
+    void (*wake)(void *user);                          /* 后台线程：叫醒帧循环（可 NULL） */
 } lua_ext_host;
 
 typedef struct lua_ext_vm lua_ext_vm;
@@ -68,12 +72,13 @@ void lua_ext_close(lua_ext_vm *vm);
 bool lua_ext_run(lua_ext_vm *vm, const char *chunkname, const char *src,
                  uint64_t now_ms, char *err, size_t errcap);
 
-/* 每帧调一次：唤醒到期的 sys.wait、跑就绪的协程/回调。
- * now_ms 是宿主时钟（GetTickCount64），要单调。 */
+/* 每帧调一次：把已经回来的 HTTP 结果搬给脚本、唤醒到期的 sys.wait、跑就绪的
+ * 协程/回调。now_ms 是宿主时钟（GetTickCount64），要单调。 */
 void lua_ext_pump(lua_ext_vm *vm, uint64_t now_ms);
 
 /* 下一次需要 pump 的时刻（最近的 sys.wait 到期；0 = 没有定时任务）。
- * 宿主拿它排醒：界面静止时帧循环会睡，不排醒 sys.wait 就不会按时回来。 */
+ * 宿主拿它排醒：界面静止时帧循环会睡，不排醒 sys.wait 就不会按时回来。
+ * 注意 HTTP 请求**不出现在这里**——它什么时候回来无法预约，靠 host.wake。 */
 uint64_t lua_ext_next_due(const lua_ext_vm *vm);
 
 /* 串口收到的字节投给虚拟机：发布到 serial/rx。没有订阅者时数据就丢掉

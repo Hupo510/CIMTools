@@ -110,6 +110,21 @@ void uv_lua_host_cfg_sync(void *user) {
     uv_evt(a, UV_LVL_INFO, UV_CAT_CFG, "脚本把线路参数改为 %s", line);
 }
 
+/* 脚本的 HTTP 请求有结果了（**后台线程**调用）：把帧循环敲一下。
+ *
+ * 走的是收包线程那条现成的通路（uv_page::wake → cui_app_wake → PostMessage）：
+ * PostMessage 是少数几个允许跨线程调的 API，醒来之后帧首的 uartview_page_tick
+ * 会调 lua_ext_pump，结果才搬得进协程。不敲这一下的话，界面闲着时帧循环睡在
+ * 消息循环里，脚本的 http.get 要等到用户动一下鼠标才返回。
+ *
+ * 这里只碰 a->owner 与 page->wake 两个指针，不碰 Lua、不碰日志视图——后台线程
+ * 能安全做的就这么多。 */
+void uv_lua_host_wake(void *user) {
+    uv_port *a = (uv_port *)user;
+    uv_page *p = a ? a->owner : NULL;
+    if (p && p->wake) p->wake(p->wake_user);
+}
+
 /* 脚本的 print / 运行时错误：按"接收数据"排版（ASCII 视图原样，开了"显示时间"
  * 就在行首补时间戳），所以脚本输出和串口数据看起来是一路的。 */
 void uv_lua_host_print(void *user, const char *text, size_t len) {
@@ -804,6 +819,7 @@ void uv_lua_run_toggle(uv_page *p, uv_port *a) {
     h.port_name = a->name;
     h.port = uv_lua_host_port;
     h.cfg_sync = uv_lua_host_cfg_sync;
+    h.wake = uv_lua_host_wake;
 
     lua_ext_vm *vm = lua_ext_open(&h);
     if (!vm) {

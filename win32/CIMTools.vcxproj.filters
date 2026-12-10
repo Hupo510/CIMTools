@@ -375,6 +375,9 @@
     <ClCompile Include="..\lua\ext\lua_serial.c">
       <Filter>源文件\lua</Filter>
     </ClCompile>
+    <ClCompile Include="..\lua\ext\lua_http.c">
+      <Filter>源文件\lua</Filter>
+    </ClCompile>
     <ClCompile Include="..\lua\src\lapi.c">
       <Filter>源文件\lua</Filter>
     </ClCompile>

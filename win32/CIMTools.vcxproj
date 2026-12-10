@@ -143,6 +143,7 @@
     <ClCompile Include="..\lua\ext\lua_bytes.c" />
     <ClCompile Include="..\lua\ext\lua_json.c" />
     <ClCompile Include="..\lua\ext\lua_regex.c" />
+    <ClCompile Include="..\lua\ext\lua_http.c" />
     <!-- ---- 第三方静态库：libuv（Windows 后端）与 libcurl（HTTP/HTTPS + Schannel）
          编译条件（/D_WIN32_WINNT=0x0A00、/DWIN32_LEAN_AND_MEAN、
          /D_CRT_NONSTDC_NO_DEPRECATE）由 tools/build_app.sh 的厂商批次带进去，

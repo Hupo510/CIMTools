@@ -58,6 +58,7 @@ enum {
     LEX_TASK_READY,        /* 等下一轮 pump 就 resume */
     LEX_TASK_WAIT_MS,      /* sys.wait */
     LEX_TASK_WAIT_TOPIC,   /* sys.request 等这个主题的发布 */
+    LEX_TASK_WAIT_HTTP,    /* http.* 等请求完成（回调里转 READY，没有到期时刻） */
     LEX_TASK_RUNNING       /* 正在 resume，出这个状态说明协程自己 yield 了 */
 };
 
@@ -65,12 +66,17 @@ typedef struct lex_task {
     lua_State *co;               /* 协程；它同时在 registry 里有一份引用（ref） */
     int ref;
     int state;
-    int narg;                    /* 首次 resume 的实参个数（函数 + 参数已在栈上） */
-    int value_ref;               /* resume 前要压进去的返回值（registry 引用） */
+    int narg;                    /* 恢复时要交回去的实参个数（首次 resume 是函数+参数） */
+    int value_ref;               /* resume 前要压进去的第 1 个返回值（registry 引用） */
+    int value2_ref;              /* 第 2 个返回值（http 失败时的 err；通常 NO_REF） */
     uint64_t due;                /* WAIT_MS 的到期时刻 */
     char topic[LEX_TOPIC_CAP];   /* WAIT_TOPIC 等的主题，可含通配符 */
     struct lex_task *next;
 } lex_task;
+
+/* 一个在途 HTTP 请求。由 lua_http.c 申请，完成回调里销账；虚拟机关闭时整表释放
+ * （先 free 客户端再放这张表 —— 客户端拆的时候不会回调，见 lex_http_shutdown）。 */
+typedef struct lex_http_job lex_http_job;
 
 struct lua_ext_vm {
     lua_State *L;
@@ -86,6 +92,12 @@ struct lua_ext_vm {
     int retain_count;
     lex_prov prov[LEX_PROV_MAX];
     int prov_count;
+
+    /* HTTP。客户端懒建：脚本一次都不发请求就不起后台线程。 */
+    struct httpx_client *http;
+    lex_http_job *http_jobs;
+    int http_busy;               /* 在途请求数（http.pending 用，也是 job 表长度） */
+
     char err[LEX_ERR_CAP];
     int errors;
 };
@@ -120,5 +132,12 @@ void lex_json_register(lua_ext_vm *vm);
 
 /* ---- regex 模块（lua_regex.c，包装 pcre2） ---- */
 void lex_regex_register(lua_ext_vm *vm);
+
+/* ---- http 模块（lua_http.c，包装 curl/ext/httpx） ---- */
+void lex_http_register(lua_ext_vm *vm);
+/* 把已经返回的结果搬给等着的协程（lua_ext_pump 每帧先调它）。 */
+void lex_http_pump(lua_ext_vm *vm);
+/* 关虚拟机之前拆掉：丢弃在途请求、释放客户端与作业表（不会回调）。 */
+void lex_http_shutdown(lua_ext_vm *vm);
 
 #endif /* LUA_EXT_INTERNAL_H */
