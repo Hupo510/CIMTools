@@ -1,0 +1,59 @@
+# lua/tests —— 脚本侧自测
+
+每个模块一个文件，跑完最后一行打 `ALL OK`（有失败会逐条打 `FAIL 说明`，并给出失败
+数）。目的是改完 C 侧实现之后能**当场**确认没有把别的地方弄坏——Lua 绑定这一类代码
+（栈下标、`luaL_checkstack`、`luaL_error` 的格式符、GC 时机）出问题时往往不崩，只是
+结果悄悄错了，纯靠肉眼 review 抓不住。
+
+## 怎么跑
+
+**在程序里跑**（最接近真实环境）：串口页 →「Lua脚本」→ 选中 `tests\xxx_test.lua`
+→ 点 ▶，输出在日志视图。`tests/` 不在内嵌资源包里，需要先把文件拷到
+`%LOCALAPPDATA%\CIMTools\script\tests\`（或任意子目录）再在页签里选中。
+
+**在控制台跑**（改 C 代码时最方便，不用开图形界面）：把 `lua/src`、`lua/ext`、
+`jansson/src`、`pcre2/src` 编成一个控制台程序，`main()` 里调 `lua_ext_open` →
+`lua_ext_run` → 循环 `lua_ext_pump` 推协程，再把目标 `.lua` 的路径传进去。仓库里的
+`tools/build_app.sh --harness` 就是这套的入口。
+
+两边的差别只有宿主：控制台没有真串口，`serial` 的写和控制线是空操作；`sys` 相关
+的等待要靠 `lua_ext_pump` 推进，把时钟按 `lua_ext_next_due` 往前跳就能瞬间跑完
+`sys.wait(5000)`。
+
+## 文件
+
+| 文件 | 覆盖什么 | 断言数 |
+| --- | --- | --- |
+| `bytes_test.lua` | 缓冲读写、hex / base64、`pack`/`unpack` 全部格式码、整数与浮点、`partial` 与 `pos`、`slice`/`byte`/`set`、`drop`/`clear`/`reserve`、越界与错误 | 81 |
+| `json_test.lua` | 类型映射、int64 两头、空表歧义与 `json.array`/`json.object` 标记、NaN/Inf/坏 UTF-8/bytes 对象/键撞车/表当键的拒绝、转义、全部选项、解码（尾随垃圾、重复键、`allow_nul`）、深度上限、往返、大输入 | 64 |
+| `regex_test.lua` | `find`/`match`/`test`/`gmatch`/`findall`/`gsub`（模板、函数、表）/`split`、命名分组、选项（含 `literal`、`utf=false`）、`init` 偏移、**一次性接口的各种参数组合**、字节模式首字节、空匹配、UTF-8 与坏字节、`escape`、错误提示、回溯上限、2 万匹配、2000 对象回收 | 95 |
+| `sys_test.lua` | 精确主题与 `+`/`#` 通配、数据转换（表 / 数字 / 布尔 / 不带数据）、`request` 的三种取值与超时、`sys.wait(0)` 的让出顺序、订阅回调里 `wait`、主题参数校验 | 19 |
+| `serial_test.lua` | `serial` 表只读字段、`rts/get` 与 `dtr/get` 的类型、动作主题不进缓存、主题通配；真实写串口与控制线翻转要手动把 `TEST_IO` 改 `true`（DTR 翻转会让部分开发板复位） | 12 |
+
+数字是当前实测，改测试时一起改这一列。
+
+## 写新测试的约定
+
+```lua
+local fails = 0
+local function chk(cond, name)
+  if cond then print("ok   " .. name)
+  else fails = fails + 1; print("FAIL " .. name) end
+end
+local function eq(a, b, name) ... end          -- 期望值不等时把两边都打出来
+local function fail_of(fn, name)               -- 断言"这里应该报错"
+  local ok, err = pcall(fn)
+  if ok then fails = fails + 1; print("FAIL " .. name .. "：本应报错却成功了")
+  else print("ok   " .. name .. "\n     -> " .. tostring(err)) end
+end
+
+print(fails == 0 and "ALL OK" or ("FAILS " .. fails))
+```
+
+* **不依赖外部状态**：不碰真实串口（写了会把数据发到设备上）、不改配置、不读写
+  文件。真需要硬件的放在开关后面（见 `serial_test.lua` 的 `TEST_IO`）。
+* **不撞真实主题**：自定义主题一律用 `test/`、`test2/` 开头，避开 `serial/*`。
+* **顺手盯这些坑**：`luaL_error` 只认 `%d %s %c %I %f %p %U`（写 `%zu` 会把后面的
+  实参全打乱，症状是崩溃或乱码）；递归的 C 函数必须 `luaL_checkstack`；一次性接口
+  的 `init` 要在编译/建对象**之前**读（对象压栈会占住参数位置）。
+* **失败信息要能定位**：名字里带"期望什么"，`eq` 把 got / want 都打出来。
