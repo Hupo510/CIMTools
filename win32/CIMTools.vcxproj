@@ -141,6 +141,8 @@
     <ClCompile Include="..\lua\ext\lua_sys.c" />
     <ClCompile Include="..\lua\ext\lua_serial.c" />
     <ClCompile Include="..\lua\ext\lua_bytes.c" />
+    <ClCompile Include="..\lua\ext\lua_json.c" />
+    <ClCompile Include="..\lua\ext\lua_regex.c" />
     <ClCompile Include="..\lua\resource\lua_pack.c" />
     <ClCompile Include="..\lua\resource\lua_pack_data.c" />
     <ClCompile Include="..\widget\cui_sidenav.c" />

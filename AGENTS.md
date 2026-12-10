@@ -52,9 +52,10 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `pcre2/` | 静态 PCRE2 源码 |
 | `jansson/` | 静态 Jansson 2.15.1 源码；`include/` 放公开头与 MSVC 配置头，`src/` 放内部实现 |
 | `lua/` | 静态 Lua 5.5.1 源码（`src/`）。**只编 32 个文件，`lua.c` / `luac.c` 必须排除**——那两个是解释器与编译器的 `main()`，链进 GUI 会撞 `mainCRTStartup`。运行时已链进 exe，调用点是串口页的「Lua脚本」页签（经 `lua/ext/`，见下） |
-| `lua/ext/` | 脚本扩展：`lua_sys.c`（`sys` 模块 + MQTT 风格主题总线 + 协程调度）、`lua_serial.c`（`serial/tx`、`serial/rx`、`serial/rts/*`、`serial/dtr/*` 主题通道）、`lua_bytes.c`（`bytes` 模块：可写字节缓冲 + 二进制 pack/unpack + hex/base64）、`lua_ext.h`（宿主接口）、`README.md`（接口与主题的完整说明）。**一个串口一个虚拟机** |
-| `lua/api/` | **C 侧 Lua 接口的声明存根**（LuaLS `---@meta` 格式：`---@class` + `---@param` + `---@return` + 结尾 `return`）。一个 C 模块一个文件（`sys.lua` / `serial.lua` / `globals.lua`）。**每新增一个 C 实现的 Lua 接口，必须在对应文件里补声明**，否则外部编辑器里全是红线 |
-| `lua/examples/` | **接口说明对应的测试脚本**，一个主题一个文件（回显、总线、request 超时、RTS/DTR、发字节帧）。要求能独立跑、头注释写清用途与接口，新手直接打开就能学着用。写作约定见 `lua/api/README.md` |
+| `lua/ext/` | 脚本扩展：`lua_sys.c`（`sys` 模块 + MQTT 风格主题总线 + 协程调度）、`lua_serial.c`（`serial/tx`、`serial/rx`、`serial/rts/*`、`serial/dtr/*` 主题通道）、`lua_bytes.c`（`bytes` 模块：可写字节缓冲 + 二进制 pack/unpack + hex/base64）、`lua_json.c`（`json` 模块：jansson 包装的编码/解码/校验）、`lua_regex.c`（`regex` 模块：pcre2 包装，编译一次反复匹配）、`lua_ext.h`（宿主接口）、`README.md`（接口与主题的完整说明）。**一个串口一个虚拟机** |
+| `lua/api/` | **C 侧 Lua 接口的声明存根**（LuaLS `---@meta` 格式：`---@class` + `---@param` + `---@return` + 结尾 `return`）。一个 C 模块一个文件（`sys.lua` / `serial.lua` / `bytes.lua` / `json.lua` / `regex.lua` / `globals.lua`）。**每新增一个 C 实现的 Lua 接口，必须在对应文件里补声明**，否则外部编辑器里全是红线 |
+| `lua/examples/` | **接口说明对应的示例脚本**，一个主题一个文件（回显、总线、request 超时、RTS/DTR、发字节帧、JSON 报文、正则解析日志）。要求能独立跑、头注释写清用途与接口，新手直接打开就能学着用。写作约定见 `lua/api/README.md` |
+| `lua/tests/` | **脚本侧自测**，一个模块一个文件（`bytes_test.lua` / `json_test.lua` / `regex_test.lua` / `sys_test.lua` / `serial_test.lua`），各自打 `ALL OK` 或 `FAILS n`。**不进资源包**（只留在仓库，需要时手动拷到 `script\tests\` 或走 `--harness` 控制台宿主）。改完 `lua/ext/` 里的实现就跑一遍对应文件；约定与统计见 `lua/tests/README.md` |
 | `lua/resource/` | **随 exe 打包的脚本文档资源**：`make_pack.py`（把 `lua/api` + `lua/examples` 压成 raw DEFLATE，产出 `lua_pack_data.c`）、`lua_pack.c/.h`（启动时解密并**按文件增量**部署到 `%LOCALAPPDATA%\CIMTools\script\`，清单是 `script\.lua-pack.txt`）。改了 `lua/api` 或 `lua/examples` 就要重跑 `make_pack.py`（构建脚本有 python3 时会自动跑） |
 | `assets/fonts/` | 应用字体和图标字体 |
 | `win32/CIMTools.vcxproj` | VS2022 主工程和显式源文件清单 |
@@ -1437,6 +1438,27 @@ git -c user.name="DeepSeek-V4.1-Flash" \
   - 生命周期：▶ `lua_ext_open` + `lua_ext_run`（跑编辑器缓冲，不是磁盘那份）、
     ❚❚ `lua_ext_close`；关闭这一路串口时一起关（`uv_port_stop`），**临时关闭/拔线
     重连不关**（脚本常驻，重连后接着收发）。
+  - `bytes` / `json` / `regex` 三个模块都是"薄包装 + 自己兜住 C API 的坑"，改之前先
+    看 `lua/tests/` 里对应文件（`ALL OK` 才算没弄坏）：
+    - 递归的 C 函数必须 `luaL_checkstack`。`lua_json.c` 每层要压"键的副本 + 值"，
+      不预留栈位会写到栈外——Release 下没有断言，症状是"编码看着成功，进程退出
+      时崩"。
+    - `luaL_error` / `lua_pushfstring` **只认 `%d %s %c %I %f %p %U`**。写 `%zu` 会
+      把后面的实参全打乱（`json.decode` 曾在带 `\0` 的输入上直接崩在 `strlen`）。
+    - 一次性接口的 `init` 必须在**建对象之前**读：`re_compile` 会把 userdata 压到
+      栈顶，正好占住第 3 个参数的位置，编译后再按参数位读就摸到那只对象（症状：
+      `regex.find(s, pat)` 报 `number expected, got regex`）。
+    - pcre2 的 `PCRE2_LITERAL` 只与极少数选项共存，`{literal = true}` 会和 `UCP` /
+      `EXTENDED` 撞 "invalid option bits"，统一在 `re_fix_literal` 里削掉无关位。
+    - "起点挪到字符边界"只在 UTF 模式下做。按字节模式里 `0x80..0xBF` 是正常数据，
+      挪一下就把开头的 `0xAA` 跳过（症状：第一个 `AA55` 帧头找不到）。
+    - `json.decode` 出来的空数组要打 `json.arrays` 标记，否则再 `encode` 会变 `{}`；
+      标记放**弱键表**，不抢用户表的元表。
+  - `sys.wait(0)` 是 `due = now + 1`（"下一帧"），不是 `due = now`：后者会让
+    `while true do … sys.wait(0) end` 在同一帧吃光 64 次 resume 预算，同帧后建的
+    任务饿死。
+  - 主题参数（空 / 超 191 字节）在 `publish` / `subscribe` / `request` 三处共用
+    `lex_check_topic`：少校验一处就是"主题被 snprintf 截断后永远匹配不上"的静默故障。
   - 启动 / 停止 / 关标签 / 程序退出各往**接收日志**补一行（`uv_lua_log`：走
     `uv_rx_format`，所以"显示时间"对它生效）。正在跑哪个脚本记在
     `uv_port::lua_script`（相对路径），关虚拟机时清空——下一条消息不该认成别人。
@@ -1495,7 +1517,9 @@ git -c user.name="DeepSeek-V4.1-Flash" \
 - **`lua/api` 与 `lua/examples` 是"编进 exe 的文档"**，不是运行期读源码：`lua/resource/`
   下 `make_pack.py` 把两个目录（递归、只收 `.lua` 和 `.md`）压成 raw DEFLATE，写进
   `lua_pack_data.c` 的 `unsigned char lua_pack_data[]`；`lua_pack.c` 在
-  `cim_config_load()` 之后把它解到 `%LOCALAPPDATA%\CIMTools\script\`。四条规矩：
+  `cim_config_load()` 之后把它解到 `%LOCALAPPDATA%\CIMTools\script\`。**`lua/tests`
+  故意不在 `SRC_DIRS` 里**：自测脚本只给维护者用，混进用户的
+  `script\` 只会让脚本选择器里多一堆看不懂的文件。四条规矩：
   1. **按文件增量，不全量覆盖**：每个条目先算 FNV-1a 64，与盘上同名文件、清单
      `script\.lua-pack.txt` 三方比对，只有"盘上没有"或"盘上还是包里的旧版本"
      才写；`d`（deployed）表示这份可随包升级，`k`（kept）表示**用户改过**，以后

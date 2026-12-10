@@ -2,3 +2,5 @@ CUI             https://github.com/yappologistic/CUI
 pcre2           https://github.com/PCRE2Project/pcre2
 codicon         https://github.com/microsoft/vscode-codicons
 jansson         https://github.com/akheron/jansson
+lua             https://www.lua.org/
+curl            https://curl.se/

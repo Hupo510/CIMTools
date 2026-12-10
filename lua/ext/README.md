@@ -11,22 +11,27 @@ lua/ext/
     lua_sys.c            sys 模块 + 消息总线 + 协程调度
     lua_serial.c         serial 主题通道（tx / rx / rts / dtr）
     lua_bytes.c          bytes 模块：可写字节缓冲 + 二进制打包/解包 + hex / base64
+    lua_json.c           json 模块：jansson 包装（编码 / 解码 / 校验）
+    lua_regex.c          regex 模块：pcre2 包装（编译一次、反复匹配）
 ```
 
 脚本文件在 `%LOCALAPPDATA%\CIMTools\script\`（含子目录）。在串口页的「Lua脚本」
 页签里选中、点顶栏的 ▶ 就在**当前这一路串口**上运行；再点一次（图标变 ❚❚）停止。
 
-`lua/` 下的另外三个目录各管一件事：
+`lua/` 下的另外四个目录各管一件事：
 
 ```
 lua/api/        接口说明（LuaLS 的 ---@meta 存根，给编辑器补全/跳定义）
-lua/examples/   入门示例脚本（echo / 总线 / 超时 / RTS-DTR / 发帧）
+lua/examples/   入门示例脚本（echo / 总线 / 超时 / RTS-DTR / 发帧 / JSON / 正则）
+lua/tests/      自测脚本（bytes / json / regex / sys / serial，跑完打 ALL OK）
 lua/resource/   内嵌资源包：make_pack.py 打包，lua_pack.c 在启动时按文件更新
 ```
 
 `api/` 与 `examples/` 会以压缩形式编进 exe，启动时同步到 `script\api\`、
-`script\examples\`：按文件比对，只写新增或变过的，用户改过的保留。改了源码目录
-之后跑一次 `python lua/resource/make_pack.py`（正式构建也会自动重打）。
+`script\examples\`：按文件比对，只写新增或变过的，用户改过的保留。`tests/` **不**
+打包——它是给维护者的回归用例，留在仓库里，需要时手动拷过去跑（也可以直接在
+编辑器里打开、点 ▶）。改了源码目录之后跑一次 `python lua/resource/make_pack.py`
+（正式构建也会自动重打）。
 
 ---
 
@@ -52,12 +57,16 @@ lua/resource/   内嵌资源包：make_pack.py 打包，lua_pack.c 在启动时�
 
 | 接口 | 说明 |
 | --- | --- |
-| `sys.publish(topic, data)` | 发布。返回 `true`。有处理者的主题（`serial/tx` 等）会当场执行动作；同时派发给所有匹配的订阅者。 |
+| `sys.publish(topic, data)` | 发布。返回 `true`；不带 `data`（或 `data` 为空）返回 `false` 且不发。有处理者的主题（`serial/tx` 等）会当场执行动作；同时派发给所有匹配的订阅者。 |
 | `sys.subscribe(topic, func)` | 订阅，回调写成 `func(topic, data)`。返回 `true`。每次匹配的发布都会**新开一个协程**跑回调，所以回调里可以 `sys.wait`。 |
 | `sys.request(topic[, timeout])` | 取这个主题当前的值，**直接返回**；没有值可给时挂起当前协程，等下一次发布或超时。`timeout` 单位毫秒，省略 = 永久等。 |
 | `sys.task(func, ...)` | 建一个协程并**立即启动**，`...` 原样传给 `func`。 |
-| `sys.wait(ms)` | 在协程里等 `ms` 毫秒；只能在 `sys.task` 的任务或订阅回调里调用。 |
+| `sys.wait(ms)` | 在协程里等 `ms` 毫秒；只能在 `sys.task` 的任务或订阅回调里调用。`ms = 0` 是"让出到下一帧"。 |
 | `print(...)` | 输出到串口页的日志视图（不是 stdout）。参数用空格分隔，末尾自动换行。 |
+
+三个入口（`publish` / `subscribe` / `request`）对主题做**同一套检查**：不能为空、
+不超过 191 字节，否则当场报错。少检查一处就是静默故障——主题被截断后就再也匹配
+不上，用户只看到"订阅了收不到"。
 
 ### `sys.publish(topic, data)`
 
@@ -147,6 +156,10 @@ end
 ```
 
 精度按帧走（约 16 ms 一帧），`sys.wait(0)` 表示"下一帧就回来"，可以用来让出。
+
+`wait(0)` 的实现给了 1 ms 的下限（`due = now + 1`），所以它**不会**在同一帧里立刻
+被重新挑中。写成 `due = now` 的话，`while true do … sys.wait(0) end` 会在同一帧里把
+64 次 resume 预算全吃光，同一帧后建的任务只能干等——调度会退化成"后建的任务饿死"。
 
 **只能在协程里调用**（`sys.task` 创建的任务、订阅回调）；在脚本顶层调用会报错，
 因为顶层没有"暂停"这回事。
@@ -286,7 +299,118 @@ end)
 
 ---
 
-## 五、脚本输出与日志视图
+## 五、`json` 模块
+
+JSON 编解码，底层是工程里已有的 **jansson**（`appconfig` 用它读写配置文件），不再
+维护第二套解析器。完整接口见 `script\api\json.lua`。
+
+```lua
+local cfg = json.decode(rx)                     -- 文本 → 表
+cfg.temp = 24.0
+sys.publish("serial/tx", json.encode(cfg, 2))   -- 表 → 文本，缩进 2 格
+```
+
+| 接口 | 说明 |
+| --- | --- |
+| `json.encode(v[, opts])` | 编码；`opts` 可以是数字（= 缩进格数）或表 |
+| `json.decode(s[, opts])` | 解码；出错抛 Lua 错误，带行列号 |
+| `json.valid(s[, opts])` | 只校验不建表，比 `pcall(json.decode)` 便宜 |
+| `json.null` / `json.isnull(v)` | JSON 的 null（一只 lightuserdata 哨兵） |
+| `json.array(t)` / `json.object(t)` | 标记空表是 `[]` 还是 `{}`，返回同一张表 |
+
+类型对应：integer ↔ 整数、float ↔ 实数（`1.0` 不会变 `1`）、字符串 ↔ 字符串、
+表（键 1..n 连续）↔ 数组、其它表 ↔ 对象（键按 `tostring`）、`json.null` ↔ `null`。
+
+**六条必须知道的取舍**（不定死就是静默出错）：
+
+1. **空表默认按对象编码**（`{}`）。要空数组用 `json.array({})` 标记——标记记在
+   模块内部的弱键表里，**不改表的元表**，不会和用户自己的 `__index` 打架。
+2. **null 不是 nil**。`t.a = nil` 在 Lua 里等于"没有这个键"，用 nil 当 null 会让
+   `{"a":null}` 解码再编码变成 `{}`。所以 null 解码成 `json.null`。
+3. **NaN / Inf 编码前直接报错**。它们不是合法 JSON，dump 出来是 `nan` / `inf`，
+   对面按标准解析必炸——宁可在本端就报。
+4. **字符串必须是合法 UTF-8**，编码前扫一遍，报出第一个坏字节的位置（1 起）并提示
+   改用 `b:base64()`。串口收到的二进制不能直接塞进去。
+5. **自引用的表**靠深度上限截住（默认 100 层，`depth` 可调），错误里会说"可能是
+   表自己引用自己"。
+6. **键必须是字符串或数字**。数字键按 `tostring` 转；`1` 和 `"1"` 同时存在（编码后
+   撞成同一个键）时报错，不静默丢一个。
+
+选项（`encode` / `decode` / `valid` 的第二个参数）：
+
+| 键 | 用于 | 默认 | 含义 |
+| --- | --- | --- | --- |
+| `indent` | encode | 0 | 缩进格数 0..31；`true` 当 2 |
+| `sort` | encode | false | 键排序，输出稳定 |
+| `ascii` | encode | false | 非 ASCII 转 `\uXXXX` |
+| `escape_slash` | encode | false | `/` 转 `\/` |
+| `precision` | encode | 库默认 | 实数有效位数 1..31（默认 17 位能原样往返） |
+| `depth` | 两者 | 100 | 嵌套上限 |
+| `any` | decode | false | 允许顶层是标量 |
+| `eof` | decode | **true** | 整段必须恰好是一个值 |
+| `duplicates` | decode | **true** | 允许重复键（后值胜） |
+| `allow_nul` | decode | false | 允许字符串里有 `\0` |
+
+实现上当心两处：编码是**先建一棵 jansson 树再 dump**（表遍历反正躲不掉，换来转义
+和浮点格式永远正确），dump 用 `json_dump_callback` 直接往 `luaL_Buffer` 里写；
+递归入口必须 `luaL_checkstack(L, 4, …)`——每层要压"键的副本 + 值"，不预留栈位的话
+Release 下会写到栈外，症状是"编码看着成功，退出时崩"。
+
+---
+
+## 六、`regex` 模块
+
+PCRE2 包装。Lua 自带的模式只有 `%d` `%a` `-` 这点家当，处理设备日志和 AT 应答不够
+用；`regex` 补上 `\d`、`(?<name>…)`、环视、`\p{Han}`。完整接口见
+`script\api\regex.lua`。
+
+```lua
+local re = regex.new("(?<k>\\w+)=(?<v>\\d+)")   -- 编译一次
+local k, v = re:match("temp=25")                -- "temp", "25"
+sys.publish("serial/tx", re:gsub("temp=25", "${k}: ${v}"))
+```
+
+| 接口 | 说明 |
+| --- | --- |
+| `regex.new(pat[, opts])` / `regex.compile` | 编译，返回可复用对象 |
+| `re:find(s[, init])` | `起, 止, 捕获…`（字节偏移、1 起、含两端），没匹配 `nil` |
+| `re:match(s[, init])` | `捕获…`；无捕获时返回整个匹配 |
+| `re:test(s[, init])` | 布尔，筛行用它比 `find` 省 |
+| `re:gmatch(s[, init])` / `re:findall(s[, init])` | 迭代 / 一次拿全（有捕获时是二维表） |
+| `re:gsub(s, repl[, n])` | `新串, 次数`；`repl` 可以是 `$1`/`${name}` 模板、函数或表 |
+| `re:split(s[, init])` | 切段；**空匹配不切** |
+| `re:groups()` / `re:groupcount()` / `re:source()` | 命名分组表 / 组数 / 模式原文 |
+| `regex.find/match/test/gmatch/gsub/split(s, pat, …)` | 一次性用法（内部编译，交给 GC） |
+| `regex.escape(s)` / `regex.is(v)` | 转成字面量模式 / 是否 regex 对象 |
+
+选项可以写简写串 `imsxUALb`（`b` = 按字节），也可以写表：`caseless`、`multiline`、
+`dotall`、`extended`、`ungreedy`、`anchored`、`literal`、`dupnames`、
+`dollar_endonly`、`no_auto_capture`、`utf`，以及三个上限 `match_limit`（默认 1e6）、
+`depth_limit`（500）、`heap_limit`（4096 KiB）。
+
+设计上兜住的几个坑：
+
+* **这是界面线程**。正则回溯是指数级的，`(a+)+$` 能把窗口卡死几十秒，所以每次匹配
+  都带三个上限，超了报"匹配超过上限（模式可能有灾难性回溯）"。实测 `(a+)+$` 打 60 个
+  `a` 在 `match_limit = 20000` 下 1 ms 内被挡住。
+* **主题是二进制**。默认 UTF 模式编译时带 `PCRE2_MATCH_INVALID_UTF`：坏字节被当成
+  边界，两侧各自匹配，既不报错也不切坏多字节字符。真要按字节处理就 `utf = false`
+  ——注意 UTF 模式下 `\xAA` 是**码点 U+00AA**（UTF-8 是 `C2 AA`），匹配不到裸字节。
+* **按字节模式不能做"起点挪到字符边界"**：那里 `0x80..0xBF` 是正常数据，挪一下就会
+  把开头的 `0xAA` 跳过（症状是"第一个 `AA55` 帧头找不到，只找到第二个"）。
+* **零长度匹配**要按**字符**前进一格（UTF 模式），否则 `gsub` / `split` 会把
+  UTF-8 切开或直接死循环。
+* **`PCRE2_LITERAL` 只肯跟极少数选项共存**，`{literal = true}` 会和 `UCP` /
+  `EXTENDED` 撞"invalid option bits"，所以编译前统一把无关位削掉。
+* **一次性接口的 `init` 必须在编译之前读**：`re_compile` 会把对象压到栈顶，正好占住
+  第 3 个参数的位置，编译后再按参数位置读 `init` 就摸到那只 userdata（症状：
+  `regex.find(s, pat)` 报 `number expected, got regex`）。
+* gsub 的回调里**别用同一只对象**做匹配：对象内部复用 ovector，嵌套使用会覆盖外层
+  的捕获。要这么干就在回调里另外 `regex.new` 一只。
+
+---
+
+## 七、脚本输出与日志视图
 
 * 脚本运行期间，这一路串口收到的数据**不显示**在日志视图里（数据只走
   `serial/rx`）。屏幕上看到的只有脚本自己的 `print`；
@@ -299,7 +423,7 @@ end)
 
 ---
 
-## 六、生命周期与线程
+## 八、生命周期与线程
 
 * **每路串口一个虚拟机**：`uv_port::lua_vm`。切到别的串口页，这一路的脚本照常在
   跑（后台串口的数据仍然投给它的 `serial/rx`）。
@@ -319,16 +443,18 @@ end)
 
 ---
 
-## 七、上限与已知限制
+## 九、上限与已知限制
 
 | 项目 | 上限 | 超出时 |
 | --- | --- | --- |
 | 脚本大小 | 1 MB | 编辑器转只读预览，拒绝保存与运行；用外部编辑器改完存盘会自动刷新 |
-| 主题长度 | 191 字节 | `sys.subscribe` 报错 |
+| 主题长度 | 191 字节 | `sys.publish` / `sys.subscribe` / `sys.request` 报错（三处同一套检查） |
 | 协程数 | 64 / 虚拟机 | `sys.task` 与订阅回调被丢弃并报错 |
 | 订阅数 | 32 / 虚拟机 | `sys.subscribe` 报错 |
 | 缓存主题数 | 32 / 虚拟机 | 挤掉最早的一条 |
 | 主题处理者 | 16 / 虚拟机 | 内部注册，正常不会到上限 |
+| 正则模式长度 | 8192 字节 | `regex.new` 报错；括号嵌套上限 64 层 |
+| JSON 嵌套深度 | 100 层 | 编码/解码报错（`depth` 可调） |
 
 其它已知限制：
 
@@ -339,4 +465,9 @@ end)
   没有做沙箱；不要运行来路不明的脚本；
 * `print` 单行超过 2 KB 会截断；
 * 同一主题的多次发布不会合并，收得慢的一方（回调里 `sys.wait` 很久）会按顺序
-  逐条跑，没有丢弃策略。
+  逐条跑，没有丢弃策略；
+* pcre2 的 **JIT 没启用**（`pcre2/src/config.h` 里 `#undef SUPPORT_JIT`），全是解释
+  执行：脚本碰到的文本都是几十字节到几 KB，够用；真要做长日志批处理，先按
+  `serial/rx` 分帧、别一次性丢几十 MB 给一条模式；
+* `json.encode` 的实数按 jansson 的规则输出（默认 17 位有效数字，`0.1` 打出来是
+  `0.10000000000000001`）。要和别的系统比对文本，用 `precision` 定死位数。

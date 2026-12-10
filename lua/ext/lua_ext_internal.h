@@ -115,4 +115,10 @@ void lex_serial_register(lua_ext_vm *vm);
 /* ---- bytes 模块（lua_bytes.c） ---- */
 void lex_bytes_register(lua_ext_vm *vm);
 
+/* ---- json 模块（lua_json.c，包装 jansson） ---- */
+void lex_json_register(lua_ext_vm *vm);
+
+/* ---- regex 模块（lua_regex.c，包装 pcre2） ---- */
+void lex_regex_register(lua_ext_vm *vm);
+
 #endif /* LUA_EXT_INTERNAL_H */
