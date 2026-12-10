@@ -15,6 +15,18 @@ lua/ext/
 脚本文件在 `%LOCALAPPDATA%\CIMTools\script\`（含子目录）。在串口页的「Lua脚本」
 页签里选中、点顶栏的 ▶ 就在**当前这一路串口**上运行；再点一次（图标变 ❚❚）停止。
 
+`lua/` 下的另外三个目录各管一件事：
+
+```
+lua/api/        接口说明（LuaLS 的 ---@meta 存根，给编辑器补全/跳定义）
+lua/examples/   入门示例脚本（echo / 总线 / 超时 / RTS-DTR / 发帧）
+lua/resource/   内嵌资源包：make_pack.py 打包，lua_pack.c 在启动时按文件更新
+```
+
+`api/` 与 `examples/` 会以压缩形式编进 exe，启动时同步到 `script\api\`、
+`script\examples\`：按文件比对，只写新增或变过的，用户改过的保留。改了源码目录
+之后跑一次 `python lua/resource/make_pack.py`（正式构建也会自动重打）。
+
 ---
 
 ## 一、主题
@@ -161,7 +173,7 @@ print(serial.name)     -- "COM3"，当前这一路的口名
 
 ### 回显示例
 
-`%LOCALAPPDATA%\CIMTools\script\echo.lua`：
+`%LOCALAPPDATA%\CIMTools\script\examples\echo.lua`（源码在仓库 `lua/examples/`）：
 
 ```lua
 local function on_rx(topic, data)
@@ -224,7 +236,7 @@ sys.task(boot)
 
 | 项目 | 上限 | 超出时 |
 | --- | --- | --- |
-| 脚本大小 | 64 KB | 编辑器拒绝继续编辑 |
+| 脚本大小 | 1 MB | 编辑器转只读预览，拒绝保存与运行；用外部编辑器改完存盘会自动刷新 |
 | 主题长度 | 191 字节 | `sys.subscribe` 报错 |
 | 协程数 | 64 / 虚拟机 | `sys.task` 与订阅回调被丢弃并报错 |
 | 订阅数 | 32 / 虚拟机 | `sys.subscribe` 报错 |

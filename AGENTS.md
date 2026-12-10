@@ -53,6 +53,9 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `jansson/` | 静态 Jansson 2.15.1 源码；`include/` 放公开头与 MSVC 配置头，`src/` 放内部实现 |
 | `lua/` | 静态 Lua 5.5.1 源码（`src/`）。**只编 32 个文件，`lua.c` / `luac.c` 必须排除**——那两个是解释器与编译器的 `main()`，链进 GUI 会撞 `mainCRTStartup`。运行时已链进 exe，调用点是串口页的「Lua脚本」页签（经 `lua/ext/`，见下） |
 | `lua/ext/` | 脚本扩展：`lua_sys.c`（`sys` 模块 + MQTT 风格主题总线 + 协程调度）、`lua_serial.c`（`serial/tx`、`serial/rx`、`serial/rts/*`、`serial/dtr/*` 主题通道）、`lua_ext.h`（宿主接口）、`README.md`（接口与主题的完整说明）。**一个串口一个虚拟机** |
+| `lua/api/` | **C 侧 Lua 接口的声明存根**（LuaLS `---@meta` 格式：`---@class` + `---@param` + `---@return` + 结尾 `return`）。一个 C 模块一个文件（`sys.lua` / `serial.lua` / `globals.lua`）。**每新增一个 C 实现的 Lua 接口，必须在对应文件里补声明**，否则外部编辑器里全是红线 |
+| `lua/examples/` | **接口说明对应的测试脚本**，一个主题一个文件（回显、总线、request 超时、RTS/DTR、发字节帧）。要求能独立跑、头注释写清用途与接口，新手直接打开就能学着用。写作约定见 `lua/api/README.md` |
+| `lua/resource/` | **随 exe 打包的脚本文档资源**：`make_pack.py`（把 `lua/api` + `lua/examples` 压成 raw DEFLATE，产出 `lua_pack_data.c`）、`lua_pack.c/.h`（启动时解密并**按文件增量**部署到 `%LOCALAPPDATA%\CIMTools\script\`，清单是 `script\.cimtools-pack.txt`）。改了 `lua/api` 或 `lua/examples` 就要重跑 `make_pack.py`（构建脚本有 python3 时会自动跑） |
 | `assets/fonts/` | 应用字体和图标字体 |
 | `win32/CIMTools.vcxproj` | VS2022 主工程和显式源文件清单 |
 | `tools/build_app.sh` | 命令行全量构建（cl/link 直编），中间物一律进 `build/` |
@@ -70,6 +73,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 ```text
 main()
   -> cim_config_load()           读配置（顺带启动目录监听线程）
+  -> lua_pack_deploy()           把内置的 api/examples 增量部署到 script\（清单去重）
   -> cui_app_create()
   -> cim_config_attach_window()  把 HWND 交给监听线程（用来唤醒主循环）
   -> logview_page_create()
@@ -1011,9 +1015,13 @@ timeout 60 env CIM_WINDOW=900x640 CIM_SCRIPT="40:click:484,482" \
    抹掉（真实光标不在窗口里），`hot`/`active` 被清空，点击进不到控件。
    必须直接调 `cui_input_mouse_move` / `cui_input_mouse_button` / `cui_input_text`
    / `cui_input_key`。
-2. **落位当帧按不下去**：命中表是 `begin_frame` 用"上一帧鼠标位置"算的，所以
-   `move` 之后要等 **2 帧** `hot` 才指向目标。`click` 已内置这个延迟，手写
-   `down`/`up` 时要自己留。
+2. **落位当帧按不下去，而且不能只等固定帧数**：命中表是 `begin_frame` 用"上一帧
+   鼠标位置"算的，`move` 之后至少等 2 帧 `hot` 才指向目标。但只等 2 帧并不够——
+   鼠标推过去到真正按下之间，页面可能还在重排（展开分栏、popup 定位、树懒加载），
+   按下时控件已经挪走，于是"点到上一行"。现在 `click`/`dclick`/`rclick` 不再排
+   固定帧号，而是先只 `move`，由每帧调用的 `cim_resolve_click()` 盯着
+   `ui->hot`：**连续两帧命中同一个 id** 才在同一帧补 `DOWN`/`UP`（空白处等 2 帧、
+   最多兜底 30 帧）。手写 `down`/`up` 时也要自己做这个确认。
 3. **两次单击挨太近会变成双击**（CUI 按时间窗口判），想连点两次就中间隔 5 帧
    以上，或先点一下空白处复位 `click_count`。
 4. **按键必须跨帧，且组合键要补一次"松开修饰键"**：同一帧里 `key(down)` +
@@ -1258,7 +1266,7 @@ git -c user.name="DeepSeek-V4.1-Flash" \
   中字重相对路径 + 翻转箭头），点开是一张 `cui_tree_table`——把
   `%LOCALAPPDATA%\CIMTools\script\**\*.lua` **按多级目录展开成树**，带「名称 /
   大小 / 修改时间 / 类型」四列，选中文件即收起并换掉下方的 `cui_code_editor`
-  （`.lang = "lua"`）。四件事要记住：
+  （`.lang = "lua"`）。十件事要记住：
   1. **状态挂在页上（`uv_page::lua`），不跟着串口走**。脚本目录是整机一份，切到
      COM5 看到的还是同一批文件；`fn_tab` 是每一路自己的，所以两路可以各停在不同
      页签，但打开的是同一个文件。
@@ -1315,9 +1323,26 @@ git -c user.name="DeepSeek-V4.1-Flash" \
   9. **编辑缓冲是 1 MB 的定长数组**（`UV_LUA_SRC_CAP`）：`cui_code_editor` 本身
      **没有容量上限**（行列、分词、滚动全按 int，且只对视图内的行分词），"能编多大"
      完全由这个宏决定；原来的 64 KB 只是当时的保守取值。代价在这里列清楚：每页多占
-     1 MB，撤销栈每步存整份快照（`CUI__UNDO_MAX` = 48），顶格约 48 MB。超过容量时
-     按容量截断载入并在顶栏提示"此时保存会截断原文件"（`uv_lua_read`），`r.refused`
-     是编辑被整体拒绝（放不进），不是崩溃。
+     1 MB，撤销栈每步存整份快照（`CUI__UNDO_MAX` = 48），顶格约 48 MB。
+     **超容量不是截断，是转只读预览**：`uv_lua_read` 读到文件超上限时置
+     `uv_lua_state::oversize`，只载入前 `UV_LUA_SRC_CAP-1` 字节给用户看，同时记下
+     `disk_size` / `disk_mtime`。此后编辑器 `.read_only = running || oversize`，
+     保存按钮 `.disabled`，▶ 也拒跑（"只读，不能运行"），状态行整行改说
+     "只读 · 文件 X MB 超过 1024 KB 编辑上限 · 用外部编辑器修改，存盘后自动刷新"。
+     **不能**写成"截断后仍可编辑"：那样一保存就把用户的原文件砍成 1 MB。
+     `r.refused` 是编辑被整体拒绝（放不进），不是崩溃。
+  10. **外部改动会自动跟进，但有节流、有先后**：`uv_draw_lua` 首帧之后每帧调
+     `uv_lua_sync(s, running)`，内部 400 ms 才 `uv_lua_stat` 一次（`GetFileAttributesExW`
+     取大小 + 写入时间），不是每帧查盘。三种情况分工：
+     - 运行中 → 什么都不做（虚拟机跑的是已编译的字节码，换缓冲只会让"看到的"和
+       "跑着的"分家）；
+     - 大小或 mtime 变了、但本地**有未保存改动** → 只提示一次"检测到外部改动，
+       但你这里有未保存的改动，已保留"，绝不覆盖草稿（`ext_notice` 保证只说一次，
+       存盘或重新打开时复位）；
+     - 大小或 mtime 变了、本地干净 → 重新读盘并提示"检测到 X 有外部改动，已重新载入"。
+     存盘 / 重新打开都会刷新 `disk_*` 基准，否则自己写的那次会被当成"外部改动"。
+     `oversize` 也是靠这条链路自愈的：外部编辑器把文件改小，下一轮 stat 就发现、
+     重量、清 `oversize`，编辑器当场恢复可编辑。
 - **脚本执行走 `lua/ext/`**（接口与主题的完整说明见 `lua/ext/README.md`）：
   **一个串口一个虚拟机**（`uv_port::lua_vm`），全部在界面线程执行；收包线程只往
   环形缓冲写，`uv_port_drain` 每帧搬进虚拟机，所以 Lua 侧不需要任何锁。
@@ -1396,5 +1421,21 @@ git -c user.name="DeepSeek-V4.1-Flash" \
   跨行的后半截再也不会被认成注释。`*in_block` 只有一位，所以**跨行的长字符串按
   注释色画**（`cui__ed_scan_lua` 在编辑器侧同样按 `]]` 收尾）——脚本里跨行长字符
   串极少，不值得再加字段。
+- **`lua/api` 与 `lua/examples` 是"编进 exe 的文档"**，不是运行期读源码：`lua/resource/`
+  下 `make_pack.py` 把两个目录（递归、只收 `.lua` 和 `.md`）压成 raw DEFLATE，写进
+  `lua_pack_data.c` 的 `unsigned char lua_pack_data[]`；`lua_pack.c` 在
+  `cim_config_load()` 之后把它解到 `%LOCALAPPDATA%\CIMTools\script\`。四条规矩：
+  1. **按文件增量，不全量覆盖**：每个条目先算 FNV-1a 64，与盘上同名文件、清单
+     `script\.cimtools-pack.txt` 三方比对，只有"盘上没有"或"盘上还是包里的旧版本"
+     才写；`d`（deployed）表示这份可随包升级，`k`（kept）表示**用户改过**，以后
+     永不覆盖。用户把示例改花了，宁可留着他的版本。
+  2. **清单是唯一判断依据，不能只看哈希**：没有清单时盘上的同名文件一律当"用户的"
+     处理（首次运行除外——首次是空目录，照写）。丢了清单最多重铺一遍，不会吃掉改动。
+  3. **解包用的是 CUI 的 `cui_inflate_raw`**（`cui/src/cui_inflate.c`，原始 RFC1951，
+     无 zlib 头）：`make_pack.py` 必须用 `wbits=-15` 压，换成带头的 zlib 会当场解失败。
+     这条路径没有 zlib 依赖，不要再引入。
+  4. **改了 `lua/api` / `lua/examples` 就要重新生成 `lua_pack_data.c`**：`tools/build_app.sh`
+     检测到 python3 会自动跑 `make_pack.py`，手工 `cl` 编时得自己跑一遍，否则 exe 里
+     还是旧的文档（它不会报错，只是不更新——最难发现的那种）。
 - 定时发送、循环发送在 `uartview_page_tick()` 里驱动，切到别的标签照常发；周期
   10–600000 ms（写坏了按 1000 处理），串口关掉只停计时、开关保留。

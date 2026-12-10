@@ -70,6 +70,15 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+# lua/api 与 lua/examples 是编进 exe 的文档资源，改了就要重打一次包。放在参数
+# 解析之后：--check 只编指定的几个文件，不必碰资源包；--help 更不该有副作用。
+# 有 Python 就自动生成，没有（或生成失败）就沿用仓库里已提交的
+# lua_pack_data.c——构建本身不依赖 Python，只是资源会停在上一版。
+if [ "$CHECK" = 0 ] && command -v python3 >/dev/null 2>&1; then
+    python3 lua/resource/make_pack.py >/dev/null || \
+        echo "[warn] lua 资源包生成失败，沿用现有 lua_pack_data.c" >&2
+fi
+
 # ---- 定位 MSVC 与 Windows SDK ----------------------------------------------
 
 VSDIR="/c/Program Files/Microsoft Visual Studio/2022/Community"
@@ -111,7 +120,7 @@ LIBS="dwrite.lib user32.lib gdi32.lib opengl32.lib shell32.lib imm32.lib dwmapi.
 
 INCS="-I$(win cui/include) -I$(win cui/src) -I$(win cui/src/platform) \
 -I$(win pcre2/include) -I$(win pcre2/src) -I$(win jansson/include) -I$(win jansson/src) \
--I$(win lua/src) -I$(win lua/ext) \
+-I$(win lua/src) -I$(win lua/ext) -I$(win lua/resource) \
 -I$(win widget) -I$(win src) \
 -I$(win serial) -I$(win tools/harness) -I$(win .)"
 

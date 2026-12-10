@@ -78,6 +78,7 @@
 #include "logview.h"
 #include "uartview/uartview.h"   /* 串口页：模块内部分文件，对外只有这一个头 */
 #include "appconfig.h"   /* 主题/强调色、高亮规则、查找历史、波特率、最近串口都在这 */
+#include "lua_pack.h"    /* 内嵌的 script 资源包（api 说明 + examples 示例） */
 #include "lexer_settings.h"   /* 设置菜单里的词法渲染规则抽屉 */
 
 #include <stdio.h>
@@ -394,6 +395,11 @@ int main(void) {
      * 不会先闪一下深色再变浅）。读不到文件时全部走默认值，不算错误。 */
     cim_config_load();
     s.light = cim_config_light();
+
+    /* 内嵌的 script 资源（api 接口说明 + examples 示例）同步到
+     * %LOCALAPPDATA%\CIMTools\script：按文件比对，只写真正新增/变过的那些，
+     * 用户改过的保留。失败（目录不可写、包损坏）只降级，不影响启动。 */
+    lua_pack_deploy();
 
     char initial_path[1024];
     parse_arguments(&s, initial_path, sizeof initial_path);
