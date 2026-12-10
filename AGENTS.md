@@ -57,6 +57,10 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `lua/examples/` | **接口说明对应的示例脚本**，一个主题一个文件（回显、总线、request 超时、RTS/DTR、发字节帧、JSON 报文、正则解析日志）。要求能独立跑、头注释写清用途与接口，新手直接打开就能学着用。写作约定见 `lua/api/README.md` |
 | `lua/tests/` | **脚本侧自测**，一个模块一个文件（`bytes_test.lua` / `json_test.lua` / `regex_test.lua` / `sys_test.lua` / `serial_test.lua`），各自打 `ALL OK` 或 `FAILS n`。**不进资源包**（只留在仓库）：要跑就手动拷到 `script\tests\` 在串口页选中，或按 `lua/tests/README.md` 里那几十行 `main` 拼一个控制台宿主（`lua_ext_open` → `lua_ext_run` → 循环 `lua_ext_pump`；`--harness` 是 GUI 注入版，不是这个用途）。改完 `lua/ext/` 里的实现就跑一遍对应文件；约定与统计见 `lua/tests/README.md` |
 | `lua/resource/` | **随 exe 打包的脚本文档资源**：`make_pack.py`（把 `lua/api` + `lua/examples` 压成 raw DEFLATE，产出 `lua_pack_data.c`）、`lua_pack.c/.h`（启动时解密并**按文件增量**部署到 `%LOCALAPPDATA%\CIMTools\script\`，清单是 `script\.lua-pack.txt`）。改了 `lua/api` 或 `lua/examples` 就要重跑 `make_pack.py`（构建脚本有 python3 时会自动跑） |
+| `curl/` | **libcurl 8.24.0 源码 + 异步 HTTP 客户端**。`lib/` 是 libcurl 本体（含**手工维护的 `curl_config.h`**，由 curl 自己的 CMake 在 MSVC 下生成，**构建时不跑 CMake**）；`src/` 是 curl 命令行工具源码，**不参与编译**；`ext/` 是本工程封装的 `httpx`（libuv 事件循环 + curl multi）；`examples/` / `tests/` 是能独立编成控制台 exe 的例子与自测；`README.md` 是编译条件与线程模型的完整说明 |
+| `curl/ext/` | **异步 HTTP 客户端**：`httpx.h`（公开 API）、`httpx_client.c`（线程 / 作业队列 / 完成队列 / 生命周期）、`httpx_multi.c`（socket / timer 回调、`uv_poll` 生命周期、完成收割）、`httpx_request.c`（setopt / 收数据 / 结果翻译）。铁律：**所有 libcurl 调用只在 uv 线程**，**用户回调只在创建线程**（`httpx_client_pump` 的调用线程） |
+| `libuv/` | **libuv 1.53.0 源码**（只编 `src/*.c` + `src/win/*.c`，`src/unix/` 不参与）。`curl/ext` 的事件循环就是它 |
+| `tools/build_http.sh` | 把 `curl/tests`、`curl/examples` 下的单文件程序编成**控制台** exe（`build/http/*.exe`）。第三方库按目录分组缓存 `.obj`，改一行测试只重编那一个文件。`--run` 编完直接跑 |
 | `assets/fonts/` | 应用字体和图标字体 |
 | `win32/CIMTools.vcxproj` | VS2022 主工程和显式源文件清单 |
 | `tools/build_app.sh` | 命令行全量构建（cl/link 直编），中间物一律进 `build/` |
@@ -877,15 +881,32 @@ Jansson 的 `jansson/include`、`jansson/src` 也在头文件搜索路径中，�
 `win32/CIMTools.vcxproj`。Lua 的头在 `lua/src`（没有单独的 `include/`，`lua.h` /
 `lualib.h` / `lauxlib.h` 与实现同级），调用方直接 `#include "lua.h"`。
 
-判读输出：最后一行 `[ok] … 警告 N 错误 0` 才算过。16 条警告是 vendored
-`pcre2`（11 条）与 `jansson`（5 条）的既有噪声（脚本已过滤掉它们，剩下的都是自己的
+判读输出：最后一行 `[ok] … 警告 N 错误 0` 才算过。11 条警告是 vendored
+`pcre2`（11 条，`C4267`/`C4244`）的既有噪声（脚本已过滤掉它们，剩下的都是自己的
 告警，要当真）。
 
-**vendored Lua 走单独一批、`/W0` 编译**（脚本里的 `1b/3 C(lua)`）：它在 `/W4` 下自带
-62 条噪声（`C4701` 三十条全在 `lvm.c`——Lua 用宏给 `TValue` 局部变量赋值，MSVC 的
-数据流分析跟不上；`C4310` 在 `lcode.c`），留着会把自有代码的告警彻底淹掉。
-`vcxproj` 里那 32 个 `ClCompile` 同样设了 `<WarningLevel>TurnOff</WarningLevel>`，
-两条路保持同一策略。改 Lua 源码或升级版本后，先看警告数有没有回到 16 再提交。
+**源文件清单分五批编，第三方各自 `/W0`**（脚本里的 `1/4` … `1e/4`）：
+
+| 批 | 目录 | 级别 | obj 子目录 |
+| --- | --- | --- | --- |
+| `1/4 C` | 自有代码（`src/`、`widget/`、`cui/`、`serial/`、`lua/ext`、`curl/ext`…） | `/W4` | 根 |
+| `1b/4 C(uv)` | `libuv/src` | `/W0` | `_uv` |
+| `1c/4 C(curl)` | `curl/lib` | `/W0` | `_curl` |
+| `1d/4 C(jsn)` | `jansson/src` | `/W0` | `_jsn` |
+| `1e/4 C(lua)` | `lua/src`（`C4701` 三十条全在 `lvm.c`，`C4310` 在 `lcode.c`） | `/W0` | `_lua` |
+
+**obj 必须按库分子目录**：`cl /c a.c b.c /Fo<dir>\` 的 `.obj` 名只取 basename，而
+`version.c` 在 curl / jansson / libuv 里各有一份，`error.c` 在 jansson 与 libuv 里
+各有一份。扔一个目录会互相覆盖，症状是"源文件编过了、链接时一片符号找不到"。链接
+时脚本递归 `find`。改过目录结构后第一次构建要加 `--full`，否则老 `.obj` 会撞出
+`LNK2005 已经在 xxx.obj 中定义`。
+
+`vcxproj` 里第三方库用 `*` 通配符列（`..\curl\lib\*.c`、`..\libuv\src\win\*.c`），
+新增文件不用改工程。`build_app.sh` 先用 `compgen -G` 在 POSIX 相对路径上展开、
+再逐个 `cygpath`——**不要把通配符直接喂给 `cygpath -m`**，它会把 `*` 吃掉。
+
+只想编 HTTP 相关的测试/例子时用 `tools/build_http.sh`（见 `curl/README.md`），
+不要为了跑一个例子去全量编 GUI。
 
 ### 正式工程构建（MSBuild）
 
@@ -906,6 +927,10 @@ $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere
 
 - `win32/CIMTools.vcxproj`
 - `win32/CIMTools.vcxproj.filters`
+
+例外：`curl/lib/`、`curl/ext/`、`libuv/src/` 下用通配符统一收，新增文件不用改工程；
+但**别在 `curl/include`、`libuv/include` 之外新增目录层级**，通配符只覆盖一层
+（`..\curl\lib\*\*.c` 不含更深的子目录）。
 
 不要用简单 `gcc` 命令代替正式工程构建。`tools/build_app.sh` 之所以可信，是因为
 它逐字复用了工程里的编译选项与源文件清单。
