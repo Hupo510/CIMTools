@@ -1360,10 +1360,14 @@ git -c user.name="DeepSeek-V4.1-Flash" \
      运行按钮接的是真执行：`uv_lua_run_toggle` 用**编辑器缓冲里的内容**在**当前这一路
      串口**上开虚拟机（`uv_port::lua_vm`），再点一次关掉它。改完不重跑不影响已在跑
      的脚本——虚拟机里是编译好的字节码。
-     四个按钮都写 `.size = CUI_SIZE_SM` + `.icon_size = UV_LUA_ICON_PX`（16）：
-     codicon 的设计尺寸就是 16，比 sm 默认的 14 清楚，而外框仍是 30 见方，
-     顶栏高度才和左边的选择器齐平。`icon_size` 是本工程给 `cui_button_opts`
-     加的字段（0 = 用 size 默认值），别为了放大图标把 `size` 升到 md。
+     五个按钮都写 `.size = CUI_SIZE_SM` + `.icon_size = UV_LUA_ICON_PX`（16）+
+     `.pad = UV_LUA_ICON_PAD`（3）+ `.radius = UV_LUA_ICON_RADIUS`（6）：
+     codicon 的设计尺寸就是 16，比 sm 默认的 14 清楚；外框按 `图标 + 2×pad` 收紧成
+     22 见方（30 的方框在这一排小图标上太空，还撑高顶栏）。
+     **圆角必须显式给**：主题的 `radius_control` 是 10，在 22 见方的框上等于半个
+     边长，悬浮底色会画成一个**圆**；传 6 才是矩形圆角底。`icon_size`、`radius`
+     都是本工程给 `cui_button_opts` 加的字段（0 = 用 size 默认值 / 主题值），别为了
+     放大图标把 `size` 升到 md。
   7. **跑着的时候这一页是"看板"，不是编辑区**：编辑器 `.read_only = running`，
      文件选择器与重扫按钮 `.disabled = running`，停止后下一帧自动恢复（`running`
      就是本帧算出来的，不另存状态）。理由：缓冲里那份正是虚拟机已经编译过的代码，

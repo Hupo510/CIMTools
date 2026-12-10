@@ -666,6 +666,10 @@ typedef struct cui_button_opts {
      * 想要"图标 16 点但外框还是 sm 的 30 见方"时用它，别为了图标把整个按钮
      * 升到 md——那样旁边那排控件会矮一截。 */
     float icon_size;
+    /* 圆角（点）。0 用主题的 radius_control（10），并在矮按钮上被 h/2 再夹一次。
+     * 纯图标按钮用 pad 收紧成 22 见方时，10 点已经等于半个边长，看上去就是个**圆**；
+     * 想要"矩形圆角底"（图标按钮的常规样子）显式传 6 左右。 */
+    float radius;
 } cui_button_opts;
 
 CUI_API bool cui_button_ex(cui_ctx *ui, const char *label, const cui_button_opts *opts);

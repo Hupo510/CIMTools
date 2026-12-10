@@ -804,14 +804,18 @@ void uv_draw_lua(cui_ctx *ui, uv_page *p, uv_port *a) {
                                      .placeholder = s->count ? "选择脚本" : "没有 .lua 文件");
             if (ps.picked >= 0) uv_lua_open(s, ps.picked);
 
-            /* 这一排图标按钮统一 16 点图标 + sm 的外框（30 见方）：codicon 在 16
-             * 点是它自己的设计尺寸，比 sm 默认的 14 更清楚；外框不跟着变，顶栏
-             * 高度才和选择器一致。
+            /* 这一排图标按钮统一 16 点图标（codicon 的设计尺寸，比 sm 默认的 14
+             * 更清楚），外框按 pad 收紧成 22 见方——30 的方框放在这一排小图标上
+             * 太空，顶栏也被撑高。
+             *
+             * 圆角必须自己给：主题的 radius_control 是 10，放在 22 见方的框上已经
+             * 等于半个边长，悬浮底色会变成一个**圆**；传 6 才是矩形圆角底。
              *
              * 重扫在运行期间也禁用：扫描会重建节点数组并重选文件，而"跑着的这一
              * 个"必须是列表里的那一个——落单了就变成"顶栏空着、虚拟机里还在跑"。 */
             if (cui_icon_button(ui, CUI_CODICON_SYNC, .size = CUI_SIZE_SM,
-                                .icon_size = UV_LUA_ICON_PX,
+                                .icon_size = UV_LUA_ICON_PX, .pad = UV_LUA_ICON_PAD,
+                                .radius = UV_LUA_ICON_RADIUS,
                                 .disabled = running,
                                 .tooltip = running ? "脚本运行中：先停止再重扫"
                                                    : "重新扫描 %LOCALAPPDATA%\\CIMTools\\script（含子目录）")) {
@@ -819,7 +823,8 @@ void uv_draw_lua(cui_ctx *ui, uv_page *p, uv_port *a) {
                 if (s->sel >= 0 && !s->loaded) uv_lua_open(s, s->sel);
             }
             if (cui_icon_button(ui, CUI_CODICON_FOLDER_OPENED, .size = CUI_SIZE_SM,
-                                .icon_size = UV_LUA_ICON_PX,
+                                .icon_size = UV_LUA_ICON_PX, .pad = UV_LUA_ICON_PAD,
+                                .radius = UV_LUA_ICON_RADIUS,
                                 .tooltip = "在文件资源管理器中显示"))
                 uv_lua_reveal(s);
             /* 新建：落 script\user\，只问名字。运行期间禁用——建完会切到新文件，
@@ -827,7 +832,8 @@ void uv_draw_lua(cui_ctx *ui, uv_page *p, uv_port *a) {
              * 每次打开都把上次的名字清掉：这里要的是"新起一个"，不是"再建一个
              * 同名的"（那样只会撞上"已经存在"）。 */
             if (cui_icon_button(ui, CUI_CODICON_NEW_FILE, .size = CUI_SIZE_SM,
-                                .icon_size = UV_LUA_ICON_PX,
+                                .icon_size = UV_LUA_ICON_PX, .pad = UV_LUA_ICON_PAD,
+                                .radius = UV_LUA_ICON_RADIUS,
                                 .disabled = running,
                                 .tooltip = running ? "脚本运行中：先停止再新建"
                                                    : "新建脚本（%LOCALAPPDATA%\\CIMTools\\script\\user）")) {
@@ -847,7 +853,8 @@ void uv_draw_lua(cui_ctx *ui, uv_page *p, uv_port *a) {
             /* 右端两个动作按钮都用纯图标，和左边那排工具图标一致；保存要能一眼
              * 看出"还有没有没存的东西"，所以脏的时候用强调色，存完变回常态。 */
             if (cui_icon_button(ui, CUI_ICON_SAVE, .size = CUI_SIZE_SM,
-                                .icon_size = UV_LUA_ICON_PX,
+                                .icon_size = UV_LUA_ICON_PX, .pad = UV_LUA_ICON_PAD,
+                                .radius = UV_LUA_ICON_RADIUS,
                                 .tooltip = s->oversize ? "文件超过编辑上限：只读，请用外部编辑器修改"
                                                        : "保存到磁盘（Ctrl+S）",
                                 .disabled = (s->sel < 0 || !s->dirty || s->oversize),
@@ -858,7 +865,8 @@ void uv_draw_lua(cui_ctx *ui, uv_page *p, uv_port *a) {
              * 跑的是**当前这一路串口**上的虚拟机（见 uv_lua_run_toggle）。 */
             if (cui_icon_button(ui, running ? CUI_ICON_PAUSE : CUI_ICON_PLAY,
                                 .size = CUI_SIZE_SM,
-                                .icon_size = UV_LUA_ICON_PX,
+                                .icon_size = UV_LUA_ICON_PX, .pad = UV_LUA_ICON_PAD,
+                                .radius = UV_LUA_ICON_RADIUS,
                                 .tooltip = running ? "停止脚本" : "在串口上运行脚本",
                                 .variant = running ? CUI_BUTTON_SECONDARY : CUI_BUTTON_GHOST,
                                 .disabled = (!running && s->sel < 0))) {

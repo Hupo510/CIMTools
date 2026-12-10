@@ -398,7 +398,9 @@ static bool cui__button_impl(cui_ctx *ui, cui_id id, const char *label, const ch
     if (o->full_width) { n->w = CUI_FILL; n->self_align = CUI_ALIGN_STRETCH; }
     else if (o->width.kind != CUI_SIZE_FIT) n->w = o->width;
     else n->self_align = CUI__ALIGN_NOSTRETCH;
-    float rad = CUI_MIN(ui->theme.radius_control, btn_h * 0.5f);
+    /* 圆角：显式传了就用它，否则走主题的 radius_control；两者都再被 btn_h/2
+     * 夹一次（比一半还大的圆角没有视觉意义，只会让矩形退化成一个圆）。 */
+    float rad = CUI_MIN(o->radius > 0 ? o->radius : ui->theme.radius_control, btn_h * 0.5f);
     n->radius = CUI_CORNERS(rad);
     cui_color bg = cui_mix(col.bg, col.bg_hover, st->hover);
     if (r.pressed) bg = col.bg_press;

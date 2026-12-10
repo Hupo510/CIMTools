@@ -230,6 +230,10 @@ typedef struct uv_baud {
 #define UV_LUA_DIR_MAX     64       /* 一个目录下最多列这么多项 */
 #define UV_LUA_SRC_CAP     (1024 * 1024)
 #define UV_LUA_ICON_PX     16       /* 顶栏那排图标按钮的图标边长（codicon 的设计尺寸） */
+#define UV_LUA_ICON_PAD    3        /* 图标四周留白：16 + 2×3 = 22 见方的外框 */
+/* 外框的圆角。主题的 radius_control 是 10，放在 22 见方的方框上已经等于半个
+ * 边长，悬浮底色会变成一个圆；传 6 才是"矩形圆角底"（图标按钮的常规样子）。 */
+#define UV_LUA_ICON_RADIUS 6
 
 typedef struct uv_lua_node {
     char name[UV_LUA_NAME_CAP];   /* 显示名：文件名或目录名（UTF-8） */
