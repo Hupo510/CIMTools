@@ -1,15 +1,16 @@
-# lua/ext —— 脚本里的 `sys` 与串口主题
+# lua/ext —— 脚本里的 `sys`、`serial` 与数据格式
 
-这一层把「串口页 · Lua 脚本」接上真正的执行能力：脚本里有一个消息总线（照 MQTT
-的主题订阅/发布），以及一组把串口包成主题的通道。**每个串口各有一个独立的 Lua
-虚拟机**：COM3 上跑的脚本收不到 COM5 的字节，两路的主题、协程、订阅互不相干。
+这一层把「串口页 · Lua 脚本」接上真正的执行能力：消息总线（照 MQTT 的主题订阅/发布）、
+一个把 `serial/win_serial.h` 包了一圈的 `serial` 模块、以及 bytes / json / regex 三个
+数据格式模块。**每个串口各有一个独立的 Lua 虚拟机**：COM3 上跑的脚本收不到 COM5 的
+字节，两路的主题、协程、订阅互不相干。
 
 ```
 lua/ext/
-    lua_ext.h            宿主接口（uartview.c 只看这一个头）
+    lua_ext.h            宿主接口（uv_lua.c 只看这一个头）
     lua_ext_internal.h   虚拟机结构、总线内部接口
     lua_sys.c            sys 模块 + 消息总线 + 协程调度
-    lua_serial.c         serial 主题通道（tx / rx / rts / dtr）
+    lua_serial.c         serial 模块：线路参数 / 状态线 / 收发 / 端口枚举 + 主题通道
     lua_bytes.c          bytes 模块：可写字节缓冲 + 二进制打包/解包 + hex / base64
     lua_json.c           json 模块：jansson 包装（编码 / 解码 / 校验）
     lua_regex.c          regex 模块：pcre2 包装（编译一次、反复匹配）
@@ -166,24 +167,99 @@ end
 
 ---
 
-## 三、串口主题通道
+## 三、`serial` 模块
+
+一个串口页 = 一路串口 = 一个虚拟机，所以 `serial` 操作的就是**当前这一路**，不用
+传口名。它把 `serial/win_serial.h` 与 `serial/win_listports.h` 的接口包了一圈，
+同一件事也可以用主题写（`sys.publish("serial/tx", …)`）——两条路落到同一个宿主写口，
+状态栏的 Tx 读数不会算两遍。
+
+脚本运行期间串口由宿主打开着；状态栏临时关闭、拔线重连时，下面这些函数统一返回
+`nil, "串口未打开"`，**不抛错**：脚本完全可能在串口关着的时候跑心跳、跑状态机。
+
+### 线路参数（读 + 写合一）
+
+不传参数 = 读，传了 = 写。写成功返回**写入后的当前值**（自定义波特率被驱动拒绝的
+情况很常见，返回的是驱动真接受的数，不是你请求的数）；失败返回 `nil, 原因`。
+
+| 函数 | 说明 |
+| --- | --- |
+| `serial.is_open()` | 是否打开着 |
+| `serial.info()` | 一份快照：`name/open/baud/data_bits/parity/stop_bits/flow/timeout/rts/dtr/last_error`，可直接 `json.encode` |
+| `serial.baud([rate])` | 50..4000000 |
+| `serial.data_bits([n])` | 5 / 6 / 7 / 8 |
+| `serial.parity([p])` | `none` / `odd` / `even` / `mark` / `space`，也认首字母与数字 0..4；读侧永远返回单词 |
+| `serial.stop_bits([n])` | 1 / 1.5 / 2 |
+| `serial.timeout([t])` | `{read=…, write=…, inter=…}`；`serial.timeout(100)` 是"只改读超时"的简写 |
+| `serial.flow([t])` | `{rs485=, rts_cts=, dsr_dtr=, xon_xoff=}`；只改表里给出的项 |
+| `serial.buffer(rx, tx)` | `SetupComm` 的建议值（驱动可以不理） |
+| `serial.xon(on)` | 手动发一个 XON / XOFF 字符 |
+
+### 队列与状态线
+
+| 函数 | 说明 |
+| --- | --- |
+| `serial.in_waiting()` | 驱动输入队列里**宿主还没读走**的字节数（已经在环形缓冲里的不算，那些在 `serial/rx`） |
+| `serial.out_waiting()` | 还没发完的字节数 |
+| `serial.cts()` / `dsr()` / `ri()` / `cd()` | 四条输入状态线。没打开返回 `nil`——"读不到"和"读到低电平"不是一回事 |
+| `serial.rts([on])` / `dtr([on])` | 读写合一。写完**回读**再返回，所以拿到的是线上真实状态（流控接管时可能与你设的不同） |
+| `serial.error()` | 最近一次错误的 Windows 错误码，**读一次就清**；不想清就读 `serial.info().last_error` |
+
+### 动作
+
+| 函数 | 说明 |
+| --- | --- |
+| `serial.write(data)` | 字符串（可含 `\0`）、数字、布尔、字节数组。返回写出的字节数；只写进去一部分返回 `nil, "只写进去 n/m 字节"` |
+| `serial.clear([what])` | `"in"` / `"out"` / `"both"`（省略即 both）。清接收是**主动丢数据**，分帧中途别清 |
+| `serial.brk([on])` | 置 / 清 BREAK。名字只能缩写成 `brk`——`break` 是 Lua 关键字 |
+
+### 端口枚举（win_listports）
+
+| 函数 | 说明 |
+| --- | --- |
+| `serial.ports([sort])` | 数组，每项 `{name=, description=, id=, time=}`。默认按接入时间降序（刚插上的排最前），传 `false` 保持系统顺序 |
+
+`time` 给的是**转换过的 Unix 秒**（0 = 系统没给），不是 FILETIME 的 100ns 计数：
+后者现在约 1.3e17，超过 double 能精确表示的 2^53，脚本里比大小会莫名其妙地相等。
+
+```lua
+for _, p in ipairs(serial.ports()) do
+    print(p.name, p.description, p.time)
+end
+```
+
+### 主题通道
 
 | 主题 | 方向 | 数据 | 说明 |
 | --- | --- | --- | --- |
-| `serial/tx` | 只写（发布） | 字符串 / 字节数组 | 往串口写。串口没开或写失败时在日志里说一句，脚本不崩。 |
+| `serial/tx` | 只写（发布） | 字符串 / 字节数组 | 与 `serial.write()` 同一个实现。串口没开或写失败时在日志里说一句，脚本不崩。 |
 | `serial/rx` | 只读（订阅） | 字符串 | 串口收到的原始字节。**脚本运行期间**这些字节只进这里，不再刷到日志视图。 |
 | `serial/rts/set` | 只写（发布） | `1` / `0`（也认 `true` `"on"`） | 置位/清零 RTS。 |
 | `serial/rts/get` | 只读（请求） | 数字 `0` / `1` | `sys.request` 当场取值。 |
 | `serial/dtr/set` | 只写（发布） | 同上 | 置位/清零 DTR。 |
 | `serial/dtr/get` | 只读（请求） | 数字 `0` / `1` | 同上。 |
 
-另外脚本里有一个只读的 `serial` 表：
+什么时候用哪边：**事件式**（收到什么就回什么、定时发心跳）用主题读起来顺；
+**流程式**（先改参数、再问状态线、按返回值分支）用函数。两者混用没有问题。
 
-```lua
-print(serial.name)     -- "COM3"，当前这一路的口名
-```
+### 没封装的接口（刻意，不是漏）
 
-写串口只走 `serial/tx` 一条路，没有再提供 `serial.write()`——同一件事不留两个入口。
+| C 接口 | 为什么不在脚本里 |
+| --- | --- |
+| `win_serial_open` / `close` / `destroy` | 串口生命周期归宿主：状态栏的电源开关、拔线重连、临时关闭都在管它。脚本关掉会让收包线程、原始日志、界面状态一起乱。要重开就让用户点一下状态栏，或者等拔插自动接回 |
+| `win_serial_configure` / `configure_timeouts` | `set_*` 的内部步骤，单独调没有意义 |
+| `win_serial_wait_rx` / `cancel_read` / `cancel_write` / `cancel_wait` | 收包线程的睡眠与取消原语。脚本在界面线程，没有"另开一个线程去等"的场景；要定时用 `sys.wait` |
+| `win_serial_read` | 收包线程独占驱动缓冲（`WaitCommEvent` + 重叠读），脚本再读一次会跟它抢同一批字节：日志里少一段、两边各拿半包。收数据统一订阅 `serial/rx`，宿主每帧全量投递 |
+| `win_serial_flush` | 内部是 `while (out_waiting) Sleep(50)`，在界面线程里调会整段卡住界面（对端不排空时就是永久卡住）。要等发完写 `while serial.out_waiting() > 0 do sys.wait(5) end`——语义一样，但这 5 毫秒是让出去的 |
+
+### 改参数的连带影响
+
+脚本改波特率 / 数据位 / 校验 / 停止位之后，宿主会把状态栏和参数面板一起对齐
+（`lua_ext_host::cfg_sync`），不会出现"状态栏写着 115200、实际跑 9600"。改参数
+在**输出日志**里也会留一条"脚本把线路参数改为 …"，和用户自己改参数一样可复盘。
+
+示例：`examples/serial-config.lua`（枚举端口 → 打印 `serial.info()` 的 JSON 快照 →
+每秒打一次队列长度与四条状态线；`CONFIGURE` 改成 `true` 会真的改一次波特率再改回来）。
 
 ### 回显示例
 
@@ -470,4 +546,10 @@ sys.publish("serial/tx", re:gsub("temp=25", "${k}: ${v}"))
   执行：脚本碰到的文本都是几十字节到几 KB，够用；真要做长日志批处理，先按
   `serial/rx` 分帧、别一次性丢几十 MB 给一条模式；
 * `json.encode` 的实数按 jansson 的规则输出（默认 17 位有效数字，`0.1` 打出来是
-  `0.10000000000000001`）。要和别的系统比对文本，用 `precision` 定死位数。
+  `0.10000000000000001`）。要和别的系统比对文本，用 `precision` 定死位数；
+* `serial.ports()` 走 SetupAPI，在慢机器上要几十毫秒（界面线程）：进脚本启动时
+  调一次没问题，别放在 `sys.wait` 循环里当心跳；
+* 脚本改线路参数是**立刻写 DCB**：这一路正在收数据时改波特率，后续字节会变成
+  乱码——设备端的速率也得跟着改，两边对不上时先用 `serial.clear("in")` 清掉
+  半帧。脚本取不到 `win_serial_flush()`，要等发完就
+  `while serial.out_waiting() > 0 do sys.wait(5) end`。

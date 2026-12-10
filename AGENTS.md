@@ -52,7 +52,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `pcre2/` | 静态 PCRE2 源码 |
 | `jansson/` | 静态 Jansson 2.15.1 源码；`include/` 放公开头与 MSVC 配置头，`src/` 放内部实现 |
 | `lua/` | 静态 Lua 5.5.1 源码（`src/`）。**只编 32 个文件，`lua.c` / `luac.c` 必须排除**——那两个是解释器与编译器的 `main()`，链进 GUI 会撞 `mainCRTStartup`。运行时已链进 exe，调用点是串口页的「Lua脚本」页签（经 `lua/ext/`，见下） |
-| `lua/ext/` | 脚本扩展：`lua_sys.c`（`sys` 模块 + MQTT 风格主题总线 + 协程调度）、`lua_serial.c`（`serial/tx`、`serial/rx`、`serial/rts/*`、`serial/dtr/*` 主题通道）、`lua_bytes.c`（`bytes` 模块：可写字节缓冲 + 二进制 pack/unpack + hex/base64）、`lua_json.c`（`json` 模块：jansson 包装的编码/解码/校验）、`lua_regex.c`（`regex` 模块：pcre2 包装，编译一次反复匹配）、`lua_ext.h`（宿主接口）、`README.md`（接口与主题的完整说明）。**一个串口一个虚拟机** |
+| `lua/ext/` | 脚本扩展：`lua_sys.c`（`sys` 模块 + MQTT 风格主题总线 + 协程调度）、`lua_serial.c`（`serial` 模块：`serial/win_serial.h` 与 `win_listports.h` 的封装——线路参数、状态线、收发、端口枚举——外加 `serial/tx`、`serial/rx`、`serial/rts/*`、`serial/dtr/*` 主题通道）、`lua_bytes.c`（`bytes` 模块：可写字节缓冲 + 二进制 pack/unpack + hex/base64）、`lua_json.c`（`json` 模块：jansson 包装的编码/解码/校验）、`lua_regex.c`（`regex` 模块：pcre2 包装，编译一次反复匹配）、`lua_ext.h`（宿主接口）、`README.md`（接口与主题的完整说明）。**一个串口一个虚拟机** |
 | `lua/api/` | **C 侧 Lua 接口的声明存根**（LuaLS `---@meta` 格式：`---@class` + `---@param` + `---@return` + 结尾 `return`）。一个 C 模块一个文件（`sys.lua` / `serial.lua` / `bytes.lua` / `json.lua` / `regex.lua` / `globals.lua`）。**每新增一个 C 实现的 Lua 接口，必须在对应文件里补声明**，否则外部编辑器里全是红线 |
 | `lua/examples/` | **接口说明对应的示例脚本**，一个主题一个文件（回显、总线、request 超时、RTS/DTR、发字节帧、JSON 报文、正则解析日志）。要求能独立跑、头注释写清用途与接口，新手直接打开就能学着用。写作约定见 `lua/api/README.md` |
 | `lua/tests/` | **脚本侧自测**，一个模块一个文件（`bytes_test.lua` / `json_test.lua` / `regex_test.lua` / `sys_test.lua` / `serial_test.lua`），各自打 `ALL OK` 或 `FAILS n`。**不进资源包**（只留在仓库）：要跑就手动拷到 `script\tests\` 在串口页选中，或按 `lua/tests/README.md` 里那几十行 `main` 拼一个控制台宿主（`lua_ext_open` → `lua_ext_run` → 循环 `lua_ext_pump`；`--harness` 是 GUI 注入版，不是这个用途）。改完 `lua/ext/` 里的实现就跑一遍对应文件；约定与统计见 `lua/tests/README.md` |
@@ -1426,9 +1426,30 @@ git -c user.name="DeepSeek-V4.1-Flash" \
     `lex_task` 的 `due`**（`WAIT_TOPIC` + `due != 0`），`due == 0` 才是永久等；
     `lex_task_refresh` 统一处理两种到期，并排除永久等待，否则宿主会每帧被一个
     "永不到期"的定时器叫醒空转。
-  - `serial/tx` 的处理者就是 `uv_lua_host_write`（写串口）；`serial/rx` 由 drain 在
+  - `serial/tx` 的处理者与 `serial.write()` 共用 `lex_put`，最后落到
+    `uv_lua_host_write`（写串口并累加状态栏的 Tx 读数）；`serial/rx` 由 drain 在
     脚本运行中**只投虚拟机、不刷日志视图**；`print` 反过来走 `uv_rx_format`，
     所以脚本输出与接收数据同一套排版（"显示时间"开关对它同样有效）。
+  - `serial` 模块（`lua_serial.c`）把 `serial/win_serial.h` 与 `win_listports.h`
+    包成一组函数：线路参数读写合一（`baud` / `data_bits` / `parity` / `stop_bits` /
+    `timeout` / `flow`），状态线与队列（`cts` / `dsr` / `ri` / `cd` / `rts` / `dtr` /
+    `in_waiting` / `out_waiting`），动作（`write` / `clear` / `brk`），以及
+    `ports()`（SetupAPI 枚举，`time` 转成 Unix 秒——FILETIME 的 100ns 计数超过
+    double 的 2^53）。几条硬规矩：
+    - 句柄通过 `lua_ext_host::port` **每次都现取**。状态栏的电源开关、拔线重连都会
+      换新对象，缓存下来就是野指针。
+    - 改完线路参数要调 `lua_ext_host::cfg_sync`：宿主据此把状态栏、参数面板、
+      RTS/DTR 勾选与驱动对齐。不调就是"状态栏写着 115200、实际跑 9600"，而且用户
+      下次从下拉里改参数会拿旧值把脚本改的覆盖回去。
+    - **不包** `win_serial_open/close/destroy`（生命周期归宿主，脚本关掉会让收包线程、
+      原始日志、界面状态一起乱）、`win_serial_read`（收包线程独占驱动缓冲，抢读会
+      半包）、`win_serial_flush`（`while (out_waiting) Sleep(50)` 会卡住界面，替代
+      写法是 `while serial.out_waiting() > 0 do sys.wait(5) end`）。要加之前先想清楚
+      这三条为什么在那儿。
+    - `break` 是 Lua 关键字，函数叫 `serial.brk`；`serial.ports()` 默认按接入时间
+      降序，传 `false` 保持系统顺序。
+  - 宿主能力扩了两个（`lua_ext.h`）：`port` 交当前句柄（`void *`，免得这个头把
+    `lua/ext` 绑到 Windows 上），`cfg_sync` 通知界面同步。控制台宿主两者留空即可。
   - 调度在 `uartview_page_tick`：先 drain（投递字节）再 `lua_ext_pump`，并把
     `lua_ext_next_due` 并进 `next_due`——界面静止时帧循环会睡，不排醒 `sys.wait`
     就不会按时回来。一次 pump 最多 64 次 resume，脚本写死循环只会变慢，不会卡界面。

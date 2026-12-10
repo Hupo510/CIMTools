@@ -21,6 +21,7 @@
 int main(int argc, char **argv) {
     lua_ext_host host = {0};
     host.print = my_print;                 /* 把输出打到 stdout */
+    host.port = my_port;                   /* 返回 win_serial_handle，没开就是 NULL */
     lua_ext_vm *vm = lua_ext_open(&host);
     char err[512];
     if (!lua_ext_run(vm, argv[1], src_of(argv[1]), 1000, err, sizeof err)) {
@@ -38,8 +39,14 @@ int main(int argc, char **argv) {
 }
 ```
 
-`lua_ext.h` 是唯一的宿主头（`uartview.c` 也只看它）。注意 `--harness` 构建**不是**
+`lua_ext.h` 是唯一的宿主头（`uv_lua.c` 也只看它）。注意 `--harness` 构建**不是**
 这个用途：那是 GUI + 点击注入器，用来做自动化界面测试。
+
+`host.write` 留空（或返回 -1）时 `serial` 的写是"串口未打开"——`serial_test.lua`
+就是靠这个跑未打开那一半。**要跑已打开那一半**（真实读写、改参数、问状态线）：
+编译时加上 `serial/win_serial.c`、`serial/win_listports.c` 并链接
+`setupapi.lib advapi32.lib`，`host.write` 里调 `win_serial_write`，`host.port`
+返回 `win_serial_open("COMx", …)` 的句柄即可。
 
 两边唯一的差别是宿主：控制台没有真串口，`serial` 的写和控制线是空操作；`sys` 的
 等待要靠 `lua_ext_pump` 推进，把时钟按 `lua_ext_next_due` 往前跳就能瞬间跑完
@@ -53,9 +60,10 @@ int main(int argc, char **argv) {
 | `json_test.lua` | 类型映射、int64 两头、空表歧义与 `json.array`/`json.object` 标记、NaN/Inf/坏 UTF-8/bytes 对象/键撞车/表当键的拒绝、转义、全部选项、解码（尾随垃圾、重复键、`allow_nul`）、深度上限、往返、大输入 | 64 |
 | `regex_test.lua` | `find`/`match`/`test`/`gmatch`/`findall`/`gsub`（模板、函数、表）/`split`、命名分组、选项（含 `literal`、`utf=false`）、`init` 偏移、**一次性接口的各种参数组合**、字节模式首字节、空匹配、UTF-8 与坏字节、`escape`、错误提示、回溯上限、2 万匹配、2000 对象回收 | 95 |
 | `sys_test.lua` | 精确主题与 `+`/`#` 通配、数据转换（表 / 数字 / 布尔 / 不带数据）、`request` 的三种取值与超时、`sys.wait(0)` 的让出顺序、订阅回调里 `wait`、主题参数校验 | 19 |
-| `serial_test.lua` | `serial` 表只读字段、`rts/get` 与 `dtr/get` 的类型、动作主题不进缓存、主题通配；真实写串口与控制线翻转要手动把 `TEST_IO` 改 `true`（DTR 翻转会让部分开发板复位） | 12 |
+| `serial_test.lua` | `serial.info()` 的字段与 `is_open`、`ports()` 枚举（排序、`time` 是整数、能过 JSON 往返）、每个函数在**串口未打开**时都返回 `nil,原因`、**已打开**时的读写往返（参数写回当前值、状态线类型、`error`）、参数越界被拒、主题通道与函数接口一致；真实写数据 / 改参数 / 翻控制线要手动把 `TEST_IO` 改 `true`（DTR 翻转会让部分开发板复位） | 45 / 60 |
 
-数字是当前实测，改测试时一起改这一列。
+数字是当前实测，改测试时一起改这一列。`serial_test` 给两个数：串口未打开 / 已打开
+（同一份脚本，走到哪个分支取决于当前这一路有没有开着）。
 
 ## 写新测试的约定
 
