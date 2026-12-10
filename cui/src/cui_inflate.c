@@ -196,3 +196,10 @@ size_t cui__inflate(const void *src, size_t src_len, void *dst, size_t dst_cap) 
     } while (!last);
     return (size_t)(s.out - s.out_start);
 }
+
+/* 公开入口：给宿主打包资源用（见 cui.h）。只做一层转发，内部的边界检查、失败
+ * 语义（返回 0）原样保留；空输入也返回 0。 */
+size_t cui_inflate_raw(const void *src, size_t src_len, void *dst, size_t dst_cap) {
+    if (!src || !src_len || !dst || !dst_cap) return 0;
+    return cui__inflate(src, src_len, dst, dst_cap);
+}

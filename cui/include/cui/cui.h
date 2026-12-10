@@ -5287,6 +5287,13 @@ CUI_API bool cui_focus_visible(cui_ctx *ui, cui_id id);
 CUI_API void *cui_frame_alloc(cui_ctx *ui, size_t size);
 CUI_API char *cui_frame_strdup(cui_ctx *ui, const char *s);
 
+/* 原始 DEFLATE 解包（RFC 1951，**没有** zlib 的 2 字节头与 Adler 校验）。
+ * 内嵌字体用的就是这条解码器，这里把它开放给宿主打包资源用：打包端用 zlib 的
+ * `compressobj(..., wbits=-15)` 或任何 raw DEFLATE 编码都行。
+ * 返回写进 dst 的字节数；输入损坏或 dst 放不下时返回 0（不抛错、不部分解包）。
+ * 空输入返回 0，调用方应把 0 当成失败。 */
+CUI_API size_t cui_inflate_raw(const void *src, size_t src_len, void *dst, size_t dst_cap);
+
 /* 标记画布中接管滚轮的部分，用于像内建图表、图形和时间线那样缩放、平移或滚动其
  * 绘制内容的画布。从绘制回调中调用；在该矩形上滚轮停在此处，而不会滚动外层的滚
  * 动区域或页面。给它一个自己的 id，而不是画布的 id：该区域以该 id 保存滚动状态。
