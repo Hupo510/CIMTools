@@ -4,3 +4,4 @@ codicon         https://github.com/microsoft/vscode-codicons
 jansson         https://github.com/akheron/jansson
 lua             https://www.lua.org/
 curl            https://curl.se/
+libuv           https://libuv.org/

@@ -52,9 +52,9 @@
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>WIN32;_WINDOWS;_DEBUG;_CRT_SECURE_NO_WARNINGS;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;HAVE_CONFIG_H;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;_DEBUG;_CRT_SECURE_NO_WARNINGS;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;HAVE_CONFIG_H;CURL_STATICLIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\src;..\widget;..\pcre2\include;..\pcre2\src;..\jansson\include;..\jansson\src;..\lua\src;..\lua\ext;..\lua\resource;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\src;..\widget;..\pcre2\include;..\pcre2\src;..\jansson\include;..\jansson\src;..\lua\src;..\lua\ext;..\lua\resource;..\curl\include;..\curl\lib;..\curl\ext;..\libuv\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <LanguageStandard_C>stdc17</LanguageStandard_C>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
@@ -63,7 +63,7 @@
       <SubSystem>Windows</SubSystem>
       <EntryPointSymbol>mainCRTStartup</EntryPointSymbol>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>user32.lib;gdi32.lib;opengl32.lib;shell32.lib;imm32.lib;dwmapi.lib;comdlg32.lib;ole32.lib;advapi32.lib;dwrite.lib;setupapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>user32.lib;gdi32.lib;opengl32.lib;shell32.lib;imm32.lib;dwmapi.lib;comdlg32.lib;ole32.lib;advapi32.lib;dwrite.lib;setupapi.lib;ws2_32.lib;iphlpapi.lib;userenv.lib;psapi.lib;dbghelp.lib;bcrypt.lib;crypt32.lib;secur32.lib;synchronization.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
@@ -72,9 +72,9 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>WIN32;_WINDOWS;NDEBUG;_CRT_SECURE_NO_WARNINGS;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;HAVE_CONFIG_H;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;NDEBUG;_CRT_SECURE_NO_WARNINGS;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;HAVE_CONFIG_H;CURL_STATICLIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\src;..\widget;..\pcre2\include;..\pcre2\src;..\jansson\include;..\jansson\src;..\lua\src;..\lua\ext;..\lua\resource;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\src;..\widget;..\pcre2\include;..\pcre2\src;..\jansson\include;..\jansson\src;..\lua\src;..\lua\ext;..\lua\resource;..\curl\include;..\curl\lib;..\curl\ext;..\libuv\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <LanguageStandard_C>stdc17</LanguageStandard_C>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
@@ -83,7 +83,7 @@
       <SubSystem>Windows</SubSystem>
       <EntryPointSymbol>mainCRTStartup</EntryPointSymbol>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>user32.lib;gdi32.lib;opengl32.lib;shell32.lib;imm32.lib;dwmapi.lib;comdlg32.lib;ole32.lib;advapi32.lib;dwrite.lib;setupapi.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>user32.lib;gdi32.lib;opengl32.lib;shell32.lib;imm32.lib;dwmapi.lib;comdlg32.lib;ole32.lib;advapi32.lib;dwrite.lib;setupapi.lib;ws2_32.lib;iphlpapi.lib;userenv.lib;psapi.lib;dbghelp.lib;bcrypt.lib;crypt32.lib;secur32.lib;synchronization.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
@@ -143,6 +143,17 @@
     <ClCompile Include="..\lua\ext\lua_bytes.c" />
     <ClCompile Include="..\lua\ext\lua_json.c" />
     <ClCompile Include="..\lua\ext\lua_regex.c" />
+    <!-- ---- 第三方静态库：libuv（Windows 后端）与 libcurl（HTTP/HTTPS + Schannel）
+         编译条件（/D_WIN32_WINNT=0x0A00、/DWIN32_LEAN_AND_MEAN、
+         /D_CRT_NONSTDC_NO_DEPRECATE）由 tools/build_app.sh 的厂商批次带进去，
+         免得污染自有代码；`*` 是 MSBuild 的通配符，新增文件不必改工程。
+         详见 curl/README.md。 ---- -->
+    <ClCompile Include="..\libuv\src\*.c" />
+    <ClCompile Include="..\libuv\src\win\*.c" />
+    <ClCompile Include="..\curl\lib\*.c" />
+    <ClCompile Include="..\curl\lib\*\*.c" />
+    <!-- curl/ext：异步 HTTP 客户端（libuv 事件循环 + curl multi 接口） -->
+    <ClCompile Include="..\curl\ext\*.c" />
     <ClCompile Include="..\lua\resource\lua_pack.c" />
     <ClCompile Include="..\lua\resource\lua_pack_data.c" />
     <ClCompile Include="..\widget\cui_sidenav.c" />

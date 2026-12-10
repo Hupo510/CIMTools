@@ -115,12 +115,14 @@ if [ "$SYMBOLS" = "1" ]; then
 fi
 
 WARN="/W4 /wd4100 /wd4201 /wd4204 /wd4221 /wd4244 /wd4267 /wd4305 /wd4996"
-DEFS="/DWIN32 /D_WINDOWS /D_CRT_SECURE_NO_WARNINGS /DCUI_WIN_TEXT /DCUI_WIN_TEXT_AUTO_CENTER=1 /DCUI_WIN_TEXT_GL_LCD=1 /DPCRE2_CODE_UNIT_WIDTH=8 /DPCRE2_STATIC /DHAVE_CONFIG_H"
-LIBS="dwrite.lib user32.lib gdi32.lib opengl32.lib shell32.lib imm32.lib dwmapi.lib comdlg32.lib ole32.lib advapi32.lib setupapi.lib"
+DEFS="/DWIN32 /D_WINDOWS /D_CRT_SECURE_NO_WARNINGS /DCUI_WIN_TEXT /DCUI_WIN_TEXT_AUTO_CENTER=1 /DCUI_WIN_TEXT_GL_LCD=1 /DPCRE2_CODE_UNIT_WIDTH=8 /DPCRE2_STATIC /DHAVE_CONFIG_H /DCURL_STATICLIB"
+LIBS="dwrite.lib user32.lib gdi32.lib opengl32.lib shell32.lib imm32.lib dwmapi.lib comdlg32.lib ole32.lib advapi32.lib setupapi.lib ws2_32.lib iphlpapi.lib userenv.lib psapi.lib dbghelp.lib bcrypt.lib crypt32.lib secur32.lib synchronization.lib"
 
 INCS="-I$(win cui/include) -I$(win cui/src) -I$(win cui/src/platform) \
 -I$(win pcre2/include) -I$(win pcre2/src) -I$(win jansson/include) -I$(win jansson/src) \
 -I$(win lua/src) -I$(win lua/ext) -I$(win lua/resource) \
+-I$(win curl/include) -I$(win curl/lib) -I$(win curl/ext) \
+-I$(win libuv/include) -I$(win libuv/src) \
 -I$(win widget) -I$(win src) \
 -I$(win serial) -I$(win tools/harness) -I$(win .)"
 
@@ -131,11 +133,40 @@ INCS="-I$(win cui/include) -I$(win cui/src) -I$(win cui/src/platform) \
 
 SRCS=$(grep -o 'ClCompile Include="[^"]*"' win32/CIMTools.vcxproj \
        | sed 's/.*Include="//;s/"$//' | tr '\\' '/')
+
+# 工程里允许用通配符列第三方库（..\curl\lib\*.c 这种），MSBuild 认，cl 不认。
+# 这里就地展开成实际文件；匹配不到只警告，不中断构建。
+# 注意：**不要在通配符上过 cygpath**——`cygpath -m win32/../curl/lib/*.c` 会把
+# `*` 吃掉（实测返回 `curl/lib.c`），必须先在 POSIX 相对路径上展开，再逐个转。
+expand_src() {
+    local p="$1" kind="$2" f
+    case "$p" in
+        *'*'*|*'?'*)
+            while IFS= read -r f; do
+                [ -f "$f" ] || continue
+                case "$kind" in
+                    cpp) CPP_SRCS="$CPP_SRCS $(win "$f")" ;;
+                    *)   C_SRCS="$C_SRCS $(win "$f")" ;;
+                esac
+            done < <(compgen -G "$p" | sort)
+            if [ -z "$(compgen -G "$p")" ]; then
+                echo "[warn] 通配符没匹配到文件：$p" >&2
+            fi
+            ;;
+        *)
+            case "$kind" in
+                cpp) CPP_SRCS="$CPP_SRCS $(win "$p")" ;;
+                *)   C_SRCS="$C_SRCS $(win "$p")" ;;
+            esac
+            ;;
+    esac
+}
+
 C_SRCS=""; CPP_SRCS=""
 for s in $SRCS; do
     case "$s" in
-        *.cpp) CPP_SRCS="$CPP_SRCS $(win "win32/$s")" ;;
-        *)     C_SRCS="$C_SRCS $(win "win32/$s")" ;;
+        *.cpp) expand_src "win32/$s" cpp ;;
+        *)     expand_src "win32/$s" c ;;
     esac
 done
 
@@ -209,27 +240,54 @@ run_step() {
 # vendored Lua 单独一批、关掉警告（/W0）：它在 /W4 下自带 60 多条噪声
 # （C4701 三十条全在 lvm.c，C4310 在 lcode.c），会把自有代码的告警淹掉。
 # 与 vcxproj 里给这 32 个文件设的 WarningLevel=TurnOff 保持同一策略。
-LUA_SRCS=""; REST_C=""
+# 第三方库（libuv / libcurl）单独一批、关掉警告：这两个库在 /W4 下自带几百条
+# 噪声，会把自有代码的告警淹掉；它们还各有一套"必须这么编"的宏：
+#   _WIN32_WINNT=0x0A00    curl 要求 >= 0x0600，且 Schannel/SSPI 路径按 Win10 编
+#   WIN32_LEAN_AND_MEAN    curl_setup.h / uv/win.h 都假定它已定义
+#   _CRT_NONSTDC_NO_DEPRECATE   两边都用了一些 POSIX 名字（stricmp 之类）
+# 只作用在这一批，不污染自有代码。见 curl/README.md「编译条件」。
+#
+# 每个库编进**自己的 obj 子目录**，不是全扔一个目录：cl 批量编译时 .obj 名字
+# 只取源文件的 basename，而 libuv/src/version.c、curl/lib/version.c、
+# jansson/src/version.c 都叫 version.obj，扔在一起后编的会把先编的覆盖掉 ——
+# 症状是"源文件明明编过了，链接时却一片符号找不到"（error.c / winapi.c /
+# snprintf.c 同理）。分子目录是最省事又不会再犯的做法。
+GRP_LUA=""; GRP_UV=""; GRP_CURL=""; GRP_JSN=""; REST_C=""
 for s in $C_SRCS; do
     case "$s" in
-        *lua/src/*) LUA_SRCS="$LUA_SRCS $s" ;;
-        *)           REST_C="$REST_C $s" ;;
+        *lua/src/*)      GRP_LUA="$GRP_LUA $s" ;;
+        *libuv/src/*)    GRP_UV="$GRP_UV $s" ;;
+        *curl/lib/*)     GRP_CURL="$GRP_CURL $s" ;;
+        *jansson/src/*)  GRP_JSN="$GRP_JSN $s" ;;
+        *)               REST_C="$REST_C $s" ;;
     esac
 done
 C_SRCS="$REST_C"
 
-run_step "1/3 C" cl /nologo /c /std:c17 /utf-8 $MP $WARN $DEFS $OPT $RT $INCS "/Fo${OBJW}\\" "/Fd${OBJW}\\vc.pdb" $C_SRCS
+VDEFS="$DEFS /D_WIN32_WINNT=0x0A00 /DWIN32_LEAN_AND_MEAN /D_CRT_NONSTDC_NO_DEPRECATE"
 
-if [ -n "${LUA_SRCS// /}" ]; then
-    run_step "1b/3 C(lua)" cl /nologo /c /std:c17 /utf-8 $MP /W0 $DEFS $OPT $RT $INCS "/Fo${OBJW}\\" "/Fd${OBJW}\\vc.pdb" $LUA_SRCS
-else
-    echo "[1b/3 C(lua)] 跳过（清单里没有 lua/src）"
-fi
+# 一批：$1 标题，$2 obj 子目录（空 = 根），$3 警告级别，$4 宏，其余是源文件
+build_batch() {
+    local title="$1" sub="$2" wl="$3" defs="$4"; shift 4
+    if [ -z "${*// /}" ]; then
+        echo "[$title] 跳过（没有源文件）"
+        return 0
+    fi
+    local od="$OBJW"; [ -n "$sub" ] && { od="$OBJW\\$sub"; mkdir -p "$OBJDIR/$sub"; }
+    run_step "$title" cl /nologo /c /std:c17 /utf-8 $MP $wl $defs $OPT $RT $INCS \
+        "/Fo$od\\" "/Fd$od\\vc.pdb" "$@"
+}
+
+build_batch "1/4 C"        ""      "$WARN" "$DEFS"  $C_SRCS
+build_batch "1b/4 C(uv)"   "_uv"   "/W0"  "$VDEFS" $GRP_UV
+build_batch "1c/4 C(curl)" "_curl" "/W0"  "$VDEFS" $GRP_CURL
+build_batch "1d/4 C(jsn)"  "_jsn"  "/W0"  "$DEFS"  $GRP_JSN
+build_batch "1e/4 C(lua)"  "_lua"  "/W0"  "$DEFS"  $GRP_LUA
 
 if [ -n "${CPP_SRCS// /}" ]; then
-    run_step "2/3 C++" cl /nologo /c /std:c++17 /EHsc /utf-8 $MP $WARN $DEFS $OPT $RT $INCS "/Fo${OBJW}\\" "/Fd${OBJW}\\vc.pdb" $CPP_SRCS
+    run_step "2/4 C++" cl /nologo /c /std:c++17 /EHsc /utf-8 $MP $WARN $DEFS $OPT $RT $INCS "/Fo${OBJW}\\" "/Fd${OBJW}\\vc.pdb" $CPP_SRCS
 else
-    echo "[2/3 C++] 跳过（无 C++ 源）"
+    echo "[2/4 C++] 跳过（无 C++ 源）"
 fi
 
 WARN_N=$(grep -c "warning C" "$LOG" 2>/dev/null || true)
@@ -237,18 +295,20 @@ ERR_N=$(grep -c ": error" "$LOG" 2>/dev/null || true)
 
 if [ "$CHECK" = "1" ]; then
     echo "[ok] 仅编译  警告 $WARN_N  错误 $ERR_N"
-    [ "$WARN_N" != "0" ] && iconv -f GBK -t UTF-8 "$LOG" 2>/dev/null | grep "warning C" | grep -vE "pcre2|/lua/src/|\\\\lua\\\\src\\\\" | head -10
+    [ "$WARN_N" != "0" ] && iconv -f GBK -t UTF-8 "$LOG" 2>/dev/null | grep "warning C" | grep -vE "pcre2|/lua/src/|/curl/lib/|/libuv/src/|\\\\curl\\\\lib\\\\" | head -10
     exit 0
 fi
 
 mkdir -p "$(dirname "$OUT")"
 rm -f "$OUT"
-run_step "3/3 link" link /nologo /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup /OPT:REF /OPT:ICF $LINKDBG \
-    "/OUT:$(win "$OUT")" "$OBJW"/*.obj $LIBS
+# obj 分散在根与 _uv / _curl / _jsn / _lua 几个子目录里，递归收一遍
+OBJS=$(find "$OBJW" -name '*.obj' | while read -r o; do printf '%s ' "$o"; done)
+run_step "3/4 link" link /nologo /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup /OPT:REF /OPT:ICF $LINKDBG \
+    "/OUT:$(win "$OUT")" $OBJS $LIBS
 
 SIZE=$(stat -c %s "$OUT" 2>/dev/null || echo "?")
 echo "[ok] $OUT  ($SIZE 字节)  警告 $WARN_N  错误 $ERR_N"
 if [ "$WARN_N" != "0" ]; then
     # 既有噪声：vendored pcre2 的 C4267/C4244、lua 的 C4701/C4310。只看项目自身的告警。
-    iconv -f GBK -t UTF-8 "$LOG" 2>/dev/null | grep "warning C" | grep -vE "pcre2|/lua/src/|\\\\lua\\\\src\\\\" | head -10
+    iconv -f GBK -t UTF-8 "$LOG" 2>/dev/null | grep "warning C" | grep -vE "pcre2|/lua/src/|/curl/lib/|/libuv/src/|\\\\curl\\\\lib\\\\" | head -10
 fi
