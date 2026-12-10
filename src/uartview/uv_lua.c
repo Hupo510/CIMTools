@@ -325,17 +325,40 @@ void uv_lua_scan(uv_lua_state *s) {
         uv_lua_note(s, "有未保存的改动，但对应文件已不在目录里（改动只留在内存）");
 }
 
+/* 只读文件的大小与写入时间。不读内容——判断"外部改过没有"用不着读盘。
+ * 取不到（文件被删/改名）返回 false，调用方保持原状。 */
+bool uv_lua_stat(const char *rel, ULONGLONG *size, FILETIME *mtime) {
+    wchar_t dir[MAX_PATH], wrel[UV_LUA_REL_CAP], path[MAX_PATH + UV_LUA_REL_CAP];
+    WIN32_FILE_ATTRIBUTE_DATA fd;
+
+    if (!uv_lua_dir(dir, MAX_PATH)) return false;
+    if (!MultiByteToWideChar(CP_UTF8, 0, rel, -1, wrel, UV_LUA_REL_CAP)) return false;
+    if (_snwprintf(path, sizeof path / sizeof path[0], L"%ls\\%ls", dir, wrel) < 0) return false;
+    if (!GetFileAttributesExW(path, GetFileExInfoStandard, &fd)) return false;
+    *size = ((ULONGLONG)fd.nFileSizeHigh << 32) | fd.nFileSizeLow;
+    *mtime = fd.ftLastWriteTime;
+    return true;
+}
+
 /* 读一个脚本进缓冲。rel 是相对脚本根的路径。返回 false 表示这次打开失败
- * （note 里已有原因）。 */
+ * （note 里已有原因）。
+ *
+ * 超过 UV_LUA_SRC_CAP-1 时**不截断后继续编辑**：只读前 1 MB 作预览，置
+ * oversize。上级据此把编辑器设为只读、拒绝保存——截断载入 + 允许编辑的组合，
+ * 用户按一次 Ctrl+S 就会把原文件的后半截抹掉，"能看不能改"才安全。
+ * 磁盘上的真实大小与写入时间一并记下来：前者给状态行显示，后者给外部改动检测。 */
 bool uv_lua_read(uv_lua_state *s, const char *rel) {
     wchar_t dir[MAX_PATH], wrel[UV_LUA_REL_CAP], path[MAX_PATH + UV_LUA_REL_CAP];
     HANDLE h;
     LARGE_INTEGER sz;
     DWORD got = 0;
     size_t n;
-    bool clipped = false;
+    bool oversize = false;
 
     s->src[0] = 0;
+    s->oversize = false;
+    s->disk_size = 0;
+    memset(&s->disk_mtime, 0, sizeof s->disk_mtime);
     if (!uv_lua_dir(dir, MAX_PATH)) return false;
     if (!MultiByteToWideChar(CP_UTF8, 0, rel, -1, wrel, UV_LUA_REL_CAP)) return false;
     if (_snwprintf(path, sizeof path / sizeof path[0], L"%ls\\%ls", dir, wrel) < 0) return false;
@@ -347,8 +370,10 @@ bool uv_lua_read(uv_lua_state *s, const char *rel) {
         return false;
     }
     if (!GetFileSizeEx(h, &sz)) { CloseHandle(h); uv_lua_note(s, "读不到 %s 的大小", rel); return false; }
+    GetFileTime(h, NULL, NULL, &s->disk_mtime);   /* 取不到就留 0：下次一定会重读一次 */
+    s->disk_size = (ULONGLONG)sz.QuadPart;
     n = (size_t)sz.QuadPart;
-    if (n > UV_LUA_SRC_CAP - 1) { n = UV_LUA_SRC_CAP - 1; clipped = true; }
+    if (n > UV_LUA_SRC_CAP - 1) { n = UV_LUA_SRC_CAP - 1; oversize = true; }
     if (n && !ReadFile(h, s->src, (DWORD)n, &got, NULL)) {
         CloseHandle(h);
         uv_lua_note(s, "读 %s 失败（系统错误 %lu）", rel, (unsigned long)GetLastError());
@@ -363,10 +388,53 @@ bool uv_lua_read(uv_lua_state *s, const char *rel) {
         memmove(s->src, s->src + 3, got - 3 + 1);
         got -= 3;
     }
-    if (clipped)
-        uv_lua_note(s, "%s 超过 %d KB，只载入了前 %d KB —— 此时保存会截断原文件，先备份",
-                    rel, UV_LUA_SRC_CAP / 1024, UV_LUA_SRC_CAP / 1024);
+    s->oversize = oversize;
+    if (oversize) {
+        char human[24];
+        uv_lua_fmt_size(s->disk_size, human, sizeof human);
+        uv_lua_note(s, "%s 有 %s，超过 %d KB 上限：只读预览，请在外部编辑器修改（存盘后自动刷新）",
+                    rel, human, UV_LUA_SRC_CAP / 1024);
+    }
     return true;
+}
+
+/* 外部改动的同步。脚本本来就是"用户拿外部编辑器写的"，程序这边只负责看盘：
+ * 每 400ms 比一次大小与写入时间（每帧 stat 也行，但界面静止时纯属白问）。
+ *
+ *   · 没变：什么都不做；
+ *   · 变了、脚本正在跑：**先不动**。缓冲里那份正是虚拟机编译过的代码，这时候
+ *     换掉，屏幕上的和跑着的就分家了；等停止后（running 为 false）再载入；
+ *   · 变了、本地还有未保存的改动：不覆盖草稿，只提示一次。每 400ms 刷同一句
+ *     提示会把顶栏变成复读机，也没多给出任何信息；
+ *   · 变了、闲着、没草稿：重新读盘 —— 外部编辑器一存盘，这里就跟着更新。
+ *
+ * oversize 也走这条路：文件在外部缩到上限以内，重新载入后 oversize 清掉，
+ * 编辑器自然恢复可编辑。 */
+void uv_lua_sync(uv_lua_state *s, bool running) {
+    ULONGLONG size, now = GetTickCount64();
+    FILETIME mt;
+
+    if (!s->loaded || s->sel < 0 || s->sel >= s->count) return;
+    if (now < s->next_probe) return;
+    s->next_probe = now + 400;
+    if (!uv_lua_stat(s->nodes[s->sel].rel, &size, &mt)) return;
+    if (size == s->disk_size && !memcmp(&mt, &s->disk_mtime, sizeof mt)) return;
+    if (running) return;
+    if (s->dirty) {
+        if (!s->ext_notice) {
+            uv_lua_note(s, "%s 已在外部被修改：本地有未保存的改动，没有覆盖",
+                        s->nodes[s->sel].rel);
+            s->ext_notice = true;
+        }
+        return;
+    }
+    if (uv_lua_read(s, s->nodes[s->sel].rel)) {
+        s->dirty = false;
+        s->ext_notice = false;
+        if (!s->oversize) {
+            uv_lua_note(s, "检测到 %s 有外部改动，已重新载入", s->nodes[s->sel].rel);
+        }
+    }
 }
 
 bool uv_lua_write(uv_lua_state *s, const char *rel) {
@@ -396,11 +464,22 @@ bool uv_lua_write(uv_lua_state *s, const char *rel) {
 
 /* 存盘。返回是否已经落盘（没脏也算成功）。这是**唯一**的写盘出口，只由保存
  * 按钮与 Ctrl+S 调用；失败时脏位留着，等用户再按一次——不排定时重试，否则就
- * 又变回了用户没要求的自动保存。 */
+ * 又变回了用户没要求的自动保存。
+ *
+ * oversize 的文件一律拒绝：缓冲里只有前 1 MB，写回去等于把后半截删掉。 */
 bool uv_lua_save(uv_lua_state *s) {
     if (s->sel < 0 || s->sel >= s->count) { s->dirty = false; return true; }
+    if (s->oversize) {
+        uv_lua_note(s, "%s 超过 %d KB 编辑上限：这里只读，请在外部编辑器中修改",
+                    s->nodes[s->sel].rel, UV_LUA_SRC_CAP / 1024);
+        return false;
+    }
     if (uv_lua_write(s, s->nodes[s->sel].rel)) {
         s->dirty = false;
+        s->ext_notice = false;
+        /* 自己刚写过盘：把基准更新掉。不更新的话下一轮 sync 会把这次保存当成
+         * "外部改动"再读一遍，还多一句莫名其妙的提示。 */
+        uv_lua_stat(s->nodes[s->sel].rel, &s->disk_size, &s->disk_mtime);
         uv_lua_note(s, "已保存 %s", s->nodes[s->sel].rel);
         return true;
     }
@@ -456,7 +535,12 @@ void uv_lua_open(uv_lua_state *s, int idx) {
     }
     s->sel = idx;
     s->loaded = uv_lua_read(s, s->nodes[idx].rel);
-    if (s->loaded) cim_config_set_lua_script(s->nodes[idx].rel);
+    if (s->loaded) {
+        s->dirty = false;
+        s->ext_notice = false;
+        s->next_probe = 0;      /* 刚换的文件：下一帧就核一次盘上状态 */
+        cim_config_set_lua_script(s->nodes[idx].rel);
+    }
 }
 
 /* 运行 / 停止这一路串口的脚本。
@@ -478,6 +562,13 @@ void uv_lua_run_toggle(uv_page *p, uv_port *a) {
     }
     if (s->sel < 0 || s->sel >= s->count) {
         uv_lua_note(s, "先选一个脚本再运行");
+        return;
+    }
+    /* 超容量的文件只载入了前 1 MB，拿它去跑等于跑了个被截断的脚本——宁可
+     * 什么都不跑，也不要在用户不知情时执行半份代码。 */
+    if (s->oversize) {
+        uv_lua_note(s, "%s 超过 %d KB 编辑上限：只读，不能运行（请在外部编辑器里精简）",
+                    s->nodes[s->sel].rel, UV_LUA_SRC_CAP / 1024);
         return;
     }
 
@@ -529,6 +620,9 @@ void uv_draw_lua(cui_ctx *ui, uv_page *p, uv_port *a) {
          * 这里把内容读进来。空着右边一片黑反而是更差的首屏。 */
         if (s->sel >= 0 && !s->loaded) uv_lua_open(s, s->sel);
     }
+    /* 每帧都问一次 sync，真正的 stat 由它自己按 400ms 节流。放在顶栏之前：
+     * 这一帧显示的状态行与只读标志都基于最新读到的内容。 */
+    uv_lua_sync(s, running);
 
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 4) {
         /* ── 顶栏：[选择器] [重扫] [定位] 提示… [保存] [运行] ── */
@@ -583,8 +677,9 @@ void uv_draw_lua(cui_ctx *ui, uv_page *p, uv_port *a) {
              * 看出"还有没有没存的东西"，所以脏的时候用强调色，存完变回常态。 */
             if (cui_icon_button(ui, CUI_ICON_SAVE, .size = CUI_SIZE_SM,
                                 .icon_size = UV_LUA_ICON_PX,
-                                .tooltip = "保存到磁盘（Ctrl+S）",
-                                .disabled = (s->sel < 0 || !s->dirty),
+                                .tooltip = s->oversize ? "文件超过编辑上限：只读，请用外部编辑器修改"
+                                                       : "保存到磁盘（Ctrl+S）",
+                                .disabled = (s->sel < 0 || !s->dirty || s->oversize),
                                 .color = s->dirty ? CUI_COLOR_ACCENT : CUI_COLOR_FOREGROUND))
                 uv_lua_save(s);
 
@@ -615,17 +710,25 @@ void uv_draw_lua(cui_ctx *ui, uv_page *p, uv_port *a) {
              * 改，"看到的"和"跑着的"就成了两个东西（Ctrl+S 还会把改动写盘，更像
              * 已经生效了）。只读开关就是本帧的 running——停止后下一次绘制自动恢复，
              * 不需要另存一份状态。只读模式仍保留选择、复制、查找。 */
+            /* 只读的两种来源，任一个成立就不让改：
+             *   · running —— 缓冲里那份正是虚拟机编译过的代码，改了就"看到的"
+             *     和"跑着的"分家；停止后自动恢复；
+             *   · oversize —— 缓冲里只有前 1 MB，这里改完存回去会把原文件截断。
+             *     这个标志来自磁盘大小，与运行与否无关，所以**停止后仍然只读**，
+             *     直到外部编辑器把文件缩回上限以内（sync 重新载入后清掉）。 */
+            bool ro = running || s->oversize;
             cui_code_editor_result r =
                 cui_code_editor(ui, eid, s->src, sizeof s->src,
                                 .lang = "lua", .height = -1, .size = 12,
                                 .tab_size = 4,
-                                .read_only = running,
+                                .read_only = ro,
                                 .placeholder = "这个脚本是空的");
             if (r.changed) s->dirty = true;
 
             /* 快捷键放在编辑器之后：这一帧的输入已经进了缓冲，按 Ctrl+S 存下来
              * 的就是眼前看到的内容。编辑器不吞 Ctrl+S（它只管自己的编辑键），
-             * 焦点在正文里也能收到。 */
+             * 焦点在正文里也能收到。超容量的文件把这次保存明确拒掉，而不是让
+             * 用户以为"按了没反应"。 */
             if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_S)) uv_lua_save(s);
 
             /* 状态行不画在编辑框下面，只把文本备好：下一帧由顶栏中间那一格显示。
@@ -633,11 +736,22 @@ void uv_draw_lua(cui_ctx *ui, uv_page *p, uv_port *a) {
              * 灰字（挤高度、和滚动条抢视线）划算。
              *
              * "在跑"要写在读数这一行里：选择器禁用 + 编辑框不吃键，用户第一反应
-             * 是"卡住了"，一行字说明白"因为脚本在跑，停了就能改"。 */
-            snprintf(s->info, sizeof s->info, "第 %d 行, 第 %d 列 · %d 行 · %d 字节 · %s",
-                     r.line, r.column, r.line_count, r.length,
-                     running ? "运行中（只读，停止后可编辑）"
-                             : (s->dirty ? "有未保存的改动（Ctrl+S 保存）" : "已保存"));
+             * 是"卡住了"，一行字说明白"因为脚本在跑，停了就能改"。
+             *
+             * 超容量时整行换成只读说明：这时行列读数对他没有意义（改不了），
+             * 要说的是"为什么不能改、改完怎么回来"。 */
+            if (s->oversize) {
+                char human[24];
+                uv_lua_fmt_size(s->disk_size, human, sizeof human);
+                snprintf(s->info, sizeof s->info,
+                         "只读 · 文件 %s 超过 %d KB 编辑上限 · 用外部编辑器修改，存盘后自动刷新",
+                         human, UV_LUA_SRC_CAP / 1024);
+            } else {
+                snprintf(s->info, sizeof s->info, "第 %d 行, 第 %d 列 · %d 行 · %d 字节 · %s",
+                         r.line, r.column, r.line_count, r.length,
+                         running ? "运行中（只读，停止后可编辑）"
+                                 : (s->dirty ? "有未保存的改动（Ctrl+S 保存）" : "已保存"));
+            }
         }
     }
 }

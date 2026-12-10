@@ -217,7 +217,12 @@ typedef struct uv_baud {
  * 进程里通常只有一页）；② 撤销栈每一步都存整份文本快照（cui_textedit 的
  * CUI__UNDO_MAX = 48），顶格时最多 48 MB——只在真的编到那么大时才会发生，
  * 平时几百 KB 的脚本可以忽略。攒到几 MB 以上再考虑改成"按需扩容"，那时
- * 编辑器这一侧不用动，只改这里和 uv_lua_read 的读盘上限。 */
+ * 编辑器这一侧不用动，只改这里和 uv_lua_read 的读盘上限。
+ *
+ * 文件比这个大时**不截断编辑**：uv_lua_read 只读前 1 MB 作预览，同时置
+ * oversize，编辑器转只读、保存被拒绝（详见 uv_lua_state::oversize）。脚本在
+ * 外部编辑器里改完存盘，uv_lua_sync 会按修改时间自动重新载入——只读不是"打不
+ * 开"，而是"这里只负责看"。 */
 #define UV_LUA_NODES_MAX   256
 #define UV_LUA_NAME_CAP    96
 #define UV_LUA_REL_CAP     192      /* 相对脚本根的路径，'\' 分隔（子目录不止一层） */
@@ -245,9 +250,19 @@ typedef struct uv_lua_state {
     int sel;                                   /* 当前打开的**文件**节点下标，-1 = 没选 */
     bool loaded;                               /* src 里确实是这个文件的内容 */
     bool dirty;                                /* 有改动还没写盘（只有保存按钮 / Ctrl+S 清掉） */
-    char note[192];                            /* 页内提示：保存成功/失败、截断警告 */
+    /* 磁盘上的脚本比缓冲还大：**不截断编辑**，改成只读预览（前 UV_LUA_SRC_CAP-1
+     * 字节），保存按钮与 Ctrl+S 一并拒绝。之前是截断载入 + 允许编辑，一旦按保存
+     * 就把原文件的后半截抹掉了——"能看不能改"比"改一下就毁"诚实。
+     * 这个标志跟着"当前文件"走，重新载入时按磁盘大小重算；脚本运行与否都能
+     * 再与 running 取或，所以停止运行后仍然只读。 */
+    bool oversize;
+    bool ext_notice;                           /* 外部已改动但本地有草稿：只提示一次，别每 400ms 刷一遍 */
+    ULONGLONG disk_size;                       /* 载入那一刻磁盘上的字节数（只读态显示真实大小） */
+    FILETIME disk_mtime;                       /* 载入那一刻的写入时间：判断"外部改过没有" */
+    ULONGLONG next_probe;                      /* 下一次 stat 的时刻；每帧问文件系统太浪费 */
+    char note[192];                            /* 页内提示：保存成功/失败、超容量只读 */
     ULONGLONG note_until;
-    char info[160];                            /* 顶栏中间的状态行：行列/行数/字节/存没存 */
+    char info[176];                            /* 顶栏中间的状态行：行列/行数/字节/存没存 */
     char src[UV_LUA_SRC_CAP];                  /* 编辑缓冲，UTF-8，NUL 结尾 */
 } uv_lua_state;
 
@@ -687,7 +702,9 @@ bool uv_lua_walk(uv_lua_state *s, const wchar_t *full, const char *rel,
                         int parent, int *first, int *last, int depth);
 int uv_lua_first_file(const uv_lua_state *s);
 void uv_lua_scan(uv_lua_state *s);
+bool uv_lua_stat(const char *rel, ULONGLONG *size, FILETIME *mtime);
 bool uv_lua_read(uv_lua_state *s, const char *rel);
+void uv_lua_sync(uv_lua_state *s, bool running);
 bool uv_lua_write(uv_lua_state *s, const char *rel);
 bool uv_lua_save(uv_lua_state *s);
 void uv_lua_reveal(uv_lua_state *s);
