@@ -39,7 +39,7 @@
  *  **只有 config.json 需要协调**，state.json 各写各的：
  *  ① config.json 的写盘不是"把内存里的整份模型倒出去"，而是**读-改-写**：拿锁 →
  *     重新读盘上那份 JSON → 只覆盖本次真正改过的那几个子树（theme/accent、
- *     lexer、find、uart.bauds、uart.favorites、send.multi）→ 原子替换 → 放锁。
+ *     lexer、find、uart.bauds、uart.favorites）→ 原子替换 → 放锁。
  *     别的实例写的字段原样留在盘上，不会因为我这份内存旧就被抹掉。代价是每次写
  *     多一次读盘 + 解析，配置只有几十 KB，而且写盘是用户操作触发的（点主题、
  *     加波特率），完全值得。
@@ -65,9 +65,15 @@
  * ----------------------------------------------------------------------------
  *  老版本把状态也写在 config.json 里。启动时如果 state.json 不存在，就把这些
  *  字段从 config.json 读到内存、整份写进 state.json，再把它们从 config.json
- *  删掉（`cfg_patch` 末尾的 prune）。判定条件是"state.json 不存在"而不是
+ *  删掉（`cfg_patch_shared` 末尾的 prune）。判定条件是"state.json 不存在"而不是
  *  "config.json 里有没有那些键"：用户可能把 state.json 删了想重置状态，这时
  *  重新从老字段迁移一次是符合他预期的。
+ *
+ *  send.multi（多条的指令表）后来也从 config.json 搬到了 state.json。它不满足
+ *  上面那个"state.json 不存在"的条件（用户已经有 state.json 了），所以多一条
+ *  针对性的判断：state.json 里没有这张表、config.json 里还留着，就补搬一次并把
+ *  config.json 清干净。只搬一次——清完条件就再也不成立，用户手动删掉这张表想
+ *  重置也不会被旧值顶回来。
  *
  *  六、字段缺失 / 类型不对怎么办
  * ----------------------------------------------------------------------------
@@ -158,19 +164,22 @@ static const char *const k_accent_names[] = {
 #define CFG_DIRTY_HISTORY  0x004u
 #define CFG_DIRTY_BAUD     0x008u
 #define CFG_DIRTY_FAV      0x010u
-#define CFG_DIRTY_SEND     0x020u   /* send.multi：指令表 + 周期 */
-#define CFG_DIRTY_PRUNE    0x040u   /* 只是把老的单文件字段从 config.json 里删掉 */
-#define CFG_DIRTY_ALL      0x07Fu
+#define CFG_DIRTY_PRUNE    0x020u   /* 只是把老的单文件字段从 config.json 里删掉 */
+#define CFG_DIRTY_ALL      0x03Fu
 
+/* state.json 是整份覆盖写的，所以这几位**只表示"有东西变了、该写一次"**，
+ * 具体哪一位并没有分别（不会按位补丁）。留着分开写是为了改代码时一眼看出
+ * 是哪个字段在动。 */
 #define CFG_SDIRTY_FNSPLIT  0x01u   /* state.json */
 #define CFG_SDIRTY_DEFBAUD  0x02u
 #define CFG_SDIRTY_PORTS    0x04u
 #define CFG_SDIRTY_SEND     0x08u   /* send.single：文本/编码/追加/RTS/DTR */
-#define CFG_SDIRTY_LUASCRIPT 0x10u
-#define CFG_SDIRTY_ALL      0x1Fu
+#define CFG_SDIRTY_MULTI    0x10u   /* send.multi：指令表 + 周期 */
+#define CFG_SDIRTY_LUASCRIPT 0x20u
+#define CFG_SDIRTY_ALL      0x3Fu
 
 /* 老版本写进 config.json 的状态字段。迁移时从这里搬到 state.json，之后只要
- * config.json 被写一次就把它们删掉（见 cfg_patch）。 */
+ * config.json 被写一次就把它们删掉（见 cfg_patch_shared 末尾的 prune）。 */
 static const char *const k_legacy_uart_keys[] = {
     "fn_split", "last_baud", "ports", "lua_script"
 };
@@ -230,10 +239,10 @@ typedef struct {
 
     /* 单条发送面板：界面每帧把当前值推过来（cim_config_set_send_single），
      * 变了才置 pending，去抖 0.6 秒再落盘——文本框每敲一个字都要写盘的话
-     * 磁盘和锁都受不了。落到 state.json；period_ms 是共享那份的镜像。 */
+     * 磁盘和锁都受不了。落到 state.json。 */
     cim_send_state send;
     /* 多条发送的指令条：与单条共用 period_ms，条目各自带编码/追加/勾选。
-     * 落到 config.json（数组也是"共享设置"，见 appconfig.h）。 */
+     * 也落到 state.json：这张表是"我这一屏上摆着哪些指令"，多开时各摆各的。 */
     cim_send_multi multi;
     bool send_pending;
     unsigned long long send_at;
@@ -604,14 +613,10 @@ static void cfg_apply_favorites(const json_t *root) {
  * 动作，停手 0.6 秒后写一次。比"每帧写"省掉成百次 JSON 序列化 + 文件替换。 */
 #define CFG_SEND_DEBOUNCE_MS 600
 
-/* 多条发送（共享设置）。整表 + 周期都在这儿；周期是"一份"——两个页签说的是
- * 同一个"每隔多久发一次"，所以单条面板那份只是镜像，由本函数末尾同步过去。 */
-static void cfg_apply_send_shared(const json_t *root) {
-    /* 本地刚改过、还没写盘：盘上那份是旧的，别拿它盖掉用户正在打的字。
-     * 判据用 dirty 位而不是 send_pending——pending 只管去抖计时，而"脏"才是
-     * "这份内存比盘上新"的准确说法。 */
-    if (g.dirty & CFG_DIRTY_SEND) return;
-
+/* 多条发送（本机状态）。整表 + 周期都在这儿。周期是"一份"——两个页签说的是
+ * 同一个"每隔多久发一次"，所以单条面板那份只是内存镜像，由 cfg_apply_send_state
+ * 末尾同步过去（两个函数必须按"先多条、后单条"的顺序调用）。 */
+static void cfg_apply_send_multi(const json_t *root) {
     memset(&g.multi, 0, sizeof g.multi);
     g.multi.period_ms = CFG_SEND_PERIOD_DEF;
 
@@ -656,16 +661,12 @@ static void cfg_apply_send_shared(const json_t *root) {
             }
         }
     }
-    /* 周期只有一份，以本条表里的为准；单条面板那份跟着走（它不写进 state.json）。 */
-    if (!(g.sdirty & CFG_SDIRTY_SEND)) g.send.period_ms = g.multi.period_ms;
 }
 
 /* 单条发送面板（本机状态）：文本、编码、追加、RTS/DTR。
  * period_ms 在文件里**没有**（它跟着多条的周期走），所以这里不读它，只在最后
- * 把共享那份的值同步过来。 */
+ * 把多条那份的值同步过来。 */
 static void cfg_apply_send_state(const json_t *root) {
-    if (g.sdirty & CFG_SDIRTY_SEND) return;   /* 本地有没写盘的草稿，别覆盖 */
-
     memset(&g.send, 0, sizeof g.send);
     g.send.cr_index = 0;                       /* CRLF */
     g.send.period_ms = g.multi.period_ms;
@@ -711,14 +712,24 @@ static void cfg_apply_shared(const json_t *root) {
     cfg_apply_history(root);
     cfg_apply_uart_shared(root);
     cfg_apply_favorites(root);
-    cfg_apply_send_shared(root);
 }
 
 /* 整份应用本机状态。**只在启动时调一次**（以及迁移时）；运行期不吸收——
- * state.json 不参与多实例同步。root 传老的单文件配置也能读（布局一致）。 */
+ * state.json 不参与多实例同步。root 传老的单文件配置也能读（布局一致）。
+ * 顺序不能反：多条先读，单条的 period_ms 镜像才有值可取。 */
 static void cfg_apply_state(const json_t *root) {
     cfg_apply_uart_state(root);
+    cfg_apply_send_multi(root);
     cfg_apply_send_state(root);
+}
+
+/* root 的 send 子树里有没有那张指令表。多条的指令表原先存在 config.json
+ * （共享设置），现在改存 state.json：老用户的 state.json 里没有这张表、而
+ * config.json 里还留着，启动时据此补搬一次。搬完 cfg_patch_shared 的 prune
+ * 会把它从 config.json 删掉，这个条件就再也不成立了。 */
+static bool cfg_has_send_multi(const json_t *root) {
+    const json_t *send = json_object_get(root, "send");
+    return json_is_object(send) && json_is_object(json_object_get(send, "multi"));
 }
 
 /* ============================================================================
@@ -1241,38 +1252,8 @@ static void cfg_patch_ports(json_t *root) {
     json_object_set_new(uart, "ports", out);
 }
 
-/* 单条发送面板：整棵 "send.single" 覆盖（这是"最后一次用过的样子"）。
- * period_ms 不写：周期只有一份，属于多条的指令表（config.json 里的
- * send.multi.period_ms），这里再存一份就是两个真相。 */
-static void cfg_patch_send_single(json_t *root) {
-    json_t *send = json_object_get(root, "send");
-    if (!json_is_object(send)) {
-        send = json_object();
-        json_object_set_new(root, "send", send);
-    }
-    json_t *single = json_object();
-    json_object_set_new(single, "text", json_string(g.send.text));
-    json_object_set_new(single, "append", json_integer(g.send.cr_index));
-    json_object_set_new(single, "hex", json_boolean(g.send.hex));
-    json_object_set_new(single, "esc", json_boolean(g.send.esc));
-    json_object_set_new(single, "rts", json_boolean(g.send.rts));
-    json_object_set_new(single, "dtr", json_boolean(g.send.dtr));
-    json_object_set_new(send, "single", single);
-}
-
-/* state.json 是整份覆盖写的，所以这里不看 sdirty：把当前状态全部摆一遍。
- * 字段总量固定（几个整数 + 一段文本），dump 出来几百字节，比读盘再合并省事。 */
-static void cfg_patch_state(json_t *root) {
-    if (!json_is_integer(json_object_get(root, "version")))
-        json_object_set_new(root, "version", json_integer(1));
-    cfg_patch_fnsplit(root);
-    cfg_patch_luascript(root);
-    cfg_patch_defbaud(root);
-    cfg_patch_ports(root);
-    cfg_patch_send_single(root);
-}
-
-/* 多条发送的指令表 + 周期（共享设置）。整表覆盖（顺序即语义，没有"并集"）。 */
+/* 多条发送的指令表 + 周期（本机状态）。整表覆盖（顺序即语义，没有"并集"）。
+ * 周期只在这一处落盘：单条面板那份是内存镜像，不写第二份。 */
 static void cfg_patch_send_multi(json_t *root) {
     static const char *const k_item_keys[] = { "text", "note", "enc", "append", "on" };
     json_t *send = json_object_get(root, "send");
@@ -1295,6 +1276,39 @@ static void cfg_patch_send_multi(json_t *root) {
     }
     json_object_set_new(multi, "items", cfg_cols_pack(cfg_keys_json(k_item_keys, 5), rows));
     json_object_set_new(send, "multi", multi);
+}
+
+/* 单条发送面板：整棵 "send.single" 覆盖（这是"最后一次用过的样子"）。
+ * period_ms 不写：周期只有一份，属于多条的指令表（send.multi.period_ms），
+ * 这里再存一份就是两个真相。 */
+static void cfg_patch_send_single(json_t *root) {
+    json_t *send = json_object_get(root, "send");
+    if (!json_is_object(send)) {
+        send = json_object();
+        json_object_set_new(root, "send", send);
+    }
+    json_t *single = json_object();
+    json_object_set_new(single, "text", json_string(g.send.text));
+    json_object_set_new(single, "append", json_integer(g.send.cr_index));
+    json_object_set_new(single, "hex", json_boolean(g.send.hex));
+    json_object_set_new(single, "esc", json_boolean(g.send.esc));
+    json_object_set_new(single, "rts", json_boolean(g.send.rts));
+    json_object_set_new(single, "dtr", json_boolean(g.send.dtr));
+    json_object_set_new(send, "single", single);
+}
+
+/* state.json 是整份覆盖写的，所以这里不看 sdirty：把当前状态全部摆一遍。
+ * 字段总量固定（几个整数 + 一段文本 + 一张指令表），dump 出来一两千字节，
+ * 比读盘再合并省事。 */
+static void cfg_patch_state(json_t *root) {
+    if (!json_is_integer(json_object_get(root, "version")))
+        json_object_set_new(root, "version", json_integer(1));
+    cfg_patch_fnsplit(root);
+    cfg_patch_luascript(root);
+    cfg_patch_defbaud(root);
+    cfg_patch_ports(root);
+    cfg_patch_send_multi(root);
+    cfg_patch_send_single(root);
 }
 
 /* 收藏卡：整表覆盖（顺序即语义，没有"并集"可言）。写在 uart 下面：
@@ -1343,18 +1357,23 @@ static void cfg_patch_shared(json_t *root, unsigned dirty) {
     }
     if (dirty & CFG_DIRTY_HISTORY) cfg_patch_history(root);
     if (dirty & CFG_DIRTY_BAUD) cfg_patch_bauds(root);
-    if (dirty & CFG_DIRTY_SEND) cfg_patch_send_multi(root);
     if (dirty & CFG_DIRTY_FAV) cfg_patch_favorites(root);
 
     /* 老字段清理（见函数头）。state.json 里已有这些值时它们是多余的；
-     * 没有时（用户刚升级、还没迁移）迁移那一步会先把值搬走再调这里。 */
+     * 没有时（用户刚升级、还没迁移）迁移那一步会先把值搬走再调这里。
+     * send.single / send.multi 都在 state.json 里，这里一并删掉——只删这一次，
+     * 删完 send 空了就把整棵子树去掉，不留 `"send": {}` 给人猜。 */
     json_t *uart = json_object_get(root, "uart");
     if (json_is_object(uart)) {
         for (size_t i = 0; i < sizeof k_legacy_uart_keys / sizeof k_legacy_uart_keys[0]; i++)
             json_object_del(uart, k_legacy_uart_keys[i]);
     }
     json_t *send = json_object_get(root, "send");
-    if (json_is_object(send)) json_object_del(send, "single");
+    if (json_is_object(send)) {
+        json_object_del(send, "single");
+        json_object_del(send, "multi");
+        if (!json_object_size(send)) json_object_del(root, "send");
+    }
 }
 
 /* 拿锁 → 读盘 → 打补丁 → 原子落盘 → 放锁（共享配置）。
@@ -1611,6 +1630,14 @@ bool cim_config_load(void) {
         if (state) {
             cfg_apply_state(state);
             have_state = true;
+            /* 老版本把指令表放在 config.json：state.json 里没有就补搬一次，
+             * 并且写一次 config.json 把它清掉（CFG_DIRTY_PRUNE 只为触发这次写）。 */
+            if (!cfg_has_send_multi(state) && have_shared && cfg_has_send_multi(shared)) {
+                cfg_apply_send_multi(shared);
+                cfg_apply_send_state(state);
+                g.sdirty |= CFG_SDIRTY_MULTI;
+                g.dirty |= CFG_DIRTY_PRUNE;
+            }
             json_decref(state);
         } else if (have_shared) {
             cfg_apply_state(shared);
@@ -1651,8 +1678,8 @@ void cim_config_shutdown(void) {
         g.history_rev = cui_logview_history_revision(g.history);
         g.dirty |= CFG_DIRTY_HISTORY;
     }
-    /* 发送面板同理：打完字立刻关窗，那 0.6 秒的去抖等不到了。两份都可能脏：
-     * 文本在 state.json，周期在 config.json。 */
+    /* 发送面板同理：打完字立刻关窗，那 0.6 秒的去抖等不到了。
+     * 文本与周期都在 state.json，一次写完。 */
     if (g.send_pending) {
         g.send_pending = false;
         g.sdirty |= CFG_SDIRTY_SEND;
@@ -1722,7 +1749,7 @@ cim_config_changes cim_config_tick(void) {
     }
 
     /* ②' 发送面板：界面每帧把当前值推过来，这里只负责"停手了再写"。
-     *    单条的文本进 state.json，周期（若有变化）进 config.json。 */
+     *    单条的文本与共用的周期都在 state.json。 */
     if (g.send_pending && GetTickCount64() - g.send_at >= CFG_SEND_DEBOUNCE_MS) {
         g.send_pending = false;
         if (g.dirty) cfg_commit_shared();
@@ -1888,13 +1915,11 @@ bool cim_config_set_send_single(const cim_send_state *s) {
     v.hex = s->hex; v.esc = s->esc; v.rts = s->rts; v.dtr = s->dtr;
 
     if (!memcmp(&g.send, &v, sizeof v)) return false;   /* 逐字节比：全是 POD */
-    /* 周期是共享的一份（存在多条的指令表里，见 cfg_apply_send_shared）。
-     * 只有它真的变了才动 config.json；改文本不会牵连共享配置。 */
-    bool period_changed = (g.multi.period_ms != v.period_ms);
+    /* 周期是共用的一份（存在多条的指令表里，见 cfg_apply_send_multi）：这里顺手
+     * 把镜像也更新掉，两张表说的永远是同一个数。两者都在 state.json，一次写完。 */
     g.send = v;
     g.multi.period_ms = v.period_ms;
     g.sdirty |= CFG_SDIRTY_SEND;
-    if (period_changed) g.dirty |= CFG_DIRTY_SEND;
     g.send_pending = true;
     g.send_at = GetTickCount64();
     return true;
@@ -1927,12 +1952,10 @@ bool cim_config_set_send_multi(const cim_send_multi *m) {
         d->on = s->on;
     }
     if (!memcmp(&g.multi, &v, sizeof v)) return false;   /* 逐字节比：全是 POD */
-    /* 这张表在 config.json 里；单条面板的周期镜像跟着它走（周期只有一份）。 */
-    bool period_changed = (g.send.period_ms != v.period_ms);
+    /* 这张表在 state.json 里；单条面板的周期镜像跟着它走（周期只有一份）。 */
     g.multi = v;
     g.send.period_ms = v.period_ms;
-    g.dirty |= CFG_DIRTY_SEND;
-    if (period_changed) g.sdirty |= CFG_SDIRTY_SEND;
+    g.sdirty |= CFG_SDIRTY_MULTI;
     g.send_pending = true;
     g.send_at = GetTickCount64();
     return true;
@@ -1945,9 +1968,9 @@ bool cim_config_set_send_period(int period_ms) {
     if (g.send.period_ms == v && g.multi.period_ms == v) return false;
     g.send.period_ms = v;
     g.multi.period_ms = v;
-    /* 周期落在 config.json（send.multi.period_ms）。state.json 里没有这个字段，
-     * 所以这里不用碰 sdirty。 */
-    g.dirty |= CFG_DIRTY_SEND;
+    /* 周期落在 state.json（send.multi.period_ms）。两个镜像同属一个文件，
+     * 一次 dump 就够，所以只置一个位。 */
+    g.sdirty |= CFG_SDIRTY_MULTI;
     g.send_pending = true;
     g.send_at = GetTickCount64();
     return true;

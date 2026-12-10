@@ -42,7 +42,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | 路径 | 职责 |
 |---|---|
 | `src/main.c` | 应用外壳、侧栏导航、页面路由、主题同步、页面生命周期 |
-| `src/appconfig.c/.h` | **全部程序配置**的读写与多实例同步，分两份文件：`config.json`（共享设置：主题/强调色、词法规则、查找历史、自定义波特率、串口参数收藏、多条发送）实时同步；`state.json`（本机状态：分栏比例、默认波特率、最近串口、单条发送、Lua 上次脚本）只在启动读一次 |
+| `src/appconfig.c/.h` | **全部程序配置**的读写与多实例同步，分两份文件：`config.json`（共享设置：主题/强调色、词法规则、查找历史、自定义波特率、串口参数收藏）实时同步；`state.json`（本机状态：分栏比例、默认波特率、最近串口、单条发送、多条发送、Lua 上次脚本）只在启动读一次 |
 | `src/logview.c/.h` | 日志查看器页面、多标签、文件操作、共享规则入口 |
 | `src/uartview/` | 串口调试器页面。**一个导航模块一个目录**：`uartview.c`（页面骨架与生命周期 + 对外 API）、`uartview.h`（对外头，外部只 include 它）、`uartview_internal.h`（内部头：常量、`uv_port`/`uv_page`、跨文件静态表与函数原型）。功能按页面分区拆成 `uv_setup.c`（主页与收藏）、`uv_logview.c`（接收日志页与右键菜单）、`uv_send.c` / `uv_send_multi.c`（两个发送页签）、`uv_event.c`（输出日志页签）、`uv_lua.c`（Lua 页签 + 脚本宿主）、`uv_status.c`（底部状态栏）、`uv_layout.c`（分栏与中段骨架）、`uv_tabs.c`（标签条）、`uv_port.c`（串口生命周期与收包）、`uv_device.c`（枚举与插拔）、`uv_params.c`（参数取值）、`uv_common.c`（消息/格式化等小工具） |
 | `src/lexer_settings.c/.h` | 设置菜单里的「词法渲染规则」抽屉：草稿列表、拖动排序、试编译后才落盘 |
@@ -557,12 +557,11 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   变了才置 pending，配置模块去抖 0.6 秒再落盘）。它在状态文件里，所以多开时
   两个窗口各记各的草稿。**定时/循环的开关不存**：一启动就往串口上自动发数据
   不是用户想要的。
-- **多条发送的指令条存在 `config.json` 里**（`send.multi.items[]`：text / note /
-  enc / append / on），顺序即数组顺序；**它参与多开同步**，别的实例改了条目这边
-  跟着变。周期是**一份**：`send.multi.period_ms`（config.json）是唯一落盘的地方，
-  内存里的 `cim_send_state.period_ms` 是镜像；在单条页签改周期也会写
-  `config.json`（因为它本来就是共享的那个数）。设置栏每帧只调
-  `cim_config_set_send_period`，别顺手把整张表写一遍。
+- **多条发送的指令条存在 `state.json` 里**（`send.multi.items[]`：text / note /
+  enc / append / on），顺序即数组顺序；**它属于本机状态**，多开时各摆各的，别的
+  实例改了这边不会跟着变。周期是**一份**：`send.multi.period_ms`（state.json）是
+  唯一落盘的地方，内存里的 `cim_send_state.period_ms` 是镜像；在单条页签改周期也
+  写同一个文件。设置栏每帧只调 `cim_config_set_send_period`，别顺手把整张表写一遍。
 - **RTS/DTR 在每次打开串口（含临时关掉再接回、拔插后自动重连）后从串口读回来**：
   `win_serial_read_rts/read_dtr` 读 DCB 的 `fRtsControl`/`fDtrControl`。以前是反
   过来的——把界面记着的值硬写进线路，等于用上次的界面状态盖掉设备现在的状态；
@@ -667,11 +666,12 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
 - **配置分成两份文件，按"要不要多开同步"划分**（这是最容易加错的地方）：
   | 文件 | 语义 | 存什么 |
   |---|---|---|
-  | `config.json` | 共享设置，**实时同步** | theme、accent、lexer.rules、find.history、uart.bauds、uart.favorites、send.multi（含 period_ms） |
-  | `state.json` | 本机状态，**只启动时读一次** | uart.fn_split、uart.last_baud、uart.ports、uart.lua_script、send.single（文本/编码/追加/RTS/DTR） |
+  | `config.json` | 共享设置，**实时同步** | theme、accent、lexer.rules、find.history、uart.bauds、uart.favorites |
+  | `state.json` | 本机状态，**只启动时读一次** | uart.fn_split、uart.last_baud、uart.ports、uart.lua_script、send.single（文本/编码/追加/RTS/DTR）、send.multi（指令表 + period_ms） |
   判据是"另一个窗口改了，这边该不该跟着变"：主题、规则、收藏是用户对这台机器的偏好，
-  必须一致；"上次开哪个串口""输入框里那段命令"只是上一个动作的残留，同步它只会互相
-  打断（A 正在打字，B 启动把草稿换成自己的）。**加新字段时先回答这个问题再决定放哪**。
+  必须一致；"上次开哪个串口""输入框里那段命令""这屏摆着哪些指令条"只是上一个动作的
+  残留，同步它只会互相打断（A 正在打字，B 启动把草稿换成自己的）。**加新字段时先回答
+  这个问题再决定放哪**。
 - **四张"键名相同的对象列表"按列式存**：`{"keys": [...], "values": [[...], ...]}`，
   即 `lexer.rules`、`find.history`、`uart.favorites`、`send.multi.items`。键名只写
   一次，值按列序逐行摆。这么做纯粹为体积：对象数组把 11 个键名重复 11 遍，光键名就
@@ -699,11 +699,13 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
 - 老版本（单文件）升级：`state.json` 不存在时，从 `config.json` 里把状态字段读进内存、
   写进 `state.json`，再把它们从 `config.json` 删掉（`cfg_patch_shared` 末尾的 prune，
   无条件执行）。所以**别在 `config.json` 里重新加回那些字段**——会被下一次写盘删掉，
-  而且 loader 也不会读。
+  而且 loader 也不会读。`send.multi` 是后搬过去的，另有一条"state.json 里没有这张表
+  而 config.json 还留着就补搬一次"的判断（`cfg_has_send_multi`），搬完同样被 prune 清掉。
 - 发送面板的**周期只有一个数**（两个页签说的是同一件事），它跟着 `send.multi` 存在
-  `config.json` 里；`state.json` 的 `send.single` 没有 `period_ms`，内存里的
-  `cim_send_state.period_ms` 只是镜像。改这条规则要同时改 `cfg_apply_send_shared` /
-  `cfg_apply_send_state` / 三个 setter，四处必须一致。
+  `state.json` 里；state.json 的 `send.single` 没有 `period_ms`，内存里的
+  `cim_send_state.period_ms` 只是镜像。改这条规则要同时改 `cfg_apply_send_multi` /
+  `cfg_apply_send_state` / 三个 setter，四处必须一致，且 `cfg_apply_state` 里多条必须
+  排在单条**前面**（镜像才有值可取）。
 - 不落盘就得靠每帧 tick 的唯一一项是**查找历史**：它由组件在"导航到结果"那一刻
   维护，宿主拿不到回调。主循环每帧调 `cim_config_tick()`，比一次 revision 整数，
   变了才写。加其它"组件侧被动变化"的配置时照这个模式做。
@@ -750,8 +752,8 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
 
 1. **共享配置的写盘是"读-改-写"，不是"整份倒出去"**。`cfg_commit_shared()` 的流程
    是：拿 `config.lock` → 重新读盘上的 JSON → 只覆盖本次 dirty 的那几个子树
-   （`theme`/`accent`、`lexer`、`find.history`、`uart.bauds`、`uart.favorites`、
-   `send.multi`）→ 临时文件 + 原子替换 → 放锁。所以另一个实例（或用户手工）写的
+   （`theme`/`accent`、`lexer`、`find.history`、`uart.bauds`、`uart.favorites`）→
+   临时文件 + 原子替换 → 放锁。所以另一个实例（或用户手工）写的
    字段、以及将来版本新增的未知字段都不会被抹掉。**新增共享项时要同时加一个
    `CFG_DIRTY_*` 位和对应的 `cfg_patch_*`**，不要图省事把整个 root 重新生成一遍。
    新增**状态**项则写进 `cfg_patch_state()`（它不看位，整份覆盖写）。
@@ -1204,10 +1206,11 @@ git -c user.name="DeepSeek-V4.1-Flash" \
 - 状态栏的串口选择与主页卡片同格式 `COMx:设备描述`，切换串口时按冒号取端口名。
 - 配置持久化到 `%LOCALAPPDATA%\CIMTools\`，**两份文件**（宏 `CIMTOOLS_APP_NAME`）：
   - `config.json`（共享、实时同步）：主题/强调色、11 条高亮规则、查找历史
-    （全局共用，100 条 MRU）、自定义波特率、串口参数收藏、多条发送的指令表与周期；
+    （全局共用，100 条 MRU）、自定义波特率、串口参数收藏；
   - `state.json`（本机状态、只在启动时读）：默认波特率（`uart.last_baud`）、最近打开
     过的串口（`uart.ports`）、功能区分栏比例（`uart.fn_split`）、Lua 页签上次打开的
-    文件（`uart.lua_script`，相对 script 根）、单条发送面板（`send.single`）。
+    文件（`uart.lua_script`，相对 script 根）、单条发送面板（`send.single`）、
+    多条发送的指令表与周期（`send.multi`）。
   改一处写一次，见「配置与 JSON 持久化」。
 - 程序支持多开：`config.json` 里的那些实时同步——谁改了主题/规则/波特率/收藏，
   其它实例下一次出帧（静止时由监听线程唤醒）就跟着变；写盘串行化在
