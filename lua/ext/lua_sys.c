@@ -212,11 +212,16 @@ static void lex_task_resume(lua_ext_vm *vm, lex_task *t) {
         t->narg = 1;              /* 作为 yield 的返回值交回去 */
     }
     t->state = LEX_TASK_RUNNING;
+    /* 存下外层正在跑的协程再恢复：resume 是可以嵌套的——任务里 sys.publish
+     * 会立刻把订阅回调的协程推起来（见 lex_spawn_callback），回调跑完如果把
+     * vm->running 直接置 NULL，外面那个任务就"失忆"了，紧接着的 sys.wait /
+     * sys.request 会报"只能在任务里调用"，甚至把 yield 挂到别的协程上。 */
+    lex_task *saved = vm->running;
     vm->running = t;
 
     int nres = 0;
     int st = lua_resume(co, L, t->narg, &nres);
-    vm->running = NULL;
+    vm->running = saved;
     t->narg = 0;
 
     if (st == LUA_YIELD) {
@@ -353,9 +358,28 @@ static int lex_l_print(lua_State *L) {
     return 0;
 }
 
+/* publish / subscribe / request 三个入口共用同一套主题校验。
+ * 少校验一处就是这个下场：主题被 snprintf 截断进 sub->topic / retain->topic，
+ * 之后既匹配不上也不报错——用户只会看到"订阅了收不到"，而且完全无从排查。
+ * 所以这里是"要么全通过，要么当场抛错"。 */
+static const char *lex_check_topic(lua_State *L, int idx, const char *who) {
+    const char *topic = luaL_checkstring(L, idx);
+    /* luaL_error 是 longjmp，不会回来；MSVC 不知道这一点，所以给个 return NULL
+     * 把"这里其实不返回"表达出来（写成 return luaL_error(...) 会报 C4047）。 */
+    if (!topic[0]) {
+        luaL_error(L, "%s：主题不能为空", who);
+        return NULL;
+    }
+    if (strlen(topic) >= LEX_TOPIC_CAP) {
+        luaL_error(L, "%s：主题太长（最多 %d 字节）", who, (int)(LEX_TOPIC_CAP - 1));
+        return NULL;
+    }
+    return topic;
+}
+
 static int lex_l_publish(lua_State *L) {
     lua_ext_vm *vm = lex_vm(L);
-    const char *topic = luaL_checkstring(L, 1);
+    const char *topic = lex_check_topic(L, 1, "sys.publish");
     size_t len = 0;
     char *data = NULL;
     if (lua_gettop(L) >= 2) data = lex_value_bytes(L, 2, &len);
@@ -368,10 +392,8 @@ static int lex_l_publish(lua_State *L) {
 
 static int lex_l_subscribe(lua_State *L) {
     lua_ext_vm *vm = lex_vm(L);
-    const char *topic = luaL_checkstring(L, 1);
+    const char *topic = lex_check_topic(L, 1, "sys.subscribe");
     luaL_checktype(L, 2, LUA_TFUNCTION);
-    if (!topic[0]) return luaL_error(L, "sys.subscribe：主题不能为空");
-    if (strlen(topic) >= LEX_TOPIC_CAP) return luaL_error(L, "sys.subscribe：主题太长");
     if (vm->sub_count >= LEX_SUB_MAX)
         return luaL_error(L, "sys.subscribe：订阅数已达上限（%d）", LEX_SUB_MAX);
 
@@ -386,7 +408,7 @@ static int lex_l_subscribe(lua_State *L) {
 
 static int lex_l_request(lua_State *L) {
     lua_ext_vm *vm = lex_vm(L);
-    const char *topic = luaL_checkstring(L, 1);
+    const char *topic = lex_check_topic(L, 1, "sys.request");
     /* 超时：省略或负数 = 永久等（老行为）；0 = 不等，没有就当场给 nil */
     lua_Integer ms = luaL_optinteger(L, 2, -1);
 
@@ -421,7 +443,11 @@ static int lex_l_wait(lua_State *L) {
         return luaL_error(L, "sys.wait 只能在 sys.task 创建的任务或订阅回调里调用");
     if (ms < 0) ms = 0;
     vm->running->state = LEX_TASK_WAIT_MS;
-    vm->running->due = vm->now + (uint64_t)ms;
+    /* wait(0) 是"让出一帧"，不是"同一帧里立刻回来"：给个 1 ms 的下限，本帧后续
+     * 的 pump 就不会再挑中它。写成 due = now 的话，`while true do ... sys.wait(0)
+     * end` 会在同一帧里把 64 次 resume 预算全吃掉，同一帧后建的任务只能干等，
+     * 调度退化成"后建的任务饿死"。 */
+    vm->running->due = vm->now + (uint64_t)(ms > 0 ? ms : 1);
     return lua_yield(L, 0);
 }
 
@@ -510,6 +536,8 @@ lua_ext_vm *lua_ext_open(const lua_ext_host *host) {
 
     lex_serial_register(vm);
     lex_bytes_register(vm);
+    lex_json_register(vm);
+    lex_regex_register(vm);
     return vm;
 }
 
