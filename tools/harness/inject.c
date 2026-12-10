@@ -11,12 +11,13 @@
  *  二、为什么每个动作都要跨帧
  * ----------------------------------------------------------------------------
  *  CUI 是立即模式：命中判定用的是**上一帧**算出来的命中表，所以"这一帧移进去、
- *  这一帧按下去"命中不到任何控件。因此脚本里的 click 会被自动展开成
+ *  这一帧按下去"命中不到任何控件。因此 move 与按下之间至少隔一帧。
  *
- *      f 移动 -> f+1 按下 -> f+2 抬起
- *
- *  dclick 再往后隔两帧补一次按下/抬起（f+4 / f+5），落在 CUI 的双击窗口内。
- *  写脚本时只关心"第几帧点哪儿"，不用自己排这三步。
+ *  但只隔固定帧数还不够：滚动、展开、面板收放都带 60~400ms 的缓动，按帧号算好
+ *  的坐标等到按下时，布局可能已经挪了半行——表现就是"照着 nodes 打的矩形点，
+ *  却命中了相邻一行"。所以 click 改成**等命中项稳定**再按：每帧检查光标下最上层
+ *  的命中 id，连续两帧是同一个才按下。按下那一帧做判定的命中表，正是刚才检查的
+ *  那一张，落点与检查结果严格一致；界面静止时仍然是原来的"移进去后第 2 帧按下"。
  *
  *  三、坐标
  * ----------------------------------------------------------------------------
@@ -201,6 +202,47 @@ static void cim_run_queue(cui_ctx *ui, int f) {
     }
 }
 
+/* -------------------------------------------------------------- 点击落位 */
+
+/* 一次待落位的点击。见文件头"为什么每个动作都要跨帧"：先移进去，再等光标下的
+ * 命中项连续两帧不变，然后按下。kind 只是把按下/抬起换成左键还是右键、以及
+ * 要不要补第二对（双击）。 */
+typedef struct {
+    bool active;
+    float x, y;
+    int kind;          /* 0 单击、1 双击、2 右键 */
+    int frames;        /* 已经等了几帧：只用来兜底，别无限等下去 */
+    unsigned last;     /* 上一帧光标下的命中 id（0 = 空白处 / 没有可交互项） */
+    bool have_last;
+} cim_pending_click;
+
+static cim_pending_click cim_pc;
+
+/* 每帧（pre 阶段）推进一次。ui->hot 是 begin_frame 刚按"上一帧命中表 + 当前
+ * 指针位置"算出来的——正是这一帧按下时会命中的那个 id，所以"检查到的"和
+ * "按下去的"是同一张表、同一个位置，不存在估计误差。
+ *
+ * 空白处（hot == 0）也允许点：收起弹层、清空选择都靠它。这种情况没有 id 可比，
+ * 等两帧就按。 */
+static void cim_resolve_click(cui_ctx *ui, int f) {
+    if (!cim_pc.active) return;
+    unsigned id = (unsigned)ui->hot;
+    bool stable = cim_pc.have_last && id == cim_pc.last && (id != 0 || cim_pc.frames >= 2);
+    cim_pc.last = id;
+    cim_pc.have_last = true;
+    if (!stable && cim_pc.frames < 30) { cim_pc.frames++; return; }   /* 兜底约 0.5s */
+
+    int down = cim_pc.kind == 2 ? CIM_EV_RDOWN : CIM_EV_DOWN;
+    int up = cim_pc.kind == 2 ? CIM_EV_RUP : CIM_EV_UP;
+    cim_push(f, down, cim_pc.x, cim_pc.y);
+    cim_push(f + 1, up, cim_pc.x, cim_pc.y);
+    if (cim_pc.kind == 1) {   /* 第二对落在双击窗口（0.4s、5 点）之内 */
+        cim_push(f + 4, CIM_EV_DOWN, cim_pc.x, cim_pc.y);
+        cim_push(f + 5, CIM_EV_UP, cim_pc.x, cim_pc.y);
+    }
+    cim_pc.active = false;
+}
+
 /* 命中表：draw 刚结束时本帧的还没算出来（绘制阶段才填），上一帧的在 prev_hits */
 static void cim_print_hits(cui_ctx *ui, float min_y) {
     fprintf(stderr, "cim: 命中项 %d 个（rect.y >= %.0f）\n", ui->prev_hit_count, min_y);
@@ -289,6 +331,9 @@ static void cim_run(cui_ctx *ui, int f, int post) {
                 (unsigned)ui->focus, (void *)ui->edit);
     }
 
+    /* 待落位的点击先推进一步：这一步用的是本帧的命中表，所以按下与检查同表。 */
+    if (!post) cim_resolve_click(ui, f);
+
     const char *script = getenv("CIM_SCRIPT");
     if (!script || !*script) return;
 
@@ -342,22 +387,16 @@ static void cim_run(cui_ctx *ui, int f, int post) {
             } else if (!strcmp(body, "rup") && cim_xy(arg, &x, &y)) {
                 cim_push(f, CIM_EV_RUP, x, y);
             } else if (!strcmp(body, "rclick") && cim_xy(arg, &x, &y)) {
-                /* 右键菜单走的是"按下那一帧打开"的路径，同样要跨帧落位 */
+                /* 右键菜单走的是"按下那一帧打开"的路径，同样要等落位稳定 */
                 cim_push(f, CIM_EV_MOVE, x, y);
-                cim_push(f + 2, CIM_EV_RDOWN, x, y);
-                cim_push(f + 3, CIM_EV_RUP, x, y);
+                cim_pc = (cim_pending_click){ .active = true, .x = x, .y = y, .kind = 2 };
             } else if (!strcmp(body, "click") && cim_xy(arg, &x, &y)) {
-                /* 移进去之后要等两帧：命中表是在 begin_frame 里按"上一帧的鼠标
-                 * 位置"算的，落位当帧 hot 还是 0 */
+                /* 移进去之后等命中项稳定（至少一帧），再由 cim_resolve_click 按下 */
                 cim_push(f, CIM_EV_MOVE, x, y);
-                cim_push(f + 2, CIM_EV_DOWN, x, y);
-                cim_push(f + 3, CIM_EV_UP, x, y);
+                cim_pc = (cim_pending_click){ .active = true, .x = x, .y = y, .kind = 0 };
             } else if (!strcmp(body, "dclick") && cim_xy(arg, &x, &y)) {
                 cim_push(f, CIM_EV_MOVE, x, y);
-                cim_push(f + 2, CIM_EV_DOWN, x, y);
-                cim_push(f + 3, CIM_EV_UP, x, y);
-                cim_push(f + 6, CIM_EV_DOWN, x, y);
-                cim_push(f + 7, CIM_EV_UP, x, y);
+                cim_pc = (cim_pending_click){ .active = true, .x = x, .y = y, .kind = 1 };
             } else if (!strcmp(body, "text")) {
                 cui_input_text(ui, arg);
             } else if (!strcmp(body, "scroll")) {
