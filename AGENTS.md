@@ -706,7 +706,7 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
 1. **写盘是"读-改-写"，不是"整份倒出去"**。`cfg_commit()` 的流程是：拿锁 →
    重新读盘上的 JSON → 只覆盖本次 dirty 的那几个子树（`theme`/`accent`、
    `lexer`、`find.history`、`uart.bauds`、`uart.last_baud`、`uart.ports`、
-   `uart.favorites`、`uart.fn_split`）→
+   `uart.favorites`、`uart.fn_split`、`uart.lua_script`）→
    临时文件 + 原子替换 → 放锁。所以另一个实例（或用户手工）写的字段、以及将来
    版本新增的未知字段都不会被抹掉。**新增配置项时要同时加一个 `CFG_DIRTY_*` 位和
    对应的 `cfg_patch_*`**，不要图省事把整个 root 重新生成一遍。
@@ -1145,8 +1145,8 @@ git -c user.name="DeepSeek-V4.1-Flash" \
 - 配置持久化到 `%LOCALAPPDATA%\CIMTools\config.json`（宏 `CIMTOOLS_APP_NAME`）：
   主题/强调色、11 条高亮规则、查找历史（全局共用，100 条 MRU）、自定义波特率、
   默认波特率（`uart.last_baud`）、最近打开过的串口（MRU）、串口参数收藏、
-  功能区分栏比例（`uart.fn_split`）。改一处写一次，
-  见「配置与 JSON 持久化」。
+  功能区分栏比例（`uart.fn_split`）、Lua 页签上次打开的文件（`uart.lua_script`，
+  相对 script 根）。改一处写一次，见「配置与 JSON 持久化」。
 - 程序支持多开，多个实例共享同一份配置且实时同步：谁改了主题/规则/波特率，
   其它实例下一次出帧（静止时由监听线程唤醒）就跟着变；写盘串行化在
   `config.lock` 上，不会互相覆盖丢字段，见「多开：同一台机器跑多个实例」。
@@ -1297,6 +1297,27 @@ git -c user.name="DeepSeek-V4.1-Flash" \
      codicon 的设计尺寸就是 16，比 sm 默认的 14 清楚，而外框仍是 30 见方，
      顶栏高度才和左边的选择器齐平。`icon_size` 是本工程给 `cui_button_opts`
      加的字段（0 = 用 size 默认值），别为了放大图标把 `size` 升到 md。
+  7. **跑着的时候这一页是"看板"，不是编辑区**：编辑器 `.read_only = running`，
+     文件选择器与重扫按钮 `.disabled = running`，停止后下一帧自动恢复（`running`
+     就是本帧算出来的，不另存状态）。理由：缓冲里那份正是虚拟机已经编译过的代码，
+     让它接着改，"看到的"和"跑着的"就分家了——`Ctrl+S` 还会把改动写盘，更像已经
+     生效。只读仍保留选择 / 复制 / 查找 / Ctrl+F / Ctrl+G。同时状态行改说
+     "运行中（只读，停止后可编辑）"：选择器变灰 + 编辑框不吃键，用户第一反应是
+     "卡住了"，得有一行字说明白为什么。**重扫也要一起禁**——它会重建节点数组并
+     重选文件，跑着的那个一旦落单，就成了"顶栏空着、虚拟机里还在跑"。
+  8. **首帧恢复上次打开的文件**：`uv_lua_open` 读盘成功后记一笔
+     `cim_config_set_lua_script(rel)`（相对 script 根，落在 `config.json` 的
+     `uart.lua_script`；只在**读到内容**时记，打不开的文件不该成为"下次要恢复的那个"）。
+     `uv_lua_scan` 选谁有三级次序：原来那个 → 上次那个 → 第一个文件，后两级只在
+     **没有未保存改动**时走（都等于换一份内容进缓冲，脏着换就是丢草稿）。记录的文件
+     被删/改名自然回落到第一个，并把配置改写过去。**只在扫描时读一次**，别的实例
+     改这个字段不会把正在编辑的缓冲切走。
+  9. **编辑缓冲是 1 MB 的定长数组**（`UV_LUA_SRC_CAP`）：`cui_code_editor` 本身
+     **没有容量上限**（行列、分词、滚动全按 int，且只对视图内的行分词），"能编多大"
+     完全由这个宏决定；原来的 64 KB 只是当时的保守取值。代价在这里列清楚：每页多占
+     1 MB，撤销栈每步存整份快照（`CUI__UNDO_MAX` = 48），顶格约 48 MB。超过容量时
+     按容量截断载入并在顶栏提示"此时保存会截断原文件"（`uv_lua_read`），`r.refused`
+     是编辑被整体拒绝（放不进），不是崩溃。
 - **脚本执行走 `lua/ext/`**（接口与主题的完整说明见 `lua/ext/README.md`）：
   **一个串口一个虚拟机**（`uv_port::lua_vm`），全部在界面线程执行；收包线程只往
   环形缓冲写，`uv_port_drain` 每帧搬进虚拟机，所以 Lua 侧不需要任何锁。

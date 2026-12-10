@@ -16,6 +16,7 @@
  *      串口参数收藏      主页下面那排卡片：描述 + 波特率/数据位/停止位/校验位
  *      功能区分栏比例    串口页中段（单条/多条发送）占整页高度的千分比，0 = 收起
  *      单条发送面板      输入框内容、编码、追加、周期、RTS/DTR（见 cim_send_state）
+ *      Lua 上次选中的脚本 串口页「Lua脚本」页签上次打开的是哪个文件（相对路径）
  *
  *  写盘策略
  * ----------------------------------------------------------------------------
@@ -270,6 +271,25 @@ int cim_config_fn_split(void);
 /* 写一个。越界一律夹到 0..1000；值没变返回 false（不写盘）。
  * 拖动是逐帧调它的，靠"没变就不写"把磁盘动作压到"松手 / 收起"那几下。 */
 bool cim_config_set_fn_split(int permille);
+
+/* ---- 串口页 Lua 脚本页签：上次打开的是哪个文件 ----
+ * 存**相对脚本根**（`%LOCALAPPDATA%\CIMTools\script`）的路径，'\' 分隔、可带
+ * 子目录，所以换机器/换盘符都不会失效。存相对路径而不是绝对路径还有个好处：
+ * 用户把整个 script 目录挪走、或者改了 CIMTOOLS_APP_NAME 做便携版，字段照样
+ * 读得懂（读不懂的只是"这个文件现在不在"，见下）。
+ *
+ * 谁在用：串口页首帧扫描目录时，先按它把上次那个文件选回来；文件已经被删/
+ * 改名就回落到第一个脚本。**只有扫描时读**，运行中别的实例改了它不会把正在
+ * 编辑的缓冲切走。
+ *
+ * 写：uv_lua_open 读盘成功后调一次；同一个值不会重复写盘。 */
+#define CIM_CONFIG_LUA_SCRIPT_CAP 192   /* 与 uartview 的 UV_LUA_REL_CAP 一致 */
+
+/* 没记录过返回空串。 */
+const char *cim_config_lua_script(void);
+/* 记一条相对路径。空串或 NULL 表示清除记录；越界（>= CIM_CONFIG_LUA_SCRIPT_CAP）
+ * 或没变返回 false。 */
+bool cim_config_set_lua_script(const char *rel);
 
 #ifdef __cplusplus
 }

@@ -134,7 +134,8 @@ static const char *const k_accent_names[] = {
 #define CFG_DIRTY_SEND    0x40u
 #define CFG_DIRTY_FAV     0x80u
 #define CFG_DIRTY_FNSPLIT 0x100u
-#define CFG_DIRTY_ALL     0x1FFu
+#define CFG_DIRTY_LUASCRIPT 0x200u
+#define CFG_DIRTY_ALL     0x3FFu
 
 /* FNV-1a 64：比 CRC32 少一层查表，用来判断"盘上这份内容是不是我自己写的"。 */
 static unsigned long long cfg_hash(const void *data, size_t len) {
@@ -178,6 +179,10 @@ typedef struct {
 
     /* 串口页功能区的分栏比例（千分比，0 = 收起）。见 appconfig.h 的说明。 */
     int fn_split;
+
+    /* 串口页「Lua脚本」页签上次打开的那个文件：相对 script 根，空串 = 没记录。
+     * 只在首帧扫描时被读一次，所以别的实例改它不会打断正在编辑的缓冲。 */
+    char lua_script[CIM_CONFIG_LUA_SCRIPT_CAP];
 
     cui_logview_history *history;
     unsigned long long history_rev;   /* 已经写进文件的历史版本 */
@@ -373,8 +378,19 @@ static void cfg_apply_uart(const json_t *root) {
     g.port_count = 0;
     g.baud_last = 0;
     g.fn_split = CIM_CONFIG_FN_SPLIT_DEF;
+    g.lua_script[0] = 0;
     json_t *uart = json_object_get(root, "uart");
     if (!json_is_object(uart)) return;
+
+    /* Lua 页签上次打开的文件：相对路径，超过容量或含空字符的一律当没记录
+     * （路径要拼到脚本根后面去，截断过的路径拼出来是个不存在的文件）。 */
+    json_t *lua = json_object_get(uart, "lua_script");
+    if (json_is_string(lua)) {
+        const char *v = json_string_value(lua);
+        size_t n = json_string_length(lua);
+        if (n && n < CIM_CONFIG_LUA_SCRIPT_CAP && strlen(v) == n)
+            snprintf(g.lua_script, sizeof g.lua_script, "%s", v);
+    }
 
     /* 功能区分栏比例。0 是合法值（收起），所以这里不能用"0 = 没配过"的约定：
      * 字段缺失或越界都回默认值，只有 0..1000 的整数才认。 */
@@ -955,6 +971,19 @@ static void cfg_patch_fnsplit(json_t *root) {
     json_object_set_new(uart, "fn_split", json_integer(g.fn_split));
 }
 
+/* Lua 页签上次打开的文件：标量，后写的就是最新的——它记录的是**这台机器上
+ * 最近一次在这里打开的文件**，没有"并集"可谈（两个实例各开一个脚本，最后
+ * 写的那个是下次启动要恢复的）。空串就写空串，不删键：字段存在与否不该成为
+ * "用户清过记录"和"从没记录过"的两种状态。 */
+static void cfg_patch_luascript(json_t *root) {
+    json_t *uart = json_object_get(root, "uart");
+    if (!json_is_object(uart)) {
+        uart = json_object();
+        json_object_set_new(root, "uart", uart);
+    }
+    json_object_set_new(uart, "lua_script", json_string(g.lua_script));
+}
+
 /* 默认波特率：标量，没有"并集"可言——后写的就是最新的（这正是语义本身）。
  * 放在 uart 里而不是根部：它和 uart 的其它字段一起看更顺。 */
 static void cfg_patch_defbaud(json_t *root) {
@@ -1080,6 +1109,7 @@ static void cfg_patch(json_t *root, unsigned dirty) {
     if (dirty & CFG_DIRTY_SEND) cfg_patch_send(root);
     if (dirty & CFG_DIRTY_FAV) cfg_patch_favorites(root);
     if (dirty & CFG_DIRTY_FNSPLIT) cfg_patch_fnsplit(root);
+    if (dirty & CFG_DIRTY_LUASCRIPT) cfg_patch_luascript(root);
 }
 
 /* 拿锁 → 读盘 → 打补丁 → 原子落盘 → 放锁。
@@ -1701,6 +1731,23 @@ bool cim_config_set_fn_split(int permille) {
     if (!g.path_w[0] || g.fn_split == permille) return false;
     g.fn_split = permille;
     g.dirty |= CFG_DIRTY_FNSPLIT;
+    cfg_commit();
+    return true;
+}
+
+/* ---- Lua 页签上次打开的文件 ---- */
+const char *cim_config_lua_script(void) {
+    cim_config_load();
+    return g.lua_script;
+}
+
+bool cim_config_set_lua_script(const char *rel) {
+    cim_config_load();
+    if (!rel) rel = "";
+    if (strlen(rel) >= CIM_CONFIG_LUA_SCRIPT_CAP) return false;
+    if (!g.path_w[0] || !strcmp(g.lua_script, rel)) return false;
+    snprintf(g.lua_script, sizeof g.lua_script, "%s", rel);
+    g.dirty |= CFG_DIRTY_LUASCRIPT;
     cfg_commit();
     return true;
 }

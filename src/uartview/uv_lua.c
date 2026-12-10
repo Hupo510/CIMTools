@@ -259,7 +259,17 @@ int uv_lua_first_file(const uv_lua_state *s) {
     return -1;
 }
 
-/* 重扫目录。尽量停在原来那个文件上：刷新不该把正在编辑的文件切走。
+/* 重扫目录，并决定"扫完该选中谁"。三条线索，优先级从高到低：
+ *
+ *   ① 原来选中的那个（按相对路径找回）——刷新不该把正在编辑的文件切走；
+ *   ② 上次退出前打开的那个（config.json 里的 uart.lua_script）——程序重启后
+ *      接着编上次的脚本，不用每次从列表里翻；
+ *   ③ 第一个文件（前序第一个非目录）——第一次用、或记录的那个已经不在。
+ *
+ * ②③ 只在**没有未保存改动**时才走：它们都意味着"换一个文件的内容进缓冲"，
+ * 脏着换等于把草稿悄悄丢掉，这正是 uv_lua_open 拒绝切换的那件事。选中不等于
+ * 读盘，读由调用方 uv_lua_open 做（首帧、点刷新各一次）。
+ *
  * 目录默认全展开——选择器是用来挑文件的，一进来就能看到全部脚本比逐个点开省事；
  * 折起来的状态用户自己点，重扫会重置。 */
 void uv_lua_scan(uv_lua_state *s) {
@@ -299,6 +309,14 @@ void uv_lua_scan(uv_lua_state *s) {
     if (keep[0])
         for (int i = 0; i < s->count; i++)
             if (!s->nodes[i].folder && !strcmp(s->nodes[i].rel, keep)) { s->sel = i; break; }
+
+    if (s->sel < 0 && !s->dirty) {
+        const char *last_used = cim_config_lua_script();
+        if (last_used && last_used[0])
+            for (int i = 0; i < s->count; i++)
+                if (!s->nodes[i].folder && !strcmp(s->nodes[i].rel, last_used)) { s->sel = i; break; }
+        if (s->sel < 0) s->sel = uv_lua_first_file(s);
+    }
 
     if (s->count == 0) uv_lua_note(s, "目录里还没有 .lua 文件（%s\\script）", cim_config_dir());
     /* 重扫把 sel 清了、又没按路径找回来：说明正在编的文件被外部删/改名了。
@@ -422,7 +440,12 @@ void uv_lua_reveal(uv_lua_state *s) {
 
 /* 打开第 idx 个**文件**节点。当前有未保存的改动就**拒绝切换**并说清楚原因：
  * 自动保存已经取消了，能选的只有"丢掉"或"不给换"，而把这个文件的改动悄悄
- * 丢掉、换成另一个文件的内容，是最不能接受的一种"成功"。 */
+ * 丢掉、换成另一个文件的内容，是最不能接受的一种"成功"。
+ *
+ * 读盘成功就记一笔到 config.json（uart.lua_script）：下次启动由 uv_lua_scan
+ * 按它把同一个文件选回来。只在**成功读到内容**时记——打不开的文件不值得
+ * 成为"下次要恢复的那个"。记录本身有"没变就不写盘"，所以启动时那次自动打开
+ * 不会产生任何磁盘动作。 */
 void uv_lua_open(uv_lua_state *s, int idx) {
     if (idx < 0 || idx >= s->count || s->nodes[idx].folder) return;
     if (idx == s->sel && s->loaded) return;
@@ -433,6 +456,7 @@ void uv_lua_open(uv_lua_state *s, int idx) {
     }
     s->sel = idx;
     s->loaded = uv_lua_read(s, s->nodes[idx].rel);
+    if (s->loaded) cim_config_set_lua_script(s->nodes[idx].rel);
 }
 
 /* 运行 / 停止这一路串口的脚本。
@@ -501,8 +525,9 @@ void uv_draw_lua(cui_ctx *ui, uv_page *p, uv_port *a) {
 
     if (!s->scanned) {
         uv_lua_scan(s);
-        /* 一进来就摆上第一个文件：空着右边一片黑反而是更差的首屏 */
-        if (s->sel < 0) uv_lua_open(s, uv_lua_first_file(s));
+        /* 扫描已经把"该选中谁"定下来了（上次那个 / 第一个，见 uv_lua_scan），
+         * 这里把内容读进来。空着右边一片黑反而是更差的首屏。 */
+        if (s->sel >= 0 && !s->loaded) uv_lua_open(s, s->sel);
     }
 
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 4) {
@@ -510,7 +535,11 @@ void uv_draw_lua(cui_ctx *ui, uv_page *p, uv_port *a) {
         cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 6,
                 .align = CUI_ALIGN_CENTER) {
             /* 传进去的是副本：保存失败时 uv_lua_open 会拒绝切换，而组件早已把选中项
-             * 写进了下标——用副本，界面下一帧仍显示真正打开着的那个文件。 */
+             * 写进了下标——用副本，界面下一帧仍显示真正打开着的那个文件。
+             *
+             * 脚本跑起来之后选择器**禁用**：内容已经编译进虚拟机了，这时换文件
+             * 只会让"顶栏写 b.lua、跑的却是 a.lua"。禁用比"点了再解释一句"好——
+             * 不给按的按钮本身就是说明，提示位留给编辑器状态（只读）。 */
             int shown = s->sel;
             cui_path_select_result ps =
                 cui_path_select_tree(ui, "uart.lua.pick", s->tree, s->count, s->root,
@@ -519,24 +548,23 @@ void uv_draw_lua(cui_ctx *ui, uv_page *p, uv_port *a) {
                                      .icon = CUI_CODICON_FILE_CODE,
                                      .title = "脚本文件",
                                      .details = true,
+                                     .disabled = running,
                                      .placeholder = s->count ? "选择脚本" : "没有 .lua 文件");
-            if (ps.picked >= 0) {
-                /* 正在跑的脚本已经编译进虚拟机了，这时换文件只会让"顶栏写 b.lua、
-                 * 跑的却是 a.lua"——先停止再换，别制造这种错觉。 */
-                if (running && ps.picked != s->sel)
-                    uv_lua_note(s, "当前脚本正在运行：先点 ❚❚ 停止再切换文件");
-                else
-                    uv_lua_open(s, ps.picked);
-            }
+            if (ps.picked >= 0) uv_lua_open(s, ps.picked);
 
             /* 这一排图标按钮统一 16 点图标 + sm 的外框（30 见方）：codicon 在 16
              * 点是它自己的设计尺寸，比 sm 默认的 14 更清楚；外框不跟着变，顶栏
-             * 高度才和选择器一致。 */
+             * 高度才和选择器一致。
+             *
+             * 重扫在运行期间也禁用：扫描会重建节点数组并重选文件，而"跑着的这一
+             * 个"必须是列表里的那一个——落单了就变成"顶栏空着、虚拟机里还在跑"。 */
             if (cui_icon_button(ui, CUI_CODICON_SYNC, .size = CUI_SIZE_SM,
                                 .icon_size = UV_LUA_ICON_PX,
-                                .tooltip = "重新扫描 %LOCALAPPDATA%\\CIMTools\\script（含子目录）")) {
+                                .disabled = running,
+                                .tooltip = running ? "脚本运行中：先停止再重扫"
+                                                   : "重新扫描 %LOCALAPPDATA%\\CIMTools\\script（含子目录）")) {
                 uv_lua_scan(s);
-                if (s->sel < 0) uv_lua_open(s, uv_lua_first_file(s));
+                if (s->sel >= 0 && !s->loaded) uv_lua_open(s, s->sel);
             }
             if (cui_icon_button(ui, CUI_CODICON_FOLDER_OPENED, .size = CUI_SIZE_SM,
                                 .icon_size = UV_LUA_ICON_PX,
@@ -583,10 +611,15 @@ void uv_draw_lua(cui_ctx *ui, uv_page *p, uv_port *a) {
              * 的同名文件靠路径区分。 */
             char eid[UV_LUA_REL_CAP + 32];
             snprintf(eid, sizeof eid, "uart.lua.edit.%s", s->nodes[s->sel].rel);
+            /* 跑起来之后编辑器只读：缓冲里那份就是虚拟机里正在跑的代码，让它接着
+             * 改，"看到的"和"跑着的"就成了两个东西（Ctrl+S 还会把改动写盘，更像
+             * 已经生效了）。只读开关就是本帧的 running——停止后下一次绘制自动恢复，
+             * 不需要另存一份状态。只读模式仍保留选择、复制、查找。 */
             cui_code_editor_result r =
                 cui_code_editor(ui, eid, s->src, sizeof s->src,
                                 .lang = "lua", .height = -1, .size = 12,
                                 .tab_size = 4,
+                                .read_only = running,
                                 .placeholder = "这个脚本是空的");
             if (r.changed) s->dirty = true;
 
@@ -597,10 +630,14 @@ void uv_draw_lua(cui_ctx *ui, uv_page *p, uv_port *a) {
 
             /* 状态行不画在编辑框下面，只把文本备好：下一帧由顶栏中间那一格显示。
              * 顶栏这一帧已经排过了，读数晚一帧（16 ms）比在正文下面再压一条
-             * 灰字（挤高度、和滚动条抢视线）划算。 */
+             * 灰字（挤高度、和滚动条抢视线）划算。
+             *
+             * "在跑"要写在读数这一行里：选择器禁用 + 编辑框不吃键，用户第一反应
+             * 是"卡住了"，一行字说明白"因为脚本在跑，停了就能改"。 */
             snprintf(s->info, sizeof s->info, "第 %d 行, 第 %d 列 · %d 行 · %d 字节 · %s",
                      r.line, r.column, r.line_count, r.length,
-                     s->dirty ? "有未保存的改动（Ctrl+S 保存）" : "已保存");
+                     running ? "运行中（只读，停止后可编辑）"
+                             : (s->dirty ? "有未保存的改动（Ctrl+S 保存）" : "已保存"));
         }
     }
 }

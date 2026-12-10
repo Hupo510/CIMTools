@@ -206,15 +206,24 @@ typedef struct uv_baud {
  *   · 链接 / 挂载点（REPARSE_POINT）不钻，深度上限 UV_LUA_DEPTH_MAX，坏链与
  *     自引用不会把扫描卡死。
  *
- * 缓冲是定长 64 KB 的静态数组：cui_code_editor 的约定就是"文本归调用方，
+ * 缓冲是定长 1 MB 的静态数组：cui_code_editor 的约定就是"文本归调用方，
  * 一个以 NUL 结尾的缓冲 + 容量"，超了它自己会拒绝编辑（r.refused），不会
- * 越界。64 KB 足够放几千行脚本，真要更大再调这个宏。 */
+ * 越界。**编辑器本身没有容量上限**——它的行列、分词、滚动全按 int 算，也只
+ * 对视图内的行做分词，所以"能编多大"完全由这个宏决定。原来的 64 KB 是一次
+ * 保守选择（那时只打算放几千行脚本），实际写起来协议表一长就顶到边；现在按
+ * "整机一份缓冲"给到 1 MB，上万行的脚本也够用。
+ *
+ * 代价只在两处，都是线性的：① 每个串口页面多占 1 MB（uv_page 是 calloc 的，
+ * 进程里通常只有一页）；② 撤销栈每一步都存整份文本快照（cui_textedit 的
+ * CUI__UNDO_MAX = 48），顶格时最多 48 MB——只在真的编到那么大时才会发生，
+ * 平时几百 KB 的脚本可以忽略。攒到几 MB 以上再考虑改成"按需扩容"，那时
+ * 编辑器这一侧不用动，只改这里和 uv_lua_read 的读盘上限。 */
 #define UV_LUA_NODES_MAX   256
 #define UV_LUA_NAME_CAP    96
 #define UV_LUA_REL_CAP     192      /* 相对脚本根的路径，'\' 分隔（子目录不止一层） */
 #define UV_LUA_DEPTH_MAX   6        /* 再深就不是"脚本目录"了，也防自引用 */
 #define UV_LUA_DIR_MAX     64       /* 一个目录下最多列这么多项 */
-#define UV_LUA_SRC_CAP     (64 * 1024)
+#define UV_LUA_SRC_CAP     (1024 * 1024)
 #define UV_LUA_ICON_PX     16       /* 顶栏那排图标按钮的图标边长（codicon 的设计尺寸） */
 
 typedef struct uv_lua_node {
