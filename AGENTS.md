@@ -62,7 +62,8 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `libuv/` | **libuv 1.53.0 源码**（只编 `src/*.c` + `src/win/*.c`，`src/unix/` 不参与）。`curl/ext` 的事件循环就是它 |
 | `tools/build_http.sh` | 把 `curl/tests`、`curl/examples` 下的单文件程序编成**控制台** exe（`build/http/*.exe`）。第三方库按目录分组缓存 `.obj`，改一行测试只重编那一个文件。`--run` 编完直接跑 |
 | `assets/app.rc` | **资源脚本，目前只有一条 `1 ICON "icons\\icon.ico"`**。ID 1 有两个身份：链接器把资源表里编号最小的图标写进 PE 的 `.rsrc`（= 资源管理器 / 快捷方式 / 文件属性里看到的**程序图标**），`cui_app_win32.c` 注册窗口类时又用 `LoadIconW(inst, MAKEINTRESOURCEW(1))` 取它当**窗口图标**。换图标只替换 `assets/icons/icon.ico`，`.rc` 不用动 |
-| `assets/icons/` | 图标源文件：`icon.ico`（编进 exe 的那份，现含 16/24/32/48/64 五档）、`icon.png` / `icon.svg`（源稿） |
+| `assets/icons/` | 图标源文件：`icon.png`（256×256 源稿，**改图标只改它**）、`icon.ico`（由 `tools/make_icon.py` 生成，9 档 16/20/24/32/40/48/64/128/256；≤64 走 BMP 兼容老外壳，128/256 走 PNG）、`icon.svg`（矢量源） |
+| `tools/make_icon.py` | `icon.png` → `icon.ico` 的生成器。`--dry-run` 只打印尺寸表与体积，`--sizes 16,32,256` 可裁。**不要手工往 .ico 里塞尺寸**，改源稿后重跑它 |
 | `assets/fonts/` | 应用字体和图标字体 |
 | `win32/CIMTools.vcxproj` | VS2022 主工程和显式源文件清单 |
 | `tools/build_app.sh` | 命令行全量构建（cl/link 直编），中间物一律进 `build/` |
