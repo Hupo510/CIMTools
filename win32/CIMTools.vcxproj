@@ -392,6 +392,12 @@
     <ClInclude Include="..\lua\src\lvm.h" />
     <ClInclude Include="..\lua\src\lzio.h" />
   </ItemGroup>
+  <!-- 资源：assets/app.rc 里只有一条 ICON（ID 1），既是 exe 的程序图标，也是
+       cui_app_win32.c 注册窗口类时取的窗口图标。.rc 里的路径相对 assets/ 解析，
+       所以不用额外加 /I。 -->
+  <ItemGroup>
+    <ResourceCompile Include="..\assets\app.rc" />
+  </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>

@@ -61,6 +61,8 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `curl/ext/` | **异步 HTTP 客户端**：`httpx.h`（公开 API）、`httpx_client.c`（线程 / 作业队列 / 完成队列 / 生命周期）、`httpx_multi.c`（socket / timer 回调、`uv_poll` 生命周期、完成收割）、`httpx_request.c`（setopt / 收数据 / 结果翻译）。铁律：**所有 libcurl 调用只在 uv 线程**，**用户回调只在创建线程**（`httpx_client_pump` 的调用线程） |
 | `libuv/` | **libuv 1.53.0 源码**（只编 `src/*.c` + `src/win/*.c`，`src/unix/` 不参与）。`curl/ext` 的事件循环就是它 |
 | `tools/build_http.sh` | 把 `curl/tests`、`curl/examples` 下的单文件程序编成**控制台** exe（`build/http/*.exe`）。第三方库按目录分组缓存 `.obj`，改一行测试只重编那一个文件。`--run` 编完直接跑 |
+| `assets/app.rc` | **资源脚本，目前只有一条 `1 ICON "icons\\icon.ico"`**。ID 1 有两个身份：链接器把资源表里编号最小的图标写进 PE 的 `.rsrc`（= 资源管理器 / 快捷方式 / 文件属性里看到的**程序图标**），`cui_app_win32.c` 注册窗口类时又用 `LoadIconW(inst, MAKEINTRESOURCEW(1))` 取它当**窗口图标**。换图标只替换 `assets/icons/icon.ico`，`.rc` 不用动 |
+| `assets/icons/` | 图标源文件：`icon.ico`（编进 exe 的那份，现含 16/24/32/48/64 五档）、`icon.png` / `icon.svg`（源稿） |
 | `assets/fonts/` | 应用字体和图标字体 |
 | `win32/CIMTools.vcxproj` | VS2022 主工程和显式源文件清单 |
 | `tools/build_app.sh` | 命令行全量构建（cl/link 直编），中间物一律进 `build/` |
@@ -898,6 +900,11 @@ Jansson 的 `jansson/include`、`jansson/src` 也在头文件搜索路径中，�
 | `1c/4 C(curl)` | `curl/lib` | `/W0` | `_curl` |
 | `1d/4 C(jsn)` | `jansson/src` | `/W0` | `_jsn` |
 | `1e/4 C(lua)` | `lua/src`（`C4701` 三十条全在 `lvm.c`，`C4310` 在 `lcode.c`） | `/W0` | `_lua` |
+| `2b/4 rc` | `assets/app.rc` → `$(IntDir)res/app.res`，链接时一起喂给 `link` | — | `res` |
+
+`.rc` 里的路径相对 **`.rc` 文件所在目录**解析（`icons\\icon.ico` → `assets/icons/icon.ico`），
+不是相对工作目录；脚本那条路额外给了 `/I<assets>` 兜底。两条路（`make all` 与
+`tools/build_app.sh`）都要带上 `.res`，漏了就是"图标没了但不报错"。
 
 **obj 必须按库分子目录**：`cl /c a.c b.c /Fo<dir>\` 的 `.obj` 名只取 basename，而
 `version.c` 在 curl / jansson / libuv 里各有一份，`error.c` 在 jansson 与 libuv 里

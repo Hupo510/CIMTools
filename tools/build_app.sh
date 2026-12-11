@@ -290,6 +290,18 @@ else
     echo "[2/4 C++] 跳过（无 C++ 源）"
 fi
 
+# 资源：assets/app.rc 里只有一条 ICON（ID 1）——它同时是 exe 的程序图标
+# （链接器把资源表里编号最小的图标写进 PE）和窗口图标
+# （cui_app_win32.c 注册窗口类时 LoadIconW(inst, MAKEINTRESOURCEW(1))）。
+# /I 指到 assets/ 是给 .rc 里的 "icons\\icon.ico" 兜底：rc.exe 会先找 .rc
+# 所在目录，但脚本这边的工作目录是仓库根，显式给一条搜索路径更稳。
+RES=""
+if [ -f assets/app.rc ]; then
+    mkdir -p "$OBJDIR/res"
+    RES="$(win "$OBJDIR/res/app.res")"
+    run_step "2b/4 rc" rc /nologo "/I$(win assets)" "/fo$RES" "$(win assets/app.rc)"
+fi
+
 WARN_N=$(grep -c "warning C" "$LOG" 2>/dev/null || true)
 ERR_N=$(grep -c ": error" "$LOG" 2>/dev/null || true)
 
@@ -304,7 +316,7 @@ rm -f "$OUT"
 # obj 分散在根与 _uv / _curl / _jsn / _lua 几个子目录里，递归收一遍
 OBJS=$(find "$OBJW" -name '*.obj' | while read -r o; do printf '%s ' "$o"; done)
 run_step "3/4 link" link /nologo /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup /OPT:REF /OPT:ICF $LINKDBG \
-    "/OUT:$(win "$OUT")" $OBJS $LIBS
+    "/OUT:$(win "$OUT")" $OBJS $RES $LIBS
 
 SIZE=$(stat -c %s "$OUT" 2>/dev/null || echo "?")
 echo "[ok] $OUT  ($SIZE 字节)  警告 $WARN_N  错误 $ERR_N"
