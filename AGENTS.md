@@ -944,6 +944,16 @@ make clean
 make env        # 只验证环境加载（where msbuild）
 ```
 
+输出详细程度用 `V` 控制（改的是 msbuild 的 `/v:`，不是 make 自己的回显）：
+
+| 命令 | msbuild 级别 | 每个源文件打什么 |
+| --- | --- | --- |
+| `make`（默认） | `minimal` | 只有一行文件名，如 `  uv_lua.c` |
+| `make V=1` | `normal` | 文件名 + 完整命令行（`/I` `/D` `/Fo` … 一屏） |
+| `make V=2` | `detailed` | 再加任务级细节，排 msbuild 自身问题时用 |
+
+`/v:minimal` 下警告和错误照常打，只是不再回显编译命令行。
+
 工程里有几处**不能动**的元数据，删了就是链接期一片未解析：
 
 - `..\libuv\src` 必须在包含目录里。`src\win\*.c` 里的 `"internal.h"` 靠同目录相对

@@ -9,14 +9,18 @@ SHELL := cmd.exe
 ENVFILE := msvc_env.bat
 GENBAT  := export_msvc.bat
 
-# V=0 (默认)：不回显命令行，MSBuild 用 normal，能看到逐文件编译
-# V=1       ：回显命令行，MSBuild 用 detailed
-ifeq ($(V),1)
+# V=0 (默认)：minimal，每个源文件只打一行文件名（警告/错误照常打）
+# V=1       ：normal，额外打每个文件的完整编译命令行（/I /D /Fo …）
+# V=2       ：detailed，再加任务级细节（排错用）
+ifeq ($(V),2)
 AT :=
 MSBVERB := detailed
+else ifeq ($(V),1)
+AT :=
+MSBVERB := normal
 else
 AT := @
-MSBVERB := normal
+MSBVERB := minimal
 endif
 
 PROJ     := win32\CIMTools.vcxproj
