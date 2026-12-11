@@ -233,104 +233,84 @@
     <ClCompile Include="..\jansson\src\utf.c" />
     <ClCompile Include="..\jansson\src\value.c" />
     <ClCompile Include="..\jansson\src\version.c" />
-    <ClCompile Include="..\lua\src\lapi.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    <ClCompile Include="..\lua\src\lapi.c" />
+    <ClCompile Include="..\lua\src\lauxlib.c" />
+    <ClCompile Include="..\lua\src\lbaselib.c" />
+    <ClCompile Include="..\lua\src\lcode.c" />
+    <ClCompile Include="..\lua\src\lcorolib.c" />
+    <ClCompile Include="..\lua\src\lctype.c" />
+    <ClCompile Include="..\lua\src\ldblib.c" />
+    <ClCompile Include="..\lua\src\ldebug.c" />
+    <ClCompile Include="..\lua\src\ldo.c" />
+    <ClCompile Include="..\lua\src\ldump.c" />
+    <ClCompile Include="..\lua\src\lfunc.c" />
+    <ClCompile Include="..\lua\src\lgc.c" />
+    <ClCompile Include="..\lua\src\linit.c" />
+    <ClCompile Include="..\lua\src\liolib.c" />
+    <ClCompile Include="..\lua\src\liopopen.c" />
+    <ClCompile Include="..\lua\src\llex.c" />
+    <ClCompile Include="..\lua\src\lmathlib.c" />
+    <ClCompile Include="..\lua\src\lmem.c" />
+    <ClCompile Include="..\lua\src\loadlib.c" />
+    <ClCompile Include="..\lua\src\lobject.c" />
+    <ClCompile Include="..\lua\src\lopcodes.c" />
+    <ClCompile Include="..\lua\src\loslib.c" />
+    <ClCompile Include="..\lua\src\lparser.c" />
+    <ClCompile Include="..\lua\src\lstate.c" />
+    <ClCompile Include="..\lua\src\lstring.c" />
+    <ClCompile Include="..\lua\src\lstrlib.c" />
+    <ClCompile Include="..\lua\src\ltable.c" />
+    <ClCompile Include="..\lua\src\ltablib.c" />
+    <ClCompile Include="..\lua\src\ltm.c" />
+    <ClCompile Include="..\lua\src\lundump.c" />
+    <ClCompile Include="..\lua\src\lutf8lib.c" />
+    <ClCompile Include="..\lua\src\lvm.c" />
+    <ClCompile Include="..\lua\src\lzio.c" />
+  </ItemGroup>
+  <!-- 每个模块的 obj 落到自己的子目录。
+       cl 的 .obj 名只取 basename，不同模块经常撞名：libuv / curl / jansson 都有
+       version.c，libuv 与 curl 都有 snprintf.c、winapi.c，libuv 与 jansson 都有
+       error.c。拍平到一个目录就互相覆盖，症状是"源文件都编过了、链接时一片符号
+       找不到"（配 MSB8027 警告）。
+
+       这里用 Update 而不是通配符 Include：Update 只改**已经列出来**的条目的元
+       数据，不会像 `..\pcre2\src\*.c` 那样把目录里多出来的文件（lua/src/lua.c、
+       luac.c，pcre2/src/pcre2test.c 这些带 main 的）也拉进来编。新增文件照旧只
+       加一行 Include，按目录自动归类；万一将来某个模块目录下出现同名文件，把
+       它单独加一条 Update 指到别的子目录即可。 -->
+  <ItemGroup>
+    <ClCompile Update="..\src\*.c;..\src\uartview\*.c">
+      <ObjectFileName>$(IntDir)app\%(Filename).obj</ObjectFileName>
     </ClCompile>
-    <ClCompile Include="..\lua\src\lauxlib.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    <ClCompile Update="..\cui\src\*.c;..\cui\src\platform\*.c;..\cui\src\render\*.c;..\cui\src\*.cpp">
+      <ObjectFileName>$(IntDir)cui\%(Filename).obj</ObjectFileName>
     </ClCompile>
-    <ClCompile Include="..\lua\src\lbaselib.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    <ClCompile Update="..\widget\*.c">
+      <ObjectFileName>$(IntDir)widget\%(Filename).obj</ObjectFileName>
     </ClCompile>
-    <ClCompile Include="..\lua\src\lcode.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    <ClCompile Update="..\serial\*.c">
+      <ObjectFileName>$(IntDir)serial\%(Filename).obj</ObjectFileName>
     </ClCompile>
-    <ClCompile Include="..\lua\src\lcorolib.c">
+    <!-- lua 解释器本身（vendored，与 build_app.sh 的 lua 批次一样 /W0） -->
+    <ClCompile Update="..\lua\src\*.c">
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
+      <ObjectFileName>$(IntDir)lua\%(Filename).obj</ObjectFileName>
     </ClCompile>
-    <ClCompile Include="..\lua\src\lctype.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    <!-- lua/ext 与 lua/resource 是自己的代码，保留 /W3；obj 仍归到 lua\ -->
+    <ClCompile Update="..\lua\ext\*.c;..\lua\resource\*.c">
+      <ObjectFileName>$(IntDir)lua\%(Filename).obj</ObjectFileName>
     </ClCompile>
-    <ClCompile Include="..\lua\src\ldblib.c">
+    <ClCompile Update="..\pcre2\src\*.c">
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
+      <ObjectFileName>$(IntDir)pcre2\%(Filename).obj</ObjectFileName>
     </ClCompile>
-    <ClCompile Include="..\lua\src\ldebug.c">
+    <ClCompile Update="..\jansson\src\*.c">
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
+      <ObjectFileName>$(IntDir)jansson\%(Filename).obj</ObjectFileName>
     </ClCompile>
-    <ClCompile Include="..\lua\src\ldo.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
-    </ClCompile>
-    <ClCompile Include="..\lua\src\ldump.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
-    </ClCompile>
-    <ClCompile Include="..\lua\src\lfunc.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
-    </ClCompile>
-    <ClCompile Include="..\lua\src\lgc.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
-    </ClCompile>
-    <ClCompile Include="..\lua\src\linit.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
-    </ClCompile>
-    <ClCompile Include="..\lua\src\liolib.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
-    </ClCompile>
-    <ClCompile Include="..\lua\src\liopopen.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
-    </ClCompile>
-    <ClCompile Include="..\lua\src\llex.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
-    </ClCompile>
-    <ClCompile Include="..\lua\src\lmathlib.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
-    </ClCompile>
-    <ClCompile Include="..\lua\src\lmem.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
-    </ClCompile>
-    <ClCompile Include="..\lua\src\loadlib.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
-    </ClCompile>
-    <ClCompile Include="..\lua\src\lobject.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
-    </ClCompile>
-    <ClCompile Include="..\lua\src\lopcodes.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
-    </ClCompile>
-    <ClCompile Include="..\lua\src\loslib.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
-    </ClCompile>
-    <ClCompile Include="..\lua\src\lparser.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
-    </ClCompile>
-    <ClCompile Include="..\lua\src\lstate.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
-    </ClCompile>
-    <ClCompile Include="..\lua\src\lstring.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
-    </ClCompile>
-    <ClCompile Include="..\lua\src\lstrlib.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
-    </ClCompile>
-    <ClCompile Include="..\lua\src\ltable.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
-    </ClCompile>
-    <ClCompile Include="..\lua\src\ltablib.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
-    </ClCompile>
-    <ClCompile Include="..\lua\src\ltm.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
-    </ClCompile>
-    <ClCompile Include="..\lua\src\lundump.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
-    </ClCompile>
-    <ClCompile Include="..\lua\src\lutf8lib.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
-    </ClCompile>
-    <ClCompile Include="..\lua\src\lvm.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
-    </ClCompile>
-    <ClCompile Include="..\lua\src\lzio.c">
-      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+    <!-- curl/ext（httpx）是自己的代码，跟 curl/lib 的 obj 同目录但不静音 -->
+    <ClCompile Update="..\curl\ext\*.c">
+      <ObjectFileName>$(IntDir)curl\%(Filename).obj</ObjectFileName>
     </ClCompile>
   </ItemGroup>
   <ItemGroup>

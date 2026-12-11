@@ -858,8 +858,10 @@ build/
 三条约束一起保证这件事：
 
 1. `win32/CIMTools.vcxproj` 的 `IntDir` 是 `$(Platform)\$(Configuration)\obj\`
-   （落在 `win32\x64\Release\obj\`，第三方再按库分子目录 `uv\`、`curl\`）。这些
-   都被 `.gitignore` 的 `*.obj` / `obj` 挡住，不进仓库；要清就 `make clean`。
+   （落在 `win32\x64\Release\obj\`），下面再按模块分子目录：
+   `app\`（`src` + `src\uartview`）、`cui\`、`widget\`、`serial\`、`lua\`（`lua/src`
+   + `lua/ext` + `lua/resource`）、`pcre2\`、`jansson\`、`uv\`、`curl\`（`lib` + `ext`）。
+   这些都被 `.gitignore` 的 `*.obj` / `obj` 挡住，不进仓库；要清就 `make clean`。
 2. `Makefile` 的 `all` 编完会把 exe 拷一份到仓库根目录（`./CIMTools.exe`，同样被
    `*.exe` 忽略，方便直接双击）；`make rebuild` 不拷。
 3. `tools/build_app.sh` 的 `OBJDIR` / `LOG` / 调试 exe 全在 `build/` 下。
@@ -940,14 +942,15 @@ make env        # 只验证环境加载（where msbuild）
 - `..\libuv\src` 必须在包含目录里。`src\win\*.c` 里的 `"internal.h"` 靠同目录相对
   包含能找到，但 `core.c` / `pipe.c` / `getaddrinfo.c` 要的是上一级的 `queue.h`、
   `uv-common.h`、`idna.h`，少了就是 `C1083`。
-- libuv 与 curl 的四个通配条目必须带 `ObjectFileName`（落到 `$(IntDir)uv\` /
-  `$(IntDir)curl\`）。msbuild 默认把 obj 拍平，而 `version.c`（libuv/curl/jansson）、
-  `error.c`（libuv/jansson）、`snprintf.c` 与 `winapi.c`（libuv/curl）同名，覆盖后
+- 每个模块的 `ClCompile` 条目都必须带 `ObjectFileName`，落到 `$(IntDir)<模块>\`。
+  msbuild 默认把 obj 拍平，而 `version.c`（libuv/curl/jansson）、`error.c`
+  （libuv/jansson）、`snprintf.c` 与 `winapi.c`（libuv/curl）同名，覆盖后
   症状是"源文件都编过了、链接时 `uv_version_string` / `curl_version_info` /
   `pNtQuery*` 找不到"（配 `MSB8027` 警告）。`build_app.sh` 那条路是靠 obj 子目录
   解决的，两条路必须一致。
 - 厂商宏（`_WIN32_WINNT=0x0A00`、`WIN32_LEAN_AND_MEAN`、
-  `_CRT_NONSTDC_NO_DEPRECATE`）挂在这四个条目上（item 级），不污染自有代码。
+  `_CRT_NONSTDC_NO_DEPRECATE`）挂在 libuv 与 curl 的四个条目上（item 级），
+  不污染自有代码。
 
 新增 `.c/.h` 时必须同步修改：
 
