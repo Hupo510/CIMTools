@@ -54,7 +54,7 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>WIN32;_WINDOWS;_DEBUG;_CRT_SECURE_NO_WARNINGS;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;HAVE_CONFIG_H;CURL_STATICLIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\src;..\widget;..\pcre2\include;..\pcre2\src;..\jansson\include;..\jansson\src;..\lua\src;..\lua\ext;..\lua\resource;..\curl\include;..\curl\lib;..\curl\ext;..\libuv\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\src;..\widget;..\pcre2\include;..\pcre2\src;..\jansson\include;..\jansson\src;..\lua\src;..\lua\ext;..\lua\resource;..\curl\include;..\curl\lib;..\curl\ext;..\libuv\include;..\libuv\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <LanguageStandard_C>stdc17</LanguageStandard_C>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
@@ -74,7 +74,7 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>WIN32;_WINDOWS;NDEBUG;_CRT_SECURE_NO_WARNINGS;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;HAVE_CONFIG_H;CURL_STATICLIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\src;..\widget;..\pcre2\include;..\pcre2\src;..\jansson\include;..\jansson\src;..\lua\src;..\lua\ext;..\lua\resource;..\curl\include;..\curl\lib;..\curl\ext;..\libuv\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\src;..\widget;..\pcre2\include;..\pcre2\src;..\jansson\include;..\jansson\src;..\lua\src;..\lua\ext;..\lua\resource;..\curl\include;..\curl\lib;..\curl\ext;..\libuv\include;..\libuv\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <LanguageStandard_C>stdc17</LanguageStandard_C>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
@@ -144,15 +144,32 @@
     <ClCompile Include="..\lua\ext\lua_json.c" />
     <ClCompile Include="..\lua\ext\lua_regex.c" />
     <ClCompile Include="..\lua\ext\lua_http.c" />
-    <!-- ---- 第三方静态库：libuv（Windows 后端）与 libcurl（HTTP/HTTPS + Schannel）
-         编译条件（/D_WIN32_WINNT=0x0A00、/DWIN32_LEAN_AND_MEAN、
-         /D_CRT_NONSTDC_NO_DEPRECATE）由 tools/build_app.sh 的厂商批次带进去，
-         免得污染自有代码；`*` 是 MSBuild 的通配符，新增文件不必改工程。
-         详见 curl/README.md。 ---- -->
-    <ClCompile Include="..\libuv\src\*.c" />
-    <ClCompile Include="..\libuv\src\win\*.c" />
-    <ClCompile Include="..\curl\lib\*.c" />
-    <ClCompile Include="..\curl\lib\*\*.c" />
+    <!-- 第三方静态库：libuv（Windows 后端）与 libcurl（HTTP/HTTPS + Schannel）。
+         `*` 是 MSBuild 通配符，新增文件不必改工程；详见 curl/README.md。
+         下面两个元数据都不能省：
+         1) ObjectFileName 分目录 —— msbuild 默认把 obj 全部拍平到 $(IntDir)，
+            libuv / curl / jansson 都有 version.c，libuv 与 curl 都有 snprintf.c、
+            winapi.c，libuv 与 jansson 都有 error.c；互相覆盖后链接期就是
+            uv_version_string / curl_version_info / pNtQueryInformationFile 一片
+            未解析（MSB8027 警告说的就是这件事）。
+         2) 厂商编译条件只挂在这几个条目上，与 tools/build_app.sh 的厂商批次一致，
+            不污染自有代码。 -->
+    <ClCompile Include="..\libuv\src\*.c">
+      <ObjectFileName>$(IntDir)uv\%(Filename).obj</ObjectFileName>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);_WIN32_WINNT=0x0A00;WIN32_LEAN_AND_MEAN;_CRT_NONSTDC_NO_DEPRECATE</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="..\libuv\src\win\*.c">
+      <ObjectFileName>$(IntDir)uv\%(Filename).obj</ObjectFileName>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);_WIN32_WINNT=0x0A00;WIN32_LEAN_AND_MEAN;_CRT_NONSTDC_NO_DEPRECATE</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="..\curl\lib\*.c">
+      <ObjectFileName>$(IntDir)curl\%(Filename).obj</ObjectFileName>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);_WIN32_WINNT=0x0A00;WIN32_LEAN_AND_MEAN;_CRT_NONSTDC_NO_DEPRECATE</PreprocessorDefinitions>
+    </ClCompile>
+    <ClCompile Include="..\curl\lib\*\*.c">
+      <ObjectFileName>$(IntDir)curl\%(Filename).obj</ObjectFileName>
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);_WIN32_WINNT=0x0A00;WIN32_LEAN_AND_MEAN;_CRT_NONSTDC_NO_DEPRECATE</PreprocessorDefinitions>
+    </ClCompile>
     <!-- curl/ext：异步 HTTP 客户端（libuv 事件循环 + curl multi 接口） -->
     <ClCompile Include="..\curl\ext\*.c" />
     <ClCompile Include="..\lua\resource\lua_pack.c" />
