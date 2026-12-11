@@ -857,9 +857,11 @@ build/
 
 三条约束一起保证这件事：
 
-1. `win32/CIMTools.vcxproj` 的 `IntDir` 是 `build\$(Platform)\$(Configuration)\`，
-   MSBuild 的中间物不会掉进工程目录。
-2. `Makefile` 的 `all` 只打印 exe 路径，**不再往根目录拷 exe**。
+1. `win32/CIMTools.vcxproj` 的 `IntDir` 是 `$(Platform)\$(Configuration)\obj\`
+   （落在 `win32\x64\Release\obj\`，第三方再按库分子目录 `uv\`、`curl\`）。这些
+   都被 `.gitignore` 的 `*.obj` / `obj` 挡住，不进仓库；要清就 `make clean`。
+2. `Makefile` 的 `all` 编完会把 exe 拷一份到仓库根目录（`./CIMTools.exe`，同样被
+   `*.exe` 忽略，方便直接双击）；`make rebuild` 不拷。
 3. `tools/build_app.sh` 的 `OBJDIR` / `LOG` / 调试 exe 全在 `build/` 下。
 
 唯一允许出现在源码目录树里的产物是最终可执行文件 `win32\x64\Release\CIMTools.exe`。
@@ -921,7 +923,31 @@ $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere
   /p:Configuration=Release /p:Platform=x64 /m
 ```
 
-输出：`win32\x64\Release\CIMTools.exe`（中间物在 `build\x64\Release\`）。
+输出：`win32\x64\Release\CIMTools.exe`（中间物在 `win32\x64\Release\obj\`）。
+
+本机更常用仓库根目录的 `Makefile`——它先按需探测 MSVC 环境（`export_msvc.bat`
+生成 `msvc_env.bat`），再 `call` 环境跑 msbuild，省得自己开开发者命令行：
+
+```bash
+make all        # 增量构建 → win32\x64\Release\CIMTools.exe，并拷一份到 .\CIMTools.exe
+make rebuild    # /t:Rebuild：清完再编（改过 obj 目录结构、或撞 LNK2005 时用）
+make clean
+make env        # 只验证环境加载（where msbuild）
+```
+
+工程里有几处**不能动**的元数据，删了就是链接期一片未解析：
+
+- `..\libuv\src` 必须在包含目录里。`src\win\*.c` 里的 `"internal.h"` 靠同目录相对
+  包含能找到，但 `core.c` / `pipe.c` / `getaddrinfo.c` 要的是上一级的 `queue.h`、
+  `uv-common.h`、`idna.h`，少了就是 `C1083`。
+- libuv 与 curl 的四个通配条目必须带 `ObjectFileName`（落到 `$(IntDir)uv\` /
+  `$(IntDir)curl\`）。msbuild 默认把 obj 拍平，而 `version.c`（libuv/curl/jansson）、
+  `error.c`（libuv/jansson）、`snprintf.c` 与 `winapi.c`（libuv/curl）同名，覆盖后
+  症状是"源文件都编过了、链接时 `uv_version_string` / `curl_version_info` /
+  `pNtQuery*` 找不到"（配 `MSB8027` 警告）。`build_app.sh` 那条路是靠 obj 子目录
+  解决的，两条路必须一致。
+- 厂商宏（`_WIN32_WINNT=0x0A00`、`WIN32_LEAN_AND_MEAN`、
+  `_CRT_NONSTDC_NO_DEPRECATE`）挂在这四个条目上（item 级），不污染自有代码。
 
 新增 `.c/.h` 时必须同步修改：
 
