@@ -132,6 +132,31 @@ static uint32_t cui__tm_cells(const char *s, int n) {
     return cells;
 }
 
+/* 把列吸附到字符边界。选区按单元格记位置，而鼠标可以停在宽字符的两格之间：
+ * 不吸附的话高亮会从半个汉字处开始（看起来像选中了半个字），复制时那一格
+ * 又被整字吞掉，选择和结果对不上。dir < 0 取该字的起点（选区左端），
+ * dir > 0 取它的末尾（选区右端）。 */
+static uint32_t cui__tm_snap_col(const cui_terminal_buffer *t, int li, uint32_t col, int dir) {
+    const cui_terminal_line *L = cui__tm_line(t, li);
+    const char *s = t->text + L->offset;
+    uint32_t i = 0, c = 0;
+    while (i < L->len) {
+        if ((unsigned char)s[i] == 0x1b) {          /* SGR 序列不占格，跳过 */
+            uint32_t j = i + 1;
+            while (j < L->len && !((unsigned char)s[j] >= 0x40 && (unsigned char)s[j] <= 0x7e && j > i + 1)) j++;
+            i = j + 1;
+            continue;
+        }
+        int cl = cui__tm_cp_len(s + i, (int)(L->len - i));
+        uint32_t cells = (uint32_t)cui__tm_char_cells(cui__tm_cp(s + i, cl));
+        if (c > col) break;
+        if (c + cells > col) return dir < 0 ? c : c + cells;   /* 列落在字中间 */
+        c += cells;
+        i += (uint32_t)cl;
+    }
+    return col;
+}
+
 void cui_terminal_write(cui_terminal_buffer *t, const char *data, int len) {
     if (!t || !t->line_cap || !data) return;
     if (len < 0) len = (int)strlen(data);
@@ -522,6 +547,15 @@ static cui_terminal_result cui__terminal_ex_body(cui_ctx *ui, const char *id_str
     if (vr.hovered) cui__set_cursor(ui, CUI_CURSOR_TEXT);
     cui__tm_pos s0 = st->a, s1 = st->b;
     if (s1.line < s0.line || (s1.line == s0.line && s1.col < s0.col)) { cui__tm_pos tmp = s0; s0 = s1; s1 = tmp; }
+    /* 选区两端吸附到整字边界：高亮与复制都从这里取列，吸附一次两边一致，
+     * 中文/emoji 不会被切开半个。 */
+    if (ok && st->has_sel) {
+        uint64_t first_no = t->total - (uint64_t)t->count;
+        if (s0.line >= first_no && s0.line < t->total)
+            s0.col = cui__tm_snap_col(t, (int)(s0.line - first_no), s0.col, -1);
+        if (s1.line >= first_no && s1.line < t->total)
+            s1.col = cui__tm_snap_col(t, (int)(s1.line - first_no), s1.col, 1);
+    }
     /* the copy shortcut copies a selection; Ctrl+C without one interrupts; Ctrl+L clears */
     bool ours = ui->focus == fid || ui->focus == vid;
     bool field_sel = false;
@@ -555,7 +589,7 @@ static cui_terminal_result cui__terminal_ex_body(cui_ctx *ui, const char *id_str
     }
     if (ours && cui_key_pressed(ui, CUI_KEY_L) && (ui->mods & CUI_MOD_CTRL) && ok) { cui_terminal_clear(t); st->top = 0; st->follow = true; st->has_sel = false; }
     /* history */
-    if (ui->focus == fid && st->hn > 0) {
+    if (ui->focus == fid && !o->input_locked && st->hn > 0) {
         int dir = cui_key_pressed(ui, CUI_KEY_UP) ? -1 : cui_key_pressed(ui, CUI_KEY_DOWN) ? 1 : 0;
         if (dir) {
             if (!st->browsing) { st->hpos = st->hn; st->browsing = true; }
@@ -568,11 +602,18 @@ static cui_terminal_result cui__terminal_ex_body(cui_ctx *ui, const char *id_str
         }
     }
 
+    /* 声明独占 Tab。不声明的话，begin_frame 里的 Tab 导航会先把焦点挪到下一个
+     * 控件、顺手清掉 kpressed[TAB]，补全回调连键都看不到——现象就是"按 Tab
+     * 光标跑到导航栏去了，一个字也没补上"。框架按上一帧声明的 tab_owner 判断，
+     * 所以这里每帧都要设；焦点不在输入行时 tab_kept 不成立，导航照旧。 */
+    if (o->complete && !o->no_input) ui->tab_owner = fid;
+
     /* Tab 补全：只有输入行有焦点时才抢这个键。补全结果写回输入行并把光标放到
      * 末尾——用户按 Tab 是想接着敲下一个词，不是回去改中间。
      * 补不上也照样把 Tab 吃掉：终端里 Tab 从来不该是"换焦点"，否则敲一半想
      * 补全，焦点却跑到别的控件上去了。 */
-    if (o->complete && ui->focus == fid && cui_key_pressed(ui, CUI_KEY_TAB) &&
+    if (o->complete && !o->input_locked && ui->focus == fid &&
+        cui_key_pressed(ui, CUI_KEY_TAB) &&
         !(ui->mods & (CUI_MOD_CTRL | CUI_MOD_ALT | CUI_MOD_SHIFT))) {
         char line[sizeof st->input], out[sizeof st->input];
         memcpy(line, st->input, sizeof line);
@@ -593,8 +634,10 @@ static cui_terminal_result cui__terminal_ex_body(cui_ctx *ui, const char *id_str
     cn->h = o->height < 0 ? CUI_FILL : CUI_PX(h);
     cn->self_align = CUI_ALIGN_STRETCH; cn->gap = 0;
     cn->bg = ui->mode == CUI_THEME_DARK ? cui_mix(CUI_C(ui, BACKGROUND), CUI_C(ui, SURFACE), 0.5f) : CUI_C(ui, SURFACE);
-    cn->border = 1; cn->border_color = CUI_C(ui, BORDER);
-    cn->radius = CUI_CORNERS(ui->theme.radius_control);
+    /* 不画边框与圆角：终端是"一整块输出面"，套一圈圆角框会把它变成一张卡片，
+     * 和上下工具条、状态栏都接不上；边界由宿主布局（面板/页签区）交代。 */
+    cn->border = 0;
+    cn->radius = CUI_CORNERS(0);
     cn->flags |= CUI_NF_CLIP;
     cui__open(ui, col);
     int v = cui__leaf(ui, vid, CUI_FILL, CUI_FILL);
@@ -618,16 +661,28 @@ static cui_terminal_result cui__terminal_ex_body(cui_ctx *ui, const char *id_str
         rn->dir = CUI_ROW; rn->align = CUI_ALIGN_CENTER; rn->w = CUI_FILL; rn->h = CUI_PX(34);
         rn->pad[1] = rn->pad[3] = 10; rn->gap = 0;
         cui__open(ui, row);
+        bool locked = o->input_locked;
+        if (locked) {
+            /* 上一条命令还在跑：输入行收成空行，只留提示。焦点仍留在输入框上
+             * （Ctrl+C 要送到组件），read_only 让键入和粘贴都进不来。 */
+            st->input[0] = 0;
+            cui_edit_state *le = cui_state(ui, fid, sizeof(cui_edit_state));
+            le->cursor = le->anchor = 0;
+        }
         const char *prompt = o->prompt ? o->prompt : "$ ";
-        int pt = cui__text_node(ui, prompt, -1, CUI_FONT_MONO, size, ui->accent == CUI_ACCENT_NEUTRAL ? CUI_C(ui, TEXT_SECONDARY) : CUI_C(ui, ACCENT), false);
+        cui_color pc = locked ? CUI_C(ui, TEXT_MUTED)
+                              : (ui->accent == CUI_ACCENT_NEUTRAL ? CUI_C(ui, TEXT_SECONDARY) : CUI_C(ui, ACCENT));
+        int pt = cui__text_node(ui, prompt, -1, CUI_FONT_MONO, size, pc, false);
         ui->nodes[pt].flags |= CUI_NF_TABULAR;
         cui_input_opts io;
         memset(&io, 0, sizeof io);
         io.width = CUI_FILL;
+        io.read_only = locked;
+        if (locked) io.placeholder = "运行中…（Ctrl+C 中断）";
         ui->tf_override = true; ui->tf_font = CUI_FONT_MONO; ui->tf_size = size;
         int f = cui__text_field(ui, fid, st->input, sizeof st->input, &io, false, 1, NULL);
         if (f & CUI_CHANGED) st->browsing = false;
-        if ((f & CUI_SUBMITTED)) {
+        if ((f & CUI_SUBMITTED) && !locked) {
             if (ok) { cui_terminal_write(t, "\x1b[2m", 4); cui_terminal_write(t, prompt, -1); cui_terminal_write(t, "\x1b[0m", 4); cui_terminal_write(t, st->input, -1); cui_terminal_write(t, "\n", 1); }
             if (st->input[0] && (st->hn == 0 || strcmp(st->hist[st->hn - 1], st->input))) {
                 if (st->hn == 32) { memmove(st->hist[0], st->hist[1], sizeof st->hist[0] * 31); st->hn--; }

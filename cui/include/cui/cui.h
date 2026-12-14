@@ -3797,6 +3797,11 @@ typedef struct cui_terminal_opts {
      * 回调在界面线程里被调用，与其它 Lua/宿主状态无关。 */
     bool (*complete)(void *user, cui_terminal_buffer *t, const char *line, char *out, size_t cap);
     void *complete_user;
+    /* 输入行暂时不可用（上一条命令还在跑）。置位时输入行只显示占位提示：
+     * 不接受键入/粘贴、不接受 Enter、也不触发 Tab 补全，但**仍然可聚焦**——
+     * Ctrl+C 要能送到组件，否则"锁住输入"会把唯一的中断手段也一起锁掉。
+     * 与 `no_input` 的区别是它保留这一行，只是空着并给出原因。 */
+    bool input_locked;
 } cui_terminal_opts;
 typedef struct cui_terminal_result {
     const char *command;       /* 输入的行（Enter），已回显；仅本帧有效 */

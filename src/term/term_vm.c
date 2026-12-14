@@ -294,7 +294,9 @@ void term_vm_destroy(term_vm *vm) {
 bool term_vm_busy(term_vm *vm) {
     if (!vm) return false;
     EnterCriticalSection(&vm->lock);
-    bool busy = vm->busy;
+    /* 排队也算"忙"：从 submit 到线程取走作业之间有一小段窗口，只看 vm->busy
+     * 会读到 false，界面那一帧就允许再提交一条，等于"同时跑两个命令"。 */
+    bool busy = vm->busy || vm->job_count > 0;
     LeaveCriticalSection(&vm->lock);
     return busy;
 }

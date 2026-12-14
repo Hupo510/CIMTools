@@ -683,12 +683,16 @@ static void term_body(cui_ctx *ui, term_page *p, term_tab *t) {
     term_complete_ctx ctx = { t };
     char id[32];
     snprintf(id, sizeof id, "term/%d", t->seq);
+    /* 命令串行：上一条还在跑（含排队）就锁住输入行。界面线程里同步跑的文件
+     * 命令天然串行，这里锁的是提交给终端线程的 Lua 作业。 */
+    bool locked = t->vm && term_vm_busy(t->vm);
     cui_terminal_result tr = cui_terminal(ui, id, &t->term,
                                           .height = -1,          /* 吃满剩余高度 */
                                           .prompt = prompt,
                                           .complete = term_complete,
-                                          .complete_user = &ctx);
-    if (tr.command) term_exec(p, t, tr.command);
+                                          .complete_user = &ctx,
+                                          .input_locked = locked);
+    if (tr.command && !locked) term_exec(p, t, tr.command);
     if (tr.interrupt) {
         /* 走到这里说明"没有选区"（有选区的话组件自己复制了）。有脚本在跑就
          * 中断它；否则组件已经把输入行清掉，这里什么都不用做。
