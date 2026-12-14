@@ -70,13 +70,24 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-# lua/api 与 lua/examples 是编进 exe 的文档资源，改了就要重打一次包。放在参数
-# 解析之后：--check 只编指定的几个文件，不必碰资源包；--help 更不该有副作用。
-# 有 Python 就自动生成，没有（或生成失败）就沿用仓库里已提交的
-# lua_pack_data.c——构建本身不依赖 Python，只是资源会停在上一版。
-if [ "$CHECK" = 0 ] && command -v python3 >/dev/null 2>&1; then
-    python3 lua/resource/make_pack.py >/dev/null || \
-        echo "[warn] lua 资源包生成失败，沿用现有 lua_pack_data.c" >&2
+# lua/api + lua/examples + lua/plugins 打成 assets/lua.pak，再由 app.rc 编进 exe
+# 的资源段。放在参数解析之后：--check 只编指定的几个文件，不必碰资源包；--help
+# 更不该有副作用。Python 可用就交给 make_pack.py 自己判断要不要重打（源文件没变
+# 时它直接退出，开销只是一次 sha256）；没有 Python 就沿用仓库里已提交的
+# assets/lua.pak——构建本身不依赖 Python，只是资源会停在上一版。
+if [ "$CHECK" = 0 ]; then
+    PYBIN=""
+    for c in python3 python py; do
+        if command -v "$c" >/dev/null 2>&1; then PYBIN="$c"; break; fi
+    done
+    if [ -n "$PYBIN" ]; then
+        "$PYBIN" lua/resource/make_pack.py || {
+            echo "[err] lua 资源包生成失败（assets/lua.pak 可能缺失/过期）" >&2
+            exit 1
+        }
+    else
+        echo "[warn] 找不到 python，沿用现有 assets/lua.pak" >&2
+    fi
 fi
 
 # ---- 定位 MSVC 与 Windows SDK ----------------------------------------------
@@ -293,7 +304,9 @@ else
     echo "[2/4 C++] 跳过（无 C++ 源）"
 fi
 
-# 资源：assets/app.rc 里只有一条 ICON（ID 1）——它同时是 exe 的程序图标
+# 资源：assets/app.rc 里有 ICON（ID 1）与 RCDATA（LUA_PACK = assets/lua.pak）。
+# 脚本这边每次都重跑 rc.exe，所以不需要 MSBuild 那套 AdditionalInputs。
+# ICON 同时是 exe 的程序图标
 # （链接器把资源表里编号最小的图标写进 PE）和窗口图标
 # （cui_app_win32.c 注册窗口类时 LoadIconW(inst, MAKEINTRESOURCEW(1))）。
 # /I 指到 assets/ 是给 .rc 里的 "icons\\icon.ico" 兜底：rc.exe 会先找 .rc

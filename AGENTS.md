@@ -59,7 +59,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `lua/examples/` | **接口说明对应的示例脚本**，一个主题一个文件（回显、总线、request 超时、RTS/DTR、发字节帧、JSON 报文、正则解析日志、HTTP 拉取与 POST、进度条 + 命令行参数）。要求能独立跑、头注释写清用途与接口，新手直接打开就能学着用。写作约定见 `lua/api/README.md` |
 | `lua/plugins/` | **现成插件**（不是接口存根，也不是最小示例）：拿去就能解决一个具体问题的脚本，带命令行参数、能被别的脚本 `dofile` 当模块用。现有两个：`datapoint.lua`（按 pk 从云端拉数据点定义，把一帧数据点 Hex 解析成 `{name = 值}`，从 Gagent_Debugger 的 `datapointproess.cpp` 移植）、`translate.lua`（5 家在线翻译——alibaba / bing / caiyun / iciba / iflyrec，从 NoteSerial 的 `lite_translators.py` 移植；爱词霸要 MD5 + AES-128-ECB，走 C 侧的 `crypto` 模块（原先自带纯 Lua 实现，已删））。用法与协议说明写在文件头 |
 | `lua/tests/` | **脚本侧自测**，一个模块一个文件（`bytes_test.lua` / `json_test.lua` / `regex_test.lua` / `sys_test.lua` / `serial_test.lua` / `http_test.lua`），各自打 `ALL OK` 或 `FAILS n`。**不进资源包**（只留在仓库）：要跑就手动拷到 `script\tests\` 在串口页选中，或按 `lua/tests/README.md` 里那几十行 `main` 拼一个控制台宿主（`lua_ext_open` → `lua_ext_run` → 循环 `lua_ext_pump`；`--harness` 是 GUI 注入版，不是这个用途）。改完 `lua/ext/` 里的实现就跑一遍对应文件；约定与统计见 `lua/tests/README.md` |
-| `lua/resource/` | **随 exe 打包的脚本文档资源**：`make_pack.py`（把 `lua/api` + `lua/examples` + `lua/plugins` 压成 raw DEFLATE，产出 `lua_pack_data.c`）、`lua_pack.c/.h`（启动时解密并**按文件增量**部署到 `%LOCALAPPDATA%\CIMTools\script\`，清单是 `script\.lua-pack.txt`）。改了 `lua/api`、`lua/examples` 或 `lua/plugins` 就要重跑 `make_pack.py`（构建脚本有 python3 时会自动跑） |
+| `lua/resource/` | **随 exe 打包的脚本文档资源**：`make_pack.py`（把 `lua/api` + `lua/examples` + `lua/plugins` 压成 raw DEFLATE，产出 **`assets/lua.pak`**；源文件摘要存 `lua/resource/.lua_pack.digest`，**没变就直接退出不重打**，该摘要文件不入库）、`lua_pack.c/.h`（用 **`FindResourceW(h, L"LUA_PACK", RT_RCDATA)`** 从 exe 资源段取包，**按文件增量**部署到 `%LOCALAPPDATA%\CIMTools\script\`，清单是 `script\.lua-pack.txt`）。资源声明在 `assets/app.rc`。改了 `lua/api`、`lua/examples` 或 `lua/plugins` 不必手动做什么：`Makefile` 的 `pack` 目标与 `tools/build_app.sh` 都会跑 `make_pack.py`，没变就跳过 |
 | `curl/` | **libcurl 8.24.0 源码 + 异步 HTTP 客户端**。`lib/` 是 libcurl 本体（含**手工维护的 `curl_config.h`**，由 curl 自己的 CMake 在 MSVC 下生成，**构建时不跑 CMake**）；`src/` 是 curl 命令行工具源码，**不参与编译**；`ext/` 是本工程封装的 `httpx`（libuv 事件循环 + curl multi）；`examples/` / `tests/` 是能独立编成控制台 exe 的例子与自测；`README.md` 是编译条件与线程模型的完整说明 |
 | `curl/ext/` | **异步 HTTP 客户端**：`httpx.h`（公开 API）、`httpx_client.c`（线程 / 作业队列 / 完成队列 / 生命周期）、`httpx_multi.c`（socket / timer 回调、`uv_poll` 生命周期、完成收割）、`httpx_request.c`（setopt / 收数据 / 结果翻译）。铁律：**所有 libcurl 调用只在 uv 线程**，**用户回调只在创建线程**（`httpx_client_pump` 的调用线程） |
 | `libuv/` | **libuv 1.53.0 源码**（只编 `src/*.c` + `src/win/*.c`，`src/unix/` 不参与）。`curl/ext` 的事件循环就是它 |
@@ -84,7 +84,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 ```text
 main()
   -> cim_config_load()           读两份配置（config.json + state.json，顺带起监听线程）
-  -> lua_pack_deploy()           把内置的 api/examples 增量部署到 script\（清单去重）
+  -> lua_pack_deploy()           从 exe 资源段取 LUA_PACK（assets/lua.pak），增量部署到 script\
   -> cui_app_create()
   -> cim_config_attach_window()  把 HWND 交给监听线程（用来唤醒主循环）
   -> logview_page_create()
@@ -1627,8 +1627,10 @@ git -c user.name="DeepSeek-V4.1-Flash" \
   串极少，不值得再加字段。
 - **`lua/api`、`lua/examples` 与 `lua/plugins` 是"编进 exe 的文档"**，不是运行期读源码：`lua/resource/`
   下 `make_pack.py` 把三个目录（递归、只收 `.lua` 和 `.md`）压成 raw DEFLATE，写进
-  `lua_pack_data.c` 的 `unsigned char lua_pack_data[]`；`lua_pack.c` 在
-  `cim_config_load()` 之后把它解到 `%LOCALAPPDATA%\CIMTools\script\`。**`lua/tests`
+  **`assets/lua.pak`**；`assets/app.rc` 里一条 `LUA_PACK RCDATA "lua.pak"` 把它声明成
+  exe 的资源；`lua_pack.c` 在 `cim_config_load()` 之后用 `FindResourceW` 取出来解到
+  `%LOCALAPPDATA%\CIMTools\script\`。**不再生成 `lua_pack_data.c` 那种
+  `unsigned char` 大数组**——改一次脚本就是几万行 diff，还白白多一份 C 源码级的体积。**`lua/tests`
   故意不在 `SRC_DIRS` 里**：自测脚本只给维护者用，混进用户的
   `script\` 只会让脚本选择器里多一堆看不懂的文件。四条规矩：
   1. **按文件增量，不全量覆盖**：每个条目先算 FNV-1a 64，与盘上同名文件、清单
@@ -1640,8 +1642,11 @@ git -c user.name="DeepSeek-V4.1-Flash" \
   3. **解包用的是 CUI 的 `cui_inflate_raw`**（`cui/src/cui_inflate.c`，原始 RFC1951，
      无 zlib 头）：`make_pack.py` 必须用 `wbits=-15` 压，换成带头的 zlib 会当场解失败。
      这条路径没有 zlib 依赖，不要再引入。
-  4. **改了 `lua/api` / `lua/examples` / `lua/plugins` 就要重新生成 `lua_pack_data.c`**：`tools/build_app.sh`
-     检测到 python3 会自动跑 `make_pack.py`，手工 `cl` 编时得自己跑一遍，否则 exe 里
-     还是旧的文档（它不会报错，只是不更新——最难发现的那种）。
+  4. **改了 `lua/api` / `lua/examples` / `lua/plugins` 不用手动打包**：`make all` 会先跑
+     `pack` 目标（`python lua\resource\make_pack.py`），`tools/build_app.sh` 也在参数
+     解析后跑一次；脚本自己比 `.lua_pack.digest`，源文件没变就立刻退出。手工 `cl` 编
+     时才得自己跑一遍，否则 exe 里还是旧文档（不报错、只是不更新——最难发现的那种）。
+     另外 `assets/lua.pak` 在 vcxproj 里挂成了 `ResourceCompile` 的 `AdditionalInputs`：
+     MSBuild 只看 `.rc` 的时间戳，不挂这一条，`.pak` 变了 `.res` 也不会重编。
 - 定时发送、循环发送在 `uartview_page_tick()` 里驱动，切到别的标签照常发；周期
   10–600000 ms（写坏了按 1000 处理），串口关掉只停计时、开关保留。

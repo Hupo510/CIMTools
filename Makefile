@@ -30,6 +30,11 @@ OUTDIR   := win32\$(PLATFORM)\$(CONFIG)
 TARGET   := CIMTools.exe
 MSBFLAGS := /nologo /v:$(MSBVERB) /p:Configuration=$(CONFIG) /p:Platform=$(PLATFORM)
 
+# 脚本资源包：lua/api + lua/examples + lua/plugins → assets/lua.pak（作为 RCDATA
+# 编进 exe，见 assets/app.rc 与 lua/resource/lua_pack.c）。make_pack.py 自己按
+# 源文件摘要判断有没有变，没变就立刻退出，所以每次构建都跑它不会有额外开销。
+PACKPY   := lua\resource\make_pack.py
+
 # 环境加载前缀：call 环境脚本，与命令同处一行保证同一个 cmd 进程
 #
 # 先清掉小写的代理变量：MSBuild 的 CL 任务会把环境变量塞进一个大小写不敏感的
@@ -40,7 +45,7 @@ MSBFLAGS := /nologo /v:$(MSBVERB) /p:Configuration=$(CONFIG) /p:Platform=$(PLATF
 CLEANPROXY := set "http_proxy=" & set "https_proxy=" & set "all_proxy=" &
 LOADENV := $(CLEANPROXY) call "$(ENVFILE)" &&
 
-.PHONY: all clean rebuild env env-show env-refresh
+.PHONY: all clean rebuild env env-show env-refresh pack
 
 # make 无参数时默认走 all。必须显式声明：Makefile 里第一条规则是
 # $(ENVFILE)，make 会拿它当默认目标，于是只提示 "msvc_env.bat is up to date"
@@ -51,15 +56,22 @@ $(ENVFILE): $(GENBAT)
 	@echo [env] Probing MSVC Environment ...
 	@call "$(GENBAT)" -gen "$(ENVFILE)"
 
-all: $(ENVFILE)
+all: $(ENVFILE) pack
 	$(AT)$(LOADENV) msbuild "$(PROJ)" $(MSBFLAGS)
 	$(AT)copy /Y "$(OUTDIR)\$(TARGET)" "$(TARGET)" || (echo [make] copy failed: "$(TARGET)" is locked, close it and retry & exit /b 1)
+
+# 打脚本资源包。没有 python 就沿用仓库里已提交的 assets\lua.pak —— 构建本身不
+# 依赖 Python，只是资源会停在上一版；有 python 但脚本报错则让构建失败，否则
+# rc.exe 拿到的可能是旧包（甚至没有包），错得很难查。
+pack:
+	@where python >nul 2>nul || (echo [make] python not found, keep existing assets\lua.pak & exit /b 0)
+	@python "$(PACKPY)" || (echo [make] pack failed: assets\lua.pak may be stale & exit /b 1)
 
 clean: $(ENVFILE)
 	$(AT)$(LOADENV) msbuild "$(PROJ)" $(MSBFLAGS) /t:Clean
 
 # 一次环境加载干完，比 clean+all 省一轮
-rebuild: $(ENVFILE)
+rebuild: $(ENVFILE) pack
 	$(AT)$(LOADENV) msbuild "$(PROJ)" $(MSBFLAGS) /t:Rebuild
 
 # 验证环境是否加载成功

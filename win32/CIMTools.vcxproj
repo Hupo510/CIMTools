@@ -189,7 +189,6 @@
       <ObjectFileName>$(IntDir)mbedtls\%(Filename).obj</ObjectFileName>
     </ClCompile>
     <ClCompile Include="..\lua\resource\lua_pack.c" />
-    <ClCompile Include="..\lua\resource\lua_pack_data.c" />
     <ClCompile Include="..\widget\cui_sidenav.c" />
     <ClCompile Include="..\widget\cui_status_ext.c" />
     <ClCompile Include="..\widget\cui_path_select.c" />
@@ -408,11 +407,16 @@
     <ClInclude Include="..\lua\src\lvm.h" />
     <ClInclude Include="..\lua\src\lzio.h" />
   </ItemGroup>
-  <!-- 资源：assets/app.rc 里只有一条 ICON（ID 1），既是 exe 的程序图标，也是
-       cui_app_win32.c 注册窗口类时取的窗口图标。.rc 里的路径相对 assets/ 解析，
-       所以不用额外加 /I。 -->
+  <!-- 资源：assets/app.rc 里一条 ICON（ID 1，exe 程序图标 + 窗口图标）和一条
+       RCDATA（lua.pak，脚本资源包，lua_pack.c 用 FindResourceW 取）。.rc 里的
+       路径相对 assets/ 解析，所以不用额外加 /I。
+       AdditionalInputs 是必须的：MSBuild 只按 .rc 的时间戳判断要不要重跑资源
+       编译器，lua.pak 变了它不知道；列进来才会重编 .res，否则 exe 里还是上一
+       版脚本包。 -->
   <ItemGroup>
-    <ResourceCompile Include="..\assets\app.rc" />
+    <ResourceCompile Include="..\assets\app.rc">
+      <AdditionalInputs>..\assets\lua.pak;%(AdditionalInputs)</AdditionalInputs>
+    </ResourceCompile>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

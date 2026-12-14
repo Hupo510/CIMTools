@@ -1,9 +1,11 @@
 /** @file lua_pack.h
- *  @brief 内嵌的 script 资源包：api 接口说明 + examples 示例脚本。
+ *  @brief 内嵌的 script 资源包：api 接口说明 + examples 示例 + plugins 插件。
  *
- *  api/ 与 examples/ 是给用户看的（编辑器补全、照抄示例），必须出现在
- *  %LOCALAPPDATA%\CIMTools\script\ 下才会被脚本选择器扫到。安装目录可能不可写，
- *  所以资源以压缩包形式编进 exe，启动时解到用户目录（见 lua/resource/）。
+ *  api/ 与 examples/ 是给用户看的（编辑器补全、照抄示例），plugins/ 是现成插件，
+ *  都必须出现在 %LOCALAPPDATA%\CIMTools\script\ 下才会被脚本选择器扫到。安装目录
+ *  可能不可写，所以资源以压缩包（assets/lua.pak）编进 exe 的资源段（RCDATA 类型，
+ *  名字 LUA_PACK，见 assets/app.rc），启动时用 FindResource 取出来解到用户目录
+ *  （见 lua/resource/）。
  *
  *  更新策略是"按文件比对"，不是每次启动全量覆盖：
  *    · 文件不存在          → 写入；

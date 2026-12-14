@@ -1,7 +1,8 @@
 /* ============================================================================
- *  lua_pack.c —— 内嵌 script 资源包（api 接口说明 + examples 示例）
+ *  lua_pack.c —— 内嵌 script 资源包（api 接口说明 + examples 示例 + plugins）
  * ----------------------------------------------------------------------------
- *  exe 里带着一份压缩包（lua_pack_data.c，由 make_pack.py 生成），启动时同步到
+ *  exe 里带着一份压缩包（assets/lua.pak，由 make_pack.py 生成，app.rc 以
+ *  `LUA_PACK RCDATA "lua.pak"` 声明成资源），启动时同步到
  *  %LOCALAPPDATA%\CIMTools\script\。同步是**按文件比对**的，不是全量覆盖：
  *
  *      文件不存在             → 写入
@@ -16,6 +17,11 @@
  *
  *  资源包格式见 make_pack.py 的说明；解压缩用 CUI 内嵌字体同一个解码器
  *  （cui_inflate_raw），不再引第三方库。
+ *
+ *  取资源用 Win32 的 FindResource 三连（FindResource → SizeofResource →
+ *  LoadResource → LockResource），不生成"unsigned char 大数组"的 .c：改一次脚本
+ *  就是几万行 diff 的日子结束了，二进制也省掉 C 源码级别的膨胀。资源数据在 exe
+ *  映像里，不需要释放（LoadResource 的 HGLOBAL 不是真内存句柄）。
  * ==========================================================================*/
 
 #include <windows.h>
@@ -28,9 +34,10 @@
 #include "appconfig.h"
 #include "cui/cui.h"
 
-/* 由 make_pack.py 生成 */
-extern const unsigned char lua_pack_data[];
-extern const unsigned int lua_pack_data_len;
+/* 资源名与类型：必须与 assets/app.rc 里那条 RCDATA 一致（rc.exe 会把字符串名
+ * 统一成大写存储，查找本身也不区分大小写，这里按习惯写大写）。 */
+#define PACK_RES_NAME   L"LUA_PACK"
+#define PACK_RES_TYPE   MAKEINTRESOURCEW(10)     /* RT_RCDATA */
 
 #define PACK_MAGIC       "LUAPACK\n"
 #define PACK_HEAD        16u          /* 魔数 8 + total_raw 4 + count 4 */
@@ -237,9 +244,33 @@ static char *pk_rec_text(pk_rec *recs, int n, size_t *len) {
 /* 部署                                                                      */
 /* ------------------------------------------------------------------------ */
 
+/* 从 exe 自己的资源段取出 assets/lua.pak 的原始字节（不解压、不拷贝）。
+ * 数据生命周期 = 模块生命周期，指针别 free。找不到（打包/声明漏了）返回 NULL，
+ * 调用方一律当"资源不可用"降级处理，不影响启动。 */
+static const unsigned char *pk_resource(size_t *len) {
+    HMODULE mod = GetModuleHandleW(NULL);
+    HRSRC res;
+    DWORD size;
+    HGLOBAL handle;
+    const void *data;
+
+    *len = 0;
+    if (mod == NULL) return NULL;
+    res = FindResourceW(mod, PACK_RES_NAME, PACK_RES_TYPE);
+    if (res == NULL) return NULL;
+    size = SizeofResource(mod, res);
+    if (size == 0) return NULL;
+    handle = LoadResource(mod, res);
+    if (handle == NULL) return NULL;
+    data = LockResource(handle);
+    if (data == NULL) return NULL;
+    *len = (size_t)size;
+    return (const unsigned char *)data;
+}
+
 int lua_pack_deploy(void) {
-    const unsigned char *p = lua_pack_data;
-    size_t left = lua_pack_data_len;
+    const unsigned char *p;
+    size_t left = 0;
     unsigned total, count;
     wchar_t base[MAX_PATH], mpath[MAX_PATH];
     unsigned char *old_text = NULL;
@@ -248,6 +279,8 @@ int lua_pack_deploy(void) {
     int nrecs = 0, wrote = 0;
     unsigned raw_total = 0;
 
+    p = pk_resource(&left);
+    if (p == NULL) return -1;
     if (left < PACK_HEAD || memcmp(p, PACK_MAGIC, 8)) return -1;
     total = pk_rd32(p + 8);
     count = pk_rd32(p + 12);

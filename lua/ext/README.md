@@ -26,14 +26,17 @@ lua/ext/
 lua/api/        接口说明（LuaLS 的 ---@meta 存根，给编辑器补全/跳定义）
 lua/examples/   入门示例脚本（echo / 总线 / 超时 / RTS-DTR / 发帧 / JSON / 正则 / HTTP）
 lua/tests/      自测脚本（bytes / json / regex / sys / serial / http，跑完打 ALL OK）
-lua/resource/   内嵌资源包：make_pack.py 打包，lua_pack.c 在启动时按文件更新
+lua/resource/   内嵌资源包：make_pack.py 打成 assets/lua.pak，lua_pack.c 启动时
+                用 FindResource 取出、按文件增量更新
 ```
 
-`api/` 与 `examples/` 会以压缩形式编进 exe，启动时同步到 `script\api\`、
-`script\examples\`：按文件比对，只写新增或变过的，用户改过的保留。`tests/` **不**
+`api/`、`examples/` 与 `plugins/` 会以压缩形式编进 exe（资源名 `LUA_PACK`，
+`assets/app.rc` 里那条 RCDATA），启动时同步到 `script\api\`、`script\examples\`、
+`script\plugins\`：按文件比对，只写新增或变过的，用户改过的保留。`tests/` **不**
 打包——它是给维护者的回归用例，留在仓库里，需要时手动拷过去跑（也可以直接在
-编辑器里打开、点 ▶）。改了源码目录之后跑一次 `python lua/resource/make_pack.py`
-（正式构建也会自动重打）。
+编辑器里打开、点 ▶）。改了这三个目录不用手动打包：`make all` 与
+`tools/build_app.sh` 都会跑 `make_pack.py`，它比摘要（`lua/resource/.lua_pack.digest`，
+不入库）发现没变就直接退出。
 
 ---
 

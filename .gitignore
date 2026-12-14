@@ -5,3 +5,6 @@ obj
 *.obj
 .openidea
 msvc_env.bat
+
+# lua 资源包摘要（make_pack.py 生成，只用于增量判断）
+lua/resource/.lua_pack.digest
