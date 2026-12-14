@@ -72,6 +72,13 @@ struct term_vm {
     size_t out_len, out_cap;
     bool out_dropped;
 
+    /* 叫醒帧循环用的回调。wake_posted 是"已经投过一条唤醒、界面还没来取"的
+     * 标志：脚本 `for i=1,1e6 do print(i) end` 每次都投一条消息会把消息队列灌满，
+     * 而界面一帧就能把缓冲搬空，多投的那些全是白费。 */
+    term_vm_wake_fn wake;
+    void *wake_user;
+    volatile LONG wake_posted;
+
     lua_ext_vm *lua;               /* 只在终端线程里用 */
 };
 
@@ -110,12 +117,25 @@ static void term_vm_out_locked(term_vm *vm, const char *data, size_t len) {
 }
 
 static void term_vm_out(term_vm *vm, const char *data, size_t len) {
+    bool wake = false;
     EnterCriticalSection(&vm->lock);
     term_vm_out_locked(vm, data, len);
+    /* 合并投递：只有"上次投的那条还没被界面消费掉"时才跳过。锁内只置位，
+     * 真正的投递放到锁外——回调是宿主的代码，不该在持锁时被调。 */
+    if (vm->wake && InterlockedCompareExchange(&vm->wake_posted, 1, 0) == 0) wake = true;
     LeaveCriticalSection(&vm->lock);
+    if (wake) vm->wake(vm->wake_user);
 }
 
 static void term_vm_puts(term_vm *vm, const char *s) { term_vm_out(vm, s, strlen(s)); }
+
+/* 状态变了（作业结束、协程推进、中断收尾）就叫醒界面重画一次。
+ * 和输出共用同一个合并标志：界面一帧里本来就既搬输出又读状态，多投一条消息
+ * 只是白跑一趟。只在终端线程里调。 */
+static void term_vm_poke(term_vm *vm) {
+    if (vm->wake && InterlockedCompareExchange(&vm->wake_posted, 1, 0) == 0)
+        vm->wake(vm->wake_user);
+}
 
 /* 宿主回调：Lua 的 print 与脚本错误都走这里。**在终端线程里被调用**。 */
 static void term_vm_print(void *user, const char *text, size_t len) {
@@ -252,7 +272,10 @@ static DWORD WINAPI term_vm_proc(void *arg) {
             if (was) term_vm_puts(vm, "\x1b[33m^C 已停止后台任务\x1b[0m\n");
         }
 
-        if (vm->lua) lua_ext_pump(vm->lua, GetTickCount64());
+        /* 推进协程。返回值是"这一轮真的 resume 了几个"：推进了就说明界面上的
+         * 东西（输出、进度、状态）可能变了，得叫醒它重画——终端线程不叫，
+         * 帧循环睡着的时候 sys.write 画的进度条只能等下一个偶然事件。 */
+        if (vm->lua && lua_ext_pump(vm->lua, GetTickCount64()) > 0) term_vm_poke(vm);
 
         /* sys.exit 统一收尾。放在 pump 之后，不管它是从顶层 chunk、sys.task
          * 还是订阅回调里调用的，走到这里都已经脱离 resume，可以安全地
@@ -282,10 +305,17 @@ static DWORD WINAPI term_vm_proc(void *arg) {
         bool quit = vm->quit;
         vm->busy = false;
         /* 刷新"还有活的东西"。必须在锁内写：界面线程正在读。 */
+        bool was_live = vm->live, was_watching = vm->watching;
         vm->live = vm->job_count > 0 || (vm->lua && lua_ext_alive(vm->lua));
         vm->watching = vm->lua && lua_ext_subscribed(vm->lua);
+        bool changed = vm->live != was_live || vm->watching != was_watching;
         LeaveCriticalSection(&vm->lock);
         if (quit) break;
+        /* 状态变了要叫醒界面：脚本结束时输入行要解锁、状态栏要从"运行中"变回
+         * "就绪"，这些都不是输出，光靠上面的输出唤醒等不到（静默跑完的脚本
+         * 一个字节都没写，输入框会一直灰着）。`has` 覆盖"作业跑完了"这一次
+         * busy true→false 的翻转，它不一定伴随 live 变化。 */
+        if (has || changed) term_vm_poke(vm);
     }
 
     if (vm->lua) { lua_ext_close(vm->lua); vm->lua = NULL; }
@@ -308,6 +338,15 @@ term_vm *term_vm_create(void) {
         return NULL;
     }
     return vm;
+}
+
+void term_vm_set_waker(term_vm *vm, term_vm_wake_fn fn, void *user) {
+    if (!vm) return;
+    /* 只在建好之后、提交第一条作业之前设：线程已经在跑了，但它这会儿没有作业、
+     * 也没有协程，不会有人读这两个字段（写指针是原子的，读的一方要么看到旧值
+     * 要么看到新值，都不会读到半截）。 */
+    vm->wake = fn;
+    vm->wake_user = user;
 }
 
 void term_vm_destroy(term_vm *vm) {
@@ -398,7 +437,12 @@ bool term_vm_submit(term_vm *vm, const char *chunkname, const char *src,
      * 界面读到的还是上一轮的 live（false），状态栏会闪一下"就绪"。 */
     vm->live = true;
     WakeAllConditionVariable(&vm->cv);
+    /* 顺手叫醒界面：输入行要在这一帧就锁上、显示灰色的命令行。不叫的话，
+     * 静默脚本（`lua local x=1`）一个字节都不输出，界面可能迟迟不重画，
+     * 用户会以为命令没被接受。 */
+    bool wake = vm->wake && InterlockedCompareExchange(&vm->wake_posted, 1, 0) == 0;
     LeaveCriticalSection(&vm->lock);
+    if (wake) vm->wake(vm->wake_user);
     return true;
 }
 
@@ -418,6 +462,7 @@ bool term_vm_interrupt(term_vm *vm) {
 
 size_t term_vm_drain(term_vm *vm, char *out, size_t cap) {
     if (!vm || !out || cap < 2) return 0;
+    bool wake = false;
     EnterCriticalSection(&vm->lock);
     size_t n = vm->out_len < cap - 1 ? vm->out_len : cap - 1;
     if (n) {
@@ -434,7 +479,14 @@ size_t term_vm_drain(term_vm *vm, char *out, size_t cap) {
         if (nl < cap - n) { memcpy(out + n, note, nl); n += nl; out[n] = 0; }
         else term_vm_out_locked(vm, note, nl);   /* 这帧放不下，下帧再给 */
     }
+    /* 唤醒标志的重置点在这里，而不是"投递时"：取空之前都不能重投，否则
+     * `for i=1,1e6 do print(i) end` 会把消息队列灌满（界面一帧就能搬空缓冲，
+     * 多投的全是白跑）。反过来，缓冲还有剩就再投一条，让界面下一帧接着搬——
+     * 不然这一帧的 8×8 KB 预算用完就没人叫它了，剩下的输出要等下个偶然事件。 */
+    if (vm->out_len == 0) InterlockedExchange(&vm->wake_posted, 0);
+    else if (vm->wake && InterlockedCompareExchange(&vm->wake_posted, 1, 0) == 0) wake = true;
     LeaveCriticalSection(&vm->lock);
+    if (wake) vm->wake(vm->wake_user);
     return n;
 }
 

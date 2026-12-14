@@ -38,6 +38,16 @@ typedef struct term_page term_page;
  * 用户在终端里 `ls` 就能看到 examples / api 这些现成的脚本。 */
 term_page *term_page_create(void);
 
+/* 注册"有东西可画了就叫醒界面"的回调（典型实现是 `cui_app_wake(app)`）。
+ *
+ * 必须在**第一帧之前**设：脚本在终端线程里跑，它的输出、进度、结束状态都不
+ * 会让帧循环自己醒来——界面静止时帧循环睡在消息循环里，只被鼠标/键盘/光标
+ * 闪烁这些事件叫醒。不设的话 `progress.lua` 这类原地刷新的进度条就成了
+ * "一秒跳一下"（正好落在光标闪烁的 0.53 秒唤醒上）。
+ *
+ * 可以在任意线程里被调用，实现必须线程安全（投一条空消息即可）。 */
+void term_page_set_waker(term_page *p, void (*wake)(void *user), void *user);
+
 /* 每帧调用一次，宽高都吃满父容器。
  * 内部顺序：搬输出 → 标签条（含 ＋）→ 正文 → 状态栏。 */
 void term_page_draw(cui_ctx *ui, term_page *p);

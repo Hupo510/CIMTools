@@ -760,8 +760,8 @@ bool lua_ext_run(lua_ext_vm *vm, const char *chunkname, const char *src,
     return true;
 }
 
-void lua_ext_pump(lua_ext_vm *vm, uint64_t now_ms) {
-    if (!vm || !vm->L) return;
+int lua_ext_pump(lua_ext_vm *vm, uint64_t now_ms) {
+    if (!vm || !vm->L) return 0;
     vm->now = now_ms;
 
     /* 先把已经回来的 HTTP 结果搬给等着的协程：这一步会把任务标成 READY，
@@ -774,16 +774,19 @@ void lua_ext_pump(lua_ext_vm *vm, uint64_t now_ms) {
 
     /* 每帧的 resume 次数封顶：脚本里写死循环（sys.wait(0) 的空转）也只是
      * 每帧占这 64 次，界面不会卡死；下一次 pump 接着跑。 */
+    int ran = 0;
     int budget = 64;
     while (budget-- > 0) {
         lex_task *t = vm->tasks;
         while (t && t->state != LEX_TASK_READY) t = t->next;
         if (!t) break;
         lex_task_resume(vm, t);
+        ran++;
         if (t->state == LEX_TASK_DEAD) lex_task_remove(vm, t);
         /* 到期表可能被新任务改变，重算一次，保证 next_due 准确 */
         lex_task_refresh(vm, now_ms);
     }
+    return ran;
 }
 
 uint64_t lua_ext_next_due(const lua_ext_vm *vm) {

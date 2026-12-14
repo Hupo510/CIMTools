@@ -73,8 +73,12 @@ bool lua_ext_run(lua_ext_vm *vm, const char *chunkname, const char *src,
                  uint64_t now_ms, char *err, size_t errcap);
 
 /* 每帧调一次：把已经回来的 HTTP 结果搬给脚本、唤醒到期的 sys.wait、跑就绪的
- * 协程/回调。now_ms 是宿主时钟（GetTickCount64），要单调。 */
-void lua_ext_pump(lua_ext_vm *vm, uint64_t now_ms);
+ * 协程/回调。now_ms 是宿主时钟（GetTickCount64），要单调。
+ *
+ * 返回本轮实际 resume 的协程数。宿主在**自己的线程**里跑 pump（终端页就是终端
+ * 线程），界面不会因为协程跑了几步而自动重画；拿着这个返回值就能判断"这一轮
+ * 确实动了东西"，进而决定要不要叫醒帧循环。返回 0 表示没有任何协程推进。 */
+int lua_ext_pump(lua_ext_vm *vm, uint64_t now_ms);
 
 /* 下一次需要 pump 的时刻（最近的 sys.wait 到期；0 = 没有定时任务）。
  * 宿主拿它排醒：界面静止时帧循环会睡，不排醒 sys.wait 就不会按时回来。

@@ -93,6 +93,9 @@ typedef struct term_tab {
     /* 正在跑的那条命令（用户敲的原样）。脚本跑着的时候输入行用它当灰字提示，
      * 让用户一眼看到"卡在哪条命令上"——空输入框只会让人以为终端挂了。 */
     char running[TERM_PATH_CAP];
+    /* 等脚本跑完再补空行。同步命令当场就补，脚本是异步的：提交那一刻它还没
+     * 结束，输出也还没出来，只能先记一笔，等 alive 变 false 再补。 */
+    bool gap_pending;
     int seq;                           /* 身份序号，用来派生 id */
 } term_tab;
 
@@ -101,6 +104,9 @@ struct term_page {
     int count;
     int selected;
     int seq;                           /* 下一条标签的序号 */
+    /* "有新东西可画了"的回调（宿主的 cui_app_wake）。见 term_page_set_waker。 */
+    void (*wake)(void *user);
+    void *wake_user;
 };
 
 /* 命令表。help 直接打这张表，补全也用它——一处定义，两处使用。 */
@@ -174,6 +180,30 @@ static int term_cells(const char *s) {
 }
 
 static void tab_out(term_tab *t, const char *s) { cui_terminal_write(&t->term, s, -1); }
+
+/* 命令结束补一个空行：连着敲两条命令时，上一条的输出和这一条的回显挤在一起，
+ * 很难分清哪一行属于哪一次。规则是"至少隔一行"——
+ *   末行已经有内容（输出没带换行就结束了）→ 补两个换行：一个收尾、一个留白；
+ *   末行本来就是空的（大多数情况）→ 补一个换行，那一行就成了分隔用的空行。
+ * 不判断"已经有几个空行"：命令结束只在每条的末尾调一次，多补也不会累积。 */
+static void term_gap(term_tab *t) {
+    cui_terminal_buffer *b = &t->term;
+    if (!b->line_cap || b->count <= 0) return;
+    const cui_terminal_line *last = &b->lines[(b->first + b->count - 1) % b->line_cap];
+    if (last->len) tab_out(t, "\n\n");
+    else tab_out(t, "\n");
+}
+
+/* 取（必要时建）这条标签的执行环境。建的时候顺手挂上"叫醒界面"的回调：
+ * 脚本跑在终端线程里，它的输出和状态变化都不会让帧循环自己醒来（见
+ * term_vm_set_waker 的说明）。 */
+static term_vm *term_tab_vm(term_page *p, term_tab *t) {
+    if (!t->vm) {
+        t->vm = term_vm_create();
+        if (t->vm && p->wake) term_vm_set_waker(t->vm, p->wake, p->wake_user);
+    }
+    return t->vm;
+}
 
 /* 格式化后写进终端。单行最长 2 KB——终端的输出都是"一行一条信息"，真要
  * 打整篇文件用 tab_out（cat 走的是那条路），所以这里截断是安全的。 */
@@ -250,8 +280,9 @@ static void term_note_running(term_tab *t, const char *line) {
 }
 
 /* argv 是这次运行的 sys.argv：argv[0] 是脚本名（用户输入的那一段），
- * 后面是参数。顺序与 Python 的 sys.argv 一致，Lua 表下标从 1 起。 */
-static void term_run_file(term_tab *t, const char *name, int argc,
+ * 后面是参数。顺序与 Python 的 sys.argv 一致，Lua 表下标从 1 起。
+ * 作业是异步的：排上队就返回，什么时候结束由 term_vm_alive 回答。 */
+static void term_run_file(term_page *p, term_tab *t, const char *name, int argc,
                           char argv[][TERM_PATH_CAP]) {
     char abs[TERM_PATH_CAP], err[256];
     if (!term_fs_resolve(t->cwd, name, abs, sizeof abs)) {
@@ -270,8 +301,7 @@ static void term_run_file(term_tab *t, const char *name, int argc,
     char *src = term_fs_read(abs, TERM_SRC_CAP, &len, err, sizeof err);
     if (!src) { tab_error(t, "%s", err); return; }
 
-    if (!t->vm) t->vm = term_vm_create();
-    if (!t->vm) { free(src); tab_error(t, "创建执行环境失败（内存不足）"); return; }
+    if (!term_tab_vm(p, t)) { free(src); tab_error(t, "创建执行环境失败（内存不足）"); return; }
 
     /* 二维数组转指针数组：submit 收的是 const char *const *，并会自己深拷贝，
      * 所以这个临时数组的生命周期到这里结束也没关系。 */
@@ -285,9 +315,8 @@ static void term_run_file(term_tab *t, const char *name, int argc,
     if (!ok) tab_error(t, "执行队列已满（最多 4 条），等前面的跑完或按 Ctrl+C");
 }
 
-static void term_run_code(term_tab *t, const char *code) {
-    if (!t->vm) t->vm = term_vm_create();
-    if (!t->vm) { tab_error(t, "创建执行环境失败（内存不足）"); return; }
+static void term_run_code(term_page *p, term_tab *t, const char *code) {
+    if (!term_tab_vm(p, t)) { tab_error(t, "创建执行环境失败（内存不足）"); return; }
     /* 内联代码没有"脚本名"，sys.argv 是空表（跟 Python -c 不带参数一样）。 */
     if (!term_vm_submit(t->vm, "=lua", code, 0, NULL))
         tab_error(t, "执行队列已满（最多 4 条），等前面的跑完或按 Ctrl+C");
@@ -448,15 +477,20 @@ static void cmd_help(term_tab *t) {
             "  cd 只改这条终端的工作目录，不影响程序本身。\n");
 }
 
-static void term_exec(term_page *p, term_tab *t, const char *line) {
-    (void)p;
+/* 执行一条命令行。返回 true 表示这条命令结束后要补一个空行（下一条命令的回显
+ * 就不会贴着它的输出）。只有 `clear` 例外：屏幕上就剩那一行空白，补了反而奇怪。
+ * 脚本类命令也是 true——只是它要等脚本真跑完才补（见 term_page_tick）。 */
+static bool term_exec(term_page *p, term_tab *t, const char *line) {
     char argv[8][TERM_PATH_CAP];
     int argc = term_split(line, argv, 8);
-    if (argc == 0) return;
+    if (argc == 0) return false;
     const char *cmd = argv[0];
 
     if (!strcmp(cmd, "help") || !strcmp(cmd, "?")) cmd_help(t);
-    else if (!strcmp(cmd, "clear") || !strcmp(cmd, "cls")) cui_terminal_clear(&t->term);
+    else if (!strcmp(cmd, "clear") || !strcmp(cmd, "cls")) {
+        cui_terminal_clear(&t->term);
+        return false;                       /* 清屏后不再补空行：屏幕上就那一行空白 */
+    }
     else if (!strcmp(cmd, "pwd")) { tab_out(t, t->cwd); tab_out(t, "\n"); }
     else if (!strcmp(cmd, "ls") || !strcmp(cmd, "dir")) cmd_ls(t, argc, argv);
     else if (!strcmp(cmd, "cd")) cmd_cd(t, argc, argv);
@@ -471,7 +505,7 @@ static void term_exec(term_page *p, term_tab *t, const char *line) {
         else {
             term_note_running(t, line);
             /* argv[1] 是脚本名，argv[2..] 是参数：整段当作 sys.argv。 */
-            term_run_file(t, argv[1], argc - 1, argv + 1);
+            term_run_file(p, t, argv[1], argc - 1, argv + 1);
         }
     } else if (!strcmp(cmd, "lua")) {
         const char *rest = term_rest(line);
@@ -486,16 +520,17 @@ static void term_exec(term_page *p, term_tab *t, const char *line) {
             char abs[TERM_PATH_CAP];
             bool is_file = an > 0 && term_fs_resolve(t->cwd, av[0], abs, sizeof abs) &&
                            term_fs_exists(abs) && !term_fs_is_dir(abs);
-            if (is_file) { term_note_running(t, line); term_run_file(t, av[0], an, av); }
-            else term_run_code(t, rest);
+            if (is_file) { term_note_running(t, line); term_run_file(p, t, av[0], an, av); }
+            else term_run_code(p, t, rest);
         }
     } else if (term_ends_with_lua(cmd)) {
         term_note_running(t, line);
         /* 裸文件名直接执行，后面的词同样进 sys.argv。 */
-        term_run_file(t, cmd, argc, argv);
+        term_run_file(p, t, cmd, argc, argv);
     } else {
         tab_error(t, "%s: 没有这个命令（help 看全部）", cmd);
     }
+    return true;
 }
 
 /* ============================================================================
@@ -662,11 +697,25 @@ static void term_page_tick(term_page *p) {
     char buf[8192];
     for (int i = 0; i < p->count; i++) {
         term_tab *t = &p->tabs[i];
-        if (!t->vm) continue;
-        for (int budget = 8; budget > 0; budget--) {
-            size_t n = term_vm_drain(t->vm, buf, sizeof buf);
-            if (!n) break;
-            cui_terminal_write(&t->term, buf, (int)n);
+        if (t->vm) {
+            for (int budget = 8; budget > 0; budget--) {
+                size_t n = term_vm_drain(t->vm, buf, sizeof buf);
+                if (!n) break;
+                cui_terminal_write(&t->term, buf, (int)n);
+            }
+        }
+        /* 命令收尾的空行。放在这里而不是 term_body 里：命令是在**绘制过程中**
+         * 提交的，那一帧的终端节点已经按旧缓冲建好了，此时往缓冲里塞换行，
+         * 视图的"总行数/滚动位置"要等下一帧才认。隔一帧补没有任何视觉差别
+         * （16 ms），却省掉一类"空行偶尔不跟着滚动"的怪现象。
+         *
+         * 等两个条件：脚本结束（alive 假）且输出搬干净（!pending）。后者是必须
+         * 的——"完成，用时 …"那句是终端线程在作业收尾时打的，比 alive 变 false
+         * 只早一点点，空行插在它前面就变成了"输出还没说完就断了"。 */
+        if (t->gap_pending &&
+            (!t->vm || (!term_vm_alive(t->vm) && !term_vm_pending(t->vm)))) {
+            t->gap_pending = false;
+            term_gap(t);
         }
     }
 }
@@ -726,7 +775,11 @@ static void term_body(cui_ctx *ui, term_page *p, term_tab *t) {
                                           .complete_user = &ctx,
                                           .input_locked = locked,
                                           .locked_text = t->running);
-    if (tr.command && !locked) term_exec(p, t, tr.command);
+    if (tr.command && !locked) {
+        /* 命令结束补一个空行（下一条命令的回显不会贴着这次的输出）。脚本是
+         * 异步的，真正补的时机由 term_page_tick 看 alive 决定；这里只记一笔。 */
+        if (term_exec(p, t, tr.command)) t->gap_pending = true;
+    }
     if (tr.interrupt) {
         /* 走到这里说明"没有选区"（有选区的话组件自己复制了）。有脚本在跑就
          * 中断它；否则组件已经把输入行清掉，这里什么都不用做。
@@ -787,6 +840,16 @@ term_page *term_page_create(void) {
     p->selected = 0;
     if (tab_add(p) < 0) { free(p); return NULL; }
     return p;
+}
+
+void term_page_set_waker(term_page *p, void (*wake)(void *user), void *user) {
+    if (!p) return;
+    p->wake = wake;
+    p->wake_user = user;
+    /* 已经建好的执行环境（之前跑过脚本的标签）也要换上，否则那个标签还是
+     * "哑"的：设 waker 之后再跑脚本才有实时刷新。 */
+    for (int i = 0; i < p->count; i++)
+        if (p->tabs[i].vm) term_vm_set_waker(p->tabs[i].vm, wake, user);
 }
 
 void term_page_destroy(term_page *p) {
