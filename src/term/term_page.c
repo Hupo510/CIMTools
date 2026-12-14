@@ -90,6 +90,9 @@ typedef struct term_tab {
     cui_terminal_line *lines;
     cui_terminal_buffer term;
     term_vm *vm;                       /* 懒建：只敲 ls 的标签不起 Lua 线程 */
+    /* 正在跑的那条命令（用户敲的原样）。脚本跑着的时候输入行用它当灰字提示，
+     * 让用户一眼看到"卡在哪条命令上"——空输入框只会让人以为终端挂了。 */
+    char running[TERM_PATH_CAP];
     int seq;                           /* 身份序号，用来派生 id */
 } term_tab;
 
@@ -113,12 +116,12 @@ static const term_cmd k_cmds[] = {
     { "pwd",   "",              "显示当前工作目录" },
     { "cat",   "<文件>",        "把文件内容打到终端" },
     { "mkdir", "<目录>",        "新建目录" },
-    { "rm",    "[-r] <路径>…",  "删除文件或目录；-r 递归删目录" },
+    { "rm",    "[-r] <路径>...",  "删除文件或目录；-r 递归删目录" },
     { "mv",    "<源> <目标>",   "移动或改名（跨盘也行）" },
     { "cp",    "<源> <目标>",   "复制文件" },
     { "echo",  "<文本>",        "原样输出后面的文字" },
-    { "lua",   "<代码|文件>",   "执行一段 Lua 代码；参数是文件时执行该文件" },
-    { "run",   "<文件.lua>",    "执行 Lua 脚本（等价于直接输入文件名）" },
+    { "lua",   "<代码|文件> [参数...]", "执行一段 Lua 代码；参数是文件时执行该文件并传参" },
+    { "run",   "<文件.lua> [参数...]",  "执行 Lua 脚本（等价于直接输入文件名）" },
     { "clear", "",              "清屏（Ctrl+L 也行）" },
     { "help",  "",              "这份说明" },
 };
@@ -240,7 +243,16 @@ static bool term_ends_with_lua(const char *s) {
  *  三、跑脚本 / 跑代码
  * ==========================================================================*/
 
-static void term_run_file(term_tab *t, const char *name) {
+/* 记下"正在跑的命令"，供输入行显示灰字。锁输入只在 lua 作业运行期间，
+ * 所以只有走 term_run_* 的路径要调它。 */
+static void term_note_running(term_tab *t, const char *line) {
+    snprintf(t->running, sizeof t->running, "%s", line);
+}
+
+/* argv 是这次运行的 sys.argv：argv[0] 是脚本名（用户输入的那一段），
+ * 后面是参数。顺序与 Python 的 sys.argv 一致，Lua 表下标从 1 起。 */
+static void term_run_file(term_tab *t, const char *name, int argc,
+                          char argv[][TERM_PATH_CAP]) {
     char abs[TERM_PATH_CAP], err[256];
     if (!term_fs_resolve(t->cwd, name, abs, sizeof abs)) {
         tab_error(t, "路径太长：%s", name);
@@ -261,8 +273,14 @@ static void term_run_file(term_tab *t, const char *name) {
     if (!t->vm) t->vm = term_vm_create();
     if (!t->vm) { free(src); tab_error(t, "创建执行环境失败（内存不足）"); return; }
 
+    /* 二维数组转指针数组：submit 收的是 const char *const *，并会自己深拷贝，
+     * 所以这个临时数组的生命周期到这里结束也没关系。 */
+    const char *av[8];
+    int n = argc < 8 ? argc : 8;
+    for (int i = 0; i < n; i++) av[i] = argv[i];
+
     /* chunkname 用文件名：报错就是 "modbus.lua:12: ..."，和串口页一致 */
-    bool ok = term_vm_submit(t->vm, term_fs_leaf(abs), src);
+    bool ok = term_vm_submit(t->vm, term_fs_leaf(abs), src, n, av);
     free(src);
     if (!ok) tab_error(t, "执行队列已满（最多 4 条），等前面的跑完或按 Ctrl+C");
 }
@@ -270,7 +288,8 @@ static void term_run_file(term_tab *t, const char *name) {
 static void term_run_code(term_tab *t, const char *code) {
     if (!t->vm) t->vm = term_vm_create();
     if (!t->vm) { tab_error(t, "创建执行环境失败（内存不足）"); return; }
-    if (!term_vm_submit(t->vm, "=lua", code))
+    /* 内联代码没有"脚本名"，sys.argv 是空表（跟 Python -c 不带参数一样）。 */
+    if (!term_vm_submit(t->vm, "=lua", code, 0, NULL))
         tab_error(t, "执行队列已满（最多 4 条），等前面的跑完或按 Ctrl+C");
 }
 
@@ -419,8 +438,11 @@ static void cmd_help(term_tab *t) {
             "\n\x1b[1m脚本\x1b[0m\n"
             "  直接输入文件名执行，例如 \x1b[36mexamples\\sys-bus.lua\x1b[0m；"
             "\x1b[36mlua <代码>\x1b[0m 直接跑一段代码。\n"
-            "  脚本在自己的线程里跑，界面不会卡；\x1b[1mCtrl+C\x1b[0m 中断，"
-            "选中文本时 Ctrl+C 是复制。\n"
+            "  参数走 \x1b[36msys.argv\x1b[0m：\x1b[36mfoo.lua a b\x1b[0m 里 "
+            "[1] 是脚本名、[2] 起是参数（下标从 1 起，顺序同 Python）。\n"
+            "  脚本用 \x1b[36msys.exit(code)\x1b[0m 结束：数字当退出码，字符串当错误报。\n"
+            "  脚本在自己的线程里跑，界面不会卡；跑着的时候输入行是锁的，"
+            "\x1b[1mCtrl+C\x1b[0m 中断，选中文本时 Ctrl+C 是复制。\n"
             "\n\x1b[1m提示\x1b[0m\n"
             "  Tab 补全文件名与命令；↑ ↓ 翻历史；Ctrl+L 清屏。\n"
             "  cd 只改这条终端的工作目录，不影响程序本身。\n");
@@ -445,23 +467,32 @@ static void term_exec(term_page *p, term_tab *t, const char *line) {
     else if (!strcmp(cmd, "cp") || !strcmp(cmd, "copy")) cmd_cp(t, argc, argv);
     else if (!strcmp(cmd, "echo")) { tab_out(t, term_rest(line)); tab_out(t, "\n"); }
     else if (!strcmp(cmd, "run")) {
-        if (argc < 2) tab_error(t, "用法：run <文件.lua>");
-        else term_run_file(t, argv[1]);
+        if (argc < 2) tab_error(t, "用法：run <文件.lua> [参数...]");
+        else {
+            term_note_running(t, line);
+            /* argv[1] 是脚本名，argv[2..] 是参数：整段当作 sys.argv。 */
+            term_run_file(t, argv[1], argc - 1, argv + 1);
+        }
     } else if (!strcmp(cmd, "lua")) {
         const char *rest = term_rest(line);
         if (!rest[0]) {
             tab_out(t, "Lua 5.4（终端环境：sys / json / regex / bytes / http，无串口）\n");
         } else {
-            /* 参数是文件就跑文件，否则当代码。判断依据是"这个路径存在"，
-             * 因为 `lua print(1)` 里的 print(1) 不会是个文件。 */
+            /* 第一个词可能是文件，其余是传给它的参数；不是文件就整段当代码。
+             * 判断依据是"这个路径存在"，因为 `lua print(1)` 里的 print(1)
+             * 不会是个文件。代码模式不拆参数——引号、逗号都得原样留着。 */
+            char av[8][TERM_PATH_CAP];
+            int an = term_split(rest, av, 8);
             char abs[TERM_PATH_CAP];
-            bool is_file = term_fs_resolve(t->cwd, rest, abs, sizeof abs) &&
+            bool is_file = an > 0 && term_fs_resolve(t->cwd, av[0], abs, sizeof abs) &&
                            term_fs_exists(abs) && !term_fs_is_dir(abs);
-            if (is_file) term_run_file(t, rest);
+            if (is_file) { term_note_running(t, line); term_run_file(t, av[0], an, av); }
             else term_run_code(t, rest);
         }
     } else if (term_ends_with_lua(cmd)) {
-        term_run_file(t, cmd);                       /* 裸文件名直接执行 */
+        term_note_running(t, line);
+        /* 裸文件名直接执行，后面的词同样进 sys.argv。 */
+        term_run_file(t, cmd, argc, argv);
     } else {
         tab_error(t, "%s: 没有这个命令（help 看全部）", cmd);
     }
@@ -683,15 +714,18 @@ static void term_body(cui_ctx *ui, term_page *p, term_tab *t) {
     term_complete_ctx ctx = { t };
     char id[32];
     snprintf(id, sizeof id, "term/%d", t->seq);
-    /* 命令串行：上一条还在跑（含排队）就锁住输入行。界面线程里同步跑的文件
-     * 命令天然串行，这里锁的是提交给终端线程的 Lua 作业。 */
-    bool locked = t->vm && term_vm_busy(t->vm);
+    /* "命令还没结束"就锁输入：正在跑的 chunk、排队的作业、没跑完的 sys.task
+     * 都算。只有订阅不算——那是"留了个耳朵"，不是命令还在跑（见
+     * term_vm_alive 的说明）。锁住时输入行显示正在跑的那条命令，用户能看出
+     * 卡在哪一步，而不是面对一个空输入框。 */
+    bool locked = t->vm && term_vm_alive(t->vm);
     cui_terminal_result tr = cui_terminal(ui, id, &t->term,
                                           .height = -1,          /* 吃满剩余高度 */
                                           .prompt = prompt,
                                           .complete = term_complete,
                                           .complete_user = &ctx,
-                                          .input_locked = locked);
+                                          .input_locked = locked,
+                                          .locked_text = t->running);
     if (tr.command && !locked) term_exec(p, t, tr.command);
     if (tr.interrupt) {
         /* 走到这里说明"没有选区"（有选区的话组件自己复制了）。有脚本在跑就
@@ -713,10 +747,16 @@ static void term_status(cui_ctx *ui, term_page *p, term_tab *t) {
             cui_status_bar_text(ui, "运行中 · Ctrl+C 中断", .icon = CUI_CODICON_PLAY,
                                 .tone = CUI_TONE_WARNING);
         else if (t && t->vm && term_vm_alive(t->vm))
-            /* 顶层代码跑完了，但脚本用 sys.task / sys.subscribe 留在后台——
-             * 这时报"就绪"会让人以为脚本已经停了。 */
+            /* 顶层代码跑完了，但脚本用 sys.task 留在后台——这时报"就绪"会让
+             * 人以为脚本已经停了，输入行也还锁着。 */
             cui_status_bar_text(ui, "后台运行 · Ctrl+C 停止", .icon = CUI_CODICON_PLAY,
-                                .tooltip = "脚本已返回，但还有任务/订阅在跑",
+                                .tooltip = "顶层代码已返回，但还有任务在跑",
+                                .tone = CUI_TONE_WARNING);
+        else if (t && t->vm && term_vm_watching(t->vm))
+            /* 脚本已经结束，只留下 sys.subscribe 的回调：输入行是解锁的，
+             * 但"订阅还活着"要让人知道（串口来数据就会跑回调）。 */
+            cui_status_bar_text(ui, "监听中 · Ctrl+C 停止订阅", .icon = CUI_CODICON_PLAY,
+                                .tooltip = "脚本已结束，仍有订阅在响应主题",
                                 .tone = CUI_TONE_WARNING);
         else
             cui_status_bar_text(ui, p->count > 1 ? "就绪 · 每页独立环境" : "就绪",

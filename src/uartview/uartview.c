@@ -175,8 +175,14 @@ void uartview_page_tick(cui_ctx *ui, uv_page *p) {
          * 脚本里的 wait 就会拖到下一次鼠标动才回来。 */
         if (a->lua_vm) {
             lua_ext_pump(a->lua_vm, now);
-            uint64_t due = lua_ext_next_due(a->lua_vm);
-            if (due && (!next_due || due < next_due)) next_due = (ULONGLONG)due;
+            /* 脚本在协程里 sys.exit：pump 之后统一收尾（这里已脱离 resume，
+             * 可以安全地 stop_all + close）。收掉之后这个块不能再碰 lua_vm。 */
+            if (lua_ext_exit_pending(a->lua_vm)) {
+                uv_lua_exit_cleanup(p, a, a->lua_vm);
+            } else {
+                uint64_t due = lua_ext_next_due(a->lua_vm);
+                if (due && (!next_due || due < next_due)) next_due = (ULONGLONG)due;
+            }
         }
 
         /* ---- 发送按钮的"转一圈" ----

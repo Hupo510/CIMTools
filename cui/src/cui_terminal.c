@@ -299,6 +299,7 @@ typedef struct { uint64_t line; uint32_t col; } cui__tm_pos;   /* line number (t
 typedef struct {
     double top;                    /* first row in view */
     bool follow, init, selecting, has_sel;
+    bool was_locked;               /* 上一帧输入行是否被锁：用来在解禁那一帧清空 */
     cui__tm_pos a, b;              /* selection: anchor and moving end */
     char input[1024];
     char hist[32][256]; int hn, hpos; bool browsing;
@@ -663,12 +664,22 @@ static cui_terminal_result cui__terminal_ex_body(cui_ctx *ui, const char *id_str
         cui__open(ui, row);
         bool locked = o->input_locked;
         if (locked) {
-            /* 上一条命令还在跑：输入行收成空行，只留提示。焦点仍留在输入框上
-             * （Ctrl+C 要送到组件），read_only 让键入和粘贴都进不来。 */
+            /* 锁住时输入行显示正在跑的那条命令（灰字、只读、无插入符）：用户
+             * 一眼能看到卡在什么上面，而不是对着一个空白但敲不进去的框。
+             * 调用方没给 locked_text 时退回占位提示。 */
+            const char *txt = o->locked_text ? o->locked_text : "";
+            if (strcmp(st->input, txt) != 0) {
+                snprintf(st->input, sizeof st->input, "%s", txt);
+                cui_edit_state *le = cui_state(ui, fid, sizeof(cui_edit_state));
+                le->cursor = le->anchor = (int)strlen(st->input);
+            }
+        } else if (st->was_locked) {
+            /* 刚解禁（脚本结束或 Ctrl+C）：清掉灰字，恢复空白输入框。 */
             st->input[0] = 0;
             cui_edit_state *le = cui_state(ui, fid, sizeof(cui_edit_state));
             le->cursor = le->anchor = 0;
         }
+        st->was_locked = locked;
         const char *prompt = o->prompt ? o->prompt : "$ ";
         cui_color pc = locked ? CUI_C(ui, TEXT_MUTED)
                               : (ui->accent == CUI_ACCENT_NEUTRAL ? CUI_C(ui, TEXT_SECONDARY) : CUI_C(ui, ACCENT));
@@ -678,7 +689,9 @@ static cui_terminal_result cui__terminal_ex_body(cui_ctx *ui, const char *id_str
         memset(&io, 0, sizeof io);
         io.width = CUI_FILL;
         io.read_only = locked;
-        if (locked) io.placeholder = "运行中…（Ctrl+C 中断）";
+        io.caret_hidden = locked;      /* 只读展示：内容在，但不闪插入符 */
+        if (locked && !st->input[0]) io.placeholder = "运行中…（Ctrl+C 中断）";
+        if (locked) io.color = CUI_C(ui, TEXT_MUTED);
         ui->tf_override = true; ui->tf_font = CUI_FONT_MONO; ui->tf_size = size;
         int f = cui__text_field(ui, fid, st->input, sizeof st->input, &io, false, 1, NULL);
         if (f & CUI_CHANGED) st->browsing = false;

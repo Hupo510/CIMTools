@@ -196,6 +196,30 @@ void uv_lua_note(uv_lua_state *s, const char *fmt, ...) {
     s->note_until = GetTickCount64() + 2000;   /* 顶栏只有一格：别让 note 占着行列不还 */
 }
 
+/* sys.exit 的收尾（串口页）。脚本自己决定退出时，虚拟机不该继续留着：协程与
+ * 订阅都收掉，然后关掉——效果和用户点 ❚❚ 一致。
+ *
+ * vm 由调用方传进来而不是读 a->lua_vm：启动阶段就 sys.exit 的脚本，虚拟机还
+ * 没挂到 a 上（a->lua_vm 是在 run 成功之后才赋值的）。
+ *
+ * 返回 true 表示确实处理了一次退出（调用方不用再报"启动失败"）。 */
+bool uv_lua_exit_cleanup(uv_page *p, uv_port *a, lua_ext_vm *vm) {
+    if (!vm || !lua_ext_exit_pending(vm)) return false;
+    int code = lua_ext_exit_code(vm);
+    const char *msg = lua_ext_exit_message(vm);
+    char name[128];
+    snprintf(name, sizeof name, "%s", a->lua_script[0] ? a->lua_script : "(脚本)");
+    lua_ext_stop_all(vm);
+    if (msg && msg[0]) uv_lua_log(a, "脚本 %s 退出：%s", name, msg);
+    else if (code) uv_lua_log(a, "脚本 %s 退出，代码 %d", name, code);
+    else uv_lua_log(a, "脚本 %s 已退出", name);
+    bool attached = a->lua_vm == vm;
+    if (attached) { a->lua_vm = NULL; a->lua_script[0] = 0; }
+    lua_ext_close(vm);
+    uv_lua_note(&p->lua, attached ? "已停止 %s 上的脚本" : "脚本已退出", a->name);
+    return true;
+}
+
 /* 一个目录下的条目，先收集再排序：目录在前、名字不区分大小写，和资源管理器
  * 一个顺序。收集时就要定下来，否则一边 FindNextFile 一边插节点，兄弟链的顺序
  * 就跟着文件系统返回顺序走了。 */
@@ -837,6 +861,9 @@ void uv_lua_run_toggle(uv_page *p, uv_port *a) {
     char err[512];
     if (!lua_ext_run(vm, s->nodes[s->sel].rel, s->src, GetTickCount64(),
                      err, sizeof err)) {
+        /* sys.exit：脚本自己决定退出，不是"启动失败"。收尾（打日志、关虚拟机）
+         * 走统一那条路，err 这时候是空串，不能拿它拼提示。 */
+        if (uv_lua_exit_cleanup(p, a, vm)) return;
         uv_lua_log(a, "脚本 %s 启动失败：%s", a->lua_script, err);
         a->lua_script[0] = 0;
         lua_ext_close(vm);

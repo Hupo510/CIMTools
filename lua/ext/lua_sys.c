@@ -203,9 +203,13 @@ static void lex_task_remove(lua_ext_vm *vm, lex_task *target) {
  * 根本不必等它跑起来。
  *
  * 只能在虚拟机自己的线程里、且不在 resume 中的时刻调用（宿主通常在自己的
- * 循环里看到"该停"之后调）。 */
-void lua_ext_stop_all(lua_ext_vm *vm) {
-    if (!vm || !vm->L) return;
+ * 循环里看到"该停"之后调）。
+ *
+ * 返回是否真的收掉了东西：宿主据此决定要不要打"已停止"（只有订阅、没有
+ * 协程时 `lua_ext_alive` 是 false，但订阅确实被这一下清掉了，该说一声）。 */
+bool lua_ext_stop_all(lua_ext_vm *vm) {
+    if (!vm || !vm->L) return false;
+    bool had = vm->task_count > 0 || vm->sub_count > 0;
     while (vm->tasks) lex_task_remove(vm, vm->tasks);
     for (int i = 0; i < vm->sub_count; i++) {
         if (vm->subs[i].fn_ref != LUA_NOREF)
@@ -214,9 +218,11 @@ void lua_ext_stop_all(lua_ext_vm *vm) {
     }
     vm->sub_count = 0;
     vm->deadline = 0;
+    return had;
 }
 
-static lex_task *lex_task_add(lua_ext_vm *vm, lua_State *co, int ref, int narg) {    if (vm->task_count >= LEX_TASK_MAX) {
+static lex_task *lex_task_add(lua_ext_vm *vm, lua_State *co, int ref, int narg) {
+    if (vm->task_count >= LEX_TASK_MAX) {
         luaL_unref(vm->L, LUA_REGISTRYINDEX, ref);
         lex_fail(vm, "协程数量已达上限（%d），这次 sys.task / 订阅回调被丢弃", LEX_TASK_MAX);
         return NULL;
@@ -314,6 +320,13 @@ static void lex_task_resume(lua_ext_vm *vm, lex_task *t) {
         return;
     }
     if (st != LUA_OK) {
+        /* sys.exit 也是"抛错"，但它不是脚本错误：退出码/信息已经记在 vm 上，
+         * 由宿主统一报告并收掉其它协程。这里只把任务标死，不能顺手报错。 */
+        if (vm->exit_pending) {
+            lua_settop(co, 0);
+            t->state = LEX_TASK_DEAD;
+            return;
+        }
         const char *msg = lua_tostring(co, -1);
         lex_fail(vm, "脚本错误：%s", msg ? msg : "未知错误");
         lua_settop(co, 0);
@@ -555,12 +568,46 @@ static int lex_l_task(lua_State *L) {
     return 0;
 }
 
+/* sys.exit(code)：结束当前脚本。
+ *
+ *   无参 / nil  → 退出码 0
+ *   number      → 退出码取整数部分
+ *   string      → 当错误信息报（退出码 1）
+ *   其它类型    → tostring 之后当错误信息（与 print 的宽容一致）
+ *
+ * 真正干的事只有一件：抛一个 Lua 错误把当前这一段立刻掐断。**收尾交给宿主**
+ * ——停掉其它协程、打印结果、清状态，全都不能在 resume 里做（从订阅回调里
+ * exit 时正处在嵌套 resume 中，这时释放任务表就是 use-after-free）。 */
+static int lex_l_exit(lua_State *L) {
+    lua_ext_vm *vm = lex_vm(L);
+    int code = 0;
+    int t = lua_gettop(L) >= 1 ? lua_type(L, 1) : LUA_TNONE;
+    vm->exit_msg[0] = 0;
+    if (t == LUA_TSTRING) {
+        snprintf(vm->exit_msg, sizeof vm->exit_msg, "%s", lua_tostring(L, 1));
+        code = 1;
+    } else if (t == LUA_TNUMBER) {
+        code = (int)lua_tointeger(L, 1);
+    } else if (t != LUA_TNONE && t != LUA_TNIL) {
+        const char *s = luaL_tolstring(L, 1, NULL);   /* push 一份字符串 */
+        snprintf(vm->exit_msg, sizeof vm->exit_msg, "%s", s ? s : "退出");
+        code = 1;
+    }
+    vm->exit_code = code;
+    vm->exit_pending = true;
+    /* 用 lua_error 而不是 luaL_error：后者会加上 "文件:行:" 前缀，而这条消息
+     * 只用来让 Lua 停下，宿主要看的是 vm->exit_msg。 */
+    lua_pushliteral(L, "__lex_exit__");
+    return lua_error(L);
+}
+
 static const luaL_Reg lex_sys_funcs[] = {
     { "publish",   lex_l_publish },
     { "subscribe", lex_l_subscribe },
     { "request",   lex_l_request },
     { "task",      lex_l_task },
     { "wait",      lex_l_wait },
+    { "exit",      lex_l_exit },
     { NULL, NULL }
 };
 
@@ -620,6 +667,10 @@ lua_ext_vm *lua_ext_open(const lua_ext_host *host) {
     lua_newtable(vm->L);
     lua_pushlightuserdata(vm->L, vm);
     luaL_setfuncs(vm->L, lex_sys_funcs, 1);
+    /* sys.argv 先建空表：没有参数时也不该是 nil，脚本里 `#sys.argv` 和
+     * `ipairs` 就不用先判空。跑脚本前 lua_ext_set_argv 会填它。 */
+    lua_newtable(vm->L);
+    lua_setfield(vm->L, -2, "argv");
     lua_setglobal(vm->L, "sys");
 
     lex_serial_register(vm);
@@ -660,8 +711,19 @@ bool lua_ext_run(lua_ext_vm *vm, const char *chunkname, const char *src,
         lua_settop(vm->L, 0);
         return false;
     }
+    /* 顶层 chunk 跑起来这一段也要算"没结束"：脚本可能还没建协程，只有这个
+     * 信号能回答"命令还在跑吗"（见 lua_ext_alive）。 */
+    vm->in_run = true;
     st = lua_pcall(vm->L, 0, 0, 0);
+    vm->in_run = false;
     if (st != LUA_OK) {
+        /* sys.exit：码/信息在 vm->exit_pending 上，不是错误。返回 false 让宿主
+         * 走"已退出"的分支（它看 exit_pending 决定打什么，不会当成脚本错误）。 */
+        if (vm->exit_pending) {
+            lua_settop(vm->L, 0);
+            if (err && errcap) err[0] = 0;
+            return false;
+        }
         const char *msg = lua_tostring(vm->L, -1);
         if (err && errcap) snprintf(err, errcap, "%s", msg ? msg : "运行失败");
         lua_settop(vm->L, 0);
@@ -702,11 +764,50 @@ uint64_t lua_ext_next_due(const lua_ext_vm *vm) {
 }
 
 bool lua_ext_alive(const lua_ext_vm *vm) {
-    /* 三种"还活着"：没跑完的协程、还挂着的订阅、在途的 HTTP 请求。
-     * 订阅单独算一类——`sys.subscribe("serial/rx", f)` 之后脚本顶层就返回了，
-     * 任务表是空的，但串口来数据时它还会跑，不能说"停了"。 */
+    /* "还在跑"= 有没跑完的协程，或有在途的 HTTP 请求（后者一定对应一个
+     * WAIT_HTTP 协程，留在这里是双重保险）。
+     *
+     * **订阅不算**：`sys.subscribe("serial/rx", f)` 之后脚本顶层就返回了，
+     * 没有协程、没有正在执行的函数——按"脚本是否结束"的标准它就是结束了。
+     * 订阅只是留了个回调，把它算成"运行中"会让终端永远解锁不了输入
+     * （见 lua_ext_subscribed：那是另一条信息，不能混进来）。 */
     if (!vm) return false;
-    return vm->task_count > 0 || vm->sub_count > 0 || vm->http_busy > 0;
+    return vm->in_run || vm->task_count > 0 || vm->http_busy > 0;
+}
+
+bool lua_ext_subscribed(const lua_ext_vm *vm) {
+    return vm && vm->sub_count > 0;
+}
+
+/* ---- 命令行参数 ---- */
+
+void lua_ext_set_argv(lua_ext_vm *vm, int argc, const char *const *argv) {
+    if (!vm || !vm->L) return;
+    lua_State *L = vm->L;
+    int top = lua_gettop(L);
+    lua_getglobal(L, "sys");
+    if (!lua_istable(L, -1)) { lua_settop(L, top); return; }
+    lua_newtable(L);
+    for (int i = 0; i < argc; i++) {
+        const char *s = argv && argv[i] ? argv[i] : "";
+        lua_pushstring(L, s);
+        lua_rawseti(L, -2, i + 1);
+    }
+    /* 顺手挂一个零基视图？不加：两种下标并存只会让脚本更难读。Lua 下标从 1
+     * 起，顺序与 Python 的 argv 一致（[1] 脚本名，[2..] 参数）。 */
+    lua_setfield(L, -2, "argv");
+    lua_settop(L, top);
+}
+
+bool lua_ext_exit_pending(const lua_ext_vm *vm) { return vm && vm->exit_pending; }
+int lua_ext_exit_code(const lua_ext_vm *vm) { return vm ? vm->exit_code : 0; }
+const char *lua_ext_exit_message(const lua_ext_vm *vm) { return vm ? vm->exit_msg : ""; }
+
+void lua_ext_clear_exit(lua_ext_vm *vm) {
+    if (!vm) return;
+    vm->exit_pending = false;
+    vm->exit_code = 0;
+    vm->exit_msg[0] = 0;
 }
 
 void lua_ext_feed_rx(lua_ext_vm *vm, const char *data, size_t len) {

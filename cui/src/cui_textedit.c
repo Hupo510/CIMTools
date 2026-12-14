@@ -23,6 +23,7 @@ typedef struct {
     int len;
     int cursor, anchor;
     bool focused, password, multiline;
+    bool caret_on;             /* 只读展示时关掉插入符：选区照画，光标不闪 */
     float scroll_x, scroll_y;
     double caret_phase;
     cui_font font;
@@ -113,7 +114,7 @@ static void cui__paint_edit(cui_ctx *ui, cui_node *n, void *data) {
         }
         y += cui__text_center_offset(ui,p->font,p->size,shown,shown_len);
         cui__draw_text_line(ui, p->font, p->size, x, y, p->text, shown, shown_len, false);
-        if (p->focused && s1 == s0) {
+        if (p->focused && p->caret_on && s1 == s0) {
             float blink = 0.5f + 0.5f * cosf((float)p->caret_phase * 2.0f * CUI_PI / 1.06f);
             float a = blink > 0.35f ? 1.0f : 0.0f;
             if (p->caret_phase < 0.5) a = 1;
@@ -154,7 +155,7 @@ static void cui__paint_edit(cui_ctx *ui, cui_node *n, void *data) {
                 }
             }
             cui__draw_text_line(ui, p->font, p->size, r.x, ty, p->text, line, ll, false);
-            if (p->focused && s0 == s1) {
+            if (p->focused && p->caret_on && s0 == s1) {
                 bool here = p->cursor >= L->start && (p->cursor < L->end || (p->cursor == L->end && (k == p->line_count - 1 || p->lines[k + 1].start > L->end)));
                 if (k + 1 < p->line_count && p->cursor == p->lines[k + 1].start && p->cursor == L->end) here = false;
                 if (here) {
@@ -910,6 +911,7 @@ int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_inp
     p->len = len;
     p->cursor = e->cursor; p->anchor = e->anchor;
     p->focused = ui->focus == id;
+    p->caret_on = !o->caret_hidden;
     p->password = password;
     p->multiline = multiline;
     p->scroll_x = e->scroll_x; p->scroll_y = e->scroll_y;

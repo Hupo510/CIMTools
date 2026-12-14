@@ -81,24 +81,56 @@ void lua_ext_pump(lua_ext_vm *vm, uint64_t now_ms);
  * 注意 HTTP 请求**不出现在这里**——它什么时候回来无法预约，靠 host.wake。 */
 uint64_t lua_ext_next_due(const lua_ext_vm *vm);
 
-/* 虚拟机里还有"活的东西"吗：没跑完的协程（sys.task）、订阅者、在途请求。
+/* 虚拟机里还有"活的东西"吗：没跑完的协程、在途请求。
  *
  * 用来回答界面上的"这个脚本到底停了没有"：`lua_ext_run` 返回只说明**顶层代码**
  * 跑完了，一个 `sys.task(function() while true do sys.wait(2000) ... end end)`
  * 的脚本会立刻返回，但之后每隔两秒还在打印。只看 run 的返回值的话，界面会
  * 显示"就绪"，用户以为脚本已经停了。
  *
+ * **订阅不算**（这是与"后台还在跑"分开的一条语义）：`sys.subscribe` 只是挂一个
+ * 回调，没有协程、没有正在执行的函数，脚本本身已经结束了；它更像"留了个耳朵"，
+ * 不能因此让终端一直以为命令没跑完。串口页的状态行要区分"有订阅"时自己看
+ * `lua_ext_subscribed`。
+ *
  * **只能在虚拟机自己的线程里调**（它读的是 lua_State 旁边的任务表，没有加锁）。
  * 宿主若要从别的线程问，自己缓存一份（见 term_vm_alive）。 */
 bool lua_ext_alive(const lua_ext_vm *vm);
 
+/* 有没有挂着的订阅（`sys.subscribe`）。与 alive 分开：订阅是"常驻能力"，
+ * 不是"脚本还在跑"，界面可以据此显示"监听中"而不是"运行中"。 */
+bool lua_ext_subscribed(const lua_ext_vm *vm);
+
 /* 一次收掉所有后台协程、订阅与定时任务（不清主题缓存、不拆 HTTP 客户端）。
+ * 返回 true 表示确实收掉了东西（宿主据此决定要不要提示）。
  *
  * 给"停止脚本"用：守卫钩子按指令数触发，对"睡在 sys.wait 里、每次只跑几十条
  * 指令"的脚本要好几秒才响应；这种情况直接丢弃协程才是对的。
  *
  * **只能在虚拟机自己的线程里、且不在 resume 中的时刻调用。** */
-void lua_ext_stop_all(lua_ext_vm *vm);
+bool lua_ext_stop_all(lua_ext_vm *vm);
+
+/* ---- 命令行参数与退出 ---- */
+
+/* 设置 sys.argv（跑脚本前调用）。Lua 下标从 1 起：
+ *   sys.argv[1] = 脚本名（用户输入的那一段，不是展开后的绝对路径）
+ *   sys.argv[2..] = 参数
+ * 顺序与 Python 的 sys.argv 相同，只是下标从 1 开始（Lua 表的惯例）。
+ * argc 为 0 时清成空表。只能在虚拟机自己的线程里调。 */
+void lua_ext_set_argv(lua_ext_vm *vm, int argc, const char *const *argv);
+
+/* `sys.exit` 的收尾。脚本调过 sys.exit 时 pending 为真——**不管它是从顶层
+ * chunk、sys.task 还是订阅回调里调用的**，宿主都要在拿回控制权后处理：
+ * 按 message/code 报告，然后 `lua_ext_stop_all` + `lua_ext_clear_exit`。
+ *
+ * 为什么要宿主收尾而不是在 sys.exit 里直接清干净：Lua 侧只能抛错终止当前
+ * 这一段，而 `stop_all` 会释放 registry 引用与协程，**不能在 resume 进行中做**
+ * （从订阅回调里 exit 时正处在嵌套 resume 里）。 */
+bool lua_ext_exit_pending(const lua_ext_vm *vm);
+int lua_ext_exit_code(const lua_ext_vm *vm);
+/* sys.exit 传字符串时的错误文本（空串表示退出码模式）。 */
+const char *lua_ext_exit_message(const lua_ext_vm *vm);
+void lua_ext_clear_exit(lua_ext_vm *vm);
 
 /* 串口收到的字节投给虚拟机：发布到 serial/rx。没有订阅者时数据就丢掉
  * （脚本运行时本来就不往日志视图里刷）。 */

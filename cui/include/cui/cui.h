@@ -762,6 +762,9 @@ typedef struct cui_input_opts {
      * 看着像表格；而它又确实是可编辑的，所以聚焦时那圈边得回来。边框始终留 1 点
      * 占位（只是透明），收掉会让控件在聚焦那一刻宽出 2 点、整行跟着挪。 */
     bool quiet;
+    /* 不画插入符。给"只读展示"用：内容在、能选中复制，但没有那个闪烁的光标，
+     * 一眼就知道敲不进去（终端跑脚本时输入行显示的"正在执行的命令"就是它）。 */
+    bool caret_hidden;
 } cui_input_opts;
 
 /* 单行文本字段。返回 CUI_CHANGED / CUI_SUBMITTED（Enter）标志。 */
@@ -3797,11 +3800,14 @@ typedef struct cui_terminal_opts {
      * 回调在界面线程里被调用，与其它 Lua/宿主状态无关。 */
     bool (*complete)(void *user, cui_terminal_buffer *t, const char *line, char *out, size_t cap);
     void *complete_user;
-    /* 输入行暂时不可用（上一条命令还在跑）。置位时输入行只显示占位提示：
-     * 不接受键入/粘贴、不接受 Enter、也不触发 Tab 补全，但**仍然可聚焦**——
-     * Ctrl+C 要能送到组件，否则"锁住输入"会把唯一的中断手段也一起锁掉。
-     * 与 `no_input` 的区别是它保留这一行，只是空着并给出原因。 */
+    /* 输入行暂时不可用（上一条命令还在跑）。置位时输入行不接受键入/粘贴/
+     * Enter、也不触发 Tab 补全，但**仍然可聚焦**——Ctrl+C 要能送到组件，
+     * 否则"锁住输入"会把唯一的中断手段也一起锁掉。
+     * 与 `no_input` 的区别是它保留这一行，只是空着或显示 `locked_text`。 */
     bool input_locked;
+    /* 锁住时显示在输入行的文本（灰字、只读、无插入符）。调用方通常传"正在
+     * 跑的那条命令"，用户一眼能看到卡在什么上面；为 NULL 时只显示占位提示。 */
+    const char *locked_text;
 } cui_terminal_opts;
 typedef struct cui_terminal_result {
     const char *command;       /* 输入的行（Enter），已回显；仅本帧有效 */

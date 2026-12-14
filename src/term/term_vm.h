@@ -53,19 +53,29 @@ term_vm *term_vm_create(void);
  * 在途的脚本不会跑完——终端都关了，它的输出也没地方去。 */
 void term_vm_destroy(term_vm *vm);
 
-/* 有脚本在跑（界面用它决定 Ctrl+C 是"中断"还是"清行"）。 */
+/* 有脚本在跑（界面用它决定锁不锁输入行）。含排队的作业——submit 到线程取走
+ * 之间有一小段窗口，只看"正在跑"会让那一帧误判成空闲。 */
 bool term_vm_busy(term_vm *vm);
 
-/* 虚拟机里还有活的东西：正在跑的 chunk、排队的作业、没跑完的 sys.task、
- * 还挂着的订阅。界面用它区分"就绪"和"后台任务还在跑"——
- * `sys.task(function() while true do sys.wait(2000) ... end end)` 这种脚本
- * 顶层代码一眨眼就跑完了，busy 立刻变 false，但它显然还没停。 */
+/* 脚本还没结束：正在跑的 chunk、排队的作业、没跑完的 sys.task。界面用它决定
+ * "输入行锁不锁"——`sys.task(function() while true do sys.wait(2000) ... end end)`
+ * 这种脚本顶层代码一眨眼就跑完了，busy 立刻变 false，但它显然还没停，这时
+ * 再放行输入就是"同时跑两个命令"。
+ *
+ * 订阅不算（订阅是"留了个耳朵"，脚本本身已经结束），见 term_vm_watching。 */
 bool term_vm_alive(term_vm *vm);
 
-/* 排队执行一段代码。chunkname 只用于报错（一般是文件名或 "lua"）。
+/* 有挂着的订阅（sys.subscribe）但脚本已经结束。状态栏用它显示"监听中"，
+ * 而不是"就绪"（订阅还活着，串口来数据就会跑回调）。 */
+bool term_vm_watching(term_vm *vm);
+
+/* 排队执行一段代码。chunkname 只用于报错（一般是文件名或 "lua"）；argc/argv
+ * 是这次运行的 sys.argv（argv[0] 是脚本名，与 Python 的顺序一致，Lua 表下标
+ * 从 1 起）。argv 会被深拷贝，调用方不需要保持存活。
  * 队列满（4 条）时返回 false——正常用法里不会发生，它是"用户手比脚本快"的
  * 兜底。排队是 FIFO：终端里连着敲两条，按敲的顺序跑。 */
-bool term_vm_submit(term_vm *vm, const char *chunkname, const char *src);
+bool term_vm_submit(term_vm *vm, const char *chunkname, const char *src,
+                    int argc, const char *const *argv);
 
 /* 请求中断正在跑的 chunk。任意线程可调；没有脚本在跑时是空操作。
  * 返回 true 表示确实有东西被要求停下。

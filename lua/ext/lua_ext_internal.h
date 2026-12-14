@@ -106,6 +106,17 @@ struct lua_ext_vm {
 
     char err[LEX_ERR_CAP];
     int errors;
+
+    /* sys.exit 的请求。Lua 侧只能抛错终止当前这一段，收拾残局是宿主的事
+     * （stop_all 不能在 resume 进行中做）。exit_msg 非空表示"字符串参数"模式：
+     * 它当错误信息报，退出码固定 1。 */
+    bool exit_pending;
+    int exit_code;
+    char exit_msg[LEX_ERR_CAP];
+
+    /* 顶层 chunk 正在 lua_pcall 里跑。lua_ext_alive 要把它算进"没结束"——
+     * 脚本可能还没建任何协程，这时候只有这一个信号能说明"命令还在跑"。 */
+    bool in_run;
 };
 
 /* ---- 总线（lua_sys.c） ---- */

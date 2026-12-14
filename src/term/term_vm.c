@@ -39,6 +39,10 @@
 typedef struct term_vm_job {
     char *name;
     char *src;
+    /* 这次运行的 sys.argv（argv[0] 是脚本名）。深拷贝：界面线程提交完就回去
+     * 画界面了，它的栈上那份随时会没。argc 为 0 时 argv 是 NULL。 */
+    int argc;
+    char **argv;
 } term_vm_job;
 
 struct term_vm {
@@ -53,10 +57,12 @@ struct term_vm {
     volatile LONG stop;
     volatile LONG hit;             /* 守卫确实掐断过一段代码（一次中断消费掉就置 1） */
     bool busy;                     /* 有 chunk 在跑（受 lock 保护） */
-    /* 还有活的东西：排队的作业、没跑完的协程、还挂着的订阅。
-     * 由终端线程在每轮结束时刷新，界面线程只读——lua_ext_alive 要碰 lua_State
-     * 旁边的任务表，不能跨线程调，所以在这里缓存一份。 */
+    /* 还有没跑完的协程。由终端线程在每轮结束时刷新，界面线程只读——
+     * lua_ext_alive 要碰 lua_State 旁边的任务表，不能跨线程调，所以缓存一份。 */
     bool live;
+    /* 有挂着的订阅（脚本已经结束）。和 live 分开：订阅不该让终端一直以为
+     * 命令没跑完，但状态栏需要知道"还有耳朵在听"。 */
+    bool watching;
 
     term_vm_job jobs[TERM_VM_JOB_MAX];
     int job_head, job_count;
@@ -141,10 +147,21 @@ static bool term_vm_guard(void *user) {
 static bool term_vm_take_locked(term_vm *vm, term_vm_job *out) {
     if (vm->job_count == 0) return false;
     *out = vm->jobs[vm->job_head];
-    vm->jobs[vm->job_head].name = vm->jobs[vm->job_head].src = NULL;
+    vm->jobs[vm->job_head] = (term_vm_job){ NULL, NULL, 0, NULL };
     vm->job_head = (vm->job_head + 1) % TERM_VM_JOB_MAX;
     vm->job_count--;
     return true;
+}
+
+/* 释放一条作业持有的字符串。argv 是二级堆：先放每个元素再放数组本身。 */
+static void term_vm_job_clear(term_vm_job *job) {
+    free(job->name);
+    free(job->src);
+    for (int i = 0; i < job->argc; i++) free(job->argv[i]);
+    free(job->argv);
+    job->name = job->src = NULL;
+    job->argv = NULL;
+    job->argc = 0;
 }
 
 static void term_vm_run_job(term_vm *vm, term_vm_job *job) {
@@ -155,10 +172,17 @@ static void term_vm_run_job(term_vm *vm, term_vm_job *job) {
     InterlockedExchange(&vm->stop, 0);
     InterlockedExchange(&vm->hit, 0);
 
+    /* sys.argv 是"这一次运行"的：上一条命令的参数不能漏到下一条里，
+     * 所以每条作业开跑前都重设（argc 为 0 就是清空）。 */
+    lua_ext_set_argv(vm->lua, job->argc, (const char *const *)job->argv);
     bool ok = lua_ext_run(vm->lua, job->name, job->src, started, err, sizeof err);
     bool stopped = InterlockedCompareExchange(&vm->hit, 0, 0) != 0;
+    /* sys.exit：码和信息都在 vm 上，退出报告由 proc 统一打（那里能安全地
+     * stop_all，而这里刚从 lua_ext_run 回来，虽然也不在 resume 里，但把
+     * "打印"和"收尾"放一处更好懂）。 */
+    bool exited = lua_ext_exit_pending(vm->lua);
 
-    if (!ok) {
+    if (!ok && !exited) {
         /* 被中断时 Lua 报的是"脚本已被中断"，那句话对用户没有信息量，
          * 换成终端里惯用的说法，并且不涂成错误色——是用户自己按的。 */
         if (stopped) term_vm_puts(vm, "\x1b[33m^C 已中断\x1b[0m\n");
@@ -167,7 +191,7 @@ static void term_vm_run_job(term_vm *vm, term_vm_job *job) {
             snprintf(line, sizeof line, "\x1b[31m%s\x1b[0m\n", err[0] ? err : "运行失败");
             term_vm_puts(vm, line);
         }
-    } else if (GetTickCount64() - started > 200) {
+    } else if (ok && !exited && GetTickCount64() - started > 200) {
         /* 跑得久的才报一声"完事了"：瞬时的命令（print(1)）多一行"完成"是噪音，
          * 而跑了两秒的脚本如果一声不响，用户不知道它到底结束了没有。 */
         char line[96];
@@ -175,9 +199,7 @@ static void term_vm_run_job(term_vm *vm, term_vm_job *job) {
                  (unsigned long long)(GetTickCount64() - started));
         term_vm_puts(vm, line);
     }
-    free(job->name);
-    free(job->src);
-    job->name = job->src = NULL;
+    term_vm_job_clear(job);
 
     /* 这一条作业已经结束，针对它的中断到此为止（钩子可能没赶上就返回了）。 */
     InterlockedExchange(&vm->stop, 0);
@@ -197,7 +219,7 @@ static DWORD WINAPI term_vm_proc(void *arg) {
     else lua_ext_set_guard(vm->lua, term_vm_guard, vm, 2000);
 
     for (;;) {
-        term_vm_job job = { NULL, NULL };
+        term_vm_job job = { NULL, NULL, 0, NULL };
         bool has = false;
 
         EnterCriticalSection(&vm->lock);
@@ -225,13 +247,33 @@ static DWORD WINAPI term_vm_proc(void *arg) {
             /* 没有作业在跑，中断针对的就是后台协程/订阅：直接收掉。
              * 不能指望守卫钩子——它按指令数触发，而这类脚本每次恢复只跑几十条
              * 指令就睡回去，要好几秒才轮到，用户会以为 Ctrl+C 失灵了。 */
-            bool was = lua_ext_alive(vm->lua);
-            lua_ext_stop_all(vm->lua);
+            bool was = lua_ext_stop_all(vm->lua);
             InterlockedExchange(&vm->stop, 0);
             if (was) term_vm_puts(vm, "\x1b[33m^C 已停止后台任务\x1b[0m\n");
         }
 
         if (vm->lua) lua_ext_pump(vm->lua, GetTickCount64());
+
+        /* sys.exit 统一收尾。放在 pump 之后，不管它是从顶层 chunk、sys.task
+         * 还是订阅回调里调用的，走到这里都已经脱离 resume，可以安全地
+         * stop_all（清协程会 unref registry，不能和 resume 抢）。 */
+        if (vm->lua && lua_ext_exit_pending(vm->lua)) {
+            int code = lua_ext_exit_code(vm->lua);
+            const char *msg = lua_ext_exit_message(vm->lua);
+            lua_ext_stop_all(vm->lua);
+            if (msg && msg[0]) {
+                char line[720];
+                snprintf(line, sizeof line, "\x1b[31m错误：%s\x1b[0m\n", msg);
+                term_vm_puts(vm, line);
+            } else if (code != 0) {
+                char line[96];
+                snprintf(line, sizeof line, "\x1b[33m退出，代码 %d\x1b[0m\n", code);
+                term_vm_puts(vm, line);
+            } else {
+                term_vm_puts(vm, "\x1b[2m已退出\x1b[0m\n");
+            }
+            lua_ext_clear_exit(vm->lua);
+        }
 
         /* 停止位**不在这里清**：有作业时由 run_job 收尾，没有作业时上面刚处理
          * 过（见 term_vm_guard 的注释）。 */
@@ -241,6 +283,7 @@ static DWORD WINAPI term_vm_proc(void *arg) {
         vm->busy = false;
         /* 刷新"还有活的东西"。必须在锁内写：界面线程正在读。 */
         vm->live = vm->job_count > 0 || (vm->lua && lua_ext_alive(vm->lua));
+        vm->watching = vm->lua && lua_ext_subscribed(vm->lua);
         LeaveCriticalSection(&vm->lock);
         if (quit) break;
     }
@@ -272,11 +315,7 @@ void term_vm_destroy(term_vm *vm) {
     EnterCriticalSection(&vm->lock);
     vm->quit = true;
     InterlockedExchange(&vm->stop, 1);        /* 让正在跑的 chunk 尽快抛错退出 */
-    for (int i = 0; i < TERM_VM_JOB_MAX; i++) {
-        free(vm->jobs[i].name);
-        free(vm->jobs[i].src);
-        vm->jobs[i].name = vm->jobs[i].src = NULL;
-    }
+    for (int i = 0; i < TERM_VM_JOB_MAX; i++) term_vm_job_clear(&vm->jobs[i]);
     vm->job_count = 0;
     WakeAllConditionVariable(&vm->cv);
     LeaveCriticalSection(&vm->lock);
@@ -304,27 +343,56 @@ bool term_vm_busy(term_vm *vm) {
 bool term_vm_alive(term_vm *vm) {
     if (!vm) return false;
     EnterCriticalSection(&vm->lock);
-    bool live = vm->busy || vm->live;
+    /* 排队、正在跑、还有没跑完的协程，三者任一为真都算"没结束"。
+     * 订阅不在这里（见 term_vm_watching）。 */
+    bool live = vm->busy || vm->job_count > 0 || vm->live;
     LeaveCriticalSection(&vm->lock);
     return live;
 }
 
-bool term_vm_submit(term_vm *vm, const char *chunkname, const char *src) {
+bool term_vm_watching(term_vm *vm) {
+    if (!vm) return false;
+    EnterCriticalSection(&vm->lock);
+    bool w = vm->watching;
+    LeaveCriticalSection(&vm->lock);
+    return w;
+}
+
+bool term_vm_submit(term_vm *vm, const char *chunkname, const char *src,
+                    int argc, const char *const *argv) {
     if (!vm || !src) return false;
     char *copy = _strdup(src);
     char *name = _strdup(chunkname && chunkname[0] ? chunkname : "=lua");
     if (!copy || !name) { free(copy); free(name); return false; }
 
+    /* sys.argv 也要拷一份：调用方的 argv 通常在界面线程的栈上（命令行的
+     * 分词结果），submit 返回后就被下一行命令覆盖了。 */
+    char **av = NULL;
+    if (argc > 0) {
+        av = (char **)calloc((size_t)argc, sizeof *av);
+        if (!av) { free(copy); free(name); return false; }
+        for (int i = 0; i < argc; i++) {
+            av[i] = _strdup(argv && argv[i] ? argv[i] : "");
+            if (!av[i]) {
+                for (int j = 0; j < i; j++) free(av[j]);
+                free(av); free(copy); free(name);
+                return false;
+            }
+        }
+    }
+
     EnterCriticalSection(&vm->lock);
     if (vm->quit || vm->job_count == TERM_VM_JOB_MAX) {
         LeaveCriticalSection(&vm->lock);
-        free(copy);
-        free(name);
+        for (int i = 0; i < argc; i++) free(av[i]);
+        free(av); free(copy); free(name);
         return false;
     }
     int slot = (vm->job_head + vm->job_count) % TERM_VM_JOB_MAX;
     vm->jobs[slot].name = name;
     vm->jobs[slot].src = copy;
+    vm->jobs[slot].argc = argc;
+    vm->jobs[slot].argv = av;
     vm->job_count++;
     /* 排队就算"有活"：不然从 submit 到线程取走作业之间有一小段窗口，
      * 界面读到的还是上一轮的 live（false），状态栏会闪一下"就绪"。 */
@@ -341,7 +409,9 @@ bool term_vm_interrupt(term_vm *vm) {
      * 的定时器还没到期时，这一下 Ctrl+C 要等到下一轮 pump 才可能生效。 */
     WakeAllConditionVariable(&vm->cv);
     EnterCriticalSection(&vm->lock);
-    bool any = vm->busy || vm->live;
+    /* 只有订阅也算"有东西可停"：脚本已经结束，但订阅还挂着，用户按 Ctrl+C
+     * 就是想收掉它（状态栏那时显示的是"监听中 · Ctrl+C 停止订阅"）。 */
+    bool any = vm->busy || vm->job_count > 0 || vm->live || vm->watching;
     LeaveCriticalSection(&vm->lock);
     return any;
 }

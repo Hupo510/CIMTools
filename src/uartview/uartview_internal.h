@@ -724,6 +724,10 @@ bool uv_lua_name_check(const char *in, char *out, size_t cap, char *err, size_t 
 void uv_lua_new_dialog(cui_ctx *ui, uv_page *p);
 void uv_lua_open(uv_lua_state *s, int idx);
 void uv_lua_run_toggle(uv_page *p, uv_port *a);
+/* sys.exit 的收尾（串口页）：报告 + 清协程/订阅 + 关虚拟机。vm 由调用方传，
+ * 因为"启动阶段就退出的脚本"还没挂到 a->lua_vm 上。返回 true 表示确实是
+ * sys.exit 导致的停止（调用方不用再报"启动失败"）。 */
+bool uv_lua_exit_cleanup(uv_page *p, uv_port *a, lua_ext_vm *vm);
 void uv_draw_lua(cui_ctx *ui, uv_page *p, uv_port *a);
 void uv_draw_events(cui_ctx *ui, uv_page *p, uv_port *a);
 void uv_draw_functions(cui_ctx *ui, uv_page *p, uv_port *a);
