@@ -55,7 +55,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `lua/` | 静态 Lua 5.5.1 源码（`src/`）。**只编 32 个文件，`lua.c` / `luac.c` 必须排除**——那两个是解释器与编译器的 `main()`，链进 GUI 会撞 `mainCRTStartup`。运行时已链进 exe，调用点是串口页的「Lua脚本」页签（经 `lua/ext/`，见下） |
 | `lua/ext/` | 脚本扩展：`lua_sys.c`（`sys` 模块 + MQTT 风格主题总线 + 协程调度）、`lua_serial.c`（`serial` 模块：`serial/win_serial.h` 与 `win_listports.h` 的封装——线路参数、状态线、收发、端口枚举——外加 `serial/tx`、`serial/rx`、`serial/rts/*`、`serial/dtr/*` 主题通道）、`lua_bytes.c`（`bytes` 模块：可写字节缓冲 + 二进制 pack/unpack + hex/base64）、`lua_json.c`（`json` 模块：jansson 包装的编码/解码/校验）、`lua_regex.c`（`regex` 模块：pcre2 包装，编译一次反复匹配）、`lua_http.c`（`http` 模块：`curl/ext/httpx` 包装，协程里同步写、后台异步跑，等网络时 `yield` 出让）、`lua_ext.h`（宿主接口）、`README.md`（接口与主题的完整说明）。**一个串口一个虚拟机**；lua 终端页每条标签也各有一个（跑在标签自己的线程里，见 `src/term/`） |
 | `lua/api/` | **C 侧 Lua 接口的声明存根**（LuaLS `---@meta` 格式：`---@class` + `---@param` + `---@return` + 结尾 `return`）。一个 C 模块一个文件（`sys.lua` / `serial.lua` / `bytes.lua` / `json.lua` / `regex.lua` / `http.lua` / `globals.lua`）。**每新增一个 C 实现的 Lua 接口，必须在对应文件里补声明**，否则外部编辑器里全是红线 |
-| `lua/examples/` | **接口说明对应的示例脚本**，一个主题一个文件（回显、总线、request 超时、RTS/DTR、发字节帧、JSON 报文、正则解析日志、HTTP 拉取与 POST）。要求能独立跑、头注释写清用途与接口，新手直接打开就能学着用。写作约定见 `lua/api/README.md` |
+| `lua/examples/` | **接口说明对应的示例脚本**，一个主题一个文件（回显、总线、request 超时、RTS/DTR、发字节帧、JSON 报文、正则解析日志、HTTP 拉取与 POST、进度条 + 命令行参数）。要求能独立跑、头注释写清用途与接口，新手直接打开就能学着用。写作约定见 `lua/api/README.md` |
 | `lua/tests/` | **脚本侧自测**，一个模块一个文件（`bytes_test.lua` / `json_test.lua` / `regex_test.lua` / `sys_test.lua` / `serial_test.lua` / `http_test.lua`），各自打 `ALL OK` 或 `FAILS n`。**不进资源包**（只留在仓库）：要跑就手动拷到 `script\tests\` 在串口页选中，或按 `lua/tests/README.md` 里那几十行 `main` 拼一个控制台宿主（`lua_ext_open` → `lua_ext_run` → 循环 `lua_ext_pump`；`--harness` 是 GUI 注入版，不是这个用途）。改完 `lua/ext/` 里的实现就跑一遍对应文件；约定与统计见 `lua/tests/README.md` |
 | `lua/resource/` | **随 exe 打包的脚本文档资源**：`make_pack.py`（把 `lua/api` + `lua/examples` 压成 raw DEFLATE，产出 `lua_pack_data.c`）、`lua_pack.c/.h`（启动时解密并**按文件增量**部署到 `%LOCALAPPDATA%\CIMTools\script\`，清单是 `script\.lua-pack.txt`）。改了 `lua/api` 或 `lua/examples` 就要重跑 `make_pack.py`（构建脚本有 python3 时会自动跑） |
 | `curl/` | **libcurl 8.24.0 源码 + 异步 HTTP 客户端**。`lib/` 是 libcurl 本体（含**手工维护的 `curl_config.h`**，由 curl 自己的 CMake 在 MSVC 下生成，**构建时不跑 CMake**）；`src/` 是 curl 命令行工具源码，**不参与编译**；`ext/` 是本工程封装的 `httpx`（libuv 事件循环 + curl multi）；`examples/` / `tests/` 是能独立编成控制台 exe 的例子与自测；`README.md` 是编译条件与线程模型的完整说明 |
@@ -1533,6 +1533,20 @@ git -c user.name="DeepSeek-V4.1-Flash" \
   - 生命周期：▶ `lua_ext_open` + `lua_ext_run`（跑编辑器缓冲，不是磁盘那份）、
     ❚❚ `lua_ext_close`；关闭这一路串口时一起关（`uv_port_stop`），**临时关闭/拔线
     重连不关**（脚本常驻，重连后接着收发）。
+  - **"脚本跑完了没有"要自己判**：`lua_ext_run` 返回只说明顶层代码跑完了。
+    `sys.task` 常驻的脚本顶层一返回就"返回"了但还在跑；`sys.subscribe` 的脚本顶层
+    返回后不再跑任何东西，却必须留着虚拟机等回调。帧循环因此按两条判：
+    `lua_ext_alive`（正在跑 / 有协程 / 有在途请求）或 `lua_ext_subscribed` 为真 →
+    继续；两者都假 → `uv_lua_finish` 收掉虚拟机（日志补一行"已结束"），界面随之
+    回到"没在跑"：▶ 变回播放、选择器/重扫/新建解禁、编辑器恢复可编辑、串口数据
+    恢复直接刷屏。不判的话，`sys.publish("serial/tx", "AT")` 这种一次性脚本会永远
+    显示"运行中"，用户只能去点一个其实没有东西可停的 ❚❚。
+  - `sys.exit(code)` 与"自己跑完"是两条路：前者由脚本发起（`exit_pending` 置位），
+    pump 之后统一收尾（`uv_lua_exit_cleanup`：报告 + `stop_all` + 关虚拟机）；后者
+    没有 `exit_pending`，走 `uv_lua_finish`。两者都必须**脱离 resume 之后**做。
+  - `sys.argv`（终端传参：`[1]` 脚本名、`[2..]` 参数，顺序同 Python）与 `sys.write`
+    （原样输出、不补空格不补换行，画进度条用；`print` 必补 `\n` 干不了这个）都在
+    `lua_sys.c` 里注册，声明见 `lua/api/sys.lua`，示例见 `lua/examples/progress.lua`。
   - `bytes` / `json` / `regex` 三个模块都是"薄包装 + 自己兜住 C API 的坑"，改之前先
     看 `lua/tests/` 里对应文件（`ALL OK` 才算没弄坏）：
     - 递归的 C 函数必须 `luaL_checkstack`。`lua_json.c` 每层要压"键的副本 + 值"，

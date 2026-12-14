@@ -454,6 +454,32 @@ static int lex_l_print(lua_State *L) {
     return 0;
 }
 
+/* Lua 的 sys.write：原样交给宿主，**不加空格、不补换行**。
+ *
+ * 存在的唯一理由就是画原地刷新的进度条：`print` 一定补 '\n'，而进度条靠
+ * "\r" 回到行首重画，补了换行就变成"每步一行"，滚出一屏。参数规则同 print
+ * （tostring 后直接连接），单次最多 2 KB——一次写一屏文字不属于这个接口。
+ *
+ * 终端把它写进输出缓冲，'\r' 由终端自己处理；串口页的日志视图按行排版，
+ * '\r' 不会回到行首（那边没有"一行"的概念，只有一条条日志）。 */
+static int lex_l_write(lua_State *L) {
+    lua_ext_vm *vm = lex_vm(L);
+    int n = lua_gettop(L);
+    char buf[2048];
+    size_t o = 0;
+
+    for (int i = 1; i <= n && o < sizeof buf - 1; i++) {
+        size_t len = 0;
+        const char *s = luaL_tolstring(L, i, &len);   /* 会 push 一个字符串 */
+        if (len > sizeof buf - 1 - o) len = sizeof buf - 1 - o;
+        memcpy(buf + o, s, len);
+        o += len;
+        lua_pop(L, 1);
+    }
+    if (o && vm->host.print) vm->host.print(vm->host.user, buf, o);
+    return 0;
+}
+
 /* publish / subscribe / request 三个入口共用同一套主题校验。
  * 少校验一处就是这个下场：主题被 snprintf 截断进 sub->topic / retain->topic，
  * 之后既匹配不上也不报错——用户只会看到"订阅了收不到"，而且完全无从排查。
@@ -607,6 +633,7 @@ static const luaL_Reg lex_sys_funcs[] = {
     { "request",   lex_l_request },
     { "task",      lex_l_task },
     { "wait",      lex_l_wait },
+    { "write",     lex_l_write },
     { "exit",      lex_l_exit },
     { NULL, NULL }
 };
