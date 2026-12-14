@@ -12,7 +12,11 @@
 --
 --         lua plugins/datapoint.lua api.gizwits.com 9cbf01b8ee7d4bfabb743401e17d3453 1c0000...
 --
---       三个参数依次是 api / pk / data，跑完打出一段 JSON。
+--       三个参数依次是 api / pk / data，跑完打出一段 JSON。定长产品可以直接给
+--       "数据段"（不带 attr_flags），比如：
+--
+--         lua plugins/datapoint.lua api.gizwits.com d8bae5a42f5f49a0ae661a67dfd082b9 150a
+--         → {"Power":1,"Mode":"抽湿","WindSpeed":"中速","Temp":27}
 --
 --    2) 当模块用（自己脚本里解析一帧）：
 --
@@ -49,6 +53,14 @@
 --      byte_offset 是相对 attr_flags 之后的绝对偏移。
 --      定长协议里只读/报警/故障三组没有单独的 flags，C++ 那边也只在写操作里
 --      解析可写点，这里保持一致：**只解析 status_writable**。
+--
+--      因为布局是固定的，定长帧有三种切法（见 pick_standard）：
+--        · action | attr_flags | 数据   —— GAgent 报文原样（0x01~0x04 开头）
+--        · attr_flags | 数据           —— 已经切掉 action
+--        · 数据                        —— 连 attr_flags 都切掉了，**可写点全在**
+--      第三种是这次补的：`150a` 这种两字节的短帧就是"位域 1 字节 + Temp 1 字节"，
+--      前面既没有 action 也没有 flags。定长协议本来就不需要 flags 判断带没带点
+--      （固定布局，一个不缺），所以没有 flags 时按"全部可写点都在"解析。
 --
 --  值的形状（跟调试器界面上看到的一致）
 --
@@ -218,6 +230,11 @@ end
 --  三、变长协议
 -- ===========================================================================
 
+-- 各协议的 action 码。判"帧里带没带 action 字节"时先看首字节是不是这些值——
+-- 那是固件有意打的标记，比"长度碰巧对上"可信（两种切法同时成立的情况很常见）。
+local VARLEN_ACTIONS   = { [0x11] = true, [0x12] = true, [0x13] = true, [0x14] = true }
+local STANDARD_ACTIONS = { [0x01] = true, [0x02] = true, [0x03] = true, [0x04] = true }
+
 -- 算这一帧需要多少字节，顺便把 flags 和位域长度带出来。
 -- 位域长度只算「置位的位类型点」，这是变长协议的关键：没带的点不占位置。
 local function var_len_need(defs, data, base)
@@ -287,6 +304,22 @@ local function standard_stats(defs)
     return nwrite, ceil8(bitlen)
 end
 
+-- 数据段（attr_flags 之后那一段）的长度。位域在上、字节点按 byte_offset 绝对
+-- 定位，所以是"位域字节数"和"最靠后的字节点末尾"**取大**，不是相加。
+local function standard_payload_len(defs)
+    local _, bitbytes = standard_stats(defs)
+    local need = bitbytes
+    for _, p in ipairs(defs.points) do
+        if p.type == "status_writable" and p.unit == "byte" then
+            local e = p.byte_offset + p.len
+            if e > need then need = e end
+        end
+    end
+    return need
+end
+
+-- 带 attr_flags 的切法：base 是 flags 的起点（0 = 紧贴开头，1 = 前面还有 action）。
+-- 返回 总长度, flags(已翻转), 位域字节数, flags 字节数。
 local function standard_need(defs, data, base)
     local nwrite, bitbytes = standard_stats(defs)
     local nflag = ceil8(nwrite)
@@ -309,17 +342,83 @@ local function standard_need(defs, data, base)
     return base + nflag + need, flags, bitbytes, nflag
 end
 
-local function parse_standard(defs, data, base)
-    local need, flags, bitbytes, nflag = standard_need(defs, data, base)
-    if not need then
-        local nwrite = standard_stats(defs)
-        return nil, string.format("数据太短：attr_flags 就要 %d 字节", ceil8(nwrite))
+-- 数一下 flags 里置了几位，顺便检查越界位。attr_flags 只覆盖 status_writable
+-- 那几个点，第 n 位往上的位必须为 0——置上了说明"这一字节压根不是 flags"
+-- （典型就是它其实是位域的第一个字节）。这个检查是区分"纯数据段"和
+-- "flags + 数据"的关键：`150a` 的 0x15 有 bit4，而可写点只有 4 个（bit0~3）。
+local function flags_info(flags, n)
+    local cnt, bad = 0, false
+    for i = 0, ceil8(n) * 8 - 1 do
+        if flag_set(flags, i) then
+            if i < n then cnt = cnt + 1 else bad = true end
+        end
     end
-    if #data < need then
-        return nil, string.format("数据长度不足：按定义需要 %d 字节，实际 %d 字节", need, #data)
+    return cnt, not bad
+end
+
+-- 定长帧到底怎么切。三种布局都试，**先要"长度正好对上"**，都对不上才退回
+-- "够长就行"（尾部多几个填充字节不至于解析错位）：
+--
+--   ① action | attr_flags | 数据      → base = 1
+--   ② attr_flags | 数据              → base = 0
+--   ③ 数据（没有 flags，可写点全在）  → flags = nil
+--
+-- ①② 是 GAgent 报文的真实布局，优先；③ 是调用方把 flags 也切掉的情形。
+-- 但两种切法可能**同时**对上（短帧特别容易），这时靠两条判据挑：
+--
+--   · flags 越界位必须为 0（见 flags_info）——`150a` 的 0x15 有 bit4，直接出局；
+--   · flags 一位都没置等于"这一帧什么都没带"，这种空帧没有意义，让给 ③。
+--
+-- ③ 还必须排在 ①② 的"够长就行"之前，否则纯数据段的短帧会被当成
+-- "flags + 更短的数据"错位解析。
+local function pick_standard(defs, data)
+    local n = #data
+    local nwrite = standard_stats(defs)
+    local is_action = STANDARD_ACTIONS[data:byte(1) or 0] or false
+
+    local need1, flags1 = standard_need(defs, data, 1)
+    local cnt1, ok1 = 0, false
+    if flags1 then cnt1, ok1 = flags_info(flags1, nwrite) end
+
+    local need0, flags0 = standard_need(defs, data, 0)
+    local cnt0, ok0 = 0, false
+    if flags0 then cnt0, ok0 = flags_info(flags0, nwrite) end
+
+    if is_action and need1 == n and ok1 and cnt1 > 0 then
+        return { base = 1, need = need1, flags = flags1 }
+    end
+    if need0 == n and ok0 and cnt0 > 0 then
+        return { base = 0, need = need0, flags = flags0 }
     end
 
-    local body = base + nflag
+    local plen = standard_payload_len(defs)
+    if plen == n then
+        return { base = 0, need = plen, flags = nil }
+    end
+
+    -- 精确匹配都不成立（或者 flags 一位没置）：退回带 flags 的"够长就行"
+    if need1 == n and ok1 then return { base = 1, need = need1, flags = flags1 } end
+    if need0 == n and ok0 then return { base = 0, need = need0, flags = flags0 } end
+    if is_action and ok1 and need1 and need1 <= n then
+        return { base = 1, need = need1, flags = flags1 }
+    end
+    if ok0 and need0 and need0 <= n then
+        return { base = 0, need = need0, flags = flags0 }
+    end
+    return nil
+end
+
+-- flags 为 nil 表示"整段就是数据段，没有 attr_flags"：定长布局固定，可写点全在，
+-- 于是不做置位判断，位域和字节域都按定义原样读。
+local function parse_standard(defs, data, sel)
+    local nwrite, bitbytes = standard_stats(defs)
+    local nflag = sel.flags and ceil8(nwrite) or 0
+    if #data < sel.need then
+        return nil, string.format("数据长度不足：按定义需要 %d 字节，实际 %d 字节",
+                                  sel.need, #data)
+    end
+
+    local body = sel.base + nflag
     -- 位域整段翻转（原实现 bitDataPointArray = ByteArrayInverted(dataPointArray, 0, …)）
     local bits = rev(data, body + 1, bitbytes)
     local k = 0
@@ -327,7 +426,8 @@ local function parse_standard(defs, data, base)
 
     for _, p in ipairs(defs.points) do
         if p.type == "status_writable" then
-            if flag_set(flags, k) then
+            local on = (sel.flags == nil) or flag_set(sel.flags, k)
+            if on then
                 if p.unit == "bit" then
                     if p.data_type == "bool" then
                         out[p.name] = bit_at(bits, p.bit_offset // 8 + 1, p.bit_offset % 8)
@@ -343,7 +443,7 @@ local function parse_standard(defs, data, base)
             k = k + 1
         end
     end
-    return out, nil, need
+    return out, nil, sel.need
 end
 
 -- ===========================================================================
@@ -354,11 +454,8 @@ end
 --   · 带 action 的帧，切掉 1 字节之后长度正好等于 need(1)；
 --   · 不带的帧，need(0) 正好等于全长。
 -- 两种切法都可能"正好对上"（差一个字节的窗口很常见），所以首字节是已知
--- action 时优先按"带了"算——那是有意的标记，比长度巧合可信。
+-- action 时优先按"带了"算（见上面的 VARLEN_ACTIONS）。
 -- 都对不上时退回"够长就行"，尾部多几个填充字节不至于解析错位。
-local VARLEN_ACTIONS  = { [0x11] = true, [0x12] = true, [0x13] = true, [0x14] = true }
-local STANDARD_ACTIONS = { [0x01] = true, [0x02] = true, [0x03] = true, [0x04] = true }
-
 local function choose_base(need_fn, defs, data, actions)
     local n = #data
     local is_action = actions[data:byte(1) or 0] or false
@@ -391,14 +488,24 @@ function datapoint.decode(defs, data)
         return nil, "定义里没有数据点"
     end
 
-    local need_fn = is_var and var_len_need or standard_need
-    local actions = is_var and VARLEN_ACTIONS or STANDARD_ACTIONS
-    local base = choose_base(need_fn, defs, data, actions)
-    if not base then
-        return nil, string.format("数据太短：%d 字节不够一帧（attr_flags 就要 %d 字节）",
-                                  #data, ceil8(#defs.points))
+    if is_var then
+        local base = choose_base(var_len_need, defs, data, VARLEN_ACTIONS)
+        if not base then
+            return nil, string.format("数据太短：%d 字节不够一帧（attr_flags 就要 %d 字节）",
+                                      #data, ceil8(#defs.points))
+        end
+        return parse_var_len(defs, data, base)
     end
-    return is_var and parse_var_len(defs, data, base) or parse_standard(defs, data, base)
+
+    local sel = pick_standard(defs, data)
+    if not sel then
+        local nwrite, bitbytes = standard_stats(defs)
+        return nil, string.format(
+            "数据长度对不上：%d 字节。这个产品的定长布局是数据段 %d 字节（位域 %d），" ..
+            "加 attr_flags 再 +%d，加 action 再 +1",
+            #data, standard_payload_len(defs), bitbytes, ceil8(nwrite))
+    end
+    return parse_standard(defs, data, sel)
 end
 
 -- hex 文本 → 表
