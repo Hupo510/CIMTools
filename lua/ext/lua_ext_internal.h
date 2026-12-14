@@ -150,6 +150,9 @@ void lex_json_register(lua_ext_vm *vm);
 /* ---- regex 模块（lua_regex.c，包装 pcre2） ---- */
 void lex_regex_register(lua_ext_vm *vm);
 
+/* ---- crypto 模块（lua_crypto.c，包装 mbedtls 的 md5/sha/aes/base64 + 自带 CRC） ---- */
+void lex_crypto_register(lua_ext_vm *vm);
+
 /* ---- http 模块（lua_http.c，包装 curl/ext/httpx） ---- */
 void lex_http_register(lua_ext_vm *vm);
 /* 把已经返回的结果搬给等着的协程（lua_ext_pump 每帧先调它）。 */

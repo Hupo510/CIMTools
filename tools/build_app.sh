@@ -121,6 +121,7 @@ LIBS="dwrite.lib user32.lib gdi32.lib opengl32.lib shell32.lib imm32.lib dwmapi.
 INCS="-I$(win cui/include) -I$(win cui/src) -I$(win cui/src/platform) \
 -I$(win pcre2/include) -I$(win pcre2/src) -I$(win jansson/include) -I$(win jansson/src) \
 -I$(win lua/src) -I$(win lua/ext) -I$(win lua/resource) \
+-I$(win mbedtls/include) -I$(win mbedtls/src) \
 -I$(win curl/include) -I$(win curl/lib) -I$(win curl/ext) \
 -I$(win libuv/include) -I$(win libuv/src) \
 -I$(win widget) -I$(win src) \
@@ -252,13 +253,14 @@ run_step() {
 # jansson/src/version.c 都叫 version.obj，扔在一起后编的会把先编的覆盖掉 ——
 # 症状是"源文件明明编过了，链接时却一片符号找不到"（error.c / winapi.c /
 # snprintf.c 同理）。分子目录是最省事又不会再犯的做法。
-GRP_LUA=""; GRP_UV=""; GRP_CURL=""; GRP_JSN=""; REST_C=""
+GRP_LUA=""; GRP_UV=""; GRP_CURL=""; GRP_JSN=""; GRP_MB=""; REST_C=""
 for s in $C_SRCS; do
     case "$s" in
         *lua/src/*)      GRP_LUA="$GRP_LUA $s" ;;
         *libuv/src/*)    GRP_UV="$GRP_UV $s" ;;
         *curl/lib/*)     GRP_CURL="$GRP_CURL $s" ;;
         *jansson/src/*)  GRP_JSN="$GRP_JSN $s" ;;
+        *mbedtls/src/*)  GRP_MB="$GRP_MB $s" ;;
         *)               REST_C="$REST_C $s" ;;
     esac
 done
@@ -282,6 +284,7 @@ build_batch "1/4 C"        ""      "$WARN" "$DEFS"  $C_SRCS
 build_batch "1b/4 C(uv)"   "_uv"   "/W0"  "$VDEFS" $GRP_UV
 build_batch "1c/4 C(curl)" "_curl" "/W0"  "$VDEFS" $GRP_CURL
 build_batch "1d/4 C(jsn)"  "_jsn"  "/W0"  "$DEFS"  $GRP_JSN
+build_batch "1f/4 C(mbedtls)" "_mbedtls" "/W0" "$DEFS" $GRP_MB
 build_batch "1e/4 C(lua)"  "_lua"  "/W0"  "$DEFS"  $GRP_LUA
 
 if [ -n "${CPP_SRCS// /}" ]; then

@@ -1,0 +1,231 @@
+---@meta
+
+---
+---MD5 / SHA / Base64 / AES（底层是仓库里裁剪过的 [mbedtls](https://github.com/Mbed-TLS/mbedtls) 4.3.0）。
+---
+---串口脚本绕不开这几样：给云端接口算个签名、校验设备升级包的摘要、解一段
+---AES-ECB 的响应、把二进制塞进 JSON 字段。原来这些都得在脚本里用纯 Lua 手写
+---（`lua/plugins/translate.lua` 里那套就是为了爱词霸的签名硬啃出来的），既慢又
+---容易写错。`crypto` 把它们包成一次调用。
+---
+---```lua
+---local sign = crypto.md5("6key_web_new_fanyi" .. key .. text)   -- 32 个 hex 字符
+---local ct   = crypto.aes_encrypt(head, "L4fBtD5fLC9FQw22")       -- AES-128-ECB + PKCS7
+---local b64  = crypto.base64_encode(ct)                           -- "xxxx…"
+---```
+---
+---## 算法与参数一览
+---
+---| 接口 | 输出 | 说明 |
+---| --- | --- | --- |
+---| `crypto.md5(s)` | 32 位小写 hex | RFC 1321 |
+---| `crypto.sha1(s)` | 40 位小写 hex | FIPS 180-4 |
+---| `crypto.sha256(s)` | 64 位小写 hex | FIPS 180-4 |
+---| `crypto.sha512(s)` | 128 位小写 hex | FIPS 180-4 |
+---| `crypto.hash(name, s)` | 同上 | 算法名在运行期才知道时用 |
+---| `crypto.base64_encode(s)` | base64 文本 | 标准字母表、带 `=` 补位 |
+---| `crypto.base64_decode(t)` | 原始字节 | 容忍换行与 URL-safe 字母表 |
+---| `crypto.aes_encrypt(s, key, opts)` | 密文 | 默认 AES-ECB + PKCS7 |
+---| `crypto.aes_decrypt(s, key, opts)` | 明文 | 解完自动校验 PKCS7 |
+---
+---**CRC 不在这个模块里**：mbedtls 只做密码学，不含 CRC；这个工程也没有另写一份。
+---要校验和就在脚本里用 `bytes` 拼帧、自己按位算（或让设备侧算）。
+---
+---## 输入都是"字节串"
+---
+---所有 `data` 参数都是 Lua 字符串（**二进制安全**，可以含 `\0`，不需要是 UTF-8）。
+---`bytes` 缓冲不是字符串，先 `b:str()` 转一下：
+---
+---```lua
+---local b = bytes.new()
+---b:pack(">H", 0xAA55)
+---print(crypto.sha256(b:str()))     -- 直接传 b 会报"string expected"
+---```
+---
+---## 两种错误，别混
+---
+---* **调用方式错**（参数类型不对、算法名不认识、`opts.mode` 拼错）→ 直接抛 Lua
+---  错误（`pcall` 能接住）。这是脚本写错了。
+---* **数据不对**（密钥长度不是 16/24/32、密文不是 16 的倍数、PKCS7 填充坏、
+---  base64 里有脏字符）→ 返回 `nil, "中文原因"`。这类在"对端返回了一段脏数据"
+---  时是正常分支，所以不抛异常：
+---
+---```lua
+---local plain, err = crypto.aes_decrypt(body, key)
+---if not plain then print("解密失败：" .. err) return end
+---```
+---
+---## AES 的四个约定
+---
+---1. **密钥长度决定算法**：16 字节 = AES-128，24 = AES-192，32 = AES-256。
+---   不做补齐、不猜，长度不对直接 `nil, err`。
+---2. **`opts.mode`**：`"ecb"`（默认）/ `"cbc"` / `"ctr"` / `"cfb"` / `"ofb"`。
+---   除 ECB 外都要 `opts.iv`（16 字节）。
+---3. **填充**：`opts.padding` 默认 `"pkcs7"`，只对 ECB / CBC 生效——明文自动补、
+---   解密后自动去并校验。流模式（CTR / CFB / OFB）**永远不补**，传了也按 none 处理。
+---   已知明文凑巧对齐、对端又不补填充时传 `padding = "none"`。
+---4. **IV 每次都要新**（CBC / CTR / CFB / OFB）。固定 IV 会泄漏"两段明文是否相同"；
+---   这个模块不生成随机数，IV 得调用方自己给（协议里通常是设备侧带过来的）。
+---
+---## 和 `bytes` 的 hex / base64 什么关系
+---
+---`bytes` 那套是为了"拼帧时顺手转一下"，输入输出都在字节缓冲里；`crypto` 这套是
+---"一次转换一段字符串"。两边结果完全一致，只是形状不同：
+---
+---```lua
+---crypto.base64_encode("Hello world")        --> "SGVsbG8gd29ybGQ="
+---bytes.new("Hello world"):base64()          --> "SGVsbG8gd29ybGQ="
+---crypto.md5("abc")                          --> "900150…"（hex）
+---bytes.new(crypto.md5("abc", {raw = true})):hex()  --> 同上，多绕一步
+---```
+---
+
+---@class crypto.opts
+---@field raw? boolean 摘要类接口：true 输出原始字节（16/20/32/64 字节），默认 false 输出 hex
+---@field urlsafe? boolean base64_encode：用 `- _` 代替 `+ /`，默认 false
+---@field nopad? boolean base64_encode：去掉末尾 `=` 补位，默认 false
+---@field mode? string aes_*：`"ecb"`（默认）/ `"cbc"` / `"ctr"` / `"cfb"` / `"ofb"`
+---@field iv? string aes_*：16 字节初始向量，ECB 以外都要
+---@field padding? string aes_*：`"pkcs7"`（默认）或 `"none"`，只对 ecb / cbc 生效
+
+---
+---MD5，返回 32 位小写十六进制。
+---
+---```lua
+---crypto.md5("abc")                      --> "900150983cd24fb0d6963f7d28e17f72"
+---#crypto.md5("abc", {raw = true})       --> 16
+---```
+---
+---@param data string 任意字节串
+---@param opts? crypto.opts
+---@return string
+function crypto.md5(data, opts) end
+
+---
+---SHA-1，返回 40 位小写十六进制。
+---
+---**不要用它做新的签名**：SHA-1 已有可行的碰撞攻击，这里留着是因为不少老旧设备
+---协议（HTTP 摘要、部分云平台签名）还在用。
+---
+---@param data string
+---@param opts? crypto.opts
+---@return string
+function crypto.sha1(data, opts) end
+
+---
+---SHA-256，返回 64 位小写十六进制。
+---
+---```lua
+---crypto.sha256("abc")
+-----> "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+---```
+---
+---@param data string
+---@param opts? crypto.opts
+---@return string
+function crypto.sha256(data, opts) end
+
+---
+---SHA-512，返回 128 位小写十六进制。
+---
+---@param data string
+---@param opts? crypto.opts
+---@return string
+function crypto.sha512(data, opts) end
+
+---
+---按名字算摘要，名字在运行期才知道时用。
+---
+---认 `md5` / `sha1` / `sha256` / `sha512`，大小写、`-` `_` 空格都不敏感
+---（`"SHA-256"`、`"sha256"`、`"Sha_256"` 都对）。名字不认识**抛错**，不返回 nil。
+---
+---```lua
+---for _, algo in ipairs({"md5", "sha-256"}) do
+---    print(algo, crypto.hash(algo, "abc"))
+---end
+---```
+---
+---@param name string
+---@param data string
+---@param opts? crypto.opts
+---@return string
+function crypto.hash(name, data, opts) end
+
+---
+---Base64 编码。默认标准字母表（`+ /`）并补 `=`。
+---
+---```lua
+---crypto.base64_encode("Hello world")                  --> "SGVsbG8gd29ybGQ="
+---crypto.base64_encode("\251\255", {urlsafe = true})   --> "-_8="
+---crypto.base64_encode("\251\255", {nopad = true})     --> "+/8"
+---```
+---
+---@param data string
+---@param opts? crypto.opts
+---@return string
+function crypto.base64_encode(data, opts) end
+
+---
+---Base64 解码。
+---
+---比标准解码器宽松，规则只有三条：
+---
+---* 空白（空格 / Tab / CR / LF）与 `=` 直接跳过，所以多行 PEM、带换行的配置都能解；
+---* `-` `_` 当 `+` `/` 处理，URL-safe 的串不用先转换；
+---* 补位可有可无。
+---
+---**不宽松的地方**：出现其它字符、或长度落单（末尾一个字符凑不满一字节）都返回
+---`nil, "…第 N 个字符"`，不静默丢字节。
+---
+---@param text string
+---@return string|nil bytes 解出来的原始字节
+---@return string|nil err 失败原因
+function crypto.base64_decode(text) end
+
+---
+---AES 加密。
+---
+---```lua
+---- AES-128-ECB + PKCS7（默认）：签名、配置加密最常见的形态
+---local ct = crypto.aes_encrypt("0123456789abcdef", "L4fBtD5fLC9FQw22")
+---
+---- AES-128-CBC + PKCS7：要 16 字节 IV
+---local ct2 = crypto.aes_encrypt(long, key, {mode = "cbc", iv = iv})
+---
+---- AES-256-CBC，明文已对齐、对端不补填充
+---local ct3 = crypto.aes_encrypt(block, key32, {mode = "cbc", iv = iv, padding = "none"})
+---
+---- 流模式：长度随意，不补填充
+---local ct4 = crypto.aes_encrypt(long, key, {mode = "ctr", iv = iv})
+---```
+---
+---失败返回 `nil, "原因"`：密钥长度不对、缺 IV、IV 不是 16 字节、`padding = "none"`
+---时长度没对齐，都是这一种。
+---
+---@param data string 明文
+---@param key string 16 / 24 / 32 字节
+---@param opts? crypto.opts
+---@return string|nil ciphertext
+---@return string|nil err
+function crypto.aes_encrypt(data, key, opts) end
+
+---
+---AES 解密。参数与 `aes_encrypt` 完全对称。
+---
+---ECB / CBC 在 PKCS7 模式下**解完会校验填充**：末字节 n 必须在 1..16 且最后 n 个
+---字节都是 n，否则返回 `nil, "PKCS7 填充不合法（密钥对不对？）"`。所以密钥写错时
+---通常在这里就露馅，而不是拿到一段乱码继续往下跑。
+---
+---```lua
+---local plain, err = crypto.aes_decrypt(cipher, "L4fBtD5fLC9FQw22")
+---if not plain then print("解密失败：" .. err) end
+---```
+---
+---@param data string 密文
+---@param key string 16 / 24 / 32 字节
+---@param opts? crypto.opts
+---@return string|nil plaintext
+---@return string|nil err
+function crypto.aes_decrypt(data, key, opts) end
+
+return crypto

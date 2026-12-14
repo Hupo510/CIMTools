@@ -704,6 +704,7 @@ lua_ext_vm *lua_ext_open(const lua_ext_host *host) {
     lex_bytes_register(vm);
     lex_json_register(vm);
     lex_regex_register(vm);
+    lex_crypto_register(vm);
     lex_http_register(vm);
     return vm;
 }

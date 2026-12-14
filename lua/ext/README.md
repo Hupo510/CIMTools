@@ -1,4 +1,4 @@
-# lua/ext —— 脚本里的 `sys`、`serial`、`http` 与数据格式
+# lua/ext —— 脚本里的 `sys`、`serial`、`http`、`crypto` 与数据格式
 
 这一层把「串口页 · Lua 脚本」接上真正的执行能力：消息总线（照 MQTT 的主题订阅/发布）、
 一个把 `serial/win_serial.h` 包了一圈的 `serial` 模块、一个基于 curl/ext/httpx 的
@@ -520,7 +520,30 @@ sys.publish("serial/tx", re:gsub("temp=25", "${k}: ${v}"))
 
 ---
 
-## 七、`http` 模块
+## 七、`crypto` 模块
+
+MD5 / SHA-1 / SHA-256 / SHA-512 / Base64 / AES，底层是仓库里裁剪过的 mbedtls-4.3.0
+（只拷了 8 个 .c，见 `mbedtls/README.md`）。逐参数的完整说明在
+`script\api\crypto.lua`，这里只说脚本侧最该记住的三件事。
+
+```lua
+local sign = crypto.md5("6key_web_new_fanyi" .. key .. text)   -- 32 位小写 hex
+local ct   = crypto.aes_encrypt(head, "L4fBtD5fLC9FQw22")       -- AES-128-ECB + PKCS7
+sys.publish("serial/tx", crypto.base64_encode(ct) .. "\r\n")
+```
+
+* **输入输出都是字节串**：`data` 可以是任意二进制（含 `\0`），不需要是 UTF-8；
+  `bytes` 缓冲先 `b:str()` 再传。
+* **两种错误分开报**：参数类型 / 算法名写错 → 抛 Lua 错误（脚本 bug，`pcall` 接住）；
+  密钥长度不对、密文长度不对齐、PKCS7 填充坏、base64 有脏字符 → 返回
+  `nil, "中文原因"`（对端返回脏数据是正常分支）。
+* **AES 的默认值**：`mode = "ecb"`、`padding = "pkcs7"`、密钥 16/24/32 字节 =
+  AES-128/192/256；`cbc` / `ctr` / `cfb` / `ofb` 要 16 字节 `iv`，流模式不补填充。
+
+**没有 CRC**：mbedtls 只做密码学，不含 CRC。要校验和就在脚本里按位算（`bytes`
+负责拼帧），这个模块不掺和。
+
+## 八、`http` 模块
 
 脚本里唯一一个"要等外面世界"的模块。写法是**同步的**，执行是**异步的**：
 
@@ -636,7 +659,7 @@ HTTP 404 **不是**失败：它照样有响应头和响应体，`res.ok = false`
 
 ---
 
-## 八、脚本输出与日志视图
+## 九、脚本输出与日志视图
 
 * 脚本运行期间，这一路串口收到的数据**不显示**在日志视图里（数据只走
   `serial/rx`）。屏幕上看到的只有脚本自己的 `print`；
@@ -649,7 +672,7 @@ HTTP 404 **不是**失败：它照样有响应头和响应体，`res.ok = false`
 
 ---
 
-## 九、生命周期与线程
+## 十、生命周期与线程
 
 * **每路串口一个虚拟机**：`uv_port::lua_vm`。切到别的串口页，这一路的脚本照常在
   跑（后台串口的数据仍然投给它的 `serial/rx`）。
@@ -717,7 +740,7 @@ HTTP 404 **不是**失败：它照样有响应头和响应体，`res.ok = false`
 
 ---
 
-## 十、上限与已知限制
+## 十一、上限与已知限制
 
 | 项目 | 上限 | 超出时 |
 | --- | --- | --- |

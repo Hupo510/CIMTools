@@ -54,7 +54,7 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>WIN32;_WINDOWS;_DEBUG;_CRT_SECURE_NO_WARNINGS;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;HAVE_CONFIG_H;CURL_STATICLIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\src;..\widget;..\pcre2\include;..\pcre2\src;..\jansson\include;..\jansson\src;..\lua\src;..\lua\ext;..\lua\resource;..\curl\include;..\curl\lib;..\curl\ext;..\libuv\include;..\libuv\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\src;..\widget;..\pcre2\include;..\pcre2\src;..\jansson\include;..\jansson\src;..\lua\src;..\lua\ext;..\lua\resource;..\mbedtls\include;..\mbedtls\src;..\curl\include;..\curl\lib;..\curl\ext;..\libuv\include;..\libuv\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <LanguageStandard_C>stdc17</LanguageStandard_C>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
@@ -74,7 +74,7 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>WIN32;_WINDOWS;NDEBUG;_CRT_SECURE_NO_WARNINGS;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;HAVE_CONFIG_H;CURL_STATICLIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\src;..\widget;..\pcre2\include;..\pcre2\src;..\jansson\include;..\jansson\src;..\lua\src;..\lua\ext;..\lua\resource;..\curl\include;..\curl\lib;..\curl\ext;..\libuv\include;..\libuv\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\src;..\widget;..\pcre2\include;..\pcre2\src;..\jansson\include;..\jansson\src;..\lua\src;..\lua\ext;..\lua\resource;..\mbedtls\include;..\mbedtls\src;..\curl\include;..\curl\lib;..\curl\ext;..\libuv\include;..\libuv\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <LanguageStandard_C>stdc17</LanguageStandard_C>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
@@ -147,6 +147,7 @@
     <ClCompile Include="..\lua\ext\lua_bytes.c" />
     <ClCompile Include="..\lua\ext\lua_json.c" />
     <ClCompile Include="..\lua\ext\lua_regex.c" />
+    <ClCompile Include="..\lua\ext\lua_crypto.c" />
     <ClCompile Include="..\lua\ext\lua_http.c" />
     <!-- 第三方静态库：libuv（Windows 后端）与 libcurl（HTTP/HTTPS + Schannel）。
          `*` 是 MSBuild 通配符，新增文件不必改工程；详见 curl/README.md。
@@ -180,6 +181,13 @@
     </ClCompile>
     <!-- curl/ext：异步 HTTP 客户端（libuv 事件循环 + curl multi 接口） -->
     <ClCompile Include="..\curl\ext\*.c" />
+    <!-- mbedtls：裁剪过的密码学实现（md5 / sha1 / sha256 / sha512 / aes / base64）。
+         只列这 8 个文件，见 mbedtls/README.md；升级上游时照那份清单增删。
+         obj 落自己的子目录（跟 libuv / curl 一个理由：basename 撞名）。 -->
+    <ClCompile Include="..\mbedtls\src\*.c">
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+      <ObjectFileName>$(IntDir)mbedtls\%(Filename).obj</ObjectFileName>
+    </ClCompile>
     <ClCompile Include="..\lua\resource\lua_pack.c" />
     <ClCompile Include="..\lua\resource\lua_pack_data.c" />
     <ClCompile Include="..\widget\cui_sidenav.c" />
@@ -311,6 +319,10 @@
     <ClCompile Update="..\jansson\src\*.c">
       <WarningLevel>TurnOffAllWarnings</WarningLevel>
       <ObjectFileName>$(IntDir)jansson\%(Filename).obj</ObjectFileName>
+    </ClCompile>
+    <ClCompile Update="..\mbedtls\src\*.c">
+      <WarningLevel>TurnOffAllWarnings</WarningLevel>
+      <ObjectFileName>$(IntDir)mbedtls\%(Filename).obj</ObjectFileName>
     </ClCompile>
     <!-- curl/ext（httpx）是自己的代码，跟 curl/lib 的 obj 同目录但不静音 -->
     <ClCompile Update="..\curl\ext\*.c">

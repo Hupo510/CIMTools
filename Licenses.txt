@@ -5,3 +5,4 @@ jansson         https://github.com/akheron/jansson
 lua             https://www.lua.org/
 curl            https://curl.se/
 libuv           https://libuv.org/
+mbedtls         https://github.com/Mbed-TLS/mbedtls

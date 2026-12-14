@@ -68,6 +68,7 @@ include 的是 `httpx.h`）。宿主里 `host.wake` 留空也能跑——结果�
 | `regex_test.lua` | `find`/`match`/`test`/`gmatch`/`findall`/`gsub`（模板、函数、表）/`split`、命名分组、选项（含 `literal`、`utf=false`）、`init` 偏移、**一次性接口的各种参数组合**、字节模式首字节、空匹配、UTF-8 与坏字节、`escape`、错误提示、回溯上限、2 万匹配、2000 对象回收 | 95 |
 | `sys_test.lua` | 精确主题与 `+`/`#` 通配、数据转换（表 / 数字 / 布尔 / 不带数据）、`request` 的三种取值与超时、`sys.wait(0)` 的让出顺序、订阅回调里 `wait`、主题参数校验 | 19 |
 | `serial_test.lua` | `serial.info()` 的字段与 `is_open`、`ports()` 枚举（排序、`time` 是整数、能过 JSON 往返）、每个函数在**串口未打开**时都返回 `nil,原因`、**已打开**时的读写往返（参数写回当前值、状态线类型、`error`）、参数越界被拒、主题通道与函数接口一致；真实写数据 / 改参数 / 翻控制线要手动把 `TEST_IO` 改 `true`（DTR 翻转会让部分开发板复位） | 45 / 60 |
+| `crypto_test.lua` | MD5 / SHA-1 / SHA-256 / SHA-512 的官方向量（含 1e6 字节长输入）、Base64（标准 / URL-safe / 无补位 / 换行 / 脏字符 / 长度落单）、AES（FIPS-197 与 NIST SP 800-38A 已知答案、五种模式 × 三种密钥长度的往返、PKCS7 满块补齐、密钥长度 / IV / 对齐 / 错密钥的错误路径） | 119 |
 | `http_test.lua` | 顶层调用被拦下、空 URL / 头超 32 条 / 参数类型写错的报错、200 与 404 的区别、二进制请求体回显、默认 `Content-Type`、头的数组与映射写法、跟随与不跟随 302、chunked、`PUT`、`max_body` 超限、超时、连不上、**慢请求挂起时其它协程照跑**、`pending()` 计数 | 28 |
 
 `http_test.lua` 的本地套件需要一个测试服务器：设 `LUA_HTTP_BASE`（例如

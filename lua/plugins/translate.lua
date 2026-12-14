@@ -10,8 +10,8 @@
 --    json            → json
 --    lxml xpath      → regex + 手写标签扫描（只用三四处固定结构，不值得引 XML 解析）
 --    base64          → bytes（bytes.new(s):base64() / bytes.frombase64(s)）
---    hashlib.md5     → 本文件第三节的纯 Lua MD5
---    cryptography    → 本文件第三节的纯 Lua AES-128-ECB（含 PKCS7 填充）
+--    hashlib.md5     → crypto（C 侧的 mbedtls-4.3.0，见 mbedtls/README.md）
+--    cryptography    → crypto 的 AES-128-ECB + PKCS7（同一个 mbedtls 封装）
 --    exejs           → 不需要：那个 fallback 只在 Bing 页面里的 JS 数组不是标准
 --                      JSON 时才用；这里先试 json.decode，失败再按 ["key","token"]
 --                      抠两个字符串
@@ -245,287 +245,42 @@ local function textarea_texts(html)
 end
 
 -- ===========================================================================
---  三、加密：MD5 与 AES-128-ECB
+--  三、加密：MD5 与 AES-128-ECB（交给 C 侧的 crypto 模块）
 -- ---------------------------------------------------------------------------
 --  只有爱词霸要用：sign = base64(AES(md5("6key_web_new_fanyi"+KEY+text)[:16]))，
---  响应体还要用另一把钥匙 AES 解回来。本工程的 lua 没有 hashlib / cryptography
---  对应物，所以这两个原语自己实现（都在 Lua 5.4+ 的原生整数与位运算上跑）。
+--  响应体还要用另一把钥匙 AES 解回来。
 --
---  正确性用两组向量钉住（build/verify/test_translate.lua）：
---    · MD5：RFC 1321 的七个官方向量；
---    · AES：FIPS-197 附录 B/C.1 的已知答案；
---    · 端到端：Python 原版 _get_sign("Hello world") 的输出逐字符相同。
+--  这里原来是自己手写的 MD5 + AES（约 280 行：MD5 的 64 项常数表、AES 的正逆
+--  S 盒、密钥扩展、逐块轮函数），因为当时脚本层没有任何密码学能力。现在 C 侧
+--  有了 `crypto`（mbedtls-4.3.0 的 md5 / aes，接口见 lua/api/crypto.lua），纯 Lua
+--  那套已经没有存在意义：慢两个数量级（一帧签名要几毫秒），而且两份实现并存时
+--  测一遍也不知道跑的是哪份。
+--
+--  所以这里只剩三个薄包装，**对外形状一个字都没改**：
+--
+--    · md5_hex(s)                     → 32 位小写 hex，同原来的实现；
+--    · aes_ecb_encrypt(plain, key)    → 密文 / nil,错误；
+--    · aes_ecb_decrypt(cipher, key)   → 明文 / nil,错误。
+--
+--  PKCS7 由 crypto.aes_* 的默认 padding 负责，语义与原来的 pkcs7_pad / unpad 一致
+--  （满块也补一整块；解出来校验填充，坏了报"PKCS7 填充不合法"）。文件尾的
+--  `_crypto` 自测出口继续暴露这三个函数，build/verify/test_translate.lua 的向量
+--  一条都不用改。
+--
+--  **没有"纯 Lua 兜底"**：crypto 缺失时直接报错，而不是悄悄退回一份旧实现——
+--  那样只会让"跑的到底是哪套"变成玄学。
 -- ===========================================================================
 
-local MD5_K = {
-    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee,
-    0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
-    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be,
-    0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
-    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa,
-    0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
-    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed,
-    0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
-    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c,
-    0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
-    0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05,
-    0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
-    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039,
-    0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
-    0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1,
-    0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
-}
-
-local MD5_S = {
-    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
-    5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
-    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
-    6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
-}
-
--- 32 位循环左移
-local function rotl32(x, n)
-    return ((x << n) | (x >> (32 - n))) & 0xffffffff
-end
-
 local function md5_hex(msg)
-    local len = #msg
-    local bits = len * 8
-    -- 补 0x80 + 若干 0，直到长度 ≡ 56 (mod 64)，再补 8 字节小端位长
-    local m = msg .. '\x80' .. string.rep('\0', (55 - len) % 64) .. bytes.pack('<j', bits)
-
-    local a0, b0, c0, d0 = 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476
-
-    for off = 0, #m - 1, 64 do
-        local M = {}
-        for i = 0, 15 do
-            local x1, x2, x3, x4 = m:byte(off + i * 4 + 1, off + i * 4 + 4)
-            M[i] = x1 | (x2 << 8) | (x3 << 16) | (x4 << 24)
-        end
-
-        local A, B, C, D = a0, b0, c0, d0
-        for i = 0, 63 do
-            local F, g
-            if i < 16 then
-                F = (B & C) | (~B & D); g = i
-            elseif i < 32 then
-                F = (D & B) | (~D & C); g = (5 * i + 1) % 16
-            elseif i < 48 then
-                F = B ~ C ~ D; g = (3 * i + 5) % 16
-            else
-                F = C ~ (B | ~D); g = (7 * i) % 16
-            end
-            F = (F + A + MD5_K[i + 1] + M[g]) & 0xffffffff
-            A, D, C = D, C, B
-            B = (B + rotl32(F, MD5_S[i + 1])) & 0xffffffff
-        end
-
-        a0 = (a0 + A) & 0xffffffff
-        b0 = (b0 + B) & 0xffffffff
-        c0 = (c0 + C) & 0xffffffff
-        d0 = (d0 + D) & 0xffffffff
-    end
-
-    local out = {}
-    for _, v in ipairs({ a0, b0, c0, d0 }) do
-        for i = 0, 3 do
-            out[#out + 1] = string.format('%02x', (v >> (i * 8)) & 0xff)
-        end
-    end
-    return table.concat(out)
+    return crypto.md5(msg)
 end
 
--- AES 的 S 盒与逆 S 盒（标准表，压成 512 个十六进制字符，加载时展开）
-local AES_SBOX_HEX =
-    '637c777bf26b6fc53001672bfed7ab76ca82c97dfa5947f0add4a2af9ca472c0'
-    .. 'b7fd9326363ff7cc34a5e5f171d8311504c723c31896059a071280e2eb27b275'
-    .. '09832c1a1b6e5aa0523bd6b329e32f8453d100ed20fcb15b6acbbe394a4c58cf'
-    .. 'd0efaafb434d338545f9027f503c9fa851a3408f929d38f5bcb6da2110fff3d2'
-    .. 'cd0c13ec5f974417c4a77e3d645d197360814fdc222a908846eeb814de5e0bdb'
-    .. 'e0323a0a4906245cc2d3ac629195e479e7c8376d8dd54ea96c56f4ea657aae08'
-    .. 'ba78252e1ca6b4c6e8dd741f4bbd8b8a703eb5664803f60e613557b986c11d9e'
-    .. 'e1f8981169d98e949b1e87e9ce5528df8ca1890dbfe6426841992d0fb054bb16'
-local AES_ISBOX_HEX =
-    '52096ad53036a538bf40a39e81f3d7fb7ce339829b2fff87348e4344c4dee9cb'
-    .. '547b9432a6c2233dee4c950b42fac34e082ea16628d924b2765ba2496d8bd125'
-    .. '72f8f66486689816d4a45ccc5d65b6926c704850fdedb9da5e154657a78d9d84'
-    .. '90d8ab008cbcd30af7e45805b8b34506d02c1e8fca3f0f02c1afbd0301138a6b'
-    .. '3a9111414f67dcea97f2cfcef0b4e67396ac7422e7ad3585e2f937e81c75df6e'
-    .. '47f11a711d29c5896fb7620eaa18be1bfc563e4bc6d279209adbc0fe78cd5af4'
-    .. '1fdda8338807c731b11210592780ec5f60517fa919b54a0d2de57a9f93c99cef'
-    .. 'a0e03b4dae2af5b0c8ebbb3c83539961172b047eba77d626e169146355210c7d'
-
-local SBOX, ISBOX
-local function aes_tables()
-    if SBOX then return end
-    SBOX, ISBOX = {}, {}
-    for i = 0, 255 do
-        SBOX[i] = tonumber(AES_SBOX_HEX:sub(i * 2 + 1, i * 2 + 2), 16)
-        ISBOX[i] = tonumber(AES_ISBOX_HEX:sub(i * 2 + 1, i * 2 + 2), 16)
-    end
-end
-
--- GF(2^8) 上乘 2
-local function xtime(a)
-    a = a << 1
-    if a >= 0x100 then a = (a ~ 0x1b) & 0xff end
-    return a
-end
-
--- 通用 GF(2^8) 乘（逆列混合要用 9/11/13/14，写死太长）
-local function gmul(a, b)
-    local p = 0
-    for _ = 1, 8 do
-        if b & 1 == 1 then p = p ~ a end
-        a = xtime(a)
-        b = b >> 1
-    end
-    return p
-end
-
--- 轮密钥：44 个字，每个字 4 字节
-local function aes_expand(key)
-    aes_tables()
-    local w = {}
-    for i = 0, 3 do
-        local b = i * 4
-        w[i] = { key:byte(b + 1), key:byte(b + 2), key:byte(b + 3), key:byte(b + 4) }
-    end
-    local rcon = 0x01
-    for i = 4, 43 do
-        local p = w[i - 1]
-        local t
-        if i % 4 == 0 then
-            -- RotWord → SubWord → 首字节异或 Rcon
-            t = { SBOX[p[2]] ~ rcon, SBOX[p[3]], SBOX[p[4]], SBOX[p[1]] }
-            rcon = xtime(rcon)
-        else
-            t = { p[1], p[2], p[3], p[4] }
-        end
-        local q = w[i - 4]
-        w[i] = { q[1] ~ t[1], q[2] ~ t[2], q[3] ~ t[3], q[4] ~ t[4] }
-    end
-    return w
-end
-
--- 状态按列优先摊平：s[r + 4c]
-local function add_key(s, w, round)
-    for c = 0, 3 do
-        local k = w[round * 4 + c]
-        for r = 0, 3 do
-            local i = r + 4 * c
-            s[i] = s[i] ~ k[r + 1]
-        end
-    end
-end
-
-local function shift_rows(s, inv)
-    local t = {}
-    for r = 0, 3 do
-        for c = 0, 3 do
-            local from = inv and (c - r) % 4 or (c + r) % 4
-            t[r + 4 * c] = s[r + 4 * from]
-        end
-    end
-    for i = 0, 15 do s[i] = t[i] end
-end
-
-local function mix_columns(s, inv)
-    for c = 0, 3 do
-        local a0, a1, a2, a3 = s[4 * c], s[4 * c + 1], s[4 * c + 2], s[4 * c + 3]
-        if not inv then
-            s[4 * c]     = xtime(a0) ~ (xtime(a1) ~ a1) ~ a2 ~ a3
-            s[4 * c + 1] = a0 ~ xtime(a1) ~ (xtime(a2) ~ a2) ~ a3
-            s[4 * c + 2] = a0 ~ a1 ~ xtime(a2) ~ (xtime(a3) ~ a3)
-            s[4 * c + 3] = (xtime(a0) ~ a0) ~ a1 ~ a2 ~ xtime(a3)
-        else
-            s[4 * c]     = gmul(a0, 14) ~ gmul(a1, 11) ~ gmul(a2, 13) ~ gmul(a3, 9)
-            s[4 * c + 1] = gmul(a0, 9) ~ gmul(a1, 14) ~ gmul(a2, 11) ~ gmul(a3, 13)
-            s[4 * c + 2] = gmul(a0, 13) ~ gmul(a1, 9) ~ gmul(a2, 14) ~ gmul(a3, 11)
-            s[4 * c + 3] = gmul(a0, 11) ~ gmul(a1, 13) ~ gmul(a2, 9) ~ gmul(a3, 14)
-        end
-    end
-end
-
--- 一个 16 字节块：加密（inv=false）或解密
-local function aes_block(block, w, inv)
-    aes_tables()
-    local s = {}
-    for i = 1, 16 do s[i - 1] = block:byte(i) end
-
-    if not inv then
-        add_key(s, w, 0)
-        for round = 1, 9 do
-            for i = 0, 15 do s[i] = SBOX[s[i]] end
-            shift_rows(s, false)
-            mix_columns(s, false)
-            add_key(s, w, round)
-        end
-        for i = 0, 15 do s[i] = SBOX[s[i]] end
-        shift_rows(s, false)
-        add_key(s, w, 10)
-    else
-        add_key(s, w, 10)
-        for round = 9, 1, -1 do
-            shift_rows(s, true)
-            for i = 0, 15 do s[i] = ISBOX[s[i]] end
-            add_key(s, w, round)
-            mix_columns(s, true)
-        end
-        shift_rows(s, true)
-        for i = 0, 15 do s[i] = ISBOX[s[i]] end
-        add_key(s, w, 0)
-    end
-
-    local out = {}
-    for i = 0, 15 do out[i + 1] = string.char(s[i]) end
-    return table.concat(out)
-end
-
-local function aes_encrypt_raw(plain, key)
-    local w = aes_expand(key)
-    local out = {}
-    for i = 1, #plain, 16 do
-        out[#out + 1] = aes_block(plain:sub(i, i + 15), w, false)
-    end
-    return table.concat(out)
-end
-
-local function aes_decrypt_raw(cipher, key)
-    local w = aes_expand(key)
-    local out = {}
-    for i = 1, #cipher - (#cipher % 16), 16 do
-        out[#out + 1] = aes_block(cipher:sub(i, i + 15), w, true)
-    end
-    return table.concat(out)
-end
-
--- PKCS7：补到 16 的整数倍；长度正好是倍数时补满一整块（跟原版一致）
-local function pkcs7_pad(s)
-    local n = 16 - #s % 16
-    return s .. string.rep(string.char(n), n)
-end
-
-local function pkcs7_unpad(s)
-    local n = #s % 16
-    if n ~= 0 or #s == 0 then return nil, '密文长度不是 16 的倍数' end
-    local last = s:byte(-1)
-    if last == 0 or last > 16 or #s < last then return nil, 'PKCS7 填充不合法' end
-    if s:sub(-last) ~= string.rep(string.char(last), last) then
-        return nil, 'PKCS7 填充不合法'
-    end
-    return s:sub(1, #s - last)
-end
-
--- AES-128-ECB，跟原版 _aes_ecb(if_padding=True) 等价
 local function aes_ecb_encrypt(plain, key)
-    return aes_encrypt_raw(pkcs7_pad(plain), key)
+    return crypto.aes_encrypt(plain, key, { mode = 'ecb', padding = 'pkcs7' })
 end
 
 local function aes_ecb_decrypt(cipher, key)
-    local raw = aes_decrypt_raw(cipher, key)
-    if raw == '' then return nil, '密文为空' end
-    return pkcs7_unpad(raw)
+    return crypto.aes_decrypt(cipher, key, { mode = 'ecb', padding = 'pkcs7' })
 end
 
 -- ===========================================================================
