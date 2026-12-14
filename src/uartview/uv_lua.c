@@ -220,6 +220,29 @@ bool uv_lua_exit_cleanup(uv_page *p, uv_port *a, lua_ext_vm *vm) {
     return true;
 }
 
+/* 脚本自己跑完了：顶层代码返回、没有没跑完的协程、没有订阅、没有在途请求。
+ *
+ * 这时虚拟机留着没有任何用处，却会让界面一直停在"运行中"：选择器与新建/重扫
+ * 禁用、编辑器只读、串口收到的数据也不再刷到日志视图上。用户只能自己去点 ❚❚
+ * ——而那个按钮此时其实没有东西可停。`sys.publish("serial/tx", "AT")` 这种
+ * 一次性脚本最常见，不自动收掉的话，它的"运行中"永远不会结束。
+ *
+ * 判定用 alive + subscribed 两条：订阅是"留了个耳朵"，脚本本身已经结束，但虚拟
+ * 机必须留着，串口来数据时回调还要跑；只有两者都为空才算真的没用了。
+ * 与 uv_lua_exit_cleanup 的区别只在"为什么停"和措辞：那个是脚本自己要求退出。 */
+bool uv_lua_finish(uv_page *p, uv_port *a, lua_ext_vm *vm) {
+    if (!vm || a->lua_vm != vm) return false;
+    if (lua_ext_alive(vm) || lua_ext_subscribed(vm)) return false;
+
+    uv_lua_log(a, "脚本 %s 已结束（没有协程或订阅在跑）",
+               a->lua_script[0] ? a->lua_script : "(脚本)");
+    a->lua_vm = NULL;
+    a->lua_script[0] = 0;
+    lua_ext_close(vm);
+    uv_lua_note(&p->lua, "脚本已结束，串口数据恢复直接显示");
+    return true;
+}
+
 /* 一个目录下的条目，先收集再排序：目录在前、名字不区分大小写，和资源管理器
  * 一个顺序。收集时就要定下来，否则一边 FindNextFile 一边插节点，兄弟链的顺序
  * 就跟着文件系统返回顺序走了。 */

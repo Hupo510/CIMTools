@@ -179,9 +179,14 @@ void uartview_page_tick(cui_ctx *ui, uv_page *p) {
              * 可以安全地 stop_all + close）。收掉之后这个块不能再碰 lua_vm。 */
             if (lua_ext_exit_pending(a->lua_vm)) {
                 uv_lua_exit_cleanup(p, a, a->lua_vm);
-            } else {
+            } else if (lua_ext_alive(a->lua_vm) || lua_ext_subscribed(a->lua_vm)) {
                 uint64_t due = lua_ext_next_due(a->lua_vm);
                 if (due && (!next_due || due < next_due)) next_due = (ULONGLONG)due;
+            } else {
+                /* 顶层返回了，也没有协程/订阅留下：脚本到此为止。留着虚拟机只会
+                 * 让界面一直显示"运行中"（编辑器只读、串口数据不刷屏），所以
+                 * 当场收掉。一次性脚本（发一帧、改个配置）走的就是这条。 */
+                uv_lua_finish(p, a, a->lua_vm);
             }
         }
 

@@ -728,6 +728,10 @@ void uv_lua_run_toggle(uv_page *p, uv_port *a);
  * 因为"启动阶段就退出的脚本"还没挂到 a->lua_vm 上。返回 true 表示确实是
  * sys.exit 导致的停止（调用方不用再报"启动失败"）。 */
 bool uv_lua_exit_cleanup(uv_page *p, uv_port *a, lua_ext_vm *vm);
+/* 脚本自己跑完了（顶层返回、没有协程、没有订阅、没有在途请求）：报告一句、
+ * 关虚拟机，让界面恢复成"没在跑"。返回 true 表示确实收掉了；还有活的东西时
+ * 什么都不做并返回 false。 */
+bool uv_lua_finish(uv_page *p, uv_port *a, lua_ext_vm *vm);
 void uv_draw_lua(cui_ctx *ui, uv_page *p, uv_port *a);
 void uv_draw_events(cui_ctx *ui, uv_page *p, uv_port *a);
 void uv_draw_functions(cui_ctx *ui, uv_page *p, uv_port *a);
