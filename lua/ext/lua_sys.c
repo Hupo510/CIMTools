@@ -34,6 +34,47 @@
 #include "lua_ext_internal.h"
 
 /* ==========================================================================*/
+/*  〇、中断守卫                                                               */
+/* ==========================================================================*/
+/* 每 guard_count 条指令被解释器叫一次。这里只做一件事：问宿主还要不要继续，
+ * 不要就抛错——错误会顺着 lua_pcall / lua_resume 的既有路径回到调用方，
+ * 该清理的（任务表、错误串）都不用另写一套。
+ *
+ * 为什么用指令计数而不是 sys.wait 那种合作式让出：用户按 Ctrl+C 时脚本可能正
+ * 卡在 `while true do end` 里，它不会主动让出，只有钩子能从外面把它掐断。
+ *
+ * 注意 allowhook：Lua 在钩子里把 allowhook 关掉，所以这里不能再触发钩子——
+ * luaL_error 是 longjmp，不经过钩子，安全。 */
+static void lex_guard_hook(lua_State *L, lua_Debug *ar) {
+    (void)ar;
+    lua_ext_vm *vm = *(lua_ext_vm **)lua_getextraspace(L);
+    if (vm && vm->guard && !vm->guard(vm->guard_user))
+        luaL_error(L, "脚本已被中断");
+}
+
+/* 给一个线程装上（或拆掉）守卫钩子。L 为 NULL 表示用虚拟机的主线程。 */
+static void lex_guard_arm(lua_ext_vm *vm, lua_State *L) {
+    if (!vm) return;
+    if (!L) L = vm->L;
+    if (!L) return;
+    int count = vm->guard_count > 0 ? vm->guard_count : 2000;
+    /* 回调为空时也留着钩子：拆掉再装要在"正在跑"的时刻动线程状态，
+     * 而钩子里一次函数指针判空的开销小到测不出来。 */
+    lua_sethook(L, lex_guard_hook, LUA_MASKCOUNT, count);
+}
+
+void lua_ext_set_guard(lua_ext_vm *vm, bool (*fn)(void *user), void *user, int count) {
+    if (!vm) return;
+    vm->guard = fn;
+    vm->guard_user = user;
+    vm->guard_count = count > 0 ? count : 2000;
+    /* 主线程与所有活着的协程都要换（count 可能变了）。协程在 vm->tasks 里，
+     * 之后新建的那些由 lex_guard_arm 单独装。 */
+    lex_guard_arm(vm, vm->L);
+    for (lex_task *t = vm->tasks; t; t = t->next) lex_guard_arm(vm, t->co);
+}
+
+/* ==========================================================================*/
 /*  一、主题匹配                                                               */
 /* ==========================================================================*/
 /* MQTT 的两条通配规则，按段比较：
@@ -153,8 +194,29 @@ static void lex_task_remove(lua_ext_vm *vm, lex_task *target) {
     }
 }
 
-static lex_task *lex_task_add(lua_ext_vm *vm, lua_State *co, int ref, int narg) {
-    if (vm->task_count >= LEX_TASK_MAX) {
+/* 把"还在后台跑着的东西"一次收干净：协程全丢、订阅全退、定时表清空。
+ *
+ * 为什么需要这个：守卫钩子是**按指令数**触发的，只对"正在算"的代码有效。
+ * 一个 `while true do sys.wait(2000) print('x') end` 的脚本每次恢复只跑几十条
+ * 指令就睡回去，钩子要攒好几秒才轮到——用户按 Ctrl+C 之后界面像是没反应。
+ * 而这种脚本此刻并没有"正在跑的一段"，它就是一堆挂着的协程，直接丢掉即可，
+ * 根本不必等它跑起来。
+ *
+ * 只能在虚拟机自己的线程里、且不在 resume 中的时刻调用（宿主通常在自己的
+ * 循环里看到"该停"之后调）。 */
+void lua_ext_stop_all(lua_ext_vm *vm) {
+    if (!vm || !vm->L) return;
+    while (vm->tasks) lex_task_remove(vm, vm->tasks);
+    for (int i = 0; i < vm->sub_count; i++) {
+        if (vm->subs[i].fn_ref != LUA_NOREF)
+            luaL_unref(vm->L, LUA_REGISTRYINDEX, vm->subs[i].fn_ref);
+        vm->subs[i].fn_ref = LUA_NOREF;
+    }
+    vm->sub_count = 0;
+    vm->deadline = 0;
+}
+
+static lex_task *lex_task_add(lua_ext_vm *vm, lua_State *co, int ref, int narg) {    if (vm->task_count >= LEX_TASK_MAX) {
         luaL_unref(vm->L, LUA_REGISTRYINDEX, ref);
         lex_fail(vm, "协程数量已达上限（%d），这次 sys.task / 订阅回调被丢弃", LEX_TASK_MAX);
         return NULL;
@@ -266,6 +328,7 @@ static void lex_spawn_callback(lua_ext_vm *vm, int fn_ref, const char *topic,
                                const char *data, size_t len) {
     lua_State *L = vm->L;
     lua_State *co = lua_newthread(L);
+    lex_guard_arm(vm, co);                     /* 中断守卫跟着协程走 */
     int ref = luaL_ref(L, LUA_REGISTRYINDEX);      /* 弹掉 thread，只留引用 */
     lua_rawgeti(L, LUA_REGISTRYINDEX, fn_ref);
     lua_xmove(L, co, 1);
@@ -478,6 +541,7 @@ static int lex_l_task(lua_State *L) {
     n--;                                        /* 函数后面才是参数 */
 
     lua_State *co = lua_newthread(L);
+    lex_guard_arm(vm, co);                     /* 中断守卫跟着协程走 */
     int ref = luaL_ref(L, LUA_REGISTRYINDEX);   /* newthread 的返回值出栈 */
     lua_pushvalue(L, 1);
     for (int i = 2; i <= n + 1; i++) lua_pushvalue(L, i);
@@ -539,6 +603,10 @@ lua_ext_vm *lua_ext_open(const lua_ext_host *host) {
     vm->host = *host;
     vm->L = luaL_newstate();
     if (!vm->L) { free(vm); return NULL; }
+    /* 守卫钩子要从 lua_State 找回虚拟机，而钩子的签名只有 (L, ar)。
+     * extraspace 是 Lua 给宿主预留的那块指针大小的空间，lua_newthread 会把它
+     * 一起复制给新线程——所以在这里放一次，之后所有协程都认得自己的 vm。 */
+    *(lua_ext_vm **)lua_getextraspace(vm->L) = vm;
     luaL_openlibs(vm->L);
 
     lex_bus_init(vm);
@@ -631,6 +699,14 @@ void lua_ext_pump(lua_ext_vm *vm, uint64_t now_ms) {
 
 uint64_t lua_ext_next_due(const lua_ext_vm *vm) {
     return vm ? vm->deadline : 0;
+}
+
+bool lua_ext_alive(const lua_ext_vm *vm) {
+    /* 三种"还活着"：没跑完的协程、还挂着的订阅、在途的 HTTP 请求。
+     * 订阅单独算一类——`sys.subscribe("serial/rx", f)` 之后脚本顶层就返回了，
+     * 任务表是空的，但串口来数据时它还会跑，不能说"停了"。 */
+    if (!vm) return false;
+    return vm->task_count > 0 || vm->sub_count > 0 || vm->http_busy > 0;
 }
 
 void lua_ext_feed_rx(lua_ext_vm *vm, const char *data, size_t len) {

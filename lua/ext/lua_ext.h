@@ -81,6 +81,25 @@ void lua_ext_pump(lua_ext_vm *vm, uint64_t now_ms);
  * 注意 HTTP 请求**不出现在这里**——它什么时候回来无法预约，靠 host.wake。 */
 uint64_t lua_ext_next_due(const lua_ext_vm *vm);
 
+/* 虚拟机里还有"活的东西"吗：没跑完的协程（sys.task）、订阅者、在途请求。
+ *
+ * 用来回答界面上的"这个脚本到底停了没有"：`lua_ext_run` 返回只说明**顶层代码**
+ * 跑完了，一个 `sys.task(function() while true do sys.wait(2000) ... end end)`
+ * 的脚本会立刻返回，但之后每隔两秒还在打印。只看 run 的返回值的话，界面会
+ * 显示"就绪"，用户以为脚本已经停了。
+ *
+ * **只能在虚拟机自己的线程里调**（它读的是 lua_State 旁边的任务表，没有加锁）。
+ * 宿主若要从别的线程问，自己缓存一份（见 term_vm_alive）。 */
+bool lua_ext_alive(const lua_ext_vm *vm);
+
+/* 一次收掉所有后台协程、订阅与定时任务（不清主题缓存、不拆 HTTP 客户端）。
+ *
+ * 给"停止脚本"用：守卫钩子按指令数触发，对"睡在 sys.wait 里、每次只跑几十条
+ * 指令"的脚本要好几秒才响应；这种情况直接丢弃协程才是对的。
+ *
+ * **只能在虚拟机自己的线程里、且不在 resume 中的时刻调用。** */
+void lua_ext_stop_all(lua_ext_vm *vm);
+
 /* 串口收到的字节投给虚拟机：发布到 serial/rx。没有订阅者时数据就丢掉
  * （脚本运行时本来就不往日志视图里刷）。 */
 void lua_ext_feed_rx(lua_ext_vm *vm, const char *data, size_t len);
@@ -89,6 +108,23 @@ void lua_ext_feed_rx(lua_ext_vm *vm, const char *data, size_t len);
  * 宿主可以在状态行里显示它，清掉用 lua_ext_clear_error。 */
 const char *lua_ext_last_error(const lua_ext_vm *vm);
 void lua_ext_clear_error(lua_ext_vm *vm);
+
+/* 装一个"还能不能继续跑"的守卫：每 count 条 Lua 指令问一次 fn(user)，返回
+ * false 就中止当前 chunk（抛 Lua 错误，run / 任务 / 回调都以失败收场）。
+ *
+ * 用途是**用户要求停下**（终端里的 Ctrl+C）：它不依赖脚本自己合作，死循环
+ * `while true do end` 也能在几毫秒内断掉。和 sys.wait 的区别：那是脚本主动
+ * 让出，这是外面强行掐断。
+ *
+ * 契约：
+ *   · fn 在**跑脚本的那个线程**里被调用（就是调 run/pump 的线程），不是中断
+ *     发起方——所以 fn 里通常只读一个 atomic 标志，不能碰 Lua 状态；
+ *   · 同一虚拟机里之后新建的协程（sys.task、订阅回调）自动带上同一个守卫；
+ *   · count <= 0 取默认 2000 条指令。装一次就够，重复调用只换回调；
+ *   · fn 传 NULL 拆掉守卫（钩子留着，什么也不做）。
+ *
+ * 开销：每 count 条指令一次函数调用，2000 这个量级在解释器里测不出来。 */
+void lua_ext_set_guard(lua_ext_vm *vm, bool (*fn)(void *user), void *user, int count);
 
 #ifdef __cplusplus
 }

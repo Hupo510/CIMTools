@@ -57,6 +57,10 @@
  *        ↓
  *      logview_page_create       建"日志查看器"页面（编译规则、自带一个空标签）
  *        ↓
+ *      uartview_page_create      建"串口调试器"页面（自带收包线程与设备通知）
+ *        ↓
+ *      term_page_create          建"Lua 终端"页面（自带一个标签，虚拟机懒建）
+ *        ↓
  *      主循环                    每帧 draw()
  *
  *  六、主题联动
@@ -77,6 +81,7 @@
 #include "cui_sidenav.h"
 #include "logview.h"
 #include "uartview/uartview.h"   /* 串口页：模块内部分文件，对外只有这一个头 */
+#include "term/term_page.h"      /* Lua 终端页：标签条 + 每页一个虚拟机 */
 #include "appconfig.h"   /* 主题/强调色、高亮规则、查找历史、波特率、最近串口都在这 */
 #include "lua_pack.h"    /* 内嵌的 script 资源包（api 说明 + examples 示例） */
 #include "lexer_settings.h"   /* 设置菜单里的词法渲染规则抽屉 */
@@ -114,6 +119,8 @@ void cim_after_draw(cui_ctx *ui, int frame);
 static const cui_sidenav_entry k_nav[] = {
     { .icon = CUI_CODICON_PLUG, .label = "串口调试器", .compact_label = "串口" },
     { .icon = CUI_ICON_FILE_TEXT, .label = "日志查看器", .compact_label = "日志" },
+    /* 终端：折叠态瓦片只有 56 点宽，"lua终端"会被截断，所以短名用"终端" */
+    { .icon = CUI_CODICON_TERMINAL, .label = "lua终端", .compact_label = "终端" },
     /* 设置：动作型条目，钉在面板底部 */
     { .kind = CUI_SIDENAV_ACTION, .bottom = true,
       .icon = CUI_CODICON_SETTINGS_GEAR,
@@ -124,6 +131,7 @@ static const cui_sidenav_entry k_nav[] = {
 typedef enum {
     NAV_UARTVIEW = 0,       /* 与 PAGE_UARTVIEW 同值，共用一套下标 */
     NAV_LOGVIEW,
+    NAV_TERM,
     NAV_SETTINGS,
     NAV_COUNT
 } nav_index;
@@ -132,6 +140,7 @@ typedef enum {
 typedef enum {
     PAGE_UARTVIEW = 0,
     PAGE_LOGVIEW,
+    PAGE_TERM,
     PAGE_COUNT
 } page_id;
 
@@ -145,6 +154,7 @@ typedef struct {
     cui_app *app;                       /* 建窗口；页面内部弹文件对话框时用 NULL 取当前 app */
     lv_page *logview;                   /* 日志查看器页面（高亮规则也归它管） */
     uv_page *uartview;                  /* 串口调试器页面 */
+    term_page *term;                    /* Lua 终端页面（多标签，每页一个执行环境） */
     lexer_panel *lexer;                 /* 词法规则抽屉：一份规则，两个页面共用 */
     bool lexer_open;                    /* 抽屉的开合意图（关闭动画期间仍为 true） */
 
@@ -164,6 +174,9 @@ static void draw_page(app_state *s, cui_ctx *ui, int page) {
     switch (page) {
         case PAGE_LOGVIEW:
             logview_page_draw(ui, s->logview);
+            break;
+        case PAGE_TERM:
+            term_page_draw(ui, s->term);
             break;
         case PAGE_UARTVIEW:
         default:
@@ -462,6 +475,15 @@ int main(void) {
         cui_app_destroy(s.app);
         return 5;
     }
+    /* 终端页：不依赖 CUI 上下文就能建（它自己的缓冲是普通内存），但要在主循环
+     * 之前建好——第一帧就要能画。 */
+    s.term = term_page_create();
+    if (!s.term) {
+        uartview_page_destroy(s.uartview);
+        logview_page_destroy(s.logview);
+        cui_app_destroy(s.app);
+        return 7;
+    }
     /* 收包线程要能把界面从"无限等待"里叫醒：否则界面闲着时没有帧，数据泵不跑，
      * 1 MB 接收缓冲满了就静默丢包（见 uartview_page_tick 的说明）。 */
     uartview_page_set_waker(s.uartview, app_wake, s.app);
@@ -471,6 +493,7 @@ int main(void) {
     uartview_page_watch_devices(s.uartview, s.app);
     s.lexer = lexer_panel_create();
     if (!s.lexer) {
+        term_page_destroy(s.term);
         uartview_page_destroy(s.uartview);
         logview_page_destroy(s.logview);
         cui_app_destroy(s.app);
@@ -500,6 +523,7 @@ int main(void) {
     /* 退出顺序不能反：页面借用 CUI 的字体与绘制上下文，必须先于 app 销毁。
      * 页面内部会把日志视图、标签、高亮规则一起收掉。 */
     lexer_panel_destroy(s.lexer);
+    term_page_destroy(s.term);
     uartview_page_destroy(s.uartview);
     logview_page_destroy(s.logview);
     cui_app_destroy(s.app);

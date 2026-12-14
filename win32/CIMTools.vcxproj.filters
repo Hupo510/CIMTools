@@ -43,8 +43,14 @@
     <Filter Include="源文件\src\uartview">
       <UniqueIdentifier>{a7c41f30-5d82-4b19-8e6f-1c2d3e4f5a01}</UniqueIdentifier>
     </Filter>
+    <Filter Include="源文件\src\term">
+      <UniqueIdentifier>{a7c41f30-5d82-4b19-8e6f-1c2d3e4f5a10}</UniqueIdentifier>
+    </Filter>
     <Filter Include="头文件\src\uartview">
       <UniqueIdentifier>{a7c41f30-5d82-4b19-8e6f-1c2d3e4f5a02}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\src\term">
+      <UniqueIdentifier>{a7c41f30-5d82-4b19-8e6f-1c2d3e4f5a11}</UniqueIdentifier>
     </Filter>
     <Filter Include="源文件\widget">
       <UniqueIdentifier>{6b1f2a4c-7d33-4a58-9b0e-1c2d3e4f5a60}</UniqueIdentifier>
@@ -127,6 +133,9 @@
       <Filter>源文件\cui</Filter>
     </ClCompile>
     <ClCompile Include="..\cui\src\cui_text.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_terminal.c">
       <Filter>源文件\cui</Filter>
     </ClCompile>
     <ClCompile Include="..\cui\src\cui_textedit.c">
@@ -215,6 +224,15 @@
     </ClCompile>
     <ClCompile Include="..\src\uartview\uv_tabs.c">
       <Filter>源文件\src\uartview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\term\term_fs.c">
+      <Filter>源文件\src\term</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\term\term_vm.c">
+      <Filter>源文件\src\term</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\term\term_page.c">
+      <Filter>源文件\src\term</Filter>
     </ClCompile>
     <ClCompile Include="..\widget\cui_sidenav.c">
       <Filter>源文件\widget</Filter>
@@ -697,6 +715,15 @@
     </ClInclude>
     <ClInclude Include="..\lua\src\lzio.h">
       <Filter>头文件\lua</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\term\term_fs.h">
+      <Filter>头文件\src\term</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\term\term_vm.h">
+      <Filter>头文件\src\term</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\term\term_page.h">
+      <Filter>头文件\src\term</Filter>
     </ClInclude>
   </ItemGroup>
   <ItemGroup>

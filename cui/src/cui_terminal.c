@@ -80,15 +80,67 @@ static void cui__tm_restart(cui_terminal_buffer *t) {
     t->cr = false;
 }
 
+/* 一个码点占几个单元格。终端是按**单元格**排版的：字体里 CJK、全角标点、
+ * emoji 这些字形的宽度正好是两格，按 1 格算就会和后面那个字叠在一起。
+ * 范围照 Unicode 的 East_Asian_Width = W/F 取常用的几段（与 wcwidth 的
+ * 主流实现一致），不引完整表——终端里出现生僻字的概率远低于为它多带 10 KB。 */
+static int cui__tm_char_cells(uint32_t cp) {
+    if (cp < 0x1100) return 1;
+    return (cp <= 0x115F) ||                        /* 谚文字母 */
+           (cp >= 0x2E80 && cp <= 0x303E) ||        /* CJK 部首、CJK 符号与标点 */
+           (cp >= 0x3041 && cp <= 0x33FF) ||        /* 假名、注音、CJK 兼容 */
+           (cp >= 0x3400 && cp <= 0x4DBF) ||        /* CJK 扩展 A */
+           (cp >= 0x4E00 && cp <= 0x9FFF) ||        /* CJK 统一表意 */
+           (cp >= 0xA000 && cp <= 0xA4CF) ||        /* 彝文 */
+           (cp >= 0xA960 && cp <= 0xA97F) ||        /* 谚文字母扩展 A */
+           (cp >= 0xAC00 && cp <= 0xD7A3) ||        /* 谚文音节 */
+           (cp >= 0xF900 && cp <= 0xFAFF) ||        /* CJK 兼容表意 */
+           (cp >= 0xFE10 && cp <= 0xFE19) ||        /* 竖排标点 */
+           (cp >= 0xFE30 && cp <= 0xFE6F) ||        /* CJK 兼容形式 */
+           (cp >= 0xFF00 && cp <= 0xFF60) ||        /* 全角 ASCII */
+           (cp >= 0xFFE0 && cp <= 0xFFE6) ||        /* 全角符号 */
+           (cp >= 0x1F300 && cp <= 0x1F64F) ||      /* emoji（象形、表情） */
+           (cp >= 0x1F900 && cp <= 0x1F9FF) ||
+           (cp >= 0x20000 && cp <= 0x3FFFD) ? 2 : 1;
+}
+
+/* UTF-8 解码一个码点；len 是它占的字节数（调用方已经切好边界）。 */
+static uint32_t cui__tm_cp(const char *s, int len) {
+    const unsigned char *p = (const unsigned char *)s;
+    if (len <= 1) return p[0];
+    if (len == 2) return (uint32_t)((p[0] & 0x1F) << 6) | (p[1] & 0x3F);
+    if (len == 3) return (uint32_t)((p[0] & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) | (p[2] & 0x3F);
+    return (uint32_t)((p[0] & 0x07) << 18) | ((uint32_t)(p[1] & 0x3F) << 12) |
+           ((uint32_t)(p[2] & 0x3F) << 6) | (p[3] & 0x3F);
+}
+
+/* 一个码点从 s 起占几个字节。 */
+static int cui__tm_cp_len(const char *s, int left) {
+    unsigned char b = (unsigned char)s[0];
+    int len = b < 0x80 ? 1 : (b >> 5) == 0x6 ? 2 : (b >> 4) == 0xE ? 3 : (b >> 3) == 0x1E ? 4 : 1;
+    return len <= left ? len : 1;
+}
+
+/* 一段 UTF-8 文本占几个单元格（宽字符算 2）。 */
+static uint32_t cui__tm_cells(const char *s, int n) {
+    uint32_t cells = 0;
+    for (int i = 0; i < n;) {
+        int len = cui__tm_cp_len(s + i, n - i);
+        cells += (uint32_t)cui__tm_char_cells(cui__tm_cp(s + i, len));
+        i += len;
+    }
+    return cells;
+}
+
 void cui_terminal_write(cui_terminal_buffer *t, const char *data, int len) {
     if (!t || !t->line_cap || !data) return;
     if (len < 0) len = (int)strlen(data);
     int run = -1;   /* start of a run of plain text */
 #define CUI__TM_FLUSH(upto) do { \
         if (run >= 0) { \
-            uint32_t cols_ = 0; \
-            for (int k_ = run; k_ < (upto); k_++) cols_ += ((unsigned char)data[k_] & 0xC0) != 0x80; \
-            cui__tm_put(t, data + run, (uint32_t)((upto) - run), cols_); run = -1; } } while (0)
+            cui__tm_put(t, data + run, (uint32_t)((upto) - run), \
+                        cui__tm_cells(data + run, (upto) - run)); \
+            run = -1; } } while (0)
     for (int i = 0; i < len; i++) {
         unsigned char b = (unsigned char)data[i];
         switch (t->mode) {
@@ -310,9 +362,13 @@ static void cui__paint_terminal(cui_ctx *ui, cui_node *n, void *data) {
             uint32_t j = i, c = col, room = (uint32_t)p->cols - col % (uint32_t)p->cols;
             uint32_t taken = 0;
             while (j < L->len && (unsigned char)s[j] != 0x1b) {
-                bool lead = ((unsigned char)s[j] & 0xC0) != 0x80;
-                if (lead) { if (taken == room) break; taken++; }
-                j++;
+                int cl = cui__tm_cp_len(s + j, (int)(L->len - j));
+                uint32_t cells = (uint32_t)cui__tm_char_cells(cui__tm_cp(s + j, cl));
+                /* 宽字符放不进这一行剩下的格子：断在这儿，让它整字换到下一行，
+                 * 而不是劈成两半（半个汉字画不出来，还会和下一行错位） */
+                if (taken + cells > room) break;
+                taken += cells;
+                j += (uint32_t)cl;
             }
             cui_color fg = st.has_fg ? st.fg : p->fg, bg = st.has_bg ? st.bg : cui__rgba(0, 0, 0, 0);
             if (st.inverse) { cui_color tmp = fg; fg = st.has_bg ? st.bg : CUI_C(ui, SURFACE); bg = tmp; }
@@ -340,13 +396,15 @@ static void cui__paint_terminal(cui_ctx *ui, cui_node *n, void *data) {
                     uint32_t e = k + 1;
                     while (e < j && ((unsigned char)s[e] & 0xC0) == 0x80) e++;
                     unsigned char b0 = (unsigned char)s[k];
+                    /* 宽字符占两格：画完要把笔往后挪两格，否则下一个字压上来 */
+                    float step = p->cw * (float)cui__tm_char_cells(cui__tm_cp(s + k, (int)(e - k)));
                     if (e - k == 3 && b0 == 0xE2 && (unsigned char)s[k + 1] == 0x96 && (unsigned char)s[k + 2] >= 0x80 && (unsigned char)s[k + 2] <= 0x93) {
                         cui__tm_block(ui, (unsigned char)s[k + 2] - 0x80, (cui_rect){ cx, ry, p->cw, p->lh }, fg);   /* fonts rarely have these; drawn so bars join */
                     } else if (s[k] != ' ') {
                         cui__draw_text_line(ui, st.bold ? CUI_FONT_MONO : CUI_FONT_MONO, p->size, cx, ry + (p->lh - fh) * 0.5f, fg, s + k, (int)(e - k), true);
                         if (st.bold) cui__draw_text_line(ui, CUI_FONT_MONO, p->size, cx + 0.45f, ry + (p->lh - fh) * 0.5f, fg, s + k, (int)(e - k), true);
                     }
-                    k = e; cx += p->cw;
+                    k = e; cx += step;
                 }
                 if (st.underline) cui_draw_rect(ui, (cui_rect){ rx, ry + p->lh - 3, taken * p->cw, 1 }, CUI_CORNERS(0), fg);
             }
@@ -380,7 +438,9 @@ static size_t cui__tm_copy_line(const cui_terminal_buffer *t, int li, uint32_t c
         uint32_t e = i + 1;
         while (e < L->len && ((unsigned char)s[e] & 0xC0) == 0x80) e++;
         if (col >= c0 && col < c1 && n + (e - i) < cap) { memcpy(out + n, s + i, e - i); n += e - i; }
-        col++; i = e;
+        /* 选区按单元格算：宽字符占两格，复制时它仍是一个字 */
+        col += (uint32_t)cui__tm_char_cells(cui__tm_cp(s + i, (int)(e - i)));
+        i = e;
     }
     return n;
 }
@@ -508,6 +568,24 @@ static cui_terminal_result cui__terminal_ex_body(cui_ctx *ui, const char *id_str
         }
     }
 
+    /* Tab 补全：只有输入行有焦点时才抢这个键。补全结果写回输入行并把光标放到
+     * 末尾——用户按 Tab 是想接着敲下一个词，不是回去改中间。
+     * 补不上也照样把 Tab 吃掉：终端里 Tab 从来不该是"换焦点"，否则敲一半想
+     * 补全，焦点却跑到别的控件上去了。 */
+    if (o->complete && ui->focus == fid && cui_key_pressed(ui, CUI_KEY_TAB) &&
+        !(ui->mods & (CUI_MOD_CTRL | CUI_MOD_ALT | CUI_MOD_SHIFT))) {
+        char line[sizeof st->input], out[sizeof st->input];
+        memcpy(line, st->input, sizeof line);
+        out[0] = 0;
+        if (o->complete(o->complete_user, t, line, out, sizeof out) && strcmp(out, line) != 0) {
+            snprintf(st->input, sizeof st->input, "%s", out);
+            cui_edit_state *e = cui_state(ui, fid, sizeof(cui_edit_state));
+            e->cursor = e->anchor = (int)strlen(st->input);
+            st->browsing = false;
+        }
+        ui->kpressed[CUI_KEY_TAB] = 0;
+    }
+
     float h = o->height > 0 ? o->height : 320;
     int col = cui__node_new(ui, id);
     cui_node *cn = &ui->nodes[col];
@@ -528,7 +606,7 @@ static cui_terminal_result cui__terminal_ex_body(cui_ctx *ui, const char *id_str
     p->has_sel = st->has_sel; p->s0 = s0; p->s1 = s1;
     p->fg = CUI_C(ui, FOREGROUND);
     p->sel = cui_alpha(cui__emphasis(ui), ui->mode == CUI_THEME_DARK ? 0.3f : 0.18f);
-    p->bar = CUI_C(ui, BORDER_STRONG); p->bar_t = vr.hovered || !st->follow ? 1 : 0; p->rows_total = rows_total;
+    p->bar = CUI_C(ui, BORDER_STRONG); p->bar_t = vr.hovered || !st->follow ? 1.0f : 0.0f; p->rows_total = rows_total;
     p->wheel = wid;
     ui->nodes[v].paint = cui__paint_terminal;
     ui->nodes[v].paint_data = p;

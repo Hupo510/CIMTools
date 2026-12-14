@@ -1,0 +1,89 @@
+/* ============================================================================
+ *  term_vm.h —— 一条终端的 Lua 执行环境（专用线程 + 输出队列）
+ * ----------------------------------------------------------------------------
+ *  为什么不直接在界面线程里跑脚本
+ *  ------------------------------
+ *  `lua_ext_run` 是同步的：脚本里一句 `while true do end` 会把调用它的线程
+ *  一直占着。放在界面线程上，表现就是"整个窗口卡死，Ctrl+C 也按不进去"——
+ *  按键要等脚本让出控制权才能被处理，而它永远不会让出。
+ *
+ *  所以每条终端标签配一个**自己的线程**跑虚拟机：
+ *
+ *      界面线程                          终端线程
+ *      ─────────                        ─────────
+ *      submit(chunk)  ──── 队列 ────▶    lua_ext_run(chunk)
+ *      drain()        ◀─── 缓冲 ────     host.print → 输出缓冲
+ *      interrupt()    ──── 停止位 ───▶   守卫钩子抛错，chunk 中断
+ *      busy()         ◀─── 状态 ────     跑完置闲
+ *
+ *  中断靠的是 lua_ext_set_guard 装进去的指令计数钩子：它每 2000 条指令问一次
+ *  "还继续吗"，读到停止位就抛 Lua 错误。这是唯一能掐断死循环的办法——脚本
+ *  自己不会合作，只能从外面掀桌子。
+ *
+ *  为什么每条终端一个线程，而不是共用一个
+ *  --------------------------------------
+ *  ① 虚拟机本身不能跨线程：lua_ext_vm 的契约是"谁建谁用"，两个标签共用就要
+ *     把每次调用都塞进同一个线程串行化，等于给自己造一个调度器；
+ *  ② 隔离：A 标签里跑死循环，B 标签照样能用（各自的停止位互不影响）。
+ *  代价是每个标签一个线程栈（默认 1 MB 虚拟地址，实际提交的只有几页）。
+ *  标签数量是"人手开的几个"，不是"成千上万"，这个代价可以接受。
+ *
+ *  线程约定
+ *  --------
+ *  create / destroy / busy / submit / interrupt / drain / pending 都可以在任意
+ *  线程调用（内部有临界区）；只有 vm 自己的线程碰 lua_State。
+ * ==========================================================================*/
+#ifndef CIMTOOLS_TERM_VM_H
+#define CIMTOOLS_TERM_VM_H
+
+#include <stdbool.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct term_vm term_vm;
+
+/* 建一个执行环境。线程在这里就起好，Lua 状态机则懒建：用户只敲 `ls` 的话
+ * 不该付出一个完整 Lua 状态机的内存。 */
+term_vm *term_vm_create(void);
+
+/* 释放。先置停止位（正在跑的 chunk 会被守卫打断）再 join，所以不会挂住；
+ * 在途的脚本不会跑完——终端都关了，它的输出也没地方去。 */
+void term_vm_destroy(term_vm *vm);
+
+/* 有脚本在跑（界面用它决定 Ctrl+C 是"中断"还是"清行"）。 */
+bool term_vm_busy(term_vm *vm);
+
+/* 虚拟机里还有活的东西：正在跑的 chunk、排队的作业、没跑完的 sys.task、
+ * 还挂着的订阅。界面用它区分"就绪"和"后台任务还在跑"——
+ * `sys.task(function() while true do sys.wait(2000) ... end end)` 这种脚本
+ * 顶层代码一眨眼就跑完了，busy 立刻变 false，但它显然还没停。 */
+bool term_vm_alive(term_vm *vm);
+
+/* 排队执行一段代码。chunkname 只用于报错（一般是文件名或 "lua"）。
+ * 队列满（4 条）时返回 false——正常用法里不会发生，它是"用户手比脚本快"的
+ * 兜底。排队是 FIFO：终端里连着敲两条，按敲的顺序跑。 */
+bool term_vm_submit(term_vm *vm, const char *chunkname, const char *src);
+
+/* 请求中断正在跑的 chunk。任意线程可调；没有脚本在跑时是空操作。
+ * 返回 true 表示确实有东西被要求停下。
+ *
+ * 语义是"掐断当下这一段"：正在执行的 chunk 立刻抛错退出；若此刻没有 chunk
+ * 在跑，停止位会留给下一次 pump 撞上的后台协程（用户按 Ctrl+C 时脚本可能正
+ * 睡在 sys.wait 里）。一次中断只消费一次，别的协程不受影响。 */
+bool term_vm_interrupt(term_vm *vm);
+
+/* 取走累积的输出（最多 cap 字节，UTF-8）。返回取走的字节数。
+ * 界面线程每帧调一次，把结果喂给 cui_terminal_write。 */
+size_t term_vm_drain(term_vm *vm, char *out, size_t cap);
+
+/* 还有输出等着取吗（用来决定这一帧要不要再 drain 一次）。 */
+bool term_vm_pending(term_vm *vm);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* CIMTOOLS_TERM_VM_H */

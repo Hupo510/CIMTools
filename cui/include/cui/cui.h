@@ -3753,7 +3753,9 @@ CUI_API void cui_log_view_ex(cui_ctx *ui, const char *id, cui_log_buffer *buf, c
  * 长行会折行。视图跟随最新一行，直到你向上滚动。
  * 拖动选择，Ctrl+C 复制选区（无选区时改为设置
  * r.interrupt），Ctrl+L 清屏，上下键翻阅历史，点击
- * 输出区会把键盘焦点置于输入行。只绘制视图内的行。
+ * 输出区会把键盘焦点置于输入行。设了 `complete` 时，Tab
+ * 由输入行自己吃掉（补全或什么都不做），不会把焦点
+ * 切到别的控件。只绘制视图内的行。
  * 文本从左到右，每个字符一个单元格。 */
 typedef struct cui_terminal_line {
     uint32_t offset;           /* 行的字节在缓冲区 `text` 中的起始位置 */
@@ -3785,6 +3787,16 @@ typedef struct cui_terminal_opts {
     float size;                /* 字号，默认 13 */
     const char *prompt;        /* 默认 "$ " */
     bool no_input;             /* 仅输出 */
+    /* Tab 补全。输入行有焦点、且按了不带修饰键的 Tab 时调用一次：把补全后的
+     * 整行写进 out（cap 字节，超了就截断），返回 true 表示输入行该换成它。
+     * 返回 false 或写回原样时 Tab 照常交给焦点切换，所以"这一处没有候选"不用
+     * 自己判断，交回去就行。
+     *
+     * 想在补全时顺便列出候选，直接往 t 里写（此刻还没开始画，安全）；多个
+     * 候选时把它们的公共前缀写进 out 是终端的惯例，调用方自己决定。
+     * 回调在界面线程里被调用，与其它 Lua/宿主状态无关。 */
+    bool (*complete)(void *user, cui_terminal_buffer *t, const char *line, char *out, size_t cap);
+    void *complete_user;
 } cui_terminal_opts;
 typedef struct cui_terminal_result {
     const char *command;       /* 输入的行（Enter），已回显；仅本帧有效 */

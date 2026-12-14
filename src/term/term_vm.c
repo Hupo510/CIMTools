@@ -1,0 +1,375 @@
+/* ============================================================================
+ *  term_vm.c —— 终端的 Lua 线程
+ * ----------------------------------------------------------------------------
+ *  三条不变量，改这个文件时别破坏：
+ *
+ *  ① **只有线程自己碰 lua_State**。界面线程能做的只有：塞任务、置停止位、
+ *     取输出、看状态。所有 lua_* 调用都在 term_vm_proc 里。
+ *
+ *  ② **输出缓冲只有一把锁**。print 在终端线程里追加，drain 在界面线程里取走，
+ *     两者都用 vm->lock。持锁期间不调 Lua、不做 I/O，所以不会和别的锁交叉。
+ *
+ *  ③ **销毁顺序是"先停、再 join、最后 free"**。停止位让守卫把 chunk 打断；
+ *     join 保证线程不再碰 vm；free 才不会踩到还在跑的代码。反了就是
+ *     use-after-free，而且只在"关标签时脚本正在跑"这种边角里才炸。
+ * ==========================================================================*/
+
+#include "term_vm.h"
+
+#ifndef WIN32_LEAN_AND_MEAN
+#  define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include "lua_ext.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* 输出缓冲上限。终端里 `for i=1,1e6 do print(i) end` 一次能刷出几十 MB，
+ * 而屏幕上只有几十行——留 1 MB 足够覆盖"往上翻一屏"，再多就是白占内存。
+ * 超了就丢掉最旧的一半（保留最近的输出，用户看的就是最近的那些）。 */
+#define TERM_VM_OUT_CAP (1024u * 1024u)
+
+/* 排队上限。终端一次只该有一条命令在跑，多出来的只可能是"用户手快"，
+ * 4 条足够，再多就是脚本自己往队列里灌（它没有这个接口）。 */
+#define TERM_VM_JOB_MAX 4
+
+typedef struct term_vm_job {
+    char *name;
+    char *src;
+} term_vm_job;
+
+struct term_vm {
+    CRITICAL_SECTION lock;
+    CONDITION_VARIABLE cv;
+    HANDLE thread;
+    DWORD thread_id;
+    bool quit;
+
+    /* 停止位：守卫钩子读它。用 Interlocked 访问，因为写的一方是界面线程、
+     * 读的一方是终端线程，普通 bool 在优化后可能被缓存进寄存器。 */
+    volatile LONG stop;
+    volatile LONG hit;             /* 守卫确实掐断过一段代码（一次中断消费掉就置 1） */
+    bool busy;                     /* 有 chunk 在跑（受 lock 保护） */
+    /* 还有活的东西：排队的作业、没跑完的协程、还挂着的订阅。
+     * 由终端线程在每轮结束时刷新，界面线程只读——lua_ext_alive 要碰 lua_State
+     * 旁边的任务表，不能跨线程调，所以在这里缓存一份。 */
+    bool live;
+
+    term_vm_job jobs[TERM_VM_JOB_MAX];
+    int job_head, job_count;
+
+    /* 输出。out 是环形增长缓冲，out_len 是当前有效长度。 */
+    char *out;
+    size_t out_len, out_cap;
+    bool out_dropped;
+
+    lua_ext_vm *lua;               /* 只在终端线程里用 */
+};
+
+/* ============================================================================
+ *  一、输出
+ * ==========================================================================*/
+
+/* 追加输出。调用方：终端线程（持锁调用）。 */
+static void term_vm_out_locked(term_vm *vm, const char *data, size_t len) {
+    if (!len) return;
+    if (vm->out_len + len > TERM_VM_OUT_CAP) {
+        /* 丢掉最旧的一半，给新数据腾地方。切点可能落在转义序列或半个汉字上，
+         * 后果只是某一行颜色不对——比"输出全丢"或"内存涨到几百 MB"都好。 */
+        size_t keep = TERM_VM_OUT_CAP / 2;
+        if (vm->out_len > keep) {
+            memmove(vm->out, vm->out + (vm->out_len - keep), keep);
+            vm->out_len = keep;
+        }
+        vm->out_dropped = true;
+        if (vm->out_len + len > TERM_VM_OUT_CAP) {
+            if (len > TERM_VM_OUT_CAP) { data += len - TERM_VM_OUT_CAP; len = TERM_VM_OUT_CAP; }
+            vm->out_len = 0;
+        }
+    }
+    if (vm->out_len + len + 1 > vm->out_cap) {
+        size_t cap = vm->out_cap ? vm->out_cap : 8192;
+        while (cap < vm->out_len + len + 1) cap *= 2;
+        char *grown = (char *)realloc(vm->out, cap);
+        if (!grown) return;               /* 内存不够：静默丢这一段，不能把线程搞崩 */
+        vm->out = grown;
+        vm->out_cap = cap;
+    }
+    memcpy(vm->out + vm->out_len, data, len);
+    vm->out_len += len;
+    vm->out[vm->out_len] = 0;
+}
+
+static void term_vm_out(term_vm *vm, const char *data, size_t len) {
+    EnterCriticalSection(&vm->lock);
+    term_vm_out_locked(vm, data, len);
+    LeaveCriticalSection(&vm->lock);
+}
+
+static void term_vm_puts(term_vm *vm, const char *s) { term_vm_out(vm, s, strlen(s)); }
+
+/* 宿主回调：Lua 的 print 与脚本错误都走这里。**在终端线程里被调用**。 */
+static void term_vm_print(void *user, const char *text, size_t len) {
+    term_vm_out((term_vm *)user, text, len);
+}
+
+/* 守卫：每 2000 条指令被问一次"还继续吗"。只在终端线程里跑。
+ *
+ * 读到停止位就**消费掉**它（清位 + 记 hit）再返回 false。谁来清这个位决定了
+ * "按一次 Ctrl+C 到底掐断多少东西"：
+ *   · 钩子清 → 一次 Ctrl+C 只掐断它撞上的那一段代码。后台还有别的协程在跑，
+ *     它们下一轮照样继续（用户按 Ctrl+C 是停"刚才那个脚本"，不是停全部）；
+ *   · 若改成循环里无条件清 → 停在"没有作业、协程都在睡"的时候会被悄悄丢掉；
+ *   · 若根本不清 → 之后每个协程一启动就被杀，脚本再也跑不起来。
+ * hit 是给 run_job 看的：它决定报"^C 已中断"还是报真正的脚本错误。 */
+static bool term_vm_guard(void *user) {
+    term_vm *vm = (term_vm *)user;
+    if (InterlockedCompareExchange(&vm->stop, 0, 0) == 0) return true;
+    InterlockedExchange(&vm->stop, 0);
+    InterlockedExchange(&vm->hit, 1);
+    return false;
+}
+
+/* ============================================================================
+ *  二、线程
+ * ==========================================================================*/
+
+/* 从队列取一条任务（持锁调用）。返回 false 表示队列空。 */
+static bool term_vm_take_locked(term_vm *vm, term_vm_job *out) {
+    if (vm->job_count == 0) return false;
+    *out = vm->jobs[vm->job_head];
+    vm->jobs[vm->job_head].name = vm->jobs[vm->job_head].src = NULL;
+    vm->job_head = (vm->job_head + 1) % TERM_VM_JOB_MAX;
+    vm->job_count--;
+    return true;
+}
+
+static void term_vm_run_job(term_vm *vm, term_vm_job *job) {
+    char err[512] = "";
+    uint64_t started = GetTickCount64();
+    /* 新命令不该被上一轮遗留的中断杀掉（用户按完 Ctrl+C 紧接着敲下一条，
+     * 停止位可能还挂着）。 */
+    InterlockedExchange(&vm->stop, 0);
+    InterlockedExchange(&vm->hit, 0);
+
+    bool ok = lua_ext_run(vm->lua, job->name, job->src, started, err, sizeof err);
+    bool stopped = InterlockedCompareExchange(&vm->hit, 0, 0) != 0;
+
+    if (!ok) {
+        /* 被中断时 Lua 报的是"脚本已被中断"，那句话对用户没有信息量，
+         * 换成终端里惯用的说法，并且不涂成错误色——是用户自己按的。 */
+        if (stopped) term_vm_puts(vm, "\x1b[33m^C 已中断\x1b[0m\n");
+        else {
+            char line[640];
+            snprintf(line, sizeof line, "\x1b[31m%s\x1b[0m\n", err[0] ? err : "运行失败");
+            term_vm_puts(vm, line);
+        }
+    } else if (GetTickCount64() - started > 200) {
+        /* 跑得久的才报一声"完事了"：瞬时的命令（print(1)）多一行"完成"是噪音，
+         * 而跑了两秒的脚本如果一声不响，用户不知道它到底结束了没有。 */
+        char line[96];
+        snprintf(line, sizeof line, "\x1b[2m完成，用时 %llu ms\x1b[0m\n",
+                 (unsigned long long)(GetTickCount64() - started));
+        term_vm_puts(vm, line);
+    }
+    free(job->name);
+    free(job->src);
+    job->name = job->src = NULL;
+
+    /* 这一条作业已经结束，针对它的中断到此为止（钩子可能没赶上就返回了）。 */
+    InterlockedExchange(&vm->stop, 0);
+}
+
+static DWORD WINAPI term_vm_proc(void *arg) {
+    term_vm *vm = (term_vm *)arg;
+
+    /* 虚拟机在**自己的线程**里建：lua_ext_vm 的契约是"谁建谁用"，而 print
+     * 回调也在这个线程里被调用，宿主不需要为跨线程访问做任何准备。 */
+    lua_ext_host h;
+    memset(&h, 0, sizeof h);
+    h.user = vm;
+    h.print = term_vm_print;      /* 其余（serial 的 write/port）留空：终端没有串口 */
+    vm->lua = lua_ext_open(&h);
+    if (!vm->lua) term_vm_puts(vm, "\x1b[31m创建 Lua 虚拟机失败（内存不足）\x1b[0m\n");
+    else lua_ext_set_guard(vm->lua, term_vm_guard, vm, 2000);
+
+    for (;;) {
+        term_vm_job job = { NULL, NULL };
+        bool has = false;
+
+        EnterCriticalSection(&vm->lock);
+        if (!vm->quit && vm->job_count == 0 && vm->stop == 0) {
+            /* 没有活干就睡，但**不能睡死**：脚本里的 sys.wait 要靠 pump 推进，
+             * 到期时刻由 lua_ext_next_due 给出。上限 200 ms 是兜底——真出现
+             * "算不出到期却有事要做"的情况，最坏晚 200 ms 被发现。 */
+            DWORD wait = 200;
+            uint64_t due = vm->lua ? lua_ext_next_due(vm->lua) : 0;
+            if (due) {
+                uint64_t now = GetTickCount64();
+                wait = due > now ? (DWORD)(due - now) : 0;
+                if (wait > 200) wait = 200;
+            }
+            if (!vm->quit && vm->job_count == 0)
+                SleepConditionVariableCS(&vm->cv, &vm->lock, wait);
+        }
+        if (vm->quit) { LeaveCriticalSection(&vm->lock); break; }
+        has = term_vm_take_locked(vm, &job);
+        vm->busy = has;
+        LeaveCriticalSection(&vm->lock);
+
+        if (has) term_vm_run_job(vm, &job);
+        else if (vm->lua && InterlockedCompareExchange(&vm->stop, 0, 0) != 0) {
+            /* 没有作业在跑，中断针对的就是后台协程/订阅：直接收掉。
+             * 不能指望守卫钩子——它按指令数触发，而这类脚本每次恢复只跑几十条
+             * 指令就睡回去，要好几秒才轮到，用户会以为 Ctrl+C 失灵了。 */
+            bool was = lua_ext_alive(vm->lua);
+            lua_ext_stop_all(vm->lua);
+            InterlockedExchange(&vm->stop, 0);
+            if (was) term_vm_puts(vm, "\x1b[33m^C 已停止后台任务\x1b[0m\n");
+        }
+
+        if (vm->lua) lua_ext_pump(vm->lua, GetTickCount64());
+
+        /* 停止位**不在这里清**：有作业时由 run_job 收尾，没有作业时上面刚处理
+         * 过（见 term_vm_guard 的注释）。 */
+
+        EnterCriticalSection(&vm->lock);
+        bool quit = vm->quit;
+        vm->busy = false;
+        /* 刷新"还有活的东西"。必须在锁内写：界面线程正在读。 */
+        vm->live = vm->job_count > 0 || (vm->lua && lua_ext_alive(vm->lua));
+        LeaveCriticalSection(&vm->lock);
+        if (quit) break;
+    }
+
+    if (vm->lua) { lua_ext_close(vm->lua); vm->lua = NULL; }
+    return 0;
+}
+
+/* ============================================================================
+ *  三、对外接口
+ * ==========================================================================*/
+
+term_vm *term_vm_create(void) {
+    term_vm *vm = (term_vm *)calloc(1, sizeof *vm);
+    if (!vm) return NULL;
+    InitializeCriticalSection(&vm->lock);
+    InitializeConditionVariable(&vm->cv);
+    vm->thread = CreateThread(NULL, 0, term_vm_proc, vm, 0, &vm->thread_id);
+    if (!vm->thread) {
+        DeleteCriticalSection(&vm->lock);
+        free(vm);
+        return NULL;
+    }
+    return vm;
+}
+
+void term_vm_destroy(term_vm *vm) {
+    if (!vm) return;
+    EnterCriticalSection(&vm->lock);
+    vm->quit = true;
+    InterlockedExchange(&vm->stop, 1);        /* 让正在跑的 chunk 尽快抛错退出 */
+    for (int i = 0; i < TERM_VM_JOB_MAX; i++) {
+        free(vm->jobs[i].name);
+        free(vm->jobs[i].src);
+        vm->jobs[i].name = vm->jobs[i].src = NULL;
+    }
+    vm->job_count = 0;
+    WakeAllConditionVariable(&vm->cv);
+    LeaveCriticalSection(&vm->lock);
+
+    /* join 不会无限期挂住：停止位已经置上，守卫每 2000 条指令就会看到它。
+     * 唯一可能久等的是"脚本正卡在一个 C 函数里"（比如阻塞的 I/O）——那种
+     * 情况本来也没法从外面打断，等它自己返回。 */
+    WaitForSingleObject(vm->thread, INFINITE);
+    CloseHandle(vm->thread);
+    free(vm->out);
+    DeleteCriticalSection(&vm->lock);
+    free(vm);
+}
+
+bool term_vm_busy(term_vm *vm) {
+    if (!vm) return false;
+    EnterCriticalSection(&vm->lock);
+    bool busy = vm->busy;
+    LeaveCriticalSection(&vm->lock);
+    return busy;
+}
+
+bool term_vm_alive(term_vm *vm) {
+    if (!vm) return false;
+    EnterCriticalSection(&vm->lock);
+    bool live = vm->busy || vm->live;
+    LeaveCriticalSection(&vm->lock);
+    return live;
+}
+
+bool term_vm_submit(term_vm *vm, const char *chunkname, const char *src) {
+    if (!vm || !src) return false;
+    char *copy = _strdup(src);
+    char *name = _strdup(chunkname && chunkname[0] ? chunkname : "=lua");
+    if (!copy || !name) { free(copy); free(name); return false; }
+
+    EnterCriticalSection(&vm->lock);
+    if (vm->quit || vm->job_count == TERM_VM_JOB_MAX) {
+        LeaveCriticalSection(&vm->lock);
+        free(copy);
+        free(name);
+        return false;
+    }
+    int slot = (vm->job_head + vm->job_count) % TERM_VM_JOB_MAX;
+    vm->jobs[slot].name = name;
+    vm->jobs[slot].src = copy;
+    vm->job_count++;
+    /* 排队就算"有活"：不然从 submit 到线程取走作业之间有一小段窗口，
+     * 界面读到的还是上一轮的 live（false），状态栏会闪一下"就绪"。 */
+    vm->live = true;
+    WakeAllConditionVariable(&vm->cv);
+    LeaveCriticalSection(&vm->lock);
+    return true;
+}
+
+bool term_vm_interrupt(term_vm *vm) {
+    if (!vm) return false;
+    InterlockedExchange(&vm->stop, 1);
+    /* 叫醒线程：它可能正睡在 200 ms 的兜底等待里。不叫醒的话，后台协程
+     * 的定时器还没到期时，这一下 Ctrl+C 要等到下一轮 pump 才可能生效。 */
+    WakeAllConditionVariable(&vm->cv);
+    EnterCriticalSection(&vm->lock);
+    bool any = vm->busy || vm->live;
+    LeaveCriticalSection(&vm->lock);
+    return any;
+}
+
+size_t term_vm_drain(term_vm *vm, char *out, size_t cap) {
+    if (!vm || !out || cap < 2) return 0;
+    EnterCriticalSection(&vm->lock);
+    size_t n = vm->out_len < cap - 1 ? vm->out_len : cap - 1;
+    if (n) {
+        memcpy(out, vm->out, n);
+        memmove(vm->out, vm->out + n, vm->out_len - n);
+        vm->out_len -= n;
+    }
+    out[n] = 0;
+    if (vm->out_len == 0 && vm->out_dropped) {
+        /* 丢弃过就补一句提示，否则用户会以为脚本只输出了这么点 */
+        vm->out_dropped = false;
+        const char *note = "\x1b[33m[输出过多，较早的部分已丢弃]\x1b[0m\n";
+        size_t nl = strlen(note);
+        if (nl < cap - n) { memcpy(out + n, note, nl); n += nl; out[n] = 0; }
+        else term_vm_out_locked(vm, note, nl);   /* 这帧放不下，下帧再给 */
+    }
+    LeaveCriticalSection(&vm->lock);
+    return n;
+}
+
+bool term_vm_pending(term_vm *vm) {
+    if (!vm) return false;
+    EnterCriticalSection(&vm->lock);
+    bool p = vm->out_len > 0;
+    LeaveCriticalSection(&vm->lock);
+    return p;
+}

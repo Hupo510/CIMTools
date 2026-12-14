@@ -110,6 +110,7 @@
     <ClCompile Include="..\cui\src\cui_overlay.c" />
     <ClCompile Include="..\cui\src\cui_strings.c" />
     <ClCompile Include="..\cui\src\cui_text.c" />
+    <ClCompile Include="..\cui\src\cui_terminal.c" />
     <ClCompile Include="..\cui\src\cui_textedit.c" />
     <ClCompile Include="..\cui\src\cui_theme.c" />
     <ClCompile Include="..\cui\src\cui_tools.c" />
@@ -138,6 +139,9 @@
     <ClCompile Include="..\src\uartview\uv_setup.c" />
     <ClCompile Include="..\src\uartview\uv_status.c" />
     <ClCompile Include="..\src\uartview\uv_tabs.c" />
+    <ClCompile Include="..\src\term\term_fs.c" />
+    <ClCompile Include="..\src\term\term_vm.c" />
+    <ClCompile Include="..\src\term\term_page.c" />
     <ClCompile Include="..\lua\ext\lua_sys.c" />
     <ClCompile Include="..\lua\ext\lua_serial.c" />
     <ClCompile Include="..\lua\ext\lua_bytes.c" />

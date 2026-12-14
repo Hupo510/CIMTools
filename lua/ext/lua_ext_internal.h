@@ -98,6 +98,12 @@ struct lua_ext_vm {
     lex_http_job *http_jobs;
     int http_busy;               /* 在途请求数（http.pending 用，也是 job 表长度） */
 
+    /* 中断守卫：每 guard_count 条指令问一次 guard(guard_user)，false 就抛错。
+     * 钩子本身常驻（只装一次），回调为空时立刻返回。 */
+    bool (*guard)(void *user);
+    void *guard_user;
+    int guard_count;
+
     char err[LEX_ERR_CAP];
     int errors;
 };
