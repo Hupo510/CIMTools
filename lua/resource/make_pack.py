@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""把 lua/api 与 lua/examples 打成一个内嵌资源包（lua_pack_data.c）。
+"""把 lua/api、lua/examples、lua/plugins 打成一个内嵌资源包（lua_pack_data.c）。
 
-为什么要打包：这两个目录是给用户看的接口说明与示例脚本，程序启动时要把它们
+为什么要打包：这几个目录是给用户看的接口说明、示例脚本和现成插件，程序启动时要把它们
 放到 %LOCALAPPDATA%\\CIMTools\\script\\ 下（安装目录可能不可写）。以源码数组
 的形式编进 exe，程序就不依赖"安装包有没有带 lua 目录"，也不会被杀毒软件当成
 "释放文件"的可疑行为。
@@ -33,7 +33,7 @@ import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))        # lua/resource -> 仓库根
-SRC_DIRS = ("api", "examples")
+SRC_DIRS = ("api", "examples", "plugins")
 OUT_C = os.path.join(HERE, "lua_pack_data.c")
 SYM = "lua_pack_data"
 
