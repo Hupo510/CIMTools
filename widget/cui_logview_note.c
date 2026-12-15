@@ -499,6 +499,7 @@ void lv_annotations_destroy(cui_logview_view *v) {
     if (!v) return;
     v->card.active = 0;
     v->card.sticky = v->card.inside = false;
+    v->card.hide_at = 0;
     if (!v->annotations) return;
     ln_free_tree(v->annotations->root);
     free(v->annotations);
@@ -687,9 +688,11 @@ static cui_logview_status ln_set(cui_logview_view *v, uint64_t id,
         v->card.active = id;
         v->card.sticky = true;
         v->card.inside = false;
+        v->card.hide_at = 0;
     } else if (v->card.active == id) {
         v->card.active = 0;
         v->card.sticky = false;
+        v->card.hide_at = 0;
     }
     return CUI_LOGVIEW_OK;
 }
@@ -747,7 +750,7 @@ cui_logview_status cui_logview_view_annotation_remove(cui_logview_view *v, uint6
     free(node->text);
     free(node);
     v->overview.dirty = true;
-    if (v->card.active == id) { v->card.active = 0; v->card.sticky = false; v->card.inside = false; }
+    if (v->card.active == id) { v->card.active = 0; v->card.sticky = false; v->card.inside = false; v->card.hide_at = 0; }
     /* 与 set 同样的收尾：提示内容已失效 */
     a->serial++;
     a->tracking = a->active = false;

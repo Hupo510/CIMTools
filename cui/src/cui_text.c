@@ -2046,30 +2046,47 @@ int cui__text_wrap(cui_ctx *ui, cui_font font, float size, const char *text, int
 }
 
 /**
- * @brief 求不折行时的最小宽度，即最宽单词的宽度。
+ * @brief 求不折行时的最小宽度，即最宽不可断单元的宽度。
  *
- * 以空格、制表符、换行为分隔切词，逐段测宽取最大值。
+ * 以空格、制表符、换行为分隔切词；CJK 等宽字符每个码点都是独立可断单元
+ * （与折行算法在任意宽字符边界可断一致），否则一整句无空格的中文会被当成
+ * 一个超长"单词"，把对话框等容器顶出边界、提示文本不折行。
  *
  * @param ui 上下文，不可为 NULL
  * @param font 公开字体 ID
  * @param size 字号，逻辑点
  * @param text UTF-8 文本，可为 NULL
  * @param len 字节数
- * @return 最宽单词宽度，逻辑点；全为空白时为 0
+ * @return 最宽不可断单元宽度，逻辑点；全为空白时为 0
  */
 float cui__text_min_width(cui_ctx *ui, cui_font font, float size, const char *text, int len) {
-    /* 最宽的单词 */
     font = cui__resolve_font(ui, font);
+    if (!text || len <= 0) return 0;
     float best = 0;
-    int ws = 0;
-    for (int i = 0; i <= len; i++) {
-        if (i == len || text[i] == ' ' || text[i] == '\n' || text[i] == '\t') {
-            if (i > ws) {
-                float w = cui__text_width_raw(ui, font, size, text + ws, i - ws, false);
+    int chunk = 0;
+    int i = 0;
+    while (i < len) {
+        uint32_t cp = 0;
+        int step = cui__utf8_decode(text + i, len - i, &cp);
+        if (step <= 0) step = 1;
+        bool white = cp == ' ' || cp == '\n' || cp == '\t';
+        bool wide = cui__text_cells(cp) > 1;
+        if (white || wide) {
+            if (i > chunk) {
+                float w = cui__text_width_raw(ui, font, size, text + chunk, i - chunk, false);
                 if (w > best) best = w;
             }
-            ws = i + 1;
+            if (wide) {
+                float w = cui__text_width_raw(ui, font, size, text + i, step, false);
+                if (w > best) best = w;
+            }
+            chunk = i + step;
         }
+        i += step;
+    }
+    if (len > chunk) {
+        float w = cui__text_width_raw(ui, font, size, text + chunk, len - chunk, false);
+        if (w > best) best = w;
     }
     return best;
 }

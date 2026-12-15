@@ -566,7 +566,7 @@ cui_color cui_logview_foreground_for_theme(cui_color source, cui_color backgroun
 typedef struct {
     cui_color background, foreground, line_number, current_line, selection, caret;
     cui_color control_background, control_foreground, scrollbar, thumb;
-    cui_color search, current_search, annotation, tooltip_background, tooltip_foreground;
+    cui_color search, current_search, annotation, annotation_wave, tooltip_background, tooltip_foreground;
     cui_color gutter_background, gutter_border, active_line_number; /* 编辑器式行号栏 */
 } cui_logview_theme;
 

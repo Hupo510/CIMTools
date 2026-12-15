@@ -172,9 +172,11 @@ main()
 
 用户需求：选中日志文本 → 右键「标注 Ctrl+Shift+A」（或正文内直接 Ctrl+Shift+A）→
 弹出标注插件菜单（至少一个「手写标注」）→ 多行输入对话框 → 确认后在选中文本所在行
-的**上方**显示自绘悬浮卡片；选中文本下方画波浪下划线；悬停文本自动显示卡片、移出
-隐藏（未钉住时）。卡片左侧 6 点手柄可拖动并记住相对锚点的偏移，中间多行正文可折行、
-可框选复制，右侧悬停时竖排 close / pinned / copy 三个按钮。
+的**上方**显示自绘悬浮卡片；选中文本下方画绿色细波浪下划线；悬停文本自动显示卡片、
+离开文本或卡片后延时 1 秒再隐藏（未钉住时，便于把指针移到移动后的卡片上继续操作）。
+卡片左侧 6 点手柄可拖动并记住相对锚点的偏移，中间多行正文可折行、可框选复制，
+右侧悬停时显示 close / pinned / copy 三个按钮（文字高度够则竖排，不够则横排，按钮
+悬停有简短 TIP 提示）。
 
 分层与文件：
 
@@ -199,22 +201,32 @@ main()
     `(0, -6)`（`CUI_LOGVIEW_ANNOTATION_CARD_DEFAULT`）。夹到视口内缩 8 DIP 后 `roundf`，
     与 CUI float 布局的取整一致。拖动手柄时用"新位置 - 锚点"反算 `dx/dy` 写回备注树，
     所以文档滚动、折行、窗口缩放后卡片自动跟着锚点走，不需要存像素位置。
-  - 尺寸与折行：宽按正文自然宽夹在 `[LV_CARD_MIN_TEXT, LV_CARD_MAX_TEXT]`，总宽上限
-    `LV_CARD_MAX_WIDTH`；正文 `cui__text_wrap` 最多 `LV_CARD_MAX_LINES` 行，超出在右下
-    画 `...`；行高 `max(font_size*1.45, line height)`，字号 `cui__fs(ui, body)`。
+  - 尺寸与折行：宽按正文自然宽紧贴文字（不设下限；仅超过 `LV_CARD_MAX_TEXT` 才封顶
+    折行），高度 = 行数 × 行高 + 上下各 `LV_CARD_PAD`，不再为按钮预留额外高度；行高
+    `max(font_size*1.25, line height)`，字号 `cui__fs(ui, body)`。正文 `cui__text_wrap`
+    最多 `LV_CARD_MAX_LINES` 行，超出在右下画 `...`。右侧按钮在文字高度 ≥ 3 个竖排按钮
+    总高时竖排（占 1 列宽），否则横排（占 3 按钮 + 间隙的总宽），卡片总宽相应预留。
   - 交互：手柄按住拖动（`grip_drag`，光标 MOVE）；正文按住拖动做字符选区（`cui__text_hit`，
     光标 TEXT，选中底色 accent 28%），`Ctrl+C` 复制选区（帧内存切片）；三按钮仅
     `ir.hovered || ir.active` 时绘制：close → `annotation_remove`，pinned → `card_write`
     切换并同步本地 `ref.pinned`，copy → 整段正文写剪贴板并让图标 `copied_at` 亮 0.9 s。
+    按钮悬停时把 `ui->last_id` 设为卡片节点并调 `cui_tooltip`，提示分别为
+    「删除标注 / 钉住标注(取消钉住) / 复制标注」，气泡由 CUI 按卡片顶部锚定。
     光标优先级：拖动 > 正文选区 > 按钮 HAND > 手柄 MOVE。
   - 显示状态机（`lv_cards_ui`）：`pinned` 常驻；指针在文本上（`lv_annotations_card_at`）
-    或压在卡片矩形上时设为 active（`inside` 记录是否压在卡片上）；离开卡片 / 文本后清
-    `sticky`，未钉住就清 active；新建时的 `sticky` 让卡片在指针尚未交互前保持；点击画布
-    别处（`hit.pressed` 且不在卡片/文本上）也清 active；active 锚点滚出可见区时清掉。
-    只要 active/sticky/inside 还在就 `cui_request_wakeup(ui, .05f)`。
+    或压在卡片矩形上时设为 active 并清 `hide_at`；按住左键（拖手柄/选正文）或 `sticky`
+    保持期也不计时；指针离开文本与卡片后进入 `v->card.hide_at` 倒计时，满
+    `LV_CARD_HIDE_DELAY`（1 秒）才清 active（非钉住），期间指针重新进入卡片/文本立即
+    取消倒计时。新建时的 `sticky` 让卡片在指针尚未交互前保持；拖手柄松手后清 sticky
+    并按 1 秒延时收尾；点击画布别处（`hit.pressed` 且不在卡片/文本上）立即清 active；
+    active 锚点滚出可见区时清掉。只要 active/sticky/inside 还在就
+    `cui_request_wakeup(ui, .05f)`。
   - 下划线：`lv_rows_paint` 里 `lv_annotations_marks(v, c->start)`，bit0 画直线，
-    bit1 画锯齿折线（`cui_draw_polyline`，4 DIP 周期，相位按全局 x 对齐，段数夹在 1..48），
-    颜色走 `v->appearance.theme.annotation`。同段可同时有两种标记（掩码 3）。
+    bit1 画平滑正弦小波浪（`cui_draw_polyline`，周期 7 DIP、振幅 1 DIP；线宽 0.75 物理
+    像素；相位按全局 x 对齐，每字素采样 ≤ 64 段），颜色走
+    `v->appearance.theme.annotation_wave`（深色 `#59a869` / 浅色 `#2e8b57`，柔和绿色，
+    对照参考效果）。
+    同段可同时有两种标记（掩码 3）。
   - 旧式 hover tooltip 拼装**跳过卡片**（`lv_annotations_tooltip` 里 `if (n->card) continue`）：
     卡片自己负责显示全文，两套提示同时弹出会叠在一起。
 - **宿主会话** `src/annotate.h/.c`：`annot_plugins` 首次访问时加载 Lua 状态（页面创建时
@@ -1382,8 +1394,9 @@ git -c user.name="DeepSeek-V4.1-Flash" \
 - 查找历史在标签页与串口面板之间共用：任意一处搜过的词，另一处按 Ctrl+F 就能捡回来。
 - 日志正文标注（日志页与串口页都有）：选中文本后右键「标注 Ctrl+Shift+A」（或正文内
   Ctrl+Shift+A）弹出标注插件菜单（Lua 插件在 `script\plugins\annotate\*.lua`，默认「手写
-  标注」），输入内容后确认，在选中文本上方显示悬浮卡片、文本下方画波浪下划线；卡片可拖
-  手柄记偏移、可框选复制、右侧 close / pinned / copy 按钮，未钉住时随悬停自动显隐；
+  标注」），输入内容后确认，在选中文本上方显示紧凑悬浮卡片、文本下方画绿色细波浪
+  下划线；卡片可拖手柄记偏移、可框选复制、右侧 close / pinned / copy 按钮（高度不够
+  竖排时横排并带 TIP），未钉住时离开文本/卡片延时 1 秒隐藏；
   锚点行滚出可见区不绘制。详见「标注（卡片 + 插件）」。
 - 串口页是三段布局：接收日志 / 功能面板 / 状态栏，前两段之间的分隔条可拖拽调比例
   （悬停变强调色 + 上下箭头光标）。比例与功能面板的页签都是**每路串口一份**，

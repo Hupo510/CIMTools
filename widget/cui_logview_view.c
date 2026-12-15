@@ -901,7 +901,8 @@ void cui_logview_theme_default(cui_logview_theme *t) {
     t->control_background = CUI_RGB(0x000000); t->control_foreground = CUI_RGB(0xe1ffb0);
     t->scrollbar = CUI_RGB(0x202936); t->thumb = CUI_RGB(0x697a91);
     t->search = CUI_RGB(0x665020); t->current_search = CUI_RGB(0xd38a25);
-    t->annotation = CUI_RGB(0x83d5cb); t->tooltip_background = CUI_RGB(0x263445); t->tooltip_foreground = CUI_RGB(0xf0f3f7);
+    t->annotation = CUI_RGB(0x83d5cb); t->annotation_wave = CUI_RGB(0x59a869);   /* 标注波浪线：参考图里的柔和绿色 */
+    t->tooltip_background = CUI_RGB(0x263445); t->tooltip_foreground = CUI_RGB(0xf0f3f7);
 }
 
 /* 浅色主题：独立配置而不是"深色取反"。取反会把黄色搜索标记变成蓝色，
@@ -915,7 +916,8 @@ void cui_logview_theme_light(cui_logview_theme *t) {
     t->selection = CUI_RGB(0xadd6ff); t->caret = CUI_RGB(0x000000);
     t->scrollbar = CUI_RGB(0xeeeeee); t->thumb = CUI_RGB(0x9aa4af);
     t->search = CUI_RGB(0xffedab); t->current_search = CUI_RGB(0xf0bd54);
-    t->annotation = CUI_RGB(0x0969da); t->tooltip_background = CUI_RGB(0xf3f5f7); t->tooltip_foreground = CUI_RGB(0x24292f);
+    t->annotation = CUI_RGB(0x0969da); t->annotation_wave = CUI_RGB(0x2e8b57);
+    t->tooltip_background = CUI_RGB(0xf3f5f7); t->tooltip_foreground = CUI_RGB(0x24292f);
 }
 
 /* 把前景色按 alpha 合成到背景上（整数运算，四舍五入）。
@@ -2074,22 +2076,25 @@ void lv_rows_paint(cui_ctx *ui, cui_logview_view *v, lv_snapshot *s, cui_rect re
                 cui_draw_rect(ui, (cui_rect){text_x + c->x, y + s->line_height - pixel, c->width, pixel},
                     CUI_CORNERS(0), v->appearance.theme.annotation);
             if (note_marks & 2u) {
+                /* 平滑小波浪（对照参考图）：周期 7 DIP、振幅 1 DIP，圆润的正弦波；
+                 * 线宽 0.75 物理像素，柔和绿色 #59a869。相位按正文全局 x 连续，
+                 * 跨字素处首尾自然衔接。 */
                 float left = text_x + c->x, width = c->width;
-                float base = y + s->line_height - 1.5f - 1.5f * pixel;
+                float base = y + s->line_height - 1.0f - 2.0f * pixel;
                 float amp = 1.0f;
-                const float period = 4.0f;   /* 一个完整锯齿 4 DIP */
-                int segs = (int)ceilf(width / (period * .5f));
+                const float period = 7.0f;   /* 一个完整波浪 7 DIP */
+                const float tau = 6.28318530718f;
+                int segs = (int)ceilf(width);
                 if (segs < 1) segs = 1;
-                if (segs > 48) segs = 48;
-                cui_vec2 pts[50];
+                if (segs > 64) segs = 64;
+                cui_vec2 pts[66];
                 for (int j = 0; j <= segs; j++) {
                     float px = left + width * (float)j / (float)segs;
-                    /* 相位按相对正文起点的全局 x 取，相邻字素的锯齿首尾相接 */
-                    float phase = fmodf(fmaxf(0, px - text_x), period) / period;
-                    float tri = phase < .5f ? 4.0f * phase - 1.0f : 3.0f - 4.0f * phase;
-                    pts[j] = (cui_vec2){ px, base + tri * amp };
+                    float phase = (px - text_x) * (tau / period);
+                    pts[j] = (cui_vec2){ px, base + sinf(phase) * amp };
                 }
-                cui_draw_polyline(ui, pts, segs + 1, pixel, v->appearance.theme.annotation, false);
+                cui_draw_polyline(ui, pts, segs + 1, 0.75f * pixel,
+                                  v->appearance.theme.annotation_wave, false);
             }
         }
         /* 光标：只在焦点归我、位置落在本行、且处于"亮"的那 65% 周期时绘制。
@@ -2219,23 +2224,26 @@ static void lv_paint(cui_ctx *ui, cui_rect rect, void *user) {
  *
  *  卡片用 cui__float_begin 建一个浮动根节点，整块由 lv_card_paint 自绘：
  *  左侧 6 点手柄（CUI_ICON_GRIP_VERTICAL，按住拖动，把新偏移写回 note 树）、
- *  中间多行文本（按宽度折行，鼠标拖选 + Ctrl+C）、右侧竖排 close / pin / copy
- *  三个按钮（指针进入卡片才显示，避免平时占满视线）。
+ *  中间多行文本（按宽度折行，鼠标拖选 + Ctrl+C）、右侧 close / pin / copy
+ *  三个按钮（指针进入卡片才显示，避免平时占满视线）。卡片尺寸尽量紧凑：宽度
+ *  刚好包住文字（超长才折行），高度由文字行数决定；右侧高度够就竖排、不够
+ *  （1~2 行）则横排。按钮悬停时给简短提示。
  *
  *  z 序取 CUI__Z_HOVER：在正文（主树）与 Peek 浮层之上、查找栏（CUI__Z_FIND）
  *  与弹出层/对话框（CUI__Z_LAYER+）之下；卡片不会盖住查找栏或模态框。
  *  锚点所在显示行滚出可见区就不参与绘制（lv_annotation_ui 只收集可见行的锚点）。
+ *  非钉住卡片在指针离开文本/卡片后延时 1 秒再隐藏，期间可把指针移到移动后的
+ *  卡片上继续操作。
  * ------------------------------------------------------------------------- */
-#define LV_CARD_MAX_WIDTH   404.0f   /* 含手柄与按钮列的整卡最大宽度 */
-#define LV_CARD_MAX_TEXT    340.0f   /* 正文列最大宽度 */
-#define LV_CARD_MIN_TEXT    140.0f   /* 正文列最小宽度（短文本也不至于缩成一条） */
+#define LV_CARD_MAX_TEXT    340.0f   /* 正文列最大宽度（超过即折行） */
 #define LV_CARD_MAX_LINES   20       /* 最多显示 20 行，超出部分用花字提示；复制仍可拿全文 */
-#define LV_CARD_PAD         8.0f
-#define LV_CARD_GRIP_W      14.0f
-#define LV_CARD_GAP         6.0f
+#define LV_CARD_PAD         5.0f
+#define LV_CARD_GRIP_W      12.0f
+#define LV_CARD_GAP         4.0f
 #define LV_CARD_BTN_W       18.0f
 #define LV_CARD_BTN_H       18.0f
 #define LV_CARD_BTN_GAP     2.0f
+#define LV_CARD_HIDE_DELAY  1.0      /* 指针离开选中文本/卡片后，非钉住卡片延时隐藏的秒数 */
 #define LV_CARD_VIEW_MAX    64       /* 一屏最多同时处理的卡片锚点数（防止病态数据拖慢一帧） */
 
 /* 单张卡片的交互状态（cui_state 持久化，按卡片 id 隔离）：
@@ -2258,6 +2266,7 @@ typedef struct {
     float line_h;
     int line_count;
     bool truncated;
+    bool btn_vertical;             /* 右侧三个按钮：高度够则竖排，不够则横排 */
     int text_len;
     const char *text;              /* 帧内存副本：即使本帧删除备注，绘制回调仍安全 */
     cui_text_layout_line *lines;   /* 折行结果（帧内存） */
@@ -2277,6 +2286,7 @@ typedef struct {
     const cui_text_layout_line *lines;
     int sel_a, sel_b;
     bool show_buttons;
+    bool btn_vertical;
     bool pinned;
     bool dragging;
     int hot_button;
@@ -2337,32 +2347,31 @@ static bool lv_card_anchor(cui_logview_view *v, lv_snapshot *s, cui_rect rect,
     return false;
 }
 
-/* 计算卡片的尺寸与位置。宽度先由正文自然宽度决定（夹在上下限之间），
- * 高度 = 折行后的行数 × 行高（至少容纳右侧三个按钮）；位置 = 锚点 + (dx,dy)
- * 并夹在窗口安全区（与 CUI 浮动层的 8 DIP 视口边距一致，保证布局后的 rect
- * 与这里交互命中的矩形完全重合）。 */
+/* 计算卡片的尺寸与位置。宽度先由正文自然宽度决定（不设下限，短文本刚好包住；
+ * 只有超过 LV_CARD_MAX_TEXT 才封顶折行），高度 = 折行后的行数 × 行高，不再为
+ * 竖排按钮预留额外高度；右侧按钮区域在文字高度够 3 个竖排时取窄列，否则横排
+ * 占一行宽。位置 = 锚点 + (dx,dy) 并夹在窗口安全区（与 CUI 浮动层的 8 DIP
+ * 视口边距一致，保证布局后的 rect 与这里交互命中的矩形完全重合）。 */
 static void lv_card_measure(cui_ctx *ui, lv_card_frame *f, float font_size) {
     cui_font font = CUI_FONT_BODY;
-    float line_h = fmaxf(font_size * 1.45f, cui__font_line_height(ui, font, font_size));
+    float line_h = fmaxf(font_size * 1.25f, cui__font_line_height(ui, font, font_size));
     float natural = lv_card_natural_width(ui, font, font_size, f->text);
-    float tw = lv_card_clamp(natural, LV_CARD_MIN_TEXT, LV_CARD_MAX_TEXT);
-    if (tw > LV_CARD_MAX_WIDTH - 2 * LV_CARD_PAD - LV_CARD_GRIP_W - 2 * LV_CARD_GAP - LV_CARD_BTN_W)
-        tw = LV_CARD_MAX_WIDTH - 2 * LV_CARD_PAD - LV_CARD_GRIP_W - 2 * LV_CARD_GAP - LV_CARD_BTN_W;
-    f->text_x = LV_CARD_PAD + LV_CARD_GRIP_W + LV_CARD_GAP;
-    f->text_w = tw;
-    f->line_h = line_h;
-    f->w = LV_CARD_PAD + LV_CARD_GRIP_W + LV_CARD_GAP + tw + LV_CARD_GAP + LV_CARD_BTN_W + LV_CARD_PAD;
+    float tw = lv_card_clamp(natural, 1.0f, LV_CARD_MAX_TEXT);
     int n = cui__text_wrap(ui, font, font_size, f->text, f->text_len, tw, f->lines, LV_CARD_MAX_LINES);
     f->line_count = n < 1 ? 1 : (n > LV_CARD_MAX_LINES ? LV_CARD_MAX_LINES : n);
     f->truncated = n > LV_CARD_MAX_LINES;
-    float h = (float)f->line_count * line_h + 2 * LV_CARD_PAD;
-    float min_h = 3 * LV_CARD_BTN_H + 2 * LV_CARD_BTN_GAP + 2 * LV_CARD_PAD;
-    if (h < min_h) h = min_h;
-    f->h = h;
-    f->text_y = (h - (float)f->line_count * line_h) * .5f;
+    f->line_h = line_h;
+    float stack_h = 3 * LV_CARD_BTN_H + 2 * LV_CARD_BTN_GAP;
+    f->btn_vertical = (float)f->line_count * line_h >= stack_h;
+    float btn_area_w = f->btn_vertical ? LV_CARD_BTN_W : (3 * LV_CARD_BTN_W + 2 * LV_CARD_BTN_GAP);
+    f->text_x = LV_CARD_PAD + LV_CARD_GRIP_W + LV_CARD_GAP;
+    f->text_w = tw;
+    f->w = f->text_x + tw + LV_CARD_GAP + btn_area_w + LV_CARD_PAD;
+    f->h = (float)f->line_count * line_h + 2 * LV_CARD_PAD;
+    f->text_y = LV_CARD_PAD;
     cui_vec2 vp = cui_viewport_size(ui);
     float x = f->anchor_x + f->ref.dx;
-    float y = f->anchor_y + f->ref.dy - h;   /* dy 是卡片左下角相对锚点行顶的偏移 */
+    float y = f->anchor_y + f->ref.dy - f->h;   /* dy 是卡片左下角相对锚点行顶的偏移 */
     x = lv_card_clamp(x, 8, fmaxf(8, vp.x - 8 - f->w));
     y = lv_card_clamp(y, 8, fmaxf(8, vp.y - 8 - f->h));
     f->x = roundf(x);
@@ -2370,10 +2379,18 @@ static void lv_card_measure(cui_ctx *ui, lv_card_frame *f, float font_size) {
 }
 
 static cui_rect lv_card_button_rect(const lv_card_frame *f, int index) {
-    float total = 3 * LV_CARD_BTN_H + 2 * LV_CARD_BTN_GAP;
+    if (f->btn_vertical) {
+        float total = 3 * LV_CARD_BTN_H + 2 * LV_CARD_BTN_GAP;
+        return (cui_rect){
+            f->x + f->w - LV_CARD_PAD - LV_CARD_BTN_W,
+            f->y + (f->h - total) * .5f + (float)index * (LV_CARD_BTN_H + LV_CARD_BTN_GAP),
+            LV_CARD_BTN_W, LV_CARD_BTN_H
+        };
+    }
+    float total = 3 * LV_CARD_BTN_W + 2 * LV_CARD_BTN_GAP;
     return (cui_rect){
-        f->x + f->w - LV_CARD_PAD - LV_CARD_BTN_W,
-        f->y + (f->h - total) * .5f + (float)index * (LV_CARD_BTN_H + LV_CARD_BTN_GAP),
+        f->x + f->w - LV_CARD_PAD - total + (float)index * (LV_CARD_BTN_W + LV_CARD_BTN_GAP),
+        f->y + (f->h - LV_CARD_BTN_H) * .5f,
         LV_CARD_BTN_W, LV_CARD_BTN_H
     };
 }
@@ -2412,9 +2429,9 @@ static void lv_card_paint(cui_ctx *ui, cui_node *n, void *data) {
     cui__draw_elevation(ui, r, CUI_CORNERS(radius),
         p->dragging ? CUI_ELEVATION_FLOATING : CUI_ELEVATION_RESTING, 1.0f);
     cui_draw_rect_border(ui, r, CUI_CORNERS(radius), surface, border, 1.0f);
-    /* 左侧六点手柄：垂直居中，与按钮列同高。 */
-    cui_rect grip = { r.x + LV_CARD_PAD, r.y + (r.h - 16) * .5f, LV_CARD_GRIP_W, 16 };
-    cui_draw_icon(ui, CUI_ICON_GRIP_VERTICAL, grip, 16, muted);
+    /* 左侧六点手柄：垂直居中。 */
+    cui_rect grip = { r.x + LV_CARD_PAD, r.y + (r.h - 14) * .5f, LV_CARD_GRIP_W, 14 };
+    cui_draw_icon(ui, CUI_ICON_GRIP_VERTICAL, grip, 14, muted);
     /* 正文：每行独立定位，按选区与行区间的交集画底色。 */
     cui_push_clip(ui, (cui_rect){ r.x + p->text_x - 2, r.y + p->text_y - 2,
                                   p->text_w + 4, (float)p->line_count * p->line_h + 4 });
@@ -2449,13 +2466,13 @@ static void lv_card_paint(cui_ctx *ui, cui_node *n, void *data) {
             muted, "...", -1);
     }
     cui_pop_clip(ui);
-    /* 右侧按钮列：只有指针停在卡片上才显示；热区高亮、钉住/复制成功用强调色。 */
+    /* 右侧按钮：只有指针停在卡片上才显示；排布方向由卡片高度决定，
+     * 热区高亮、钉住/复制成功用强调色。 */
     if (p->show_buttons) {
-        float total = 3 * LV_CARD_BTN_H + 2 * LV_CARD_BTN_GAP;
-        float bx = r.x + p->w - LV_CARD_PAD - LV_CARD_BTN_W;
+        cui_rect br = { r.x + p->w - LV_CARD_PAD - LV_CARD_BTN_W,
+                        r.y + (p->h - LV_CARD_BTN_H) * .5f,
+                        LV_CARD_BTN_W, LV_CARD_BTN_H };
         for (int i = 0; i < 3; i++) {
-            cui_rect br = { bx, r.y + (p->h - total) * .5f + (float)i * (LV_CARD_BTN_H + LV_CARD_BTN_GAP),
-                            LV_CARD_BTN_W, LV_CARD_BTN_H };
             bool hot = p->hot_button == i;
             if (hot) cui_draw_rect(ui, br, CUI_CORNERS(4), hover_bg);
             const char *icon = i == 0 ? CUI_CODICON_CLOSE
@@ -2465,6 +2482,8 @@ static void lv_card_paint(cui_ctx *ui, cui_node *n, void *data) {
             if (i == 1 && p->pinned) c = accent;
             if (i == 2 && p->copied_at > 0 && cui_time(ui) - p->copied_at < .9) c = accent;
             cui_draw_icon(ui, icon, br, 13, c);
+            if (p->btn_vertical) br.y += LV_CARD_BTN_H + LV_CARD_BTN_GAP;
+            else br.x -= LV_CARD_BTN_W + LV_CARD_BTN_GAP;
         }
     }
 }
@@ -2497,6 +2516,14 @@ static void lv_card_build(cui_ctx *ui, cui_logview_view *v, lv_card_frame *f,
     bool over_text = ir.hovered && hot_btn < 0 && !over_grip &&
         lx >= f->text_x - 2 && lx <= f->text_x + f->text_w + 2 &&
         ly >= f->text_y - 2 && ly <= f->text_y + (float)f->line_count * f->line_h + 2;
+    /* 按钮悬停提示：复用 CUI 的标准气泡（锚在整张卡片顶部，延迟/淡入由 CUI 管）。 */
+    if (hot_btn >= 0) {
+        const char *tip = hot_btn == 0 ? "删除标注"
+                        : hot_btn == 1 ? (f->ref.pinned ? "取消钉住" : "钉住标注")
+                                       : "复制标注";
+        ui->last_id = node_id;
+        cui_tooltip(ui, tip);
+    }
 
     /* 1) 刚按下：决定这一轮是拖手柄、选文本还是按按钮。 */
     if (ir.hovered && cui_mouse_clicked(ui, CUI_MOUSE_LEFT)) {
@@ -2525,7 +2552,7 @@ static void lv_card_build(cui_ctx *ui, cui_logview_view *v, lv_card_frame *f,
         if (b == 0) {
             f->deleted = true;
             if (v->card.active == f->ref.id) {
-                v->card.active = 0; v->card.sticky = false; v->card.inside = false;
+                v->card.active = 0; v->card.sticky = false; v->card.inside = false; v->card.hide_at = 0;
             }
             cui_logview_view_annotation_remove(v, f->ref.id);
         } else if (b == 1) {
@@ -2558,8 +2585,14 @@ static void lv_card_build(cui_ctx *ui, cui_logview_view *v, lv_card_frame *f,
             /* 拖动过程中保持卡片可见（即使指针移到卡片外） */
             v->card.active = f->ref.id;
             v->card.sticky = true;
+            v->card.hide_at = 0;
         } else {
             cs->grip_drag = false;
+            /* 松手后结束保持期：指针不在卡片/文本上时按 1 秒延时规则隐藏，
+             * 这段时间足以把指针移到卡片上继续操作。 */
+            v->card.sticky = false;
+            if (v->card.active == f->ref.id && v->card.hide_at == 0)
+                v->card.hide_at = now + LV_CARD_HIDE_DELAY;
         }
     }
     /* 4) 拖选正文：按下时已设 anchor，按住移动更新焦点，松开结束。 */
@@ -2609,6 +2642,7 @@ static void lv_card_build(cui_ctx *ui, cui_logview_view *v, lv_card_frame *f,
         pd->line_count = f->line_count; pd->truncated = f->truncated; pd->lines = f->lines;
         pd->sel_a = cs->sel_a; pd->sel_b = cs->sel_b;
         pd->show_buttons = ir.hovered || ir.active;
+        pd->btn_vertical = f->btn_vertical;
         pd->pinned = f->ref.pinned;
         pd->dragging = cs->grip_drag;
         pd->hot_button = hot_btn;
@@ -2626,6 +2660,14 @@ static void lv_card_build(cui_ctx *ui, cui_logview_view *v, lv_card_frame *f,
     }
     cui_pop_id(ui);
     cui_pop_id(ui);
+}
+
+/* 清掉卡片的悬停/保持/延时隐藏状态。 */
+static void lv_card_clear(cui_logview_view *v) {
+    v->card.active = 0;
+    v->card.sticky = false;
+    v->card.inside = false;
+    v->card.hide_at = 0;
 }
 
 /* 每帧的卡片入口：收集可见行上的卡片 → 更新显示状态 → 逐张构建/绘制。 */
@@ -2648,7 +2690,7 @@ static void lv_cards_ui(cui_ctx *ui, cui_logview_view *v, cui_canvas_result hit,
     size_t count = total < LV_CARD_VIEW_MAX ? total : LV_CARD_VIEW_MAX;
     if (!count) {
         /* 可见区没有任何卡片锚点：清掉瞬态 active（pinned 卡片滚回来时照常画） */
-        if (v->card.active) { v->card.active = 0; v->card.sticky = false; v->card.inside = false; }
+        lv_card_clear(v);
         return;
     }
     lv_card_frame frames[LV_CARD_VIEW_MAX];
@@ -2666,7 +2708,7 @@ static void lv_cards_ui(cui_ctx *ui, cui_logview_view *v, cui_canvas_result hit,
         fn++;
     }
     if (!fn) {
-        if (v->card.active) { v->card.active = 0; v->card.sticky = false; v->card.inside = false; }
+        lv_card_clear(v);
         return;
     }
     /* 帧内存副本（正文 + 折行），保证即使交互中删除备注，帧末绘制仍安全。 */
@@ -2683,9 +2725,8 @@ static void lv_cards_ui(cui_ctx *ui, cui_logview_view *v, cui_canvas_result hit,
     uint64_t hover_id = (text_valid && !down) ? lv_annotations_card_at(v, text_offset) : 0;
     bool active_found = false;
     for (int i = 0; i < fn; i++) if (frames[i].ref.id == v->card.active) { active_found = true; break; }
-    if (v->card.active && !active_found) {
-        v->card.active = 0; v->card.sticky = false; v->card.inside = false;
-    }
+    if (v->card.active && !active_found) lv_card_clear(v);
+    double now = cui_time(ui);
     /* 指针压在当前显示的某张卡片上（只考虑 pinned 或 active 的卡片）。 */
     uint64_t over_id = 0;
     for (int i = 0; i < fn; i++) {
@@ -2698,7 +2739,6 @@ static void lv_cards_ui(cui_ctx *ui, cui_logview_view *v, cui_canvas_result hit,
         }
     }
     bool over_card = over_id != 0;
-    bool was_inside = v->card.inside;
     v->card.inside = over_card;
     /* 旧 active 是否钉住（用于判断离开后是否隐藏） */
     bool active_pinned = false;
@@ -2706,29 +2746,37 @@ static void lv_cards_ui(cui_ctx *ui, cui_logview_view *v, cui_canvas_result hit,
         if (frames[i].ref.id == v->card.active) active_pinned = frames[i].ref.pinned;
     if (over_card) {
         if (v->card.active != over_id) v->card.active = over_id;
-        v->card.sticky = false;   /* 指针已经进入卡片：之后离开就按悬停规则隐藏 */
+        v->card.sticky = false;   /* 指针已经进入卡片：之后离开按悬停规则延时隐藏 */
+        v->card.hide_at = 0;
     } else if (hover_id) {
         v->card.active = hover_id;
-        v->card.sticky = false;   /* 指针已落在标注文本上：离开文本后按悬停规则隐藏 */
-    } else if (was_inside) {
-        /* 刚从卡片移出到空白处：结束 sticky，非钉住卡片隐藏。
-         * 按住左键不算"移出"——拖手柄/拖选正文时指针本来就会离开卡片范围，
-         * 这时必须保持卡片可见，等松手之后再按悬停规则收尾。 */
-        if (!down) {
-            v->card.sticky = false;
-            if (!active_pinned) v->card.active = 0;
-        }
+        v->card.sticky = false;   /* 指针落在标注文本上：离开后延时 1 秒再隐藏 */
+        v->card.hide_at = 0;
+    } else if (down) {
+        /* 按住左键（拖手柄/拖选正文）：保持可见，不计时 */
+        v->card.hide_at = 0;
     } else if (v->card.sticky) {
         /* 新建后的保持期：不动 */
-    } else if (v->card.active && !active_pinned && !down) {
-        v->card.active = 0;
+        v->card.hide_at = 0;
+    } else if (v->card.active) {
+        if (active_pinned) {
+            v->card.hide_at = 0;
+        } else {
+            /* 指针离开文本/卡片：延时 1 秒再隐藏，期间可把指针移到卡片上操作 */
+            if (v->card.hide_at == 0) v->card.hide_at = now + LV_CARD_HIDE_DELAY;
+            if (now >= v->card.hide_at) {
+                v->card.active = 0;
+                v->card.hide_at = 0;
+            }
+        }
+    } else {
+        v->card.hide_at = 0;
     }
     /* 在正文其它地方按下：视为"点了别处"，清掉 sticky/悬停态 */
     if (v->card.active && hit.pressed && !over_card && !hover_id) {
         v->card.sticky = false;
-        if (!active_pinned) v->card.active = 0;
+        if (!active_pinned) lv_card_clear(v);
     }
-    double now = cui_time(ui);
     for (int i = 0; i < fn; i++) {
         lv_card_frame *f = &frames[i];
         if (f->deleted) continue;
@@ -2736,9 +2784,7 @@ static void lv_cards_ui(cui_ctx *ui, cui_logview_view *v, cui_canvas_result hit,
         if (!shown) continue;
         lv_card_build(ui, v, f, mouse, canvas_id, font_size, now);
         if (f->deleted) {
-            if (v->card.active == f->ref.id) {
-                v->card.active = 0; v->card.sticky = false; v->card.inside = false;
-            }
+            if (v->card.active == f->ref.id) lv_card_clear(v);
         }
     }
     if (v->card.active || v->card.sticky || v->card.inside) cui_request_wakeup(ui, .05f);
