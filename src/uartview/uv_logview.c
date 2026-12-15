@@ -10,6 +10,15 @@
 
 #include "uartview_internal.h"
 
+/* 视图经 annotation_handler 同步回调（Ctrl+Shift+A / Ctrl+M）：打开标注插件菜单。
+ * 此时还没有可用的 ui 指针，弹出位置传 (-1,-1)，真正弹出时取当时鼠标位置。 */
+static void uv_annot_request(void *user, const cui_logview_annotation_request *q) {
+    uv_port *a = (uv_port *)user;
+    uv_page *p = a ? a->owner : NULL;
+    if (!p || !q || !a->view) return;
+    annot_session_begin(&p->annot, &p->plugins, a->view, q->request, q->start, q->end, -1, -1);
+}
+
 /* 每一路日志一个临时文件（logview 的正文落在文件里），关掉串口时删掉。 */
 bool uv_view_create(cui_ctx *ui, uv_port *a) {
     wchar_t dir[1024];
@@ -33,6 +42,8 @@ bool uv_view_create(cui_ctx *ui, uv_port *a) {
     cui_logview_view_set_sgr(a->view, true);
     /* 查找历史与日志查看器共用一份：在这一路里搜过的词，标签页那边也能捡回来 */
     cui_logview_view_set_history(a->view, cim_config_history());
+    /* 标注入口（Ctrl+Shift+A / Ctrl+M）经回调交给页面上的标注会话 */
+    cui_logview_view_annotation_handler(a->view, uv_annot_request, a);
 
     char err[256] = {0};
     if (logview_shared_rules_create(&a->rules, err, sizeof err) == CUI_LOGVIEW_OK) {
@@ -286,6 +297,13 @@ void uv_context_menu(cui_ctx *ui, uv_page *p) {
          * 没有选区时只展开查找栏 */
         cui_logview_view_search_open_selection(a->view);
         uv_msg_at(p, a->slot, "查找");
+    }
+    if (cui_menu_item(ui, "标注", .icon = CUI_CODICON_EDIT, .shortcut = "Ctrl+Shift+A",
+                      .disabled = !has_selection)) {
+        uint64_t sel0 = st.anchor < st.caret ? st.anchor : st.caret;
+        uint64_t sel1 = st.anchor < st.caret ? st.caret : st.anchor;
+        cui_vec2 mm = cui_mouse_pos(ui);
+        annot_session_begin(&p->annot, &p->plugins, a->view, 0, sel0, sel1, mm.x, mm.y);
     }
     /* 展开结果面板：与"在命中上 Ctrl+点击"完全同一效果，只是锚点取最近匹配，
      * 不需要用户先把鼠标移到某条命中上。没有有效条件/还没命中时置灰。

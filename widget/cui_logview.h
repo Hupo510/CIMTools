@@ -906,6 +906,41 @@ cui_logview_status cui_logview_view_annotation_set(cui_logview_view *view, uint6
 cui_logview_status cui_logview_view_annotation_remove(cui_logview_view *view, uint64_t id);
 /* 查询覆盖 offset 的全部备注，返回总数；out 最多写 capacity 个 ID。 */
 size_t cui_logview_view_annotations_at(cui_logview_view *view, uint64_t offset, uint64_t *out, size_t capacity);
+
+/* ---- 标注卡片（组件自绘的悬浮窗） ----
+ * 带卡片的备注（annotation_set_card 创建）除了波浪下划线，还会在选中文本所在行
+ * 的上方显示一个悬浮卡片：左侧 6 点手柄可拖动、中间多行正文可选中复制、右侧
+ * 竖排 close / pinned / copy 三个按钮（指针悬停在卡片上时显示）。
+ *
+ * 卡片由组件在正文内容之上自绘（z 序低于查找栏、查找结果与弹出层），位置由
+ * "选中文本首行左上角 + (dx, dy)"决定：
+ *     dx, dy 是卡片**左下角**相对该锚点的偏移（DIP）。默认 (0, -6) 表示贴在
+ *     选中行上方、底边离行顶 6 DIP；拖动后组件会把新偏移写回备注并持久保存在
+ *     本视图的备注树里（与区间、正文同生命周期）。
+ * 显示规则：pinned 的卡片常驻；非 pinned 卡片只在悬停对应文本（或把指针移入
+ * 卡片本身）时显示，移出即隐藏；新建后的卡片保持显示直到指针交互后离开。
+ * 锚点所在显示行滚出可见区域时卡片不参与绘制。
+ * 端点为显示字素边界由调用方保证；限 4096 条 / 单条 4096 字节 / 合计 1 MiB。 */
+typedef struct cui_logview_annotation_card {
+    bool pinned;                /* true = 钉住常驻，不随悬停离开隐藏 */
+    float dx, dy;               /* 卡片左下角相对选中文本首行左上角的偏移（DIP） */
+} cui_logview_annotation_card;
+/* 默认卡片参数：不钉住，(0, -6)。card 参数传 NULL 等价于用它。 */
+#define CUI_LOGVIEW_ANNOTATION_CARD_DEFAULT { false, 0.0f, -6.0f }
+
+/* 新建/替换一条带卡片的标注。text 必须非空（空内容不创建卡片标注）；
+ * card 为 NULL 时使用默认参数。创建成功后该卡片会立即显示并在指针交互前保持。 */
+cui_logview_status cui_logview_view_annotation_set_card(cui_logview_view *view, uint64_t id,
+    uint64_t start, uint64_t end, const char *text, const cui_logview_annotation_card *card);
+/* 修改已有卡片标注的 pinned / 拖动偏移；id 必须存在且是卡片标注。 */
+cui_logview_status cui_logview_view_annotation_card_set(cui_logview_view *view, uint64_t id,
+    const cui_logview_annotation_card *card);
+/* 读取卡片参数；id 不是卡片标注时返回 false。 */
+bool cui_logview_view_annotation_card_get(cui_logview_view *view, uint64_t id,
+    cui_logview_annotation_card *card);
+/* 仅做备注层的悬停（350ms）与下划线时仍走上面的 annotation_set；卡片标注不参与
+ * 旧悬停文本拼装（lv_annotations_tooltip 跳过卡片标注），由卡片接管显示。 */
+
 void cui_logview_view_hover_handler(cui_logview_view *view, cui_logview_hover_handler handler, void *user);
 cui_logview_status cui_logview_view_hover_complete(cui_logview_view *view,
     const cui_logview_annotation_hover *request, const char *text);

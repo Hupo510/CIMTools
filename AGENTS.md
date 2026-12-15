@@ -44,6 +44,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `src/main.c` | 应用外壳、侧栏导航、页面路由、主题同步、页面生命周期 |
 | `src/appconfig.c/.h` | **全部程序配置**的读写与多实例同步，分两份文件：`config.json`（共享设置：主题/强调色、词法规则、查找历史、自定义波特率、串口参数收藏）实时同步；`state.json`（本机状态：分栏比例、默认波特率、最近串口、单条发送、多条发送、Lua 上次脚本）只在启动读一次 |
 | `src/logview.c/.h` | 日志查看器页面、多标签、文件操作、共享规则入口 |
+| `src/annotate.c/.h` | **标注菜单与标注插件宿主**（串口页 / 日志页共用）：懒加载 `script\plugins\annotate\*.lua` 并注入 `annot.register`、弹出插件菜单（`cui_context_menu`）与多行输入对话框（`cui_dialog` + `cui_textarea_ex`）、提交时调用插件 `run` 并写入卡片备注；每页内嵌一份 `annot_plugins` 与 `annot_session` |
 | `src/uartview/` | 串口调试器页面。**一个导航模块一个目录**：`uartview.c`（页面骨架与生命周期 + 对外 API）、`uartview.h`（对外头，外部只 include 它）、`uartview_internal.h`（内部头：常量、`uv_port`/`uv_page`、跨文件静态表与函数原型）。功能按页面分区拆成 `uv_setup.c`（主页与收藏）、`uv_logview.c`（接收日志页与右键菜单）、`uv_send.c` / `uv_send_multi.c`（两个发送页签）、`uv_event.c`（输出日志页签）、`uv_lua.c`（Lua 页签 + 脚本宿主）、`uv_status.c`（底部状态栏）、`uv_layout.c`（分栏与中段骨架）、`uv_tabs.c`（标签条）、`uv_port.c`（串口生命周期与收包）、`uv_device.c`（枚举与插拔）、`uv_params.c`（参数取值）、`uv_common.c`（消息/格式化等小工具） |
 | `src/lexer_settings.c/.h` | 设置菜单里的「词法渲染规则」抽屉：草稿列表、拖动排序、试编译后才落盘 |
 | `src/term/` | **lua 终端页**（导航第三项，短名「终端」）。`term_page.c`（页面：doc_tabs 多标签 + `cui_terminal` 输出区 + 命令分派 + Tab 补全 + 状态栏）、`term_fs.c`（**虚拟工作目录**：`cd` 只改自己那份字符串，绝不调 `_chdir`/`SetCurrentDirectory`；路径归一化、列目录、读写、建/删/改/复制、补全、`rm` 护栏）、`term_vm.c`（一条标签一个 Lua 线程：作业队列 + 输出环形缓冲 + 中断）。三条约束写在各自文件头：① 命令只改虚拟机的执行环境，不改进程环境；② 虚拟机"谁建谁用"，界面线程只做 submit/interrupt/drain；③ Ctrl+C 有选区=复制、无选区=中断。**命令串行**：脚本没结束（`term_vm_alive`：正在跑、排队、还有没跑完的 `sys.task`）时输入行用 `cui_terminal` 的 `input_locked` 锁住，并以灰字显示正在跑的那条命令（`locked_text`）——不接受键入/Enter/Tab、不闪插入符，但仍可聚焦，Ctrl+C 照样能中断。**只挂 `sys.subscribe` 不锁输入**（脚本已结束，`term_vm_watching` 单独给状态栏显示"监听中"）。**输出实时刷新靠唤醒**：`term_page_set_waker` 把 `cui_app_wake` 挂到每条标签的 `term_vm` 上，终端线程每次写输出/推进协程/作业结束都投一条空消息叫醒帧循环——不挂的话界面静止时不出帧，`progress.lua` 这种 `sys.write` + `'\r'` 原地重画就只在光标闪烁（0.53 s）时跳一下，看着像"一秒才刷新一次"。投递是**合并**的（缓冲没被取空之前不重投），狂打印也灌不满消息队列。**每条命令结束补一个空行**：`term_exec` 返回"要不要补"，`term_page_tick` 在下一帧（脚本还要等 `term_vm_alive` 变假 + 输出搬干净）调 `term_gap`，让下一条命令的回显不会贴着上一条的输出 |
@@ -55,9 +56,9 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `mbedtls/` | **裁剪过的 Mbed TLS 4.3.0 密码学实现**（算法来自其 TF-PSA-Crypto 1.3.0 子模块）。只拷 `crypto` 扩展用得到的 8 个 .c（md5 / sha1 / sha256 / sha512 / aes / base64 / constant_time / platform_util）与它们引用到的头；TLS / X.509 / RSA / ECC / PSA 密钥管理一个都不带。配置是**本工程裁的** `include/psa/crypto_config.h`（上游 116 项 → 6 项），所以加算法 = 改配置 + 拷 .c。为什么用 `mbedtls/private/` 的头、怎么升级、未移植算法清单见 `mbedtls/README.md`。Release x64 实测只让 exe 涨 37 888 字节（+1.6%） |
 | `lua/` | 静态 Lua 5.5.1 源码（`src/`）。**只编 32 个文件，`lua.c` / `luac.c` 必须排除**——那两个是解释器与编译器的 `main()`，链进 GUI 会撞 `mainCRTStartup`。运行时已链进 exe，调用点是串口页的「Lua脚本」页签（经 `lua/ext/`，见下） |
 | `lua/ext/` | 脚本扩展：`lua_sys.c`（`sys` 模块 + MQTT 风格主题总线 + 协程调度）、`lua_serial.c`（`serial` 模块：`serial/win_serial.h` 与 `win_listports.h` 的封装——线路参数、状态线、收发、端口枚举——外加 `serial/tx`、`serial/rx`、`serial/rts/*`、`serial/dtr/*` 主题通道）、`lua_bytes.c`（`bytes` 模块：可写字节缓冲 + 二进制 pack/unpack + hex/base64）、`lua_json.c`（`json` 模块：jansson 包装的编码/解码/校验）、`lua_regex.c`（`regex` 模块：pcre2 包装，编译一次反复匹配）、`lua_http.c`（`http` 模块：`curl/ext/httpx` 包装，协程里同步写、后台异步跑，等网络时 `yield` 出让）、`lua_crypto.c`（`crypto` 模块：mbedtls 的 md5 / sha1 / sha256 / sha512 / base64 / AES-ECB·CBC·CTR·CFB·OFB + PKCS7）、`lua_ext.h`（宿主接口）、`README.md`（接口与主题的完整说明）。**一个串口一个虚拟机**；lua 终端页每条标签也各有一个（跑在标签自己的线程里，见 `src/term/`） |
-| `lua/api/` | **C 侧 Lua 接口的声明存根**（LuaLS `---@meta` 格式：`---@class` + `---@param` + `---@return` + 结尾 `return`）。一个 C 模块一个文件（`sys.lua` / `serial.lua` / `bytes.lua` / `json.lua` / `regex.lua` / `http.lua` / `crypto.lua` / `globals.lua`）。**每新增一个 C 实现的 Lua 接口，必须在对应文件里补声明**，否则外部编辑器里全是红线 |
+| `lua/api/` | **C 侧 Lua 接口的声明存根**（LuaLS `---@meta` 格式：`---@class` + `---@param` + `---@return` + 结尾 `return`）。一个 C 模块一个文件（`sys.lua` / `serial.lua` / `bytes.lua` / `json.lua` / `regex.lua` / `http.lua` / `crypto.lua` / `globals.lua` / `annot.lua`）。**每新增一个 C 实现的 Lua 接口，必须在对应文件里补声明**，否则外部编辑器里全是红线。`annot.lua` 是标注插件专用（由 `src/annotate.c` 注入到插件独立 Lua 状态，不在串口脚本 VM 里） |
 | `lua/examples/` | **接口说明对应的示例脚本**，一个主题一个文件（回显、总线、request 超时、RTS/DTR、发字节帧、JSON 报文、正则解析日志、HTTP 拉取与 POST、进度条 + 命令行参数）。要求能独立跑、头注释写清用途与接口，新手直接打开就能学着用。写作约定见 `lua/api/README.md` |
-| `lua/plugins/` | **现成插件**（不是接口存根，也不是最小示例）：拿去就能解决一个具体问题的脚本，带命令行参数、能被别的脚本 `dofile` 当模块用。现有两个：`datapoint.lua`（按 pk 从云端拉数据点定义，把一帧数据点 Hex 解析成 `{name = 值}`，从 Gagent_Debugger 的 `datapointproess.cpp` 移植）、`translate.lua`（5 家在线翻译——alibaba / bing / caiyun / iciba / iflyrec，从 NoteSerial 的 `lite_translators.py` 移植；爱词霸要 MD5 + AES-128-ECB，走 C 侧的 `crypto` 模块（原先自带纯 Lua 实现，已删））。用法与协议说明写在文件头 |
+| `lua/plugins/` | **现成插件**（不是接口存根，也不是最小示例）：拿去就能解决一个具体问题的脚本，带命令行参数、能被别的脚本 `dofile` 当模块用。现有：`datapoint.lua`（按 pk 从云端拉数据点定义，把一帧数据点 Hex 解析成 `{name = 值}`，从 Gagent_Debugger 的 `datapointproess.cpp` 移植）、`translate.lua`（5 家在线翻译——alibaba / bing / caiyun / iciba / iflyrec，从 NoteSerial 的 `lite_translators.py` 移植；爱词霸要 MD5 + AES-128-ECB，走 C 侧的 `crypto` 模块（原先自带纯 Lua 实现，已删））、`annotate/manual.lua`（日志标注菜单的默认插件「手写标注」，用宿主注入的 `annot.register{}` 登记；标注插件脚本会随资源包部署到 `script\plugins\annotate\`）。用法与协议说明写在各自文件头 |
 | `lua/tests/` | **脚本侧自测**，一个模块一个文件（`bytes_test.lua` / `json_test.lua` / `regex_test.lua` / `sys_test.lua` / `serial_test.lua` / `http_test.lua`），各自打 `ALL OK` 或 `FAILS n`。**不进资源包**（只留在仓库）：要跑就手动拷到 `script\tests\` 在串口页选中，或按 `lua/tests/README.md` 里那几十行 `main` 拼一个控制台宿主（`lua_ext_open` → `lua_ext_run` → 循环 `lua_ext_pump`；`--harness` 是 GUI 注入版，不是这个用途）。改完 `lua/ext/` 里的实现就跑一遍对应文件；约定与统计见 `lua/tests/README.md` |
 | `lua/resource/` | **随 exe 打包的脚本文档资源**：`make_pack.py`（把 `lua/api` + `lua/examples` + `lua/plugins` 压成 raw DEFLATE，产出 **`assets/lua.pak`**；源文件摘要存 `lua/resource/.lua_pack.digest`，**没变就直接退出不重打**，该摘要文件不入库）、`lua_pack.c/.h`（用 **`FindResourceW(h, L"LUA_PACK", RT_RCDATA)`** 从 exe 资源段取包，**按文件增量**部署到 `%LOCALAPPDATA%\CIMTools\script\`，清单是 `script\.lua-pack.txt`）。资源声明在 `assets/app.rc`。改了 `lua/api`、`lua/examples` 或 `lua/plugins` 不必手动做什么：`Makefile` 的 `pack` 目标与 `tools/build_app.sh` 都会跑 `make_pack.py`，没变就跳过 |
 | `curl/` | **libcurl 8.24.0 源码 + 异步 HTTP 客户端**。`lib/` 是 libcurl 本体（含**手工维护的 `curl_config.h`**，由 curl 自己的 CMake 在 MSVC 下生成，**构建时不跑 CMake**）；`src/` 是 curl 命令行工具源码，**不参与编译**；`ext/` 是本工程封装的 `httpx`（libuv 事件循环 + curl multi）；`examples/` / `tests/` 是能独立编成控制台 exe 的例子与自测；`README.md` 是编译条件与线程模型的完整说明 |
@@ -166,6 +167,90 @@ main()
 - `cui_logview_view_append()` 会复制输入并异步提交，返回 `WOULD_BLOCK` 时数据必须保留重试。
 - 不要每帧 append；串口页当前约每 80 ms 批量提交。
 - 不要每次 append 都强制跳尾。持续 following 状态会自然跟随，用户向上滚动时不应被拉回。
+
+### 标注（卡片 + 插件）
+
+用户需求：选中日志文本 → 右键「标注 Ctrl+Shift+A」（或正文内直接 Ctrl+Shift+A）→
+弹出标注插件菜单（至少一个「手写标注」）→ 多行输入对话框 → 确认后在选中文本所在行
+的**上方**显示自绘悬浮卡片；选中文本下方画波浪下划线；悬停文本自动显示卡片、移出
+隐藏（未钉住时）。卡片左侧 6 点手柄可拖动并记住相对锚点的偏移，中间多行正文可折行、
+可框选复制，右侧悬停时竖排 close / pinned / copy 三个按钮。
+
+分层与文件：
+
+- **组件数据层** `widget/cui_logview_note.c` + `widget/cui_logview_internal.h`：备注树
+  `ln_node` 在原有 `id/start/end/text` 上增加 `card / pinned / dx / dy`。同一个 id 要么
+  是旧式普通备注（`card=false`，直线下划线），要么是卡片标注（`card=true`，波浪下划线）。
+  `set_card` 创建成功后把 `v->card.active=id; sticky=true; inside=false`，所以宿主写完
+  即显示，不需要再驱动。新接口：`cui_logview_view_annotation_card_set/get`（只改 pinned
+  与偏移）、`lv_annotations_marks`（bit0 普通 / bit1 卡片，绘制逐字素用）、
+  `lv_annotations_cards`（按 `start ∈ [lo,hi)` 收集可见卡片快照）、`lv_annotations_card`、
+  `lv_annotations_card_write`、`lv_annotations_card_at`（覆盖 offset 的卡片 id，优先
+  active）。约束：card 正文必须非空合法 UTF-8，`dx/dy` 必须有限（否则 INVALID），预算与
+  普通备注共用（4096 条 / 单条 4096 B / 合计 1 MiB）。
+- **组件绘制与交互** `widget/cui_logview_view.c`：`lv_annotation_ui` 里先做旧备注悬停，
+  再调 `lv_cards_ui`（位于旧 tooltip 之前）。卡片是正文画布内的 `cui__float_begin(..., CUI__Z_HOVER, ...)`
+  自绘层，**必须留在 `CUI__Z_FIND` / `CUI__Z_TIP` / `CUI__Z_LAYER` 之下**，不要改成
+  裸数字 z 或独立窗口。卡片节点带 `CUI_NF_HIT_OPAQUE`，悬停卡片时不会穿透命中下层文本；
+  位于卡片矩形外时仍由画布命中给出字素偏移 `offset`。
+  - 几何：锚点 = 选中文本 `start` 所在**可见**显示行的首字素左上角（用 `lv_card_anchor`，
+    行不在当前快照内直接不收集不绘制；Peek 面板展开时该行后的 `zone_gap` 要加上）。
+    卡片坐标 = 锚点 + `(dx, dy)`，其中 `(dx, dy)` 是卡片**左下角**相对锚点的偏移，默认
+    `(0, -6)`（`CUI_LOGVIEW_ANNOTATION_CARD_DEFAULT`）。夹到视口内缩 8 DIP 后 `roundf`，
+    与 CUI float 布局的取整一致。拖动手柄时用"新位置 - 锚点"反算 `dx/dy` 写回备注树，
+    所以文档滚动、折行、窗口缩放后卡片自动跟着锚点走，不需要存像素位置。
+  - 尺寸与折行：宽按正文自然宽夹在 `[LV_CARD_MIN_TEXT, LV_CARD_MAX_TEXT]`，总宽上限
+    `LV_CARD_MAX_WIDTH`；正文 `cui__text_wrap` 最多 `LV_CARD_MAX_LINES` 行，超出在右下
+    画 `...`；行高 `max(font_size*1.45, line height)`，字号 `cui__fs(ui, body)`。
+  - 交互：手柄按住拖动（`grip_drag`，光标 MOVE）；正文按住拖动做字符选区（`cui__text_hit`，
+    光标 TEXT，选中底色 accent 28%），`Ctrl+C` 复制选区（帧内存切片）；三按钮仅
+    `ir.hovered || ir.active` 时绘制：close → `annotation_remove`，pinned → `card_write`
+    切换并同步本地 `ref.pinned`，copy → 整段正文写剪贴板并让图标 `copied_at` 亮 0.9 s。
+    光标优先级：拖动 > 正文选区 > 按钮 HAND > 手柄 MOVE。
+  - 显示状态机（`lv_cards_ui`）：`pinned` 常驻；指针在文本上（`lv_annotations_card_at`）
+    或压在卡片矩形上时设为 active（`inside` 记录是否压在卡片上）；离开卡片 / 文本后清
+    `sticky`，未钉住就清 active；新建时的 `sticky` 让卡片在指针尚未交互前保持；点击画布
+    别处（`hit.pressed` 且不在卡片/文本上）也清 active；active 锚点滚出可见区时清掉。
+    只要 active/sticky/inside 还在就 `cui_request_wakeup(ui, .05f)`。
+  - 下划线：`lv_rows_paint` 里 `lv_annotations_marks(v, c->start)`，bit0 画直线，
+    bit1 画锯齿折线（`cui_draw_polyline`，4 DIP 周期，相位按全局 x 对齐，段数夹在 1..48），
+    颜色走 `v->appearance.theme.annotation`。同段可同时有两种标记（掩码 3）。
+  - 旧式 hover tooltip 拼装**跳过卡片**（`lv_annotations_tooltip` 里 `if (n->card) continue`）：
+    卡片自己负责显示全文，两套提示同时弹出会叠在一起。
+- **宿主会话** `src/annotate.h/.c`：`annot_plugins` 首次访问时加载 Lua 状态（页面创建时
+  调一次 `annot_plugin_count` 预热，不在绘制帧里建状态/扫盘；与串口脚本 VM 完全独立，
+  只有标准库 + 注入的 `annot` 表）；扫描
+  `%LOCALAPPDATA%\CIMTools\script\plugins\annotate\*.lua`（按文件名排序，单个脚本 ≤256 KiB，
+  最多 16 个插件），顶层 `annot.register{ id, title, kind="text", label, placeholder, run }`
+  登记；同 id 后加载覆盖；**一个插件都没有时退回内置「手写标注」**（开发期没打包也不缺功能）。
+  `annot_session_begin` 打开插件菜单（`cui_context_menu_open_at/begin_at` + `cui_menu_item`），
+  点插件关菜单并开 `cui_dialog` + `cui_textarea_ex` 多行输入；确定时先校验非空，再调
+  `run(ctx={content,start,end,length})`（有指令守卫：500×10000 条，超预算/报错显示在对话框
+  错误行，不卡界面），返回非空串则替换内容；最后 `cui_logview_view_annotation_set_card`
+  写卡片并归还请求槽位。取消 / 关闭对话框经 `annot_session_cancel` 调
+  `cui_logview_view_annotation_cancel` 归还槽位。会话的 `view` 在视图销毁前必须
+  `annot_session_detach`。
+- **页面接线**：`uv_page` 与 `lv_page` 各内嵌 `annot_plugins plugins; annot_session annot;`，
+  创建时 `annot_plugins_init` + `annot_session_init`（`menu_id` 分别是 `"uv.annot.menu"` /
+  `"logview/annot/menu"`），页面 draw 末尾（浮层）调 `annot_session_draw`，destroy 时
+  `annot_session_detach` + `annot_plugins_free`。视图创建后注册
+  `cui_logview_view_annotation_handler`（串口页 user = `uv_port*`，经 `a->owner` 找页；
+  日志页 user = `lv_page*`，取当前选中标签视图），回调里 `annot_session_begin(...,
+  q->request, q->start, q->end, -1, -1)`。右键菜单在「查找」下面加
+  `cui_menu_item(ui, "标注", .icon=CUI_CODICON_EDIT, .shortcut="Ctrl+Shift+A",
+  .disabled=!has_selection)`，点击时用 `cui_logview_view_get_state` 归一化选区并以鼠标位置
+  作为菜单弹出点（`request=0`）。视图销毁点（`uv_port_stop`、`uv_view_reset`、
+  `lv_close_tab`、`lv_apply` 的 dying 队列、两页 destroy）都要先摘掉会话：
+  `if (p->annot.view == v) annot_session_detach(&p->annot);`。
+- 触发回调 `cui_logview_view_annotate` 只做同步通知（占用 16 个请求槽之一），宿主必须
+  立刻返回且不能销毁视图；Ctrl+Shift+A 在 `cui_logview_view_draw` 键盘块调用，旧的 Ctrl+M
+  保留为同一入口。提交成功不一定要走 `annotation_complete`：这里直接 `set_card` 后
+  `annotation_cancel` 归还槽位（旧式 `annotation_complete` 仍给异步业务方保留）。
+- 测试：`widget/tests/test_logview.c` 的 `F 标注卡片` 段覆盖默认参数、四种拒绝约束、
+  marks 掩码、cards 区间与 capacity、card_at 的 active 优先级、tooltip 隔离、删除清 active、
+  destroy 安全。`cmd //c "build_logview.bat"` 后跑 `test_logview.exe`；应用构建用
+  `bash tools/build_app.sh`（自动跑 `make_pack.py` 把 `lua/plugins/annotate/manual.lua` 与
+  `lua/api/annot.lua` 打进 `assets/lua.pak`）。
 
 ### 帧内执行：可见性、资源与数据泵
 
@@ -1295,6 +1380,11 @@ git -c user.name="DeepSeek-V4.1-Flash" \
   跑多个实例」。
 - 首页在启动时默认选中上次打开过的串口；那个设备不在了（或没有记录）就用列表第一项。
 - 查找历史在标签页与串口面板之间共用：任意一处搜过的词，另一处按 Ctrl+F 就能捡回来。
+- 日志正文标注（日志页与串口页都有）：选中文本后右键「标注 Ctrl+Shift+A」（或正文内
+  Ctrl+Shift+A）弹出标注插件菜单（Lua 插件在 `script\plugins\annotate\*.lua`，默认「手写
+  标注」），输入内容后确认，在选中文本上方显示悬浮卡片、文本下方画波浪下划线；卡片可拖
+  手柄记偏移、可框选复制、右侧 close / pinned / copy 按钮，未钉住时随悬停自动显隐；
+  锚点行滚出可见区不绘制。详见「标注（卡片 + 插件）」。
 - 串口页是三段布局：接收日志 / 功能面板 / 状态栏，前两段之间的分隔条可拖拽调比例
   （悬停变强调色 + 上下箭头光标）。比例与功能面板的页签都是**每路串口一份**，
   互相独立、切标签不丢；停在「主页」标签时中段整块不存在（首页没有功能区），

@@ -114,6 +114,11 @@ uv_page *uartview_page_create(cui_ctx *ui, bool light) {    if (!ui) return NULL
     p->active_slot = -1;
     p->msg_slot = -1;
     p->ctx_hit_slot = -1;
+    annot_plugins_init(&p->plugins);
+    annot_session_init(&p->annot, &p->plugins, "uv.annot.menu");
+    /* 页面创建时就把插件 Lua 状态与插件目录读掉（建页在帧外/首帧），
+     * 不把建 Lua 状态与磁盘扫描留在第一次打开标注菜单的绘制路径里 */
+    annot_plugin_count(&p->plugins);
 
     uv_refresh_ports(p, false);
     if (!p->ports || !p->ports->length)
@@ -362,6 +367,8 @@ void uartview_page_draw(cui_ctx *ui, uv_page *p) {
     /* 模态浮层最后画（它是浮动层，位置与调用点无关；放这里只是让"谁压谁"一眼可读） */
     uv_multi_delete_dialog(ui, p);
     uv_lua_new_dialog(ui, p);
+    /* 标注插件菜单 / 标注内容输入对话框（浮层，挂在页这一层统一画） */
+    annot_session_draw(ui, &p->annot);
 }
 
 void uartview_page_set_light(uv_page *p, bool light) {
@@ -396,6 +403,9 @@ void uartview_page_destroy(uv_page *p) {
         uv_evt_free(a);
     }
     win_serial_list_ports_free(p->ports);
+    /* 各槽位的视图已在 uv_port_stop 里摘掉标注会话；这里再兜一次底并收掉插件 Lua 状态 */
+    annot_session_detach(&p->annot);
+    annot_plugins_free(&p->plugins);
     free(p);
 }
 

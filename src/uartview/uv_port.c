@@ -349,6 +349,8 @@ void uv_clear_request(uv_port *a) {
 bool uv_view_reset(cui_ctx *ui, uv_port *a, bool light) {
     cui_logview_find_state find;
     bool keep_find = a->view && cui_logview_view_find_state_capture(a->view, &find);
+    uv_page *page = a->owner;
+    if (page && a->view && page->annot.view == a->view) annot_session_detach(&page->annot);
     if (a->view) cui_logview_view_destroy(a->view);
     a->view = NULL;
     if (a->rules) {
@@ -578,6 +580,7 @@ void uv_port_stop(uv_page *p, uv_port *a, bool announce) {
     /* 关闭这一路会把这个标签一起收掉，事件流水也就没人看了——不再记"关闭"
      * 那一行。缓冲留着，下一个占用这个槽位的串口进来时由 uv_evt_init 清空。 */
     if (a->view) {
+        if (p->annot.view == a->view) annot_session_detach(&p->annot);
         cui_logview_view_destroy(a->view);
         a->view = NULL;
     }

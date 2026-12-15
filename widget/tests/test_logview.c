@@ -22,6 +22,7 @@
  *      C  搜索：大小写敏感、全词、正则三种规则；合并索引、计数、排序、rank
  *      D  备注层：区间查询、重叠、预算上限、UTF-8 拒绝、原子替换、异步协议
  *      E  悬停状态机：350 ms 去抖、偏移变化重计时、提示文本拼装、作废
+ *      F  标注卡片：默认参数、覆盖掩码、区间查询、active 优先级、旧悬停隔离
  *
  *  三、断言风格
  * ----------------------------------------------------------------------------
@@ -584,6 +585,110 @@ static void test_hover(void) {
 }
 
 /* ============================================================================
+ *  F  标注卡片数据层
+ * ==========================================================================*/
+static void test_cards(void) {
+    section("F 标注卡片：参数 / 查询 / 覆盖掩码 / 旧悬停隔离");
+
+    reset_view();
+    lv_annotations_init(&g_view);
+
+    /* 默认参数：不钉住，左下角贴选中行上方 6 DIP */
+    OK(cui_logview_view_annotation_set_card(&g_view, 1, 10, 20, "第一条", NULL) == CUI_LOGVIEW_OK,
+       "set_card(1,[10,20)) 使用默认参数成功");
+    cui_logview_annotation_card card;
+    OK(cui_logview_view_annotation_card_get(&g_view, 1, &card), "card_get(1) 命中");
+    OK(!card.pinned && card.dx == 0.0f && card.dy == -6.0f, "默认参数 = 未钉住 (0,-6)");
+    /* 新建后 active 指向它并要求保持显示（sticky），直到指针移入再移出 */
+    OK(g_view.card.active == 1 && g_view.card.sticky && !g_view.card.inside,
+       "新建卡片立刻成为 active 且 sticky");
+
+    /* 空内容 / 非有限偏移 / 非卡片 id 的约束 */
+    OK(cui_logview_view_annotation_set_card(&g_view, 2, 10, 20, "", NULL) == CUI_LOGVIEW_INVALID,
+       "空内容不能创建卡片标注");
+    cui_logview_annotation_card bad = {false, NAN, 0.0f};
+    OK(cui_logview_view_annotation_set_card(&g_view, 2, 10, 20, "x", &bad) == CUI_LOGVIEW_INVALID,
+       "非有限 dx 被拒");
+    OK(cui_logview_view_annotation_set(&g_view, 3, 0, 5, "旧式备注") == CUI_LOGVIEW_OK,
+       "同区间可再挂普通备注");
+    OK(cui_logview_view_annotation_card_get(&g_view, 3, &card) == false, "普通备注不是卡片");
+    OK(cui_logview_view_annotation_card_set(&g_view, 3, &(cui_logview_annotation_card){true, 0, 0}) == CUI_LOGVIEW_INVALID,
+       "card_set 拒绝普通备注");
+    OK(cui_logview_view_annotation_card_set(&g_view, 99, &(cui_logview_annotation_card){true, 0, 0}) == CUI_LOGVIEW_NOT_FOUND,
+       "card_set 不存在的 id → NOT_FOUND");
+
+    /* 覆盖掩码：bit0 直线（普通备注），bit1 波浪（卡片） */
+    OK(lv_annotations_marks(&g_view, 12) == 2u, "偏移 12 只有卡片 → 掩码 2");
+    OK(lv_annotations_marks(&g_view, 3) == 1u, "偏移 3 只有普通备注 → 掩码 1");
+    OK(lv_annotations_marks(&g_view, 7) == 0u, "偏移 7 无备注 → 掩码 0");
+    OK(cui_logview_view_annotation_set_card(&g_view, 4, 0, 8, "叠在普通备注上", NULL) == CUI_LOGVIEW_OK,
+       "卡片与普通备注区间重叠");
+    OK(lv_annotations_marks(&g_view, 3) == 3u, "两段重叠处掩码为 3");
+
+    /* 查询：start ∈ [lo, hi)，按 start 升序，返回值是真实命中数 */
+    lv_annotation_card_ref refs[4];
+    memset(refs, 0, sizeof refs);
+    OK(lv_annotations_cards(&g_view, 0, 10, refs, 4) == 1, "cards([0,10)) 只命中 start=0 的 4 号");
+    OK(refs[0].id == 4 && refs[0].start == 0 && refs[0].text && strcmp(refs[0].text, "叠在普通备注上") == 0,
+       "card_ref 带 start 与正文");
+    OK(lv_annotations_cards(&g_view, 0, 25, refs, 4) == 2, "cards([0,25)) 命中 2 张卡片");
+    OK(refs[0].id == 4 && refs[1].id == 1 && refs[1].start == 10, "结果按 start 升序");
+    OK(lv_annotations_cards(&g_view, 0, 25, refs, 1) == 2, "capacity=1 仍报告总数 2");
+    OK(lv_annotations_cards(&g_view, 25, 30, refs, 4) == 0, "区间外 0 张");
+    OK(lv_annotations_cards(&g_view, 10, 10, refs, 4) == 0, "空区间 0 张");
+
+    /* 单条查询与写回 */
+    lv_annotation_card_ref one;
+    OK(lv_annotations_card(&g_view, 1, &one) && one.id == 1 && one.start == 10 &&
+       !one.pinned && one.dx == 0.0f && one.dy == -6.0f, "lv_annotations_card(1) 字段一致");
+    OK(!lv_annotations_card(&g_view, 3, &one), "普通备注查不到卡片");
+    OK(lv_annotations_card_write(&g_view, 1, true, 12.5f, 20.25f) == CUI_LOGVIEW_OK, "写回 pinned/偏移");
+    OK(lv_annotations_card(&g_view, 1, &one) && one.pinned && one.dx == 12.5f && one.dy == 20.25f,
+       "写回后卡片字段更新");
+    /* 非有限偏移不覆盖旧值，但 pinned 照常生效 */
+    OK(lv_annotations_card_write(&g_view, 1, false, NAN, INFINITY) == CUI_LOGVIEW_OK, "写回含非有限偏移");
+    OK(lv_annotations_card(&g_view, 1, &one) && !one.pinned && one.dx == 12.5f && one.dy == 20.25f,
+       "非有限偏移不覆盖旧值");
+    OK(lv_annotations_card_write(&g_view, 3, true, 0, 0) == CUI_LOGVIEW_INVALID, "card_write 拒绝普通备注");
+    OK(lv_annotations_card_write(&g_view, 99, true, 0, 0) == CUI_LOGVIEW_NOT_FOUND, "card_write 未知 id");
+
+    /* 公开的 card_set 同样只改卡片参数、不动正文与区间 */
+    OK(cui_logview_view_annotation_card_set(&g_view, 1,
+                                            &(cui_logview_annotation_card){true, -4.0f, -10.0f}) == CUI_LOGVIEW_OK,
+       "公开 card_set 成功");
+    OK(cui_logview_view_annotation_card_get(&g_view, 1, &card) && card.pinned &&
+       card.dx == -4.0f && card.dy == -10.0f, "card_get 读到 card_set 的值");
+    OK(lv_annotations_contains(&g_view, 12), "改卡片参数不影响区间");
+
+    /* card_at：优先返回 active 卡片；active 不覆盖该偏移时退回第一条命中 */
+    g_view.card.active = 4;
+    OK(lv_annotations_card_at(&g_view, 3) == 4, "重叠处优先返回 active 卡片");
+    g_view.card.active = 1;   /* 1 号覆盖 [10,20)，不覆盖 3 */
+    OK(lv_annotations_card_at(&g_view, 3) == 4, "active 不覆盖时退回其他卡片");
+    OK(lv_annotations_card_at(&g_view, 15) == 1, "仅 1 号覆盖处返回 1");
+    OK(lv_annotations_card_at(&g_view, 8) == 0, "普通备注/无卡片处返回 0");
+
+    /* 旧悬停提示拼装跳过卡片：卡片自己接管显示，不能弹出旧式 tooltip */
+    lv_annotations_hover(&g_view, true, 15, 100.0);
+    lv_annotations_hover(&g_view, true, 15, 100.5);
+    OK(lv_annotations_tooltip(&g_view) == NULL, "卡片标注不参与旧式 tooltip");
+
+    /* 删除：清 active 并让 card_get 失配；同位置的普通备注不受影响 */
+    g_view.card.active = 4;
+    g_view.card.sticky = true;
+    OK(cui_logview_view_annotation_remove(&g_view, 4) == CUI_LOGVIEW_OK, "remove(4)");
+    OK(g_view.card.active == 0 && !g_view.card.sticky, "删除 active 卡片后状态清空");
+    OK(!cui_logview_view_annotation_card_get(&g_view, 4, &card), "删除后 card_get 失配");
+    OK(lv_annotations_marks(&g_view, 3) == 1u, "删掉卡片后重叠处只剩普通备注");
+    OK(lv_annotations_card_at(&g_view, 15) == 1, "其他卡片仍可查询");
+
+    lv_annotations_destroy(&g_view);
+    OK(!lv_annotations_card(&g_view, 1, &one), "destroy 后卡片查询安全返回 false");
+    OK(lv_annotations_marks(&g_view, 15) == 0u, "destroy 后掩码安全归零");
+    OK(lv_annotations_card_at(&g_view, 15) == 0, "destroy 后 card_at 安全归零");
+}
+
+/* ============================================================================
  *  main
  * ==========================================================================*/
 int main(void) {
@@ -600,6 +705,7 @@ int main(void) {
     test_notes_validation();
     test_notes_async();
     test_hover();
+    test_cards();
 
     printf("\n=====================================================\n");
     printf("通过 %d 项，失败 %d 项\n", g_pass, g_fail);

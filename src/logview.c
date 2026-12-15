@@ -79,6 +79,7 @@
 
 #include "cui_logview.h"
 #include "logview.h"
+#include "annotate.h"    /* 标注菜单/对话框/插件会话（串口页与日志页共用） */
 #include "appconfig.h"   /* 规则表与查找历史都由配置模块持有，全程序共用一套 */
 
 #include <math.h>
@@ -172,6 +173,11 @@ struct lv_page {
      * 否则"复制/滚动"会作用到另一份日志上。 */
     cui_logview_view *ctx_view;
 
+    /* 标注：插件表 + 当前会话（插件菜单 / 内容输入对话框）。view 指向当前绑定
+     * 视图，视图销毁前必须 annot_session_detach。 */
+    annot_plugins plugins;
+    annot_session annot;
+
     /* 状态栏文本。必须活得比本帧长：cui_status_bar_text 只保存指针，
      * 真正绘制发生在 end_frame 之后，那时函数的栈帧早没了。 */
     char stat[LV_STAT_SLOTS][96];
@@ -259,6 +265,7 @@ static int lv_add_tab(lv_page *p, const char *path) {
 static void lv_close_tab(lv_page *p, int idx) {
     if (idx < 0 || idx >= p->count) return;
     if (p->tabs[idx].view && p->dying_count < LV_MAX_TABS) {
+        if (p->annot.view == p->tabs[idx].view) annot_session_detach(&p->annot);
         p->dying[p->dying_count++] = p->tabs[idx].view;
         p->tabs[idx].view = NULL;
     }
@@ -298,6 +305,18 @@ static void lv_theme_view(const lv_page *p, cui_logview_view *v) {
  *  四、帧首：把上一帧排队的结构性改动做掉
  * ==========================================================================*/
 
+/* 视图经 annotation_handler 同步回调（Ctrl+Shift+A / Ctrl+M）：打开标注插件菜单。
+ * 能收到快捷键的只有当前绘制的标签视图，所以以选中标签为准；弹出位置传 (-1,-1)
+ * 表示在真正弹出时取当时指针位置。 */
+static void lv_annot_request(void *user, const cui_logview_annotation_request *q) {
+    lv_page *p = (lv_page *)user;
+    if (!p || !q) return;
+    lv_tab *t = (p->selected >= 0 && p->selected < p->count) ? &p->tabs[p->selected] : NULL;
+    cui_logview_view *view = t ? t->view : p->ctx_view;
+    if (!view) return;
+    annot_session_begin(&p->annot, &p->plugins, view, q->request, q->start, q->end, -1, -1);
+}
+
 /* 为"有路径但还没有视图"的标签建立视图。失败就记下原因、标签保留——
  * 用户至少能看到是哪个文件打不开，而不是标签莫名消失。 */
 static void lv_ensure_view(cui_ctx *ui, lv_page *p, int idx) {
@@ -335,6 +354,8 @@ static void lv_ensure_view(cui_ctx *ui, lv_page *p, int idx) {
     /* 串口日志常带 ANSI 颜色转义（尤其 Linux 侧抓的），默认开启 SGR 解析。
      * 纯文本日志不受影响：没有 ESC 就不产生任何区间。 */
     cui_logview_view_set_sgr(t->view, true);
+    /* 标注入口（Ctrl+Shift+A / Ctrl+M）经回调交给页面上的标注会话 */
+    cui_logview_view_annotation_handler(t->view, lv_annot_request, p);
 }
 
 /**
@@ -344,7 +365,10 @@ static void lv_ensure_view(cui_ctx *ui, lv_page *p, int idx) {
  * 后台线程；主题放最后，新建的视图也能一次到位。
  */
 static void lv_apply(cui_ctx *ui, lv_page *p) {
-    for (int i = 0; i < p->dying_count; i++) cui_logview_view_destroy(p->dying[i]);
+    for (int i = 0; i < p->dying_count; i++) {
+        if (p->annot.view == p->dying[i]) annot_session_detach(&p->annot);
+        cui_logview_view_destroy(p->dying[i]);
+    }
     p->dying_count = 0;
 
     for (int i = 0; i < p->req_count; i++) {
@@ -845,6 +869,13 @@ static void lv_context_menu(cui_ctx *ui, lv_page *p, lv_tab *t, cui_id body_id, 
         cui_logview_view_search_open_selection(t->view);
         lv_msg(p, "查找");
     }
+    if (cui_menu_item(ui, "标注", .icon = CUI_CODICON_EDIT, .shortcut = "Ctrl+Shift+A",
+                      .disabled = !has_selection)) {
+        uint64_t sel0 = st.anchor < st.caret ? st.anchor : st.caret;
+        uint64_t sel1 = st.anchor < st.caret ? st.caret : st.anchor;
+        cui_vec2 mm = cui_mouse_pos(ui);
+        annot_session_begin(&p->annot, &p->plugins, t->view, 0, sel0, sel1, mm.x, mm.y);
+    }
     /* 展开结果面板：与"在命中上 Ctrl+单击"完全同一效果，只是锚点取最近匹配，
      * 不需要用户先把鼠标移到某条命中上。没有有效条件/还没命中时置灰。
      * 快捷键栏写"Ctrl+单击"：它组合的是鼠标不是按键，所以不进 cui_shortcut，
@@ -893,6 +924,10 @@ lv_page *logview_page_create(bool light) {
 
     p->light = light;
     p->selected = 0;
+    annot_plugins_init(&p->plugins);
+    annot_session_init(&p->annot, &p->plugins, "logview/annot/menu");
+    /* 插件状态在页面创建时加载，不留给第一次打开菜单的绘制帧 */
+    annot_plugin_count(&p->plugins);
     lv_msg(p, "拖入日志文件，或点击空白处打开");
     /* 起始就有一个空标签：用户永远有个可以点的落点，不用先点"新建" */
     lv_add_tab(p, NULL);
@@ -941,16 +976,20 @@ void logview_page_draw(cui_ctx *ui, lv_page *p) {
 
         lv_status(ui, p);
     }
+    /* 标注插件菜单 / 标注内容输入对话框（浮层，挂在页这一层统一画） */
+    annot_session_draw(ui, &p->annot);
 }
 
 void logview_page_destroy(lv_page *p) {
     if (!p) return;
     /* 主循环已经退出，不在帧内，可以立刻销毁 */
+    annot_session_detach(&p->annot);
     for (int i = 0; i < p->count; i++)
         if (p->tabs[i].view) cui_logview_view_destroy(p->tabs[i].view);
     for (int i = 0; i < p->dying_count; i++) cui_logview_view_destroy(p->dying[i]);
     /* 规则对象在 view 之后释放：attach 时视图登记了它的样式码指针 */
     if (p->rules) cui_logview_rules_destroy(p->rules);
+    annot_plugins_free(&p->plugins);
     free(p);
 }
 

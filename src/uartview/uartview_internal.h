@@ -21,6 +21,7 @@
 #include "cui_status_ext.h"
 #include "logview.h"
 #include "uartview.h"
+#include "annotate.h"    /* 标注菜单/对话框/插件会话（串口页与日志页共用） */
 #include "appconfig.h"   /* 自定义波特率、最近串口、查找历史都存在配置里 */
 #include "lua_ext.h"     /* 脚本虚拟机：每路串口一个，位于 lua/ext */
 #include "win_devnotify.h"   /* 系统串口插拔通知：注册/注销/从消息里取设备 ID */
@@ -493,6 +494,11 @@ struct uv_page {
      *   ctx_view      菜单当前绑定的视图：面板关掉、或换了一路日志时收起来 */
     int ctx_hit_slot;
     cui_logview_view *ctx_view;
+
+    /* 标注：插件表 + 当前会话（菜单/输入对话框）。view 指向当前绑定视图，
+     * 视图销毁前必须 annot_session_detach。 */
+    annot_plugins plugins;
+    annot_session annot;
 
     char message[256];
     int msg_slot;                    /* 这条消息属于哪一路串口：-1 表示与具体串口无关 */

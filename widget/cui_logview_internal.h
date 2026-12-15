@@ -308,6 +308,14 @@ struct cui_logview_view {
     } occurrence;
     lv_appearance appearance;
     lv_annotations *annotations;
+    /* 标注卡片（note.c 里的卡片备注）的临时显示状态，全部只在 UI 线程读写。
+     *   active  当前因悬停/刚创建而显示的卡片 id（0 = 无）
+     *   sticky  刚创建：保持显示，直到指针进入卡片后又离开（或点了别处）
+     *   inside  上一帧指针是否压在卡片/标注文本上（用于判断"离开"） */
+    struct {
+        uint64_t active;
+        bool sticky, inside;
+    } card;
     lv_find find;
     /* 双击选词：以小片 READ 异步向前/向后扩展，最多持有一个任务，不保存整个单词 */
     struct {
@@ -437,7 +445,28 @@ void lv_annotations_destroy(cui_logview_view *v);
 void lv_annotations_hover(cui_logview_view *v, bool valid, uint64_t offset, double now);
 const char *lv_annotations_tooltip(cui_logview_view *v);
 bool lv_annotations_contains(cui_logview_view *v, uint64_t offset);
+/* 覆盖 offset 的备注类型掩码：bit0 = 普通备注（直线下划线），
+ * bit1 = 卡片标注（波浪下划线）。逐字素热路径，不分配内存。 */
+unsigned lv_annotations_marks(cui_logview_view *v, uint64_t offset);
+/* 覆盖 offset 的卡片标注 id（优先返回当前 active 卡片），没有返回 0。 */
+uint64_t lv_annotations_card_at(cui_logview_view *v, uint64_t offset);
 void lv_annotations_clear_hover(cui_logview_view *v);
+
+/* 卡片备注（note.c 内部查询/修改，只给 view.c 的绘制与交互用）。
+ * card_ref 是备注树节点在某一帧的快照：text 指向节点内部存储，仅在本帧
+ * 不增删备注期间有效。collect 返回 [lo, hi) 区间内（按 start 落在区间内）
+ * 的卡片标注，最多写 capacity 条，返回值是真实命中数（可能大于 capacity）。 */
+typedef struct {
+    uint64_t id, start;
+    const char *text;
+    bool pinned;
+    float dx, dy;
+} lv_annotation_card_ref;
+size_t lv_annotations_cards(cui_logview_view *v, uint64_t lo, uint64_t hi,
+                            lv_annotation_card_ref *out, size_t capacity);
+bool lv_annotations_card(cui_logview_view *v, uint64_t id, lv_annotation_card_ref *out);
+cui_logview_status lv_annotations_card_write(cui_logview_view *v, uint64_t id,
+                                             bool pinned, float dx, float dy);
 
 /* 字体（view.c）：UI 线程与排版线程各建一份，参数必须完全一致，否则
  * 两侧度量不同会导致光标/命中错位。 */

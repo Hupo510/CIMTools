@@ -215,6 +215,12 @@ typedef struct ln_node {
     struct ln_node *left, *right;
     char  *text;                  /* 正文，可为 NULL */
     size_t bytes;                 /* 正文长度（不含结尾 NUL），用于预算回收 */
+    /* 标注卡片（cui_logview_view_annotation_set_card 创建）。card=false 的是
+     * 旧式备注：只有下划线与 350ms 悬停提示，不画卡片。卡片字段全部在 UI
+     * 线程读写；view.c 通过 lv_annotations_card* 这几个内部接口访问。 */
+    bool   card;
+    bool   pinned;                /* 钉住：常驻显示，不随指针移出隐藏 */
+    float  dx, dy;                /* 卡片左下角相对选中文本首行左上角的偏移 */
 } ln_node;
 
 /* ----------------------------------------------------------------------------
@@ -490,6 +496,9 @@ cui_logview_status lv_annotations_init(cui_logview_view *v) {
 /* 拆掉整棵树。调用后 v->annotations = NULL，所有接口都必须能容忍这个状态。
  * 宿主若还持有旧 request 去调 complete，会先被 !v->annotations 挡下。 */
 void lv_annotations_destroy(cui_logview_view *v) {
+    if (!v) return;
+    v->card.active = 0;
+    v->card.sticky = v->card.inside = false;
     if (!v->annotations) return;
     ln_free_tree(v->annotations->root);
     free(v->annotations);
@@ -601,7 +610,7 @@ cui_logview_status cui_logview_view_annotation_cancel(cui_logview_view *v, uint6
  *  七、同步增改 / 删除（UI 直接操作，不经对话框）
  * ==========================================================================*/
 
-/* 增改一条备注。
+/* 增改一条备注的实现（旧式备注与卡片标注共用）。
  *
  * "原子式增改"的含义：新节点（含正文拷贝）**全部分配成功之后**才拆旧节点。
  * 反过来的话，一旦 malloc 失败就会得到"旧备注已经删掉、新内容没写进去"的
@@ -611,16 +620,23 @@ cui_logview_status cui_logview_view_annotation_cancel(cui_logview_view *v, uint6
  * 被释放，否则"把 1 MiB 备注改成另一段 1 MiB"会误判超限。
  *
  * 成功路径最后做三件事：标脏概览、作废悬停（内容变了，正在显示的提示是旧的）、
- * 返回 OK。作废悬停不需要等下一帧 —— 提示框里的文字必须是新内容。 */
-cui_logview_status cui_logview_view_annotation_set(cui_logview_view *v, uint64_t id,
-                                                   uint64_t start, uint64_t end,
-                                                   const char *text) {
+ * 返回 OK。作废悬停不需要等下一帧 —— 提示框里的文字必须是新内容。
+ *
+ * card=true 走标注卡片路径：text 必须是非空 UTF-8（空内容没有可显示的卡片），
+ * dx/dy 必须是有限值；创建后把 v->card.active 指向它并要求保持显示（sticky），
+ * 于是"确认对话框 → 卡片立刻出现在选中行上方"不需要宿主再做任何事。 */
+static cui_logview_status ln_set(cui_logview_view *v, uint64_t id,
+                                 uint64_t start, uint64_t end, const char *text,
+                                 bool card, const cui_logview_annotation_card *spec) {
     if (!v || !v->annotations || !id || start >= end) return CUI_LOGVIEW_INVALID;
     if (end > v->info.size) return CUI_LOGVIEW_INVALID;   /* 区间必须落在已知文件长度内 */
 
     lv_annotations *a = v->annotations;
     ln_node *old = ln_find(a->root, id);
     size_t bytes = text ? strlen(text) : 0;
+    if (card && (!text || !bytes)) return CUI_LOGVIEW_INVALID;
+    /* 卡片偏移必须是有限数：NaN/Inf 写进树里会让后续的夹取与绘制全变成 NaN */
+    if (card && spec && (!isfinite(spec->dx) || !isfinite(spec->dy))) return CUI_LOGVIEW_INVALID;
 
     /* 三条红线：单条、合计、条数。用减法把"改"当成"删掉旧的再加新的" */
     if (bytes > LN_TEXT) return CUI_LOGVIEW_LIMIT;
@@ -642,6 +658,12 @@ cui_logview_status cui_logview_view_annotation_set(cui_logview_view *v, uint64_t
     node->end = node->max_end = end;
     node->bytes = bytes;
     node->priority = ln_hash(id);   /* 固定优先级：同 id 重建得到同树形 */
+    node->card = card;
+    if (card) {
+        node->pinned = spec ? spec->pinned : false;
+        node->dx = spec && isfinite(spec->dx) ? spec->dx : 0.0f;
+        node->dy = spec && isfinite(spec->dy) ? spec->dy : -6.0f;
+    }
 
     /* 新节点就绪，现在才拆旧的 */
     if (old) {
@@ -660,7 +682,54 @@ cui_logview_status cui_logview_view_annotation_set(cui_logview_view *v, uint64_t
     a->tracking = a->active = false;
     memset(&a->hover, 0, sizeof a->hover);
     a->extra[0] = a->tooltip[0] = 0;
+    if (card) {
+        /* 新卡片立刻显示；sticky 让它在指针尚未移入/移出之前一直保留 */
+        v->card.active = id;
+        v->card.sticky = true;
+        v->card.inside = false;
+    } else if (v->card.active == id) {
+        v->card.active = 0;
+        v->card.sticky = false;
+    }
     return CUI_LOGVIEW_OK;
+}
+
+cui_logview_status cui_logview_view_annotation_set(cui_logview_view *v, uint64_t id,
+                                                   uint64_t start, uint64_t end,
+                                                   const char *text) {
+    return ln_set(v, id, start, end, text, false, NULL);
+}
+
+cui_logview_status cui_logview_view_annotation_set_card(cui_logview_view *v, uint64_t id,
+                                                        uint64_t start, uint64_t end,
+                                                        const char *text,
+                                                        const cui_logview_annotation_card *card) {
+    return ln_set(v, id, start, end, text, true, card);
+}
+
+/* 修改已有卡片标注的 pinned / 偏移。不改树结构、不动正文、不改变预算，
+ * 所以这里不做任何分配；id 不是卡片标注时返回 INVALID（旧式备注没有卡片）。 */
+cui_logview_status cui_logview_view_annotation_card_set(cui_logview_view *v, uint64_t id,
+                                                        const cui_logview_annotation_card *card) {
+    if (!v || !v->annotations || !id || !card) return CUI_LOGVIEW_INVALID;
+    ln_node *node = ln_find(v->annotations->root, id);
+    if (!node) return CUI_LOGVIEW_NOT_FOUND;
+    if (!node->card) return CUI_LOGVIEW_INVALID;
+    node->pinned = card->pinned;
+    if (isfinite(card->dx)) node->dx = card->dx;
+    if (isfinite(card->dy)) node->dy = card->dy;
+    return CUI_LOGVIEW_OK;
+}
+
+bool cui_logview_view_annotation_card_get(cui_logview_view *v, uint64_t id,
+                                          cui_logview_annotation_card *card) {
+    if (!v || !v->annotations || !id || !card) return false;
+    ln_node *node = ln_find(v->annotations->root, id);
+    if (!node || !node->card) return false;
+    card->pinned = node->pinned;
+    card->dx = node->dx;
+    card->dy = node->dy;
+    return true;
 }
 
 /* 删除一条备注。
@@ -678,11 +747,76 @@ cui_logview_status cui_logview_view_annotation_remove(cui_logview_view *v, uint6
     free(node->text);
     free(node);
     v->overview.dirty = true;
+    if (v->card.active == id) { v->card.active = 0; v->card.sticky = false; v->card.inside = false; }
     /* 与 set 同样的收尾：提示内容已失效 */
     a->serial++;
     a->tracking = a->active = false;
     memset(&a->hover, 0, sizeof a->hover);
     a->extra[0] = a->tooltip[0] = 0;
+    return CUI_LOGVIEW_OK;
+}
+
+/* ============================================================================
+ *  七之二、标注卡片查询/修改（view.c 绘制与交互用）
+ * ==========================================================================*/
+
+/* 收集 start ∈ [lo, hi) 的卡片标注（按树的中序，即文本位置升序）。
+ *
+ * 只按 start 过滤而不是区间相交：卡片锚在"选中文本首行左上角"，start 不在
+ * 可见范围内就说明锚点行已经滚出屏幕，按约定不绘制。用 (start,id) 的全序
+ * 做 BST 剪枝：start >= hi 时整棵右子树都越界，只走左边。 */
+static void ln_collect_cards(const ln_node *n, uint64_t lo, uint64_t hi,
+                             lv_annotation_card_ref *out, size_t capacity, size_t *count) {
+    if (!n || n->start >= hi) {
+        if (n) ln_collect_cards(n->left, lo, hi, out, capacity, count);
+        return;
+    }
+    ln_collect_cards(n->left, lo, hi, out, capacity, count);
+    if (n->start >= lo && n->card) {
+        if (*count < capacity) {
+            lv_annotation_card_ref *r = &out[*count];
+            r->id = n->id;
+            r->start = n->start;
+            r->text = n->text ? n->text : "";
+            r->pinned = n->pinned;
+            r->dx = n->dx;
+            r->dy = n->dy;
+        }
+        (*count)++;
+    }
+    ln_collect_cards(n->right, lo, hi, out, capacity, count);
+}
+
+size_t lv_annotations_cards(cui_logview_view *v, uint64_t lo, uint64_t hi,
+                            lv_annotation_card_ref *out, size_t capacity) {
+    if (!v || !v->annotations || (!out && capacity)) return 0;
+    size_t count = 0;
+    if (lo < hi) ln_collect_cards(v->annotations->root, lo, hi, out, capacity, &count);
+    return count;
+}
+
+bool lv_annotations_card(cui_logview_view *v, uint64_t id, lv_annotation_card_ref *out) {
+    if (!v || !v->annotations || !id || !out) return false;
+    ln_node *n = ln_find(v->annotations->root, id);
+    if (!n || !n->card) return false;
+    out->id = n->id;
+    out->start = n->start;
+    out->text = n->text ? n->text : "";
+    out->pinned = n->pinned;
+    out->dx = n->dx;
+    out->dy = n->dy;
+    return true;
+}
+
+cui_logview_status lv_annotations_card_write(cui_logview_view *v, uint64_t id,
+                                             bool pinned, float dx, float dy) {
+    if (!v || !v->annotations || !id) return CUI_LOGVIEW_INVALID;
+    ln_node *n = ln_find(v->annotations->root, id);
+    if (!n) return CUI_LOGVIEW_NOT_FOUND;
+    if (!n->card) return CUI_LOGVIEW_INVALID;
+    n->pinned = pinned;
+    if (isfinite(dx)) n->dx = dx;
+    if (isfinite(dy)) n->dy = dy;
     return CUI_LOGVIEW_OK;
 }
 
@@ -716,6 +850,46 @@ bool lv_annotations_contains(cui_logview_view *v, uint64_t offset) {
         else n = n->right;
     }
     return false;
+}
+
+/* 覆盖 offset 的备注类型掩码（按需查询：直线下划线 / 波浪下划线）。
+ *
+ * 不能像 lv_annotations_contains 那样命中一条就返回：同一段文字上可以同时
+ * 压着普通备注和卡片标注，两种下划线都要画。但仍保留 max_end 剪枝，且凑齐
+ * 两种后立刻停（*mask == 3），所以常见情况下只比 contains 多走几个节点。 */
+static void ln_marks(const ln_node *n, uint64_t at, unsigned *mask) {
+    if (!n || *mask == 3 || n->max_end <= at) return;
+    if (n->left && n->left->max_end > at) ln_marks(n->left, at, mask);
+    if (n->start <= at && at < n->end) *mask |= n->card ? 2u : 1u;
+    if (n->start <= at && *mask != 3) ln_marks(n->right, at, mask);
+}
+
+unsigned lv_annotations_marks(cui_logview_view *v, uint64_t offset) {
+    if (!v || !v->annotations) return 0;
+    unsigned mask = 0;
+    ln_marks(v->annotations->root, offset, &mask);
+    return mask;
+}
+
+/* 收集覆盖 at 的卡片标注 id。优先返回当前 active 卡片（避免悬停在重叠卡片
+ * 上时目标突然跳到另一条），其中 preferred 记录"active 卡片确实覆盖 at"。 */
+static void ln_card_at(const ln_node *n, uint64_t at, uint64_t prefer,
+                       uint64_t *found, bool *preferred) {
+    if (!n || n->max_end <= at) return;
+    ln_card_at(n->left, at, prefer, found, preferred);
+    if (n->start <= at && at < n->end && n->card) {
+        if (n->id == prefer) *preferred = true;
+        if (!*found) *found = n->id;
+    }
+    if (n->start <= at) ln_card_at(n->right, at, prefer, found, preferred);
+}
+
+uint64_t lv_annotations_card_at(cui_logview_view *v, uint64_t offset) {
+    if (!v || !v->annotations) return 0;
+    uint64_t found = 0;
+    bool preferred = false;
+    ln_card_at(v->annotations->root, offset, v->card.active, &found, &preferred);
+    return preferred ? v->card.active : found;
 }
 
 /* ============================================================================
@@ -880,7 +1054,9 @@ const char *lv_annotations_tooltip(cui_logview_view *v) {
 
     for (size_t i = 0; i < a->hover.count; i++) {
         ln_node *n = ln_find(a->root, a->hover.ids[i]);
-        if (!n || !n->text || !n->text[0]) continue;    /* 纯占位备注跳过 */
+        /* 卡片标注由 view.c 的悬浮卡片接管显示；这里跳过，免得同一段文字
+         * 同时弹出旧提示框与新卡片。 */
+        if (!n || n->card || !n->text || !n->text[0]) continue;    /* 纯占位/卡片备注跳过 */
         if (a->tooltip[0]) ln_append(a->tooltip, "\n\n");  /* 多条之间空一行 */
         ln_append(a->tooltip, n->text);
     }
