@@ -901,7 +901,7 @@ void cui_logview_theme_default(cui_logview_theme *t) {
     t->control_background = CUI_RGB(0x000000); t->control_foreground = CUI_RGB(0xe1ffb0);
     t->scrollbar = CUI_RGB(0x202936); t->thumb = CUI_RGB(0x697a91);
     t->search = CUI_RGB(0x665020); t->current_search = CUI_RGB(0xd38a25);
-    t->annotation = CUI_RGB(0x83d5cb); t->annotation_wave = CUI_RGB(0x59a869);   /* 标注波浪线：参考图里的柔和绿色 */
+    t->annotation = CUI_RGB(0x83d5cb); t->annotation_wave = CUI_RGB(0x7ee38f);   /* 标注波浪线：提亮后的柔和绿色 */
     t->tooltip_background = CUI_RGB(0x263445); t->tooltip_foreground = CUI_RGB(0xf0f3f7);
 }
 
@@ -916,7 +916,7 @@ void cui_logview_theme_light(cui_logview_theme *t) {
     t->selection = CUI_RGB(0xadd6ff); t->caret = CUI_RGB(0x000000);
     t->scrollbar = CUI_RGB(0xeeeeee); t->thumb = CUI_RGB(0x9aa4af);
     t->search = CUI_RGB(0xffedab); t->current_search = CUI_RGB(0xf0bd54);
-    t->annotation = CUI_RGB(0x0969da); t->annotation_wave = CUI_RGB(0x2e8b57);
+    t->annotation = CUI_RGB(0x0969da); t->annotation_wave = CUI_RGB(0x3ec077);
     t->tooltip_background = CUI_RGB(0xf3f5f7); t->tooltip_foreground = CUI_RGB(0x24292f);
 }
 
@@ -2077,8 +2077,8 @@ void lv_rows_paint(cui_ctx *ui, cui_logview_view *v, lv_snapshot *s, cui_rect re
                     CUI_CORNERS(0), v->appearance.theme.annotation);
             if (note_marks & 2u) {
                 /* 平滑小波浪（对照参考图）：周期 7 DIP、振幅 1 DIP，圆润的正弦波；
-                 * 线宽 0.5 物理像素（cui__polyline_px 对 <1 像素的线按比例压低
-                 * alpha 再按 1 像素抗锯齿绘制），柔和绿色 #59a869。相位按正文
+                 * 线宽 0.3 物理像素（cui__polyline_px 对 <1 像素的线按比例压低
+                 * alpha 再按 1 像素抗锯齿绘制），柔和绿色 #7ee38f。相位按正文
                  * 全局 x 连续，跨字素处首尾自然衔接。 */
                 float left = text_x + c->x, width = c->width;
                 float base = y + s->line_height - 1.0f - 2.0f * pixel;
@@ -2094,7 +2094,7 @@ void lv_rows_paint(cui_ctx *ui, cui_logview_view *v, lv_snapshot *s, cui_rect re
                     float phase = (px - text_x) * (tau / period);
                     pts[j] = (cui_vec2){ px, base + sinf(phase) * amp };
                 }
-                cui_draw_polyline(ui, pts, segs + 1, 0.5f * pixel,
+                cui_draw_polyline(ui, pts, segs + 1, 0.3f * pixel,
                                   v->appearance.theme.annotation_wave, false);
             }
         }
@@ -2228,9 +2228,9 @@ static void lv_paint(cui_ctx *ui, cui_rect rect, void *user) {
  *  中间多行文本（按宽度折行，鼠标拖选 + Ctrl+C）、右侧 close / pin / copy
  *  三个按钮（指针进入卡片才显示，避免平时占满视线）。卡片尺寸尽量紧凑：宽度
  *  刚好包住文字（超长才折行），高度由文字行数决定；单行时按钮横排，两行及
- *  以上竖排（竖排按钮高度按卡片高度动态收缩，绝不溢出卡片）。按钮悬停时给
- *  简短提示。卡片与本卡片的波浪下划线之间画一条 1 物理像素细线，取两者间
- *  的最短路径，指示标注属于哪段文本。
+ *  以上竖排，按钮组始终贴右上角对齐（竖排按钮高度按卡片高度动态收缩，绝不
+ *  溢出卡片）。按钮悬停时给简短提示。卡片与本卡片的波浪下划线之间画一条
+ *  0.1 物理像素细线，取两者间的最短路径，指示标注属于哪段文本。
  *
  *  z 序取 CUI__Z_HOVER：在正文（主树）与 Peek 浮层之上、查找栏（CUI__Z_FIND）
  *  与弹出层/对话框（CUI__Z_LAYER+）之下；卡片不会盖住查找栏或模态框。
@@ -2246,6 +2246,7 @@ static void lv_paint(cui_ctx *ui, cui_rect rect, void *user) {
 #define LV_CARD_BTN_W       18.0f
 #define LV_CARD_BTN_H       18.0f
 #define LV_CARD_BTN_GAP     2.0f
+#define LV_CARD_BTN_EDGE    2.0f   /* 按钮组距卡片上/下边缘的留白（贴右上角对齐） */
 #define LV_CARD_HIDE_DELAY  1.0      /* 指针离开选中文本/卡片后，非钉住卡片延时隐藏的秒数 */
 #define LV_CARD_VIEW_MAX    64       /* 一屏最多同时处理的卡片锚点数（防止病态数据拖慢一帧） */
 
@@ -2373,8 +2374,9 @@ static bool lv_card_anchor(cui_logview_view *v, lv_snapshot *s, cui_rect rect,
 
 /* 计算卡片的尺寸与位置。宽度先由正文自然宽度决定（不设下限，短文本刚好包住；
  * 只有超过 LV_CARD_MAX_TEXT 才封顶折行），高度 = 折行后的行数 × 行高。
- * 按钮排布：单行横排（高度不够竖排）；两行及以上竖排，竖排按钮高度按卡片
- * 高度动态收缩，保证 3 个按钮完整落在卡片内。位置 = 锚点 + (dx,dy) 并夹在
+ * 按钮排布：单行横排（高度不够竖排）；两行及以上竖排；两种排布都贴右上角
+ * 对齐（不再垂直居中），竖排按钮高度按卡片高度动态收缩，保证 3 个按钮完整
+ * 落在卡片内。位置 = 锚点 + (dx,dy) 并夹在
  * 窗口安全区（与 CUI 浮动层的 8 DIP 视口边距一致，保证布局后的 rect 与这里
  * 交互命中的矩形完全重合）。 */
 static void lv_card_measure(cui_ctx *ui, lv_card_frame *f, float font_size) {
@@ -2389,9 +2391,10 @@ static void lv_card_measure(cui_ctx *ui, lv_card_frame *f, float font_size) {
     f->h = (float)f->line_count * line_h + 2 * LV_CARD_PAD;
     f->btn_vertical = f->line_count >= 2;
     if (f->btn_vertical) {
-        /* 竖排：上下各留 1 DIP、按钮间 1 DIP，剩余高度均分给 3 个按钮。 */
+        /* 竖排：贴右上角，上下各留 LV_CARD_BTN_EDGE、按钮间 1 DIP，
+         * 剩余高度均分给 3 个按钮（卡片够高时按钮保持自然高度，余量留在下方）。 */
         f->btn_gap = 1.0f;
-        f->btn_h = (f->h - 2.0f - 2.0f * f->btn_gap) / 3.0f;
+        f->btn_h = (f->h - 2.0f * LV_CARD_BTN_EDGE - 2.0f * f->btn_gap) / 3.0f;
         if (f->btn_h > LV_CARD_BTN_H) f->btn_h = LV_CARD_BTN_H;
         if (f->btn_h < 8.0f) f->btn_h = 8.0f;
         f->btn_icon = fminf(13.0f, f->btn_h - 1.0f);
@@ -2422,15 +2425,14 @@ typedef struct { cui_rect r[3]; float icon; } lv_card_buttons;
 static lv_card_buttons lv_card_button_geom(const lv_card_frame *f) {
     lv_card_buttons b;
     if (f->btn_vertical) {
-        float total = 3 * f->btn_h + 2 * f->btn_gap;
         float x = f->x + f->w - LV_CARD_PAD - LV_CARD_BTN_W;
-        float y = f->y + (f->h - total) * .5f;
+        float y = f->y + LV_CARD_BTN_EDGE;
         for (int i = 0; i < 3; i++)
             b.r[i] = (cui_rect){ x, y + (float)i * (f->btn_h + f->btn_gap), LV_CARD_BTN_W, f->btn_h };
     } else {
         float total = 3 * LV_CARD_BTN_W + 2 * LV_CARD_BTN_GAP;
         float x = f->x + f->w - LV_CARD_PAD - total;
-        float y = f->y + (f->h - LV_CARD_BTN_H) * .5f;
+        float y = f->y + LV_CARD_BTN_EDGE;
         for (int i = 0; i < 3; i++)
             b.r[i] = (cui_rect){ x + (float)i * (LV_CARD_BTN_W + LV_CARD_BTN_GAP), y,
                                  LV_CARD_BTN_W, LV_CARD_BTN_H };
@@ -2507,7 +2509,7 @@ static void lv_card_link_geom(cui_logview_view *v, lv_snapshot *s, cui_rect rect
     if (f->link_valid && best < 0.5f) f->link_valid = false;  /* 卡片压在波浪线上：无需连线 */
 }
 
-/* 连接线绘制：1 物理像素细线，颜色跟随波浪下划线色。 */
+/* 连接线绘制：0.1 物理像素细线，颜色跟随波浪下划线色。 */
 static void lv_card_link_paint(cui_ctx *ui, cui_node *n, void *data) {
     (void)n;
     lv_card_link_data *p = data;
@@ -2756,7 +2758,7 @@ static void lv_card_build(cui_ctx *ui, cui_logview_view *v, lv_card_frame *f,
             if (ld) {
                 ld->a = (cui_vec2){f->link_ax, f->link_ay};
                 ld->b = (cui_vec2){f->link_bx, f->link_by};
-                ld->thick = pixel;   /* 1 物理像素细线 */
+                ld->thick = pixel * 0.1f;   /* 0.1 物理像素细线 */
                 ld->color = v->appearance.theme.annotation_wave;
                 float minx = fminf(f->link_ax, f->link_bx) - 2;
                 float miny = fminf(f->link_ay, f->link_by) - 2;
