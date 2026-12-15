@@ -902,8 +902,8 @@ void cui_logview_theme_default(cui_logview_theme *t) {
     t->scrollbar = CUI_RGB(0x202936); t->thumb = CUI_RGB(0x697a91);
     t->search = CUI_RGB(0x665020); t->current_search = CUI_RGB(0xd38a25);
     t->annotation = CUI_RGB(0x83d5cb); t->annotation_wave = CUI_RGB(0x7ee38f);   /* 标注波浪线：提亮后的柔和绿色 */
-    /* 标注卡片：比日志底色 #151a22 明显更亮的蓝灰，带 90% 不透明度（微透出下方正文）。 */
-    t->annotation_card_background = CUI_RGBA(0x2b374ae6); t->annotation_card_border = CUI_RGB(0x4a5a73);
+    /* 标注卡片：比日志底色 #151a22 明显更亮的蓝灰，带 78% 不透明度（微透出下方正文）。 */
+    t->annotation_card_background = CUI_RGBA(0x2b374ac8); t->annotation_card_border = CUI_RGB(0x4a5a73);
     t->tooltip_background = CUI_RGB(0x263445); t->tooltip_foreground = CUI_RGB(0xf0f3f7);
 }
 
@@ -919,8 +919,8 @@ void cui_logview_theme_light(cui_logview_theme *t) {
     t->scrollbar = CUI_RGB(0xeeeeee); t->thumb = CUI_RGB(0x9aa4af);
     t->search = CUI_RGB(0xffedab); t->current_search = CUI_RGB(0xf0bd54);
     t->annotation = CUI_RGB(0x0969da); t->annotation_wave = CUI_RGB(0x1a7f37);   /* 浅色底：深绿，保证对比度 */
-    /* 标注卡片：白底日志上用淡蓝灰底 + 浅蓝灰描边区分，带 90% 不透明度。 */
-    t->annotation_card_background = CUI_RGBA(0xe4ecf7e6); t->annotation_card_border = CUI_RGB(0xb8c6d9);
+    /* 标注卡片：白底日志上用淡蓝灰底 + 浅蓝灰描边区分，带 78% 不透明度。 */
+    t->annotation_card_background = CUI_RGBA(0xe4ecf7c8); t->annotation_card_border = CUI_RGB(0xb8c6d9);
     t->tooltip_background = CUI_RGB(0xf3f5f7); t->tooltip_foreground = CUI_RGB(0x24292f);
 }
 
@@ -2022,13 +2022,32 @@ static void lv_draw_wave_1px(cui_ctx *ui, float left, float right, float origin_
     if (n > 0) cui_draw_pixel_samples(ui, sm, n, color);
 }
 
-/* 专用绘制：单像素连接线（波浪线 → 卡片）。
+/* 专用绘制：单像素虚线连接线（波浪线 → 卡片）。
  * 沿主轴逐列（陡线逐行）在候选像素内做 4×4 子采样，统计到线段的距离 ≤ 0.5px
  * 的面积覆盖率：恒为 1 物理像素宽、不增粗，主体原色、边缘线性覆盖率柔和过渡，
- * 与波浪线同一套光栅标准。
+ * 与波浪线同一套光栅标准。连接线为虚线（实/空长度见 LV_LINK_DASH_*），沿弧长
+ * 从起点 a 起算，避免实线穿过正文时与文字混在一起；虚线端点同样由子采样自然
+ * 抗锯齿。
  * 水平/垂直连接线先把线中心吸附到物理像素中心（floor + 0.5）：若线恰好压在
  * 像素边界上，距离 ≤0.5px 会把左右/上下各一列都算成约 50% 覆盖，视觉上变成
  * 2 个像素；吸附到像素中心后只有一列 coverage=1、邻列为 0，严格 1 像素。 */
+#define LV_LINK_DASH_ON 3.0f    /* 虚线实段长度（DIP） */
+#define LV_LINK_DASH_GAP 2.5f   /* 虚线空段长度（DIP） */
+
+/* 采样点是否落在虚线实段内：按点在物理坐标线段上的投影弧长取模。 */
+static bool lv_link_dash_on(float px, float py, float ax, float ay,
+                            float dx, float dy, float len, float len2, float scale) {
+    if (len <= 1e-4f) return true;
+    float t = ((px - ax) * dx + (py - ay) * dy) / len2;
+    if (t < 0.0f) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+    float period = (LV_LINK_DASH_ON + LV_LINK_DASH_GAP) * scale;
+    float on = LV_LINK_DASH_ON * scale;
+    float m = fmodf(t * len, period);
+    if (m < 0.0f) m += period;
+    return m < on;
+}
+
 static void lv_draw_link_1px(cui_ctx *ui, cui_vec2 a, cui_vec2 b, cui_color color) {
     float scale = cui_dpi_scale(ui);
     if (scale <= 0) return;
@@ -2042,6 +2061,9 @@ static void lv_draw_link_1px(cui_ctx *ui, cui_vec2 a, cui_vec2 b, cui_color colo
         float sy = floorf((ay + by) * 0.5f) + 0.5f;
         ay = by = sy;
     }
+    float ddx = bx - ax, ddy = by - ay;
+    float len2 = ddx * ddx + ddy * ddy;
+    float len = sqrtf(len2);
     int x0 = (int)floorf(fminf(ax, bx)) - 1;
     int x1 = (int)ceilf(fmaxf(ax, bx)) + 1;
     int y0 = (int)floorf(fminf(ay, by)) - 1;
@@ -2068,7 +2090,8 @@ static void lv_draw_link_1px(cui_ctx *ui, cui_vec2 a, cui_vec2 b, cui_color colo
                     float py = (float)ry + ((float)sy + 0.5f) / (float)LV_LINE_SS;
                     for (int sx = 0; sx < LV_LINE_SS; sx++) {
                         float px = (float)x + ((float)sx + 0.5f) / (float)LV_LINE_SS;
-                        if (lv_dist_point_seg(px, py, ax, ay, bx, by) <= LV_LINE_W)
+                        if (lv_dist_point_seg(px, py, ax, ay, bx, by) <= LV_LINE_W &&
+                            lv_link_dash_on(px, py, ax, ay, ddx, ddy, len, len2, scale))
                             cov += LV_LINE_SS_INV;
                     }
                 }
@@ -2092,7 +2115,8 @@ static void lv_draw_link_1px(cui_ctx *ui, cui_vec2 a, cui_vec2 b, cui_color colo
                     float py = (float)y + ((float)sy + 0.5f) / (float)LV_LINE_SS;
                     for (int sx = 0; sx < LV_LINE_SS; sx++) {
                         float px = (float)rx + ((float)sx + 0.5f) / (float)LV_LINE_SS;
-                        if (lv_dist_point_seg(px, py, ax, ay, bx, by) <= LV_LINE_W)
+                        if (lv_dist_point_seg(px, py, ax, ay, bx, by) <= LV_LINE_W &&
+                            lv_link_dash_on(px, py, ax, ay, ddx, ddy, len, len2, scale))
                             cov += LV_LINE_SS_INV;
                     }
                 }
