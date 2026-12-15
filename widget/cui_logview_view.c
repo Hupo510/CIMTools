@@ -1952,6 +1952,16 @@ static void lv_progress_paint(cui_ctx *ui, cui_rect rect, cui_logview_view *v) {
  *  长行裁掉右边缘；备注下划线画在选区之下则看不见。4.5 这一层是因为选区
  *  必然整块覆盖 3，不补一层的话"选中一段"就等于把这段的命中标记删掉。
  * -------------------------------------------------------------------------*/
+/* 亚像素细线的视觉粗细：光栅上任何线至少占 1 物理像素，0.1/0.3 物理像素
+ * 只能靠不透明度表达。直接按线宽线性乘 alpha 会让 0.1px 只剩 10%，连纯黑/
+ * 纯白都显得很弱；这里用 0.4 次幂压缩（0.1→0.40、0.3→0.62），既保留细线
+ * 的轻微感，又保证颜色有足够对比，且不再做硬边锐化（避免显得又粗又重）。 */
+static float lv_thin_alpha(float phys_px) {
+    if (phys_px >= 1.0f) return 1.0f;
+    if (phys_px <= 0.02f) return 0.02f;
+    return powf(phys_px, 0.4f);
+}
+
 void lv_rows_paint(cui_ctx *ui, cui_logview_view *v, lv_snapshot *s, cui_rect rect, cui_id id) {
     if (!s) return;
     char number[32];
@@ -2077,9 +2087,10 @@ void lv_rows_paint(cui_ctx *ui, cui_logview_view *v, lv_snapshot *s, cui_rect re
                     CUI_CORNERS(0), v->appearance.theme.annotation);
             if (note_marks & 2u) {
                 /* 平滑小波浪（对照参考图）：周期 7 DIP、振幅 1 DIP，圆润的正弦波；
-                 * 线宽 0.3 物理像素（cui__polyline_px 对 <1 像素的线按比例压低
-                 * alpha 再按 1 像素抗锯齿绘制），柔和绿色 #7ee38f。相位按正文
-                 * 全局 x 连续，跨字素处首尾自然衔接。 */
+                 * 视觉线宽 0.3 物理像素：光栅按 1 物理像素羽化线绘制，粗细由
+                 * lv_thin_alpha(0.3)≈0.62 的不透明度表达（非线性压缩，纯黑/纯白
+                 * 也能保持足够对比），柔和绿色 #7ee38f。相位按正文全局 x 连续，
+                 * 跨字素处首尾自然衔接。 */
                 float left = text_x + c->x, width = c->width;
                 float base = y + s->line_height - 1.0f - 2.0f * pixel;
                 float amp = 1.0f;
@@ -2094,8 +2105,8 @@ void lv_rows_paint(cui_ctx *ui, cui_logview_view *v, lv_snapshot *s, cui_rect re
                     float phase = (px - text_x) * (tau / period);
                     pts[j] = (cui_vec2){ px, base + sinf(phase) * amp };
                 }
-                cui_draw_polyline(ui, pts, segs + 1, 0.3f * pixel,
-                                  v->appearance.theme.annotation_wave, false);
+                cui_draw_polyline(ui, pts, segs + 1, pixel,
+                                  cui_alpha(v->appearance.theme.annotation_wave, lv_thin_alpha(0.3f)), false);
             }
         }
         /* 光标：只在焦点归我、位置落在本行、且处于"亮"的那 65% 周期时绘制。
@@ -2228,9 +2239,10 @@ static void lv_paint(cui_ctx *ui, cui_rect rect, void *user) {
  *  中间多行文本（按宽度折行，鼠标拖选 + Ctrl+C）、右侧 close / pin / copy
  *  三个按钮（指针进入卡片才显示，避免平时占满视线）。卡片尺寸尽量紧凑：宽度
  *  刚好包住文字（超长才折行），高度由文字行数决定；单行时按钮横排，两行及
- *  以上竖排，按钮组始终贴右上角对齐（竖排按钮高度按卡片高度动态收缩，绝不
- *  溢出卡片）。按钮悬停时给简短提示。卡片与本卡片的波浪下划线之间画一条
- *  0.1 物理像素细线，取两者间的最短路径，指示标注属于哪段文本。
+ *  以上竖排（单行横排垂直居中，多行按钮组贴右上角对齐；竖排按钮高度按卡片
+ *  高度动态收缩，绝不溢出卡片）。按钮悬停时给简短提示。卡片与本卡片的波浪
+ *  下划线之间画一条视觉 0.1 物理像素细线，取两者间的最短路径，指示标注属于
+ *  哪段文本。
  *
  *  z 序取 CUI__Z_HOVER：在正文（主树）与 Peek 浮层之上、查找栏（CUI__Z_FIND）
  *  与弹出层/对话框（CUI__Z_LAYER+）之下；卡片不会盖住查找栏或模态框。
@@ -2374,9 +2386,9 @@ static bool lv_card_anchor(cui_logview_view *v, lv_snapshot *s, cui_rect rect,
 
 /* 计算卡片的尺寸与位置。宽度先由正文自然宽度决定（不设下限，短文本刚好包住；
  * 只有超过 LV_CARD_MAX_TEXT 才封顶折行），高度 = 折行后的行数 × 行高。
- * 按钮排布：单行横排（高度不够竖排）；两行及以上竖排；两种排布都贴右上角
- * 对齐（不再垂直居中），竖排按钮高度按卡片高度动态收缩，保证 3 个按钮完整
- * 落在卡片内。位置 = 锚点 + (dx,dy) 并夹在
+ * 按钮排布：单行横排并垂直居中；两行及以上竖排且贴右上角对齐，竖排按钮
+ * 高度按卡片高度动态收缩，保证 3 个按钮完整落在卡片内。位置 = 锚点 +
+ * (dx,dy) 并夹在
  * 窗口安全区（与 CUI 浮动层的 8 DIP 视口边距一致，保证布局后的 rect 与这里
  * 交互命中的矩形完全重合）。 */
 static void lv_card_measure(cui_ctx *ui, lv_card_frame *f, float font_size) {
@@ -2432,7 +2444,7 @@ static lv_card_buttons lv_card_button_geom(const lv_card_frame *f) {
     } else {
         float total = 3 * LV_CARD_BTN_W + 2 * LV_CARD_BTN_GAP;
         float x = f->x + f->w - LV_CARD_PAD - total;
-        float y = f->y + LV_CARD_BTN_EDGE;
+        float y = f->y + (f->h - LV_CARD_BTN_H) * .5f;
         for (int i = 0; i < 3; i++)
             b.r[i] = (cui_rect){ x + (float)i * (LV_CARD_BTN_W + LV_CARD_BTN_GAP), y,
                                  LV_CARD_BTN_W, LV_CARD_BTN_H };
@@ -2509,7 +2521,7 @@ static void lv_card_link_geom(cui_logview_view *v, lv_snapshot *s, cui_rect rect
     if (f->link_valid && best < 0.5f) f->link_valid = false;  /* 卡片压在波浪线上：无需连线 */
 }
 
-/* 连接线绘制：0.1 物理像素细线，颜色跟随波浪下划线色。 */
+/* 连接线绘制：视觉 0.1 物理像素细线（1px 羽化几何 + lv_thin_alpha 不透明度），颜色跟随波浪下划线色。 */
 static void lv_card_link_paint(cui_ctx *ui, cui_node *n, void *data) {
     (void)n;
     lv_card_link_data *p = data;
@@ -2758,8 +2770,8 @@ static void lv_card_build(cui_ctx *ui, cui_logview_view *v, lv_card_frame *f,
             if (ld) {
                 ld->a = (cui_vec2){f->link_ax, f->link_ay};
                 ld->b = (cui_vec2){f->link_bx, f->link_by};
-                ld->thick = pixel * 0.1f;   /* 0.1 物理像素细线 */
-                ld->color = v->appearance.theme.annotation_wave;
+                ld->thick = pixel;   /* 1 物理像素几何，细线视觉由 alpha 控制 */
+                ld->color = cui_alpha(v->appearance.theme.annotation_wave, lv_thin_alpha(0.1f));
                 float minx = fminf(f->link_ax, f->link_bx) - 2;
                 float miny = fminf(f->link_ay, f->link_by) - 2;
                 float bw = fabsf(f->link_bx - f->link_ax) + 4;

@@ -910,7 +910,8 @@ size_t cui_logview_view_annotations_at(cui_logview_view *view, uint64_t offset, 
 /* ---- 标注卡片（组件自绘的悬浮窗） ----
  * 带卡片的备注（annotation_set_card 创建）除了波浪下划线，还会在选中文本所在行
  * 的上方显示一个悬浮卡片：左侧 6 点手柄可拖动、中间多行正文可选中复制、右侧
- * close / pinned / copy 三个按钮（指针悬停在卡片上时显示，贴右上角对齐）。
+ * close / pinned / copy 三个按钮（指针悬停在卡片上时显示；单行横排垂直居中，
+ * 多行竖排贴右上角对齐）。
  *
  * 卡片由组件在正文内容之上自绘（z 序低于查找栏、查找结果与弹出层），位置由
  * "选中文本首行左上角 + (dx, dy)"决定：
