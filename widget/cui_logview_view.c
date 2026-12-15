@@ -2434,6 +2434,7 @@ typedef struct {
     int sel_a, sel_b;
     bool show_buttons;
     cui_rect btn[3];               /* 三个按钮的窗口坐标矩形（命中与绘制共用，避免错位） */
+    int btn_action[3];             /* 每个矩形对应的动作：0 close / 1 pin / 2 copy */
     float btn_icon;
     bool pinned;
     bool dragging;
@@ -2561,23 +2562,28 @@ static void lv_card_measure(cui_ctx *ui, lv_card_frame *f, float font_size) {
 }
 
 /* 右侧三个按钮的几何：命中、绘制、提示共用同一份矩形。
- * 横排顺序 close / pin / copy（左→右）；竖排顺序 close / pin / copy（上→下）。 */
-typedef struct { cui_rect r[3]; float icon; } lv_card_buttons;
+ * 单行横排顺序 copy / pin / close（左→右）；多行竖排顺序 close / pin / copy（上→下）。
+ * act[i] 给出第 i 个槽位对应的动作（0 close / 1 pin / 2 copy）。 */
+typedef struct { cui_rect r[3]; int act[3]; float icon; } lv_card_buttons;
 
 static lv_card_buttons lv_card_button_geom(const lv_card_frame *f) {
     lv_card_buttons b;
     if (f->btn_vertical) {
         float x = f->x + f->w - LV_CARD_PAD - LV_CARD_BTN_W;
         float y = f->y + LV_CARD_BTN_EDGE;
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < 3; i++) {
             b.r[i] = (cui_rect){ x, y + (float)i * (f->btn_h + f->btn_gap), LV_CARD_BTN_W, f->btn_h };
+            b.act[i] = i;
+        }
     } else {
         float total = 3 * LV_CARD_BTN_W + 2 * LV_CARD_BTN_GAP;
         float x = f->x + f->w - LV_CARD_PAD - total;
         float y = f->y + (f->h - LV_CARD_BTN_H) * .5f;
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < 3; i++) {
             b.r[i] = (cui_rect){ x + (float)i * (LV_CARD_BTN_W + LV_CARD_BTN_GAP), y,
                                  LV_CARD_BTN_W, LV_CARD_BTN_H };
+            b.act[i] = 2 - i;   /* 左→右：copy(2) / pin(1) / close(0) */
+        }
     }
     b.icon = f->btn_icon;
     return b;
@@ -2726,14 +2732,15 @@ static void lv_card_paint(cui_ctx *ui, cui_node *n, void *data) {
     if (p->show_buttons) {
         for (int i = 0; i < 3; i++) {
             cui_rect br = p->btn[i];
-            bool hot = p->hot_button == i;
+            int act = p->btn_action[i];
+            bool hot = p->hot_button == act;
             if (hot) cui_draw_rect(ui, br, CUI_CORNERS(4), hover_bg);
-            const char *icon = i == 0 ? CUI_CODICON_CLOSE
-                             : i == 1 ? (p->pinned ? CUI_CODICON_PINNED : CUI_CODICON_PIN)
-                                      : CUI_CODICON_COPY;
+            const char *icon = act == 0 ? CUI_CODICON_CLOSE
+                             : act == 1 ? (p->pinned ? CUI_CODICON_PINNED : CUI_CODICON_PIN)
+                                        : CUI_CODICON_COPY;
             cui_color c = hot ? fg : muted;
-            if (i == 1 && p->pinned) c = accent;
-            if (i == 2 && p->copied_at > 0 && cui_time(ui) - p->copied_at < .9) c = accent;
+            if (act == 1 && p->pinned) c = accent;
+            if (act == 2 && p->copied_at > 0 && cui_time(ui) - p->copied_at < .9) c = accent;
             cui_draw_icon(ui, icon, br, p->btn_icon, c);
         }
     }
@@ -2758,11 +2765,11 @@ static void lv_card_build(cui_ctx *ui, cui_logview_view *v, lv_card_frame *f,
     bool down = cui_mouse_down(ui, CUI_MOUSE_LEFT);
     float lx = mouse.x - f->x, ly = mouse.y - f->y;
     lv_card_buttons btns = lv_card_button_geom(f);
-    int hot_btn = -1;
+    int hot_btn = -1;   /* 当前悬停按钮的动作：0 close / 1 pin / 2 copy */
     for (int b = 0; b < 3 && ir.hovered; b++) {
         cui_rect br = btns.r[b];
         if (mouse.x >= br.x && mouse.x < br.x + br.w &&
-            mouse.y >= br.y && mouse.y < br.y + br.h) { hot_btn = b; break; }
+            mouse.y >= br.y && mouse.y < br.y + br.h) { hot_btn = btns.act[b]; break; }
     }
     bool over_grip = ir.hovered && hot_btn < 0 &&
         lx >= 0 && lx < LV_CARD_PAD + LV_CARD_GRIP_W + LV_CARD_GAP * .5f;
@@ -2822,9 +2829,14 @@ static void lv_card_build(cui_ctx *ui, cui_logview_view *v, lv_card_frame *f,
     /* 3) 拖手柄：实时改写卡片位置并把新偏移写回备注树（松手后也记住）。 */
     if (cs->grip_drag) {
         if (down) {
-            cui_vec2 vp = cui_viewport_size(ui);
-            float nx = lv_card_clamp(mouse.x - cs->grab_x, 8, fmaxf(8, vp.x - 8 - f->w));
-            float ny = lv_card_clamp(mouse.y - cs->grab_y, 8, fmaxf(8, vp.y - 8 - f->h));
+            /* 拖动范围限制在 logview 画布（窗口）内，不允许拖出窗口范围。 */
+            float minx = ceilf(rect.x), miny = ceilf(rect.y);
+            float maxx = floorf(rect.x + rect.w - f->w);
+            float maxy = floorf(rect.y + rect.h - f->h);
+            if (maxx < minx) maxx = minx;
+            if (maxy < miny) maxy = miny;
+            float nx = lv_card_clamp(mouse.x - cs->grab_x, minx, maxx);
+            float ny = lv_card_clamp(mouse.y - cs->grab_y, miny, maxy);
             nx = roundf(nx); ny = roundf(ny);
             if (nx != f->x || ny != f->y) {
                 f->x = nx; f->y = ny;
@@ -2896,7 +2908,7 @@ static void lv_card_build(cui_ctx *ui, cui_logview_view *v, lv_card_frame *f,
         pd->line_count = f->line_count; pd->truncated = f->truncated; pd->lines = f->lines;
         pd->sel_a = cs->sel_a; pd->sel_b = cs->sel_b;
         pd->show_buttons = ir.hovered || ir.active;
-        for (int b = 0; b < 3; b++) pd->btn[b] = pb.r[b];
+        for (int b = 0; b < 3; b++) { pd->btn[b] = pb.r[b]; pd->btn_action[b] = pb.act[b]; }
         pd->btn_icon = pb.icon;
         pd->pinned = f->ref.pinned;
         pd->dragging = cs->grip_drag;
