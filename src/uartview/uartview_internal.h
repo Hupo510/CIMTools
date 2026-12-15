@@ -495,9 +495,8 @@ struct uv_page {
     int ctx_hit_slot;
     cui_logview_view *ctx_view;
 
-    /* 标注：插件表 + 当前会话（菜单/输入对话框）。view 指向当前绑定视图，
+    /* 标注会话（菜单/参数或手写输入对话框/异步调用）。view 指向当前绑定视图，
      * 视图销毁前必须 annot_session_detach。 */
-    annot_plugins plugins;
     annot_session annot;
 
     char message[256];

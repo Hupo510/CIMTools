@@ -352,7 +352,13 @@ struct cui_logview_view {
     cui_logview_control_style control_style;
 
     /* --- 文件任务 ID 与刷新节奏 --- */
-    uint64_t open_id, index_id, copy_id, writes[32];
+    uint64_t open_id, index_id, copy_id, range_id, writes[32];
+    /* 选区范围异步读取（宿主插件输入用）：worker 结果由 lv_poll 收进 range_data，
+     * take_range 把所有权交出去。只在 UI 线程读写。 */
+    char *range_data;
+    size_t range_len;
+    bool range_ready;
+    cui_logview_status range_status;
     lv_snapshot *staged;         /* UI 持有、等待补色的正文快照 */
     double staged_since;         /* staged 开始等补色的时刻；0 = 没在等 */
     uint64_t refresh_id;
@@ -464,6 +470,8 @@ typedef struct {
     const char *text;
     bool pinned;
     float dx, dy;
+    const cui_logview_annotation_range *ranges;
+    size_t range_count;
 } lv_annotation_card_ref;
 size_t lv_annotations_cards(cui_logview_view *v, uint64_t lo, uint64_t hi,
                             lv_annotation_card_ref *out, size_t capacity);

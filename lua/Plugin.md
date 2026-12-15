@@ -1,0 +1,269 @@
+# Lua 插件格式说明（LuaPlugin）
+
+CIMTools 的插件是一组放在固定目录下的 `.lua` 脚本。程序启动后在**后台线程**递归
+扫描插件目录、解析脚本头部的注册信息，不阻塞界面；扫描完成后，对应页面（目前是
+日志查看器与串口调试器的"标注"菜单）即可按类型列出插件声明的菜单并在选中时调用
+对应函数。
+
+- 插件根目录：`%LOCALAPPDATA%\CIMTools\script\plugins\`
+  - 允许任意层级的子目录（最多 8 层；带重解析点/符号链接的目录会被跳过）。
+  - 只扫描扩展名为 `.lua` 的文件（不区分大小写）。
+  - 最多登记 128 个插件，按相对路径（`/` 分隔）排序，菜单顺序稳定。
+- 内置的 `lua/plugins/translate.lua` 会由内嵌资源包部署到
+  `%LOCALAPPDATA%\CIMTools\script\plugins\translate.lua`；用户自己新增或修改的
+  文件不会被覆盖。
+- 宿主内置一项"手写标注"，不依赖任何插件文件，始终出现在标注菜单里。
+
+---
+
+## 一、脚本头格式
+
+脚本**第一行**必须是 `-- ==LuaPlugin==`（允许 UTF-8 BOM 和行首空白），随后是若干
+`-- @字段 ...` 行，最后以 `-- ==/LuaPlugin==` 结束。头部只读文件前 32 KiB。
+
+```lua
+-- ==LuaPlugin==
+-- @name 插件显示名称
+-- @version 插件版本
+-- @author 插件作者
+-- @description 插件描述
+-- @namespace 命名空间
+-- @type annotate
+-- @menu:annotate "菜单/路径/项":"函数名"
+-- @param:参数名 int:1..10 default=3 参数说明
+-- ==/LuaPlugin==
+```
+
+### 字段一览
+
+| 字段 | 是否必需 | 说明 |
+| --- | --- | --- |
+| `@name` | 必需 | 插件显示名称（菜单所属对话框标题、错误提示里显示） |
+| `@version` | 建议 | 插件版本字符串，保留给后续的检查更新使用 |
+| `@author` | 可选 | 插件作者 |
+| `@description` | 可选 | 插件描述；有 `@param` 时会显示在参数对话框顶部 |
+| `@namespace` | 可选 | 命名空间，辅助唯一性（例如 `translate.plugin`） |
+| `@type` | 必需 | 插件类型，多个类型用英文逗号分隔（如 `annotate,export`）。当前支持的调用类型只有 `annotate`（日志标注） |
+| `@menu` | 标注插件必需 | 菜单条目，可写多行；格式见下 |
+| `@param` | 可选 | 调用时传给入口函数的参数声明，可写多行；格式见下 |
+
+> 头部必须同时具备 `@name`、至少一个 `@type` 以及结束标记 `-- ==/LuaPlugin==`，
+> 否则该文件会被当作普通脚本跳过。
+
+### 语法细节
+
+1. **子项目写法**：`@` 后面是字段名，字段名后可以用冒号追加子项目，例如
+   `@type`、`@menu:annotate`、`@param:count`。字段名与子项目之间不能有空格；
+   子项目一直取到空白字符为止。
+2. **值**：子项目后的内容是该字段的值。带双引号的值会去掉引号（支持 `\"` 转义），
+   不带引号时取到行尾；`@name` 等文本字段里可以包含空格和中文。
+3. **`@type`**：`-- @type annotate` 或 `-- @type annotate,other`。
+4. **`@menu`**：`-- @menu:<类型> "菜单路径":"函数名"`
+   - `<类型>` 可以省略（写成 `@menu "菜单路径":"函数名"`），省略时表示对插件的
+     所有类型都适用。
+   - 菜单路径用 `/` 分隔层级，支持多级子菜单，例如
+     `"文件/导入/CSV"` 会显示成"文件 → 导入 → CSV"。
+   - 冒号后面是入口函数名（引号内）；函数名可带 `.` 层级（如
+     `"translate.annotate_text"`），宿主先在插件模块表里找，找不到再找全局函数。
+   - 同一插件可以写多条 `@menu`，分别对应不同菜单项或不同函数；多个插件的相同
+     菜单路径会自动合并成同一棵菜单树。
+
+   多类型插件示例（`type1` 的菜单归 `type1`，`type2` 的菜单归 `type2`）：
+
+   ```lua
+   -- @type type1,type2
+   -- @menu:type1 "文件/导入/CSV":"import_csv"
+   -- @menu:type2 "工具/清理缓存":"clear_cache"
+   ```
+
+5. **`@param:<参数名>`**：声明一个调用时传入的参数，语法为
+
+   ```text
+   -- @param:<参数名> <类型>[:约束] [default=<默认值>] [参数说明...]
+   ```
+
+   - 类型支持：
+     | 写法 | Lua 里的类型 | 说明 |
+     | --- | --- | --- |
+     | `str` / `string` | string | 文本输入框 |
+     | `int` / `integer` | integer | 整数输入框（`decimals = 0`） |
+     | `float` / `number` | number | 小数输入框 |
+     | `bool` / `boolean` | boolean | 开关 |
+     | `enum` | string | 下拉选择器，候选值必须写在类型后面 |
+   - **`enum` 候选值**：类型后紧跟 `:` 再列候选值，用 `,` 或 `|` 分隔，例如
+     `enum:bing,iciba,alibaba,caiyun,iflyrec`。
+   - **`int` / `float` 范围**：类型后紧跟 `:` 再写 `最小值..最大值` 或
+     `最小值~最大值`，例如 `int:1..10`、`float:0~1.5`。输入控件会限制在范围内。
+   - **默认值**：写 `default=<值>`。字符串带空格时用双引号：
+     `default="hello world"`；`bool` 写 `true`/`false`；`enum` 默认值必须是候选
+     值之一；`int`/`float` 写数字。
+   - 类型 token 之后、`default=` 之后剩下的所有文本都是参数说明（显示在控件上方
+     的标签上）。
+   - 调用带 `@param` 的菜单项时，宿主会先弹出参数对话框（默认值已预填，可修改，
+     超出范围或格式错误会阻止提交），确认后才调用入口函数；没有 `@param` 的菜单项
+     直接调用。
+
+   示例：
+
+   ```lua
+   -- @param:limit int:1..100 default=10 最多返回的条目数
+   -- @param:lang enum:auto,zh,en default=auto 目标语言
+   -- @param:verbose bool default=false 输出详细日志
+   -- @param:prefix str default="note: " 标注前缀
+   ```
+
+---
+
+## 二、运行环境与入口函数
+
+- 插件运行在**独立的 Lua 虚拟机**里（不与串口脚本共用状态），包含标准库以及
+  `sys`、`bytes`、`json`、`regex`、`crypto`、`http` 模块；没有绑定串口（`serial`
+  调用不可用）。指令数有守卫上限，死循环会被中止并报错，不会卡住界面。
+- 宿主加载插件脚本时执行一次顶层代码，**脚本应 `return` 一个模块表**（推荐把入口
+  函数挂在表上）；也可以把入口函数定义为全局函数。入口函数名由 `@menu` 指定。
+- 调用入口函数时，宿主会把它放进 `sys.task` 协程里执行，因此入口函数里可以像
+  普通串口脚本一样直接写同步风格的 `http.request(...)` / `sys.wait(...)`，界面不会
+  阻塞；等待期间界面显示"正在处理选中的文本…"对话框，可点取消放弃本次调用。
+- 入口函数签名：
+
+  ```lua
+  function(input, params)
+      -- input  : string，长度按字节计（可能含 NUL，不能依赖 # 以外的方式截断）
+      --          对 annotate 类型就是用户选中的日志原文
+      -- params : table，按 @param 声明构造：字段名 = 参数名，值为对应类型
+      --          （str/enum 为 string，int 为 integer，float 为 number，bool 为 boolean）
+      --         没有 @param 时是空表 {}
+  end
+  ```
+
+- 返回值：见下一节的 `annotate` 类型约定；宿主会释放返回值，不需要自己清理。
+- 调用以 `pcall` 包裹：脚本抛错会被捕获并作为失败原因显示，不会崩溃。
+
+---
+
+## 三、`annotate` 类型（日志标注）约定
+
+用户在日志查看器 / 串口日志里选中一段文本，右键"标注"（或按 `Ctrl+Shift+A`）
+打开标注菜单；点击带 `annotate` 菜单的插件项后，宿主把**选中的日志原文**作为
+`input` 传给入口函数，并按返回值的三种情况处理：
+
+### 1. 返回 `nil` —— 标注失败
+
+```lua
+return nil
+-- 或附带失败原因（宿主显示在"标注失败"对话框里）：
+return nil, "翻译服务暂时不可用"
+```
+
+宿主不创建卡片，弹出失败提示；不会产出波浪线。
+
+### 2. 只返回一个字符串 —— 结果文本 + 整段波浪线
+
+```lua
+return "这是标注卡片里显示的文本"
+```
+
+宿主创建一个标注卡片，卡片文本为返回值，波浪下划线覆盖**完整选中文本**。
+
+### 3. 返回字符串 + 二维区间数组 —— 只给有效文字画波浪线
+
+```lua
+return "标注卡片文本", { { 1, 4 }, { 17, 9 }, { 32, 5 } }
+```
+
+- 第二个返回值必须是 `[[起始索引, 文本长度], ...]` 形式的二维数组；每个内层表
+  是整数对 `[offset, length]`。
+- `offset` 和 `length` 都是**相对输入字符串（选中原文）开头的字节偏移/字节长度**，
+  不是字符数（UTF-8 汉字通常占 3 字节，计算时请用 `string.find` / `#s` 得到的
+  字节下标，或使用 `utf8.offset` 转换）。
+- `offset >= 0`、`length > 0`，且 `offset + length` 不能超过输入文本长度；最多
+  256 个区间。区间为空表 `{}` 等价于不传第二项（整段画波浪线）。
+- 宿主会把每个区间加上"选中文本在日志文件中的起始字节位置"，换算成日志里的绝对
+  字节坐标再画波浪线；卡片仍锚在选区开头，只有这些区间参与波浪线绘制、悬停命中
+  与概览标记。
+- 返回格式不合法（第二项不是表、元素不是整数对、越界、超过 256 个）或返回内容
+  不是合法 UTF-8 / 含 NUL 字节时，宿主按失败处理并提示原因。
+
+### 示例：给匹配的关键词打波浪线
+
+```lua
+-- ==LuaPlugin==
+-- @name 错误关键词高亮
+-- @version 1.0
+-- @author 示例
+-- @description 标注选中文本并以波浪线标出其中的 error 单词
+-- @type annotate
+-- @menu:annotate "示例/标出 error":"annotate_errors"
+-- ==/LuaPlugin==
+
+return {
+    annotate_errors = function(input)
+        local ranges = {}
+        local init = 1
+        while true do
+            local s, e = input:find("error", init, true)
+            if not s then break end
+            ranges[#ranges + 1] = { s - 1, e - s + 1 }   -- 偏移从 0 开始，长度按字节
+            init = e + 1
+        end
+        if #ranges == 0 then
+            return nil, "选中文本里没有 error"
+        end
+        return "选中的文本里有 " .. #ranges .. " 处 error", ranges
+    end,
+}
+```
+
+---
+
+## 四、完整示例：翻译插件（`lua/plugins/translate.lua`）
+
+`lua/plugins/translate.lua` 既是可被终端/脚本 `dofile` 的翻译模块，也是一个标准
+的 `annotate` 插件：
+
+```lua
+-- ==LuaPlugin==
+-- @name 文本翻译
+-- @version 1.0
+-- @author CUI-Serial
+-- @description 调用在线翻译服务翻译选中的日志文本，默认必应英译中；可在参数里更换服务商与语言
+-- @namespace translate.plugin
+-- @type annotate
+-- @menu:annotate "翻译/翻译选中文本":"annotate_text"
+-- @param:translator enum:bing,iciba,alibaba,caiyun,iflyrec default=bing 翻译服务商
+-- @param:from enum:auto,en,zh,ja,ko,fr,de,es,ru default=en 源语言
+-- @param:to enum:auto,en,zh,ja,ko,fr,de,es,ru default=zh 目标语言
+-- ==/LuaPlugin==
+```
+
+选中文本点"翻译 → 翻译选中文本"后：弹出参数对话框（默认 `bing / en / zh`），
+确认后宿主读取选中原文并调用：
+
+```lua
+local text, err = translate.translate_text(input, {
+    translator = params.translator,     -- 默认 "bing"
+    from_language = params.from,        -- 默认 "en"
+    to_language = params.to,            -- 默认 "zh"
+    timeout = 20000,
+})
+if text == nil then return nil, tostring(err) end
+return text
+```
+
+只要参数对话框保持默认（`bing / en / zh`），就是"必应英译中"；把源语言/目标语言改成
+其他选项即可翻译成对应语言，把服务商换成 `iciba` / `alibaba` 等即可切换翻译服务。
+
+---
+
+## 五、编写与调试提示
+
+- 修改插件文件后重新启动程序（或重新加载页面）即可生效；插件目录的扫描只在启动
+  时做一次。
+- 插件头部字段写错（缺结束标记、缺 `@name`、没有 `@type` 等）会导致整个文件被
+  忽略，且不会出现在菜单里。可以在标注菜单底部看到扫描错误信息（如有）。
+- 入口函数里不要写死循环或长时间同步计算：指令守卫会在超出预算时抛错中止；耗时
+  操作请用 `http.request` / `sys.wait` 异步等待。
+- 用 `print(...)` 输出的内容在插件 VM 里不会显示到日志窗口（宿主屏蔽插件输出），
+  调试请用返回值或临时写入文件。
+- 需要检查返回值格式时，可以先用最小插件：`return "测试"` 验证整段波浪线，再
+  返回 `{ {0, 2} }` 验证区间坐标。

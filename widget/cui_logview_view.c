@@ -257,6 +257,7 @@ void cui_logview_view_destroy(cui_logview_view *v) {
     lv_find_destroy(v); lv_appearance_destroy(v); lv_occurrence_destroy(v);
     cui_logview_worker_destroy(v->io);
     lv_snapshot_free(v->ready); lv_snapshot_free(v->shown); lv_snapshot_free(v->staged);
+    free(v->range_data);
     cui__lv_cond_destroy(&v->wake); cui__lv_mutex_destroy(&v->lock);
     free(v);
 }
@@ -429,6 +430,29 @@ static void lv_poll_ex(cui_ctx *ui, cui_logview_view *v, bool render) {
                     cui_set_clipboard_text(ui, text);
                     free(text);
                 }
+            }
+        }
+        cui_logview_result_dispose(&r);
+    }
+    if (v->range_id && cui_logview_worker_take(v->io, v->range_id, &r) == CUI_LOGVIEW_OK) {
+        v->range_id = 0;
+        v->range_status = r.progress.status;
+        free(v->range_data);
+        v->range_data = NULL;
+        v->range_len = 0;
+        v->range_ready = false;
+        if (v->range_status == CUI_LOGVIEW_OK) {
+            /* 选区原文按字节长度计（可含 NUL）：末尾补一个 NUL 只是方便当文本用。 */
+            const char *bytes = (const char *)r.data;
+            size_t length = bytes ? r.data_size : 0;
+            char *buf = (char *)malloc(length + 1);
+            if (!buf) v->range_status = CUI_LOGVIEW_NOMEM;
+            else {
+                if (length) memcpy(buf, bytes, length);
+                buf[length] = 0;
+                v->range_data = buf;
+                v->range_len = length;
+                v->range_ready = true;
             }
         }
         cui_logview_result_dispose(&r);
@@ -674,6 +698,46 @@ cui_logview_status cui_logview_view_copy(cui_logview_view *v) {
     cui_logview_status status = cui_logview_worker_submit(v->io, &q, &v->copy_id);
     v->copy_status = status == CUI_LOGVIEW_OK ? CUI_LOGVIEW_PENDING : status;
     return status;
+}
+
+/* 异步读取原文区间 [start,end)：宿主（标注插件输入）用。同一时刻只挂一个任务；
+ * 结果由 lv_poll 收进 range_data，take_range 把所有权交出去。 */
+cui_logview_status cui_logview_view_read_range(cui_logview_view *v, uint64_t start, uint64_t end) {
+    if (!v) return CUI_LOGVIEW_INVALID;
+    if (v->range_id) return CUI_LOGVIEW_WOULD_BLOCK;
+    if (start >= end) return CUI_LOGVIEW_RANGE;
+    if (end > v->info.size) { v->range_status = CUI_LOGVIEW_RANGE; return CUI_LOGVIEW_RANGE; }
+    if (end - start > v->copy_limit) { v->range_status = CUI_LOGVIEW_LIMIT; return CUI_LOGVIEW_LIMIT; }
+    free(v->range_data);
+    v->range_data = NULL;
+    v->range_len = 0;
+    v->range_ready = false;
+    cui_logview_request q = {0};
+    q.kind = CUI_LOGVIEW_TASK_READ;
+    q.position = start;
+    q.length = (size_t)(end - start);
+    cui_logview_status status = cui_logview_worker_submit(v->io, &q, &v->range_id);
+    v->range_status = status == CUI_LOGVIEW_OK ? CUI_LOGVIEW_PENDING : status;
+    return status;
+}
+
+cui_logview_status cui_logview_view_take_range(cui_logview_view *v, char **out, size_t *out_len) {
+    if (out) *out = NULL;
+    if (out_len) *out_len = 0;
+    if (!v) return CUI_LOGVIEW_INVALID;
+    if (v->range_id) return CUI_LOGVIEW_PENDING;
+    if (v->range_ready) {
+        char *data = v->range_data;
+        size_t len = v->range_len;
+        v->range_data = NULL;
+        v->range_len = 0;
+        v->range_ready = false;
+        if (out) *out = data;
+        else free(data);
+        if (out_len) *out_len = len;
+        return CUI_LOGVIEW_OK;
+    }
+    return v->range_status == CUI_LOGVIEW_OK ? CUI_LOGVIEW_PENDING : v->range_status;
 }
 
 /* 光标行列：行号取排版快照里的逻辑行号（未索引时为 0，与行号栏的 "..."
@@ -1917,7 +1981,7 @@ static void lv_progress_paint(cui_ctx *ui, cui_rect rect, cui_logview_view *v) {
     bool active[5] = {v->index_id != 0, v->find.state.running, v->occurrence.state.running, v->appearance.state.running, state.loading};
     uint64_t done[5] = {v->index_progress.completed, v->find.state.work_completed, v->occurrence.state.work_completed, v->appearance.state.completed, state.layout_completed};
     uint64_t total[5] = {v->index_progress.total, v->find.state.work_total, v->occurrence.state.work_total, v->appearance.state.total, state.layout_total};
-    bool any = v->copy_id || v->word.active || v->occurrence.pending || v->occurrence.read_id;
+    bool any = v->copy_id || v->range_id || v->word.active || v->occurrence.pending || v->occurrence.read_id;
     for (unsigned i = 0; i < 32; i++) any |= v->writes[i] != 0;
     bool known = false; double fraction = 1;
     for (unsigned i = 0; i < 5; i++) if (active[i]) {
@@ -2365,7 +2429,7 @@ static void lv_paint(cui_ctx *ui, cui_rect rect, void *user) {
      * 20 ms 余量，免得提早醒来看到旧相位、白画一帧。 */
     cui_logview_view_state state; cui_logview_view_get_state(v, &state);
     if (state.loading) cui_request_wakeup(ui, .001f);
-    else if (v->index_id || v->copy_id) cui_request_wakeup(ui, .05f);
+    else if (v->index_id || v->copy_id || v->range_id) cui_request_wakeup(ui, .05f);
     for (unsigned i = 0; i < 32; i++) if (v->writes[i]) { cui_request_wakeup(ui, .05f); break; }
     if (cui_focused_id(ui) == data->id) {
         double phase = fmod(cui_time(ui), 1.0);

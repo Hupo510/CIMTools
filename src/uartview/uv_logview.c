@@ -16,7 +16,7 @@ static void uv_annot_request(void *user, const cui_logview_annotation_request *q
     uv_port *a = (uv_port *)user;
     uv_page *p = a ? a->owner : NULL;
     if (!p || !q || !a->view) return;
-    annot_session_begin(&p->annot, &p->plugins, a->view, q->request, q->start, q->end, -1, -1);
+    annot_session_begin(&p->annot, a->view, q->request, q->start, q->end, -1, -1);
 }
 
 /* 每一路日志一个临时文件（logview 的正文落在文件里），关掉串口时删掉。 */
@@ -303,7 +303,7 @@ void uv_context_menu(cui_ctx *ui, uv_page *p) {
         uint64_t sel0 = st.anchor < st.caret ? st.anchor : st.caret;
         uint64_t sel1 = st.anchor < st.caret ? st.caret : st.anchor;
         cui_vec2 mm = cui_mouse_pos(ui);
-        annot_session_begin(&p->annot, &p->plugins, a->view, 0, sel0, sel1, mm.x, mm.y);
+        annot_session_begin(&p->annot, a->view, 0, sel0, sel1, mm.x, mm.y);
     }
     /* 展开结果面板：与"在命中上 Ctrl+点击"完全同一效果，只是锚点取最近匹配，
      * 不需要用户先把鼠标移到某条命中上。没有有效条件/还没命中时置灰。

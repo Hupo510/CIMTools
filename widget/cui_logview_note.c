@@ -195,6 +195,7 @@
 #define LN_HOLD     .35               /* 悬停去抖：350 ms 后才算"停住了" */
 #define LN_HOVERED  8                 /* 一次悬停最多收集的备注 id 数 */
 #define LN_MORE     64                /* "... (+N annotations)" 缓冲区 */
+#define LN_RANGES_MAX 256             /* 单条卡片标注最多自定义下划线区间数 */
 
 /* ----------------------------------------------------------------------------
  *  区间树节点
@@ -221,6 +222,10 @@ typedef struct ln_node {
     bool   card;
     bool   pinned;                /* 钉住：常驻显示，不随指针移出隐藏 */
     float  dx, dy;                /* 卡片左下角相对选中文本首行左上角的偏移 */
+    /* 自定义波浪下划线区间（annotation_set_card_ranges，绝对原文字节）。
+     * range_count=0 时沿用整段 [start,end)。 */
+    cui_logview_annotation_range *ranges;
+    size_t range_count;
 } ln_node;
 
 /* ----------------------------------------------------------------------------
@@ -396,6 +401,7 @@ static void ln_free_tree(ln_node *root) {
     ln_free_tree(root->left);
     ln_free_tree(root->right);
     free(root->text);
+    free(root->ranges);
     free(root);
 }
 
@@ -628,7 +634,8 @@ cui_logview_status cui_logview_view_annotation_cancel(cui_logview_view *v, uint6
  * 于是"确认对话框 → 卡片立刻出现在选中行上方"不需要宿主再做任何事。 */
 static cui_logview_status ln_set(cui_logview_view *v, uint64_t id,
                                  uint64_t start, uint64_t end, const char *text,
-                                 bool card, const cui_logview_annotation_card *spec) {
+                                 bool card, const cui_logview_annotation_card *spec,
+                                 const cui_logview_annotation_range *ranges, size_t range_count) {
     if (!v || !v->annotations || !id || start >= end) return CUI_LOGVIEW_INVALID;
     if (end > v->info.size) return CUI_LOGVIEW_INVALID;   /* 区间必须落在已知文件长度内 */
 
@@ -638,6 +645,12 @@ static cui_logview_status ln_set(cui_logview_view *v, uint64_t id,
     if (card && (!text || !bytes)) return CUI_LOGVIEW_INVALID;
     /* 卡片偏移必须是有限数：NaN/Inf 写进树里会让后续的夹取与绘制全变成 NaN */
     if (card && spec && (!isfinite(spec->dx) || !isfinite(spec->dy))) return CUI_LOGVIEW_INVALID;
+    if (range_count && !card) return CUI_LOGVIEW_INVALID;
+    if (range_count > LN_RANGES_MAX) return CUI_LOGVIEW_LIMIT;
+    for (size_t i = 0; i < range_count; i++) {
+        if (ranges[i].start >= ranges[i].end) return CUI_LOGVIEW_INVALID;
+        if (ranges[i].start < start || ranges[i].end > end) return CUI_LOGVIEW_INVALID;
+    }
 
     /* 三条红线：单条、合计、条数。用减法把"改"当成"删掉旧的再加新的" */
     if (bytes > LN_TEXT) return CUI_LOGVIEW_LIMIT;
@@ -653,6 +666,12 @@ static cui_logview_status ln_set(cui_logview_view *v, uint64_t id,
         node->text = malloc(bytes + 1);
         if (!node->text) { free(node); return CUI_LOGVIEW_NOMEM; }
         memcpy(node->text, text, bytes + 1);   /* bytes+1：连结尾 NUL 一起拷 */
+    }
+    if (range_count) {
+        node->ranges = malloc(sizeof *node->ranges * range_count);
+        if (!node->ranges) { free(node->text); free(node); return CUI_LOGVIEW_NOMEM; }
+        memcpy(node->ranges, ranges, sizeof *node->ranges * range_count);
+        node->range_count = range_count;
     }
     node->id = id;
     node->start = start;
@@ -671,6 +690,7 @@ static cui_logview_status ln_set(cui_logview_view *v, uint64_t id,
         a->root = ln_remove(a->root, old);
         a->bytes -= old->bytes;
         free(old->text);
+        free(old->ranges);
         free(old);
     } else {
         a->count++;    /* 只有新增才动条数；替换时条数不变 */
@@ -700,14 +720,24 @@ static cui_logview_status ln_set(cui_logview_view *v, uint64_t id,
 cui_logview_status cui_logview_view_annotation_set(cui_logview_view *v, uint64_t id,
                                                    uint64_t start, uint64_t end,
                                                    const char *text) {
-    return ln_set(v, id, start, end, text, false, NULL);
+    return ln_set(v, id, start, end, text, false, NULL, NULL, 0);
 }
 
 cui_logview_status cui_logview_view_annotation_set_card(cui_logview_view *v, uint64_t id,
                                                         uint64_t start, uint64_t end,
                                                         const char *text,
                                                         const cui_logview_annotation_card *card) {
-    return ln_set(v, id, start, end, text, true, card);
+    return ln_set(v, id, start, end, text, true, card, NULL, 0);
+}
+
+cui_logview_status cui_logview_view_annotation_set_card_ranges(cui_logview_view *v, uint64_t id,
+                                                               uint64_t start, uint64_t end,
+                                                               const char *text,
+                                                               const cui_logview_annotation_card *card,
+                                                               const cui_logview_annotation_range *ranges,
+                                                               size_t range_count) {
+    if (range_count && !ranges) return CUI_LOGVIEW_INVALID;
+    return ln_set(v, id, start, end, text, true, card, ranges, range_count);
 }
 
 /* 修改已有卡片标注的 pinned / 偏移。不改树结构、不动正文、不改变预算，
@@ -785,6 +815,8 @@ static void ln_collect_cards(const ln_node *n, uint64_t lo, uint64_t hi,
             r->pinned = n->pinned;
             r->dx = n->dx;
             r->dy = n->dy;
+            r->ranges = n->ranges;
+            r->range_count = n->range_count;
         }
         (*count)++;
     }
@@ -810,6 +842,8 @@ bool lv_annotations_card(cui_logview_view *v, uint64_t id, lv_annotation_card_re
     out->pinned = n->pinned;
     out->dx = n->dx;
     out->dy = n->dy;
+    out->ranges = n->ranges;
+    out->range_count = n->range_count;
     return true;
 }
 
@@ -845,11 +879,22 @@ size_t cui_logview_view_annotations_at(cui_logview_view *v, uint64_t offset,
  * 每层仍然用 max_end 剪枝，所以平均还是 O(log A)，但没有递归和数组写入。
  *
  * 向左优先（left 命中就继续左）能让"同一起点上叠了很多条"的情况更快命中。 */
+/* 该节点是否在 at 处生效：普通备注看 [start,end)；卡片带自定义区间时只看区间。 */
+static bool ln_node_hit(const ln_node *n, uint64_t at) {
+    if (!n || at < n->start || at >= n->end) return false;
+    if (n->card && n->range_count) {
+        for (size_t i = 0; i < n->range_count; i++)
+            if (at >= n->ranges[i].start && at < n->ranges[i].end) return true;
+        return false;
+    }
+    return true;
+}
+
 bool lv_annotations_contains(cui_logview_view *v, uint64_t offset) {
     if (!v || !v->annotations) return false;
     ln_node *n = v->annotations->root;
     while (n && n->max_end > offset) {
-        if (n->start <= offset && offset < n->end) return true;
+        if (n->start <= offset && offset < n->end && ln_node_hit(n, offset)) return true;
         /* 左子树范围内还有可能命中才往左，否则一定是右边 */
         if (n->left && n->left->max_end > offset) n = n->left;
         else n = n->right;
@@ -865,7 +910,7 @@ bool lv_annotations_contains(cui_logview_view *v, uint64_t offset) {
 static void ln_marks(const ln_node *n, uint64_t at, unsigned *mask) {
     if (!n || *mask == 3 || n->max_end <= at) return;
     if (n->left && n->left->max_end > at) ln_marks(n->left, at, mask);
-    if (n->start <= at && at < n->end) *mask |= n->card ? 2u : 1u;
+    if (n->start <= at && at < n->end && ln_node_hit(n, at)) *mask |= n->card ? 2u : 1u;
     if (n->start <= at && *mask != 3) ln_marks(n->right, at, mask);
 }
 
@@ -882,7 +927,7 @@ static void ln_card_at(const ln_node *n, uint64_t at, uint64_t prefer,
                        uint64_t *found, bool *preferred) {
     if (!n || n->max_end <= at) return;
     ln_card_at(n->left, at, prefer, found, preferred);
-    if (n->start <= at && at < n->end && n->card) {
+    if (n->start <= at && at < n->end && n->card && ln_node_hit(n, at)) {
         if (n->id == prefer) *preferred = true;
         if (!*found) *found = n->id;
     }
@@ -1103,7 +1148,16 @@ const char *lv_annotations_tooltip(cui_logview_view *v) {
 static void ln_overview_ranges(ln_node *node, uint64_t size, int *delta) {
     if (!node) return;
     ln_overview_ranges(node->left, size, delta);
-    if (node->start <= size) {
+    if (node->card && node->range_count) {
+        for (size_t i = 0; i < node->range_count; i++) {
+            uint64_t rs = node->ranges[i].start, re = node->ranges[i].end;
+            if (rs > size) continue;
+            unsigned a = lv_overview_bin(size, rs);
+            unsigned b = lv_overview_bin(size, re > rs ? re - 1 : rs);
+            delta[a]++;
+            delta[b + 1]--;
+        }
+    } else if (node->start <= size) {
         unsigned a = lv_overview_bin(size, node->start);
         unsigned b = lv_overview_bin(size, node->end > node->start ? node->end - 1 : node->start);
         delta[a]++;

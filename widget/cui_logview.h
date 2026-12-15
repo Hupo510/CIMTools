@@ -782,6 +782,11 @@ cui_logview_status cui_logview_view_set_word_chars(cui_logview_view *view, const
 /* 异步复制，随后由 draw 在 UI 线程提交剪贴板。
  * NUL 返回 INVALID（避免静默截断）；超限返回 LIMIT 且不改剪贴板。 */
 cui_logview_status cui_logview_view_copy(cui_logview_view *view);
+/* 异步读取原文字节区间 [start,end)（后台 worker，不阻塞 UI）：先 submit，结果由
+ * 每帧内部 poll 收好；调用方用 take_range 取走 malloc 的缓冲（长度按 out_len 计，
+ * 缓冲末尾补了一个 NUL 方便文本用途，但内容可能含 NUL）。未完成返回 PENDING。 */
+cui_logview_status cui_logview_view_read_range(cui_logview_view *view, uint64_t start, uint64_t end);
+cui_logview_status cui_logview_view_take_range(cui_logview_view *view, char **out, size_t *out_len);
 void cui_logview_view_get_state(cui_logview_view *view, cui_logview_view_state *out);
 void cui_logview_view_destroy(cui_logview_view *view);
 void cui_logview_view_occurrence_state(cui_logview_view *view, cui_logview_search_state *out);
@@ -937,6 +942,13 @@ typedef struct cui_logview_annotation_card {
  * card 为 NULL 时使用默认参数。创建成功后该卡片会立即显示并在指针交互前保持。 */
 cui_logview_status cui_logview_view_annotation_set_card(cui_logview_view *view, uint64_t id,
     uint64_t start, uint64_t end, const char *text, const cui_logview_annotation_card *card);
+/* 标注下划线区间（原文字节半开区间，必须完整落在卡片标注的 [start,end) 内）。
+ * 不传 ranges（或 range_count=0）时沿用整段 [start,end) 画波浪线；传入后只有这些
+ * 区间画波浪下划线、参与命中与概览，卡片本身仍锚在 [start,end) 起点。 */
+typedef struct { uint64_t start, end; } cui_logview_annotation_range;
+cui_logview_status cui_logview_view_annotation_set_card_ranges(cui_logview_view *view, uint64_t id,
+    uint64_t start, uint64_t end, const char *text, const cui_logview_annotation_card *card,
+    const cui_logview_annotation_range *ranges, size_t range_count);
 /* 修改已有卡片标注的 pinned / 拖动偏移；id 必须存在且是卡片标注。 */
 cui_logview_status cui_logview_view_annotation_card_set(cui_logview_view *view, uint64_t id,
     const cui_logview_annotation_card *card);

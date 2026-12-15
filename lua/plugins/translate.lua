@@ -1,3 +1,15 @@
+-- ==LuaPlugin==
+-- @name 文本翻译
+-- @version 1.0
+-- @author CUI-Serial
+-- @description 调用在线翻译服务翻译选中的日志文本，默认必应英译中；可在参数里更换服务商与语言
+-- @namespace translate.plugin
+-- @type annotate
+-- @menu:annotate "翻译/翻译选中文本":"annotate_text"
+-- @param:translator enum:bing,iciba,alibaba,caiyun,iflyrec default=bing 翻译服务商
+-- @param:from enum:auto,en,zh,ja,ko,fr,de,es,ru default=en 源语言
+-- @param:to enum:auto,en,zh,ja,ko,fr,de,es,ru default=zh 目标语言
+-- ==/LuaPlugin==
 -- ============================================================================
 --  translate.lua —— 多服务商翻译插件
 -- ----------------------------------------------------------------------------
@@ -1126,6 +1138,44 @@ translate._crypto = {
     aes_encrypt = aes_ecb_encrypt,
     aes_decrypt = aes_ecb_decrypt,
 }
+
+-- ===========================================================================
+--  六点五、日志标注插件入口（-- ==LuaPlugin== 里的 @menu 指向这里）
+-- ---------------------------------------------------------------------------
+--  宿主把选中的日志原文作为第一个参数传进来，@param 声明的参数打包成第二
+--  个参数表（params.translator / params.from / params.to）。入口被宿主放进
+--  sys.task 协程里执行，所以可以直接调用 translate_text（HTTP 会异步让出）。
+--
+--  返回约定：成功返回译文字符串（整段选区画波浪线并弹卡片）；失败返回
+--  nil, "失败原因" —— 宿主显示失败提示而不是创建卡片。
+-- ===========================================================================
+
+local function annotate_call(input, translator, from_language, to_language)
+    if type(input) ~= 'string' or input == '' then
+        return nil, '没有可翻译的选中文本'
+    end
+    local text, err = translate.translate_text(input, {
+        translator = translator or 'bing',
+        from_language = from_language or 'en',
+        to_language = to_language or 'zh',
+        timeout = 20000,
+    })
+    if text == nil then
+        return nil, tostring(err or '翻译失败')
+    end
+    if type(text) ~= 'string' then
+        return nil, '翻译服务返回了非文本结果'
+    end
+    if trim(text) == '' then
+        return nil, '翻译结果为空'
+    end
+    return text
+end
+
+function translate.annotate_text(input, params)
+    params = params or {}
+    return annotate_call(input, params.translator, params.from, params.to)
+end
 
 -- ===========================================================================
 --  七、命令行

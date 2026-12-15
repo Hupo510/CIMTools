@@ -183,6 +183,15 @@
     <ClCompile Include="..\src\rawlog.c">
       <Filter>源文件\src</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\annotate.c">
+      <Filter>源文件\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\lua_plugin.c">
+      <Filter>源文件\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\logview.c">
+      <Filter>源文件\src</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\uartview\uartview.c">
       <Filter>源文件\src\uartview</Filter>
     </ClCompile>
@@ -546,6 +555,12 @@
       <Filter>头文件\serial</Filter>
     </ClInclude>
     <ClInclude Include="..\src\appconfig.h">
+      <Filter>头文件\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\annotate.h">
+      <Filter>头文件\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\lua_plugin.h">
       <Filter>头文件\src</Filter>
     </ClInclude>
     <ClInclude Include="..\src\uartview\uartview.h">

@@ -122,6 +122,7 @@
     <ClCompile Include="..\cui\src\render\cui_render_sw.c" />
     <ClCompile Include="..\src\logview.c" />
     <ClCompile Include="..\src\annotate.c" />
+    <ClCompile Include="..\src\lua_plugin.c" />
     <ClCompile Include="..\src\appconfig.c" />
     <ClCompile Include="..\src\lexer_settings.c" />
     <ClCompile Include="..\src\main.c" />
@@ -353,6 +354,7 @@
     <ClInclude Include="..\widget\cui_logview_internal.h" />
     <ClInclude Include="..\src\logview.h" />
     <ClInclude Include="..\src\annotate.h" />
+    <ClInclude Include="..\src\lua_plugin.h" />
     <ClInclude Include="..\src\appconfig.h" />
     <ClInclude Include="..\src\lexer_settings.h" />
     <ClInclude Include="..\src\uartview\uartview.h" />

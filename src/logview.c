@@ -173,9 +173,8 @@ struct lv_page {
      * 否则"复制/滚动"会作用到另一份日志上。 */
     cui_logview_view *ctx_view;
 
-    /* 标注：插件表 + 当前会话（插件菜单 / 内容输入对话框）。view 指向当前绑定
-     * 视图，视图销毁前必须 annot_session_detach。 */
-    annot_plugins plugins;
+    /* 标注会话（插件菜单 / 参数或手写输入对话框 / 异步调用）。view 指向当前
+     * 绑定视图，视图销毁前必须 annot_session_detach。 */
     annot_session annot;
 
     /* 状态栏文本。必须活得比本帧长：cui_status_bar_text 只保存指针，
@@ -314,7 +313,7 @@ static void lv_annot_request(void *user, const cui_logview_annotation_request *q
     lv_tab *t = (p->selected >= 0 && p->selected < p->count) ? &p->tabs[p->selected] : NULL;
     cui_logview_view *view = t ? t->view : p->ctx_view;
     if (!view) return;
-    annot_session_begin(&p->annot, &p->plugins, view, q->request, q->start, q->end, -1, -1);
+    annot_session_begin(&p->annot, view, q->request, q->start, q->end, -1, -1);
 }
 
 /* 为"有路径但还没有视图"的标签建立视图。失败就记下原因、标签保留——
@@ -874,7 +873,7 @@ static void lv_context_menu(cui_ctx *ui, lv_page *p, lv_tab *t, cui_id body_id, 
         uint64_t sel0 = st.anchor < st.caret ? st.anchor : st.caret;
         uint64_t sel1 = st.anchor < st.caret ? st.caret : st.anchor;
         cui_vec2 mm = cui_mouse_pos(ui);
-        annot_session_begin(&p->annot, &p->plugins, t->view, 0, sel0, sel1, mm.x, mm.y);
+        annot_session_begin(&p->annot, t->view, 0, sel0, sel1, mm.x, mm.y);
     }
     /* 展开结果面板：与"在命中上 Ctrl+单击"完全同一效果，只是锚点取最近匹配，
      * 不需要用户先把鼠标移到某条命中上。没有有效条件/还没命中时置灰。
@@ -924,10 +923,7 @@ lv_page *logview_page_create(bool light) {
 
     p->light = light;
     p->selected = 0;
-    annot_plugins_init(&p->plugins);
-    annot_session_init(&p->annot, &p->plugins, "logview/annot/menu");
-    /* 插件状态在页面创建时加载，不留给第一次打开菜单的绘制帧 */
-    annot_plugin_count(&p->plugins);
+    annot_session_init(&p->annot, "logview/annot/menu");
     lv_msg(p, "拖入日志文件，或点击空白处打开");
     /* 起始就有一个空标签：用户永远有个可以点的落点，不用先点"新建" */
     lv_add_tab(p, NULL);
@@ -989,7 +985,6 @@ void logview_page_destroy(lv_page *p) {
     for (int i = 0; i < p->dying_count; i++) cui_logview_view_destroy(p->dying[i]);
     /* 规则对象在 view 之后释放：attach 时视图登记了它的样式码指针 */
     if (p->rules) cui_logview_rules_destroy(p->rules);
-    annot_plugins_free(&p->plugins);
     free(p);
 }
 

@@ -44,7 +44,8 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `src/main.c` | 应用外壳、侧栏导航、页面路由、主题同步、页面生命周期 |
 | `src/appconfig.c/.h` | **全部程序配置**的读写与多实例同步，分两份文件：`config.json`（共享设置：主题/强调色、词法规则、查找历史、自定义波特率、串口参数收藏）实时同步；`state.json`（本机状态：分栏比例、默认波特率、最近串口、单条发送、多条发送、Lua 上次脚本）只在启动读一次 |
 | `src/logview.c/.h` | 日志查看器页面、多标签、文件操作、共享规则入口 |
-| `src/annotate.c/.h` | **标注菜单与标注插件宿主**（串口页 / 日志页共用）：懒加载 `script\plugins\annotate\*.lua` 并注入 `annot.register`、弹出插件菜单（`cui_context_menu`）与多行输入对话框（`cui_dialog` + `cui_textarea_ex`）、提交时调用插件 `run` 并写入卡片备注；每页内嵌一份 `annot_plugins` 与 `annot_session` |
+| `src/annotate.c/.h` | **标注菜单与标注会话**（串口页 / 日志页共用）：每页内嵌一份 `annot_session`；按 `lua_plugin` 注册表里 `type=annotate` 的菜单建多级菜单树（`cui_context_menu` + `cui_menu_submenu`，末尾追加内置「手写标注」），点击后按插件 `@param` 弹参数对话框（str/int/float/bool/enum + 范围校验）或内置多行输入对话框（`cui_dialog` + `cui_textarea_ex`），再经 `cui_logview_view_read_range` 异步读取选中原文 → `lua_plugin_call_async` 调用插件函数 → 按三种返回（nil 失败 / 字符串整段 / 字符串+区间数组）建卡片并归还请求槽位；等待期间显示取消对话框，失败弹「标注失败」 |
+| `src/lua_plugin.c/.h` | **Lua 插件注册表与异步运行宿主**（独立于串口脚本 VM）：启动时后台线程递归扫描 `%LOCALAPPDATA%\CIMTools\script\plugins\` 下所有 `.lua`（≤8 层、≤128 个、只读文件前 32 KiB），解析首行 `-- ==LuaPlugin==` 头部（`@name/@version/@author/@description/@namespace/@type`、`@menu[:类型] "菜单/路径":"函数名"`、`@param[:名] 类型[:约束] [default=值] 说明`），扫描完成经 waker 唤醒界面；调用时懒加载插件脚本（模块返回表或全局函数，按 `.` 查表，≤32 个模块缓存），在 `sys.task` 协程里 `pcall` 执行并推进 `lua_ext_pump`，宿主屏蔽插件输出、指令守卫 2000 条/次、`host.wake` 唤醒帧循环；`lua_plugin_tick` 每帧推进，结果经 `lua_plugin_call_poll` 交回（nil / 字符串 / 字符串+最多 256 个 `[offset,len]` 区间）。格式说明见 `lua/Plugin.md` |
 | `src/uartview/` | 串口调试器页面。**一个导航模块一个目录**：`uartview.c`（页面骨架与生命周期 + 对外 API）、`uartview.h`（对外头，外部只 include 它）、`uartview_internal.h`（内部头：常量、`uv_port`/`uv_page`、跨文件静态表与函数原型）。功能按页面分区拆成 `uv_setup.c`（主页与收藏）、`uv_logview.c`（接收日志页与右键菜单）、`uv_send.c` / `uv_send_multi.c`（两个发送页签）、`uv_event.c`（输出日志页签）、`uv_lua.c`（Lua 页签 + 脚本宿主）、`uv_status.c`（底部状态栏）、`uv_layout.c`（分栏与中段骨架）、`uv_tabs.c`（标签条）、`uv_port.c`（串口生命周期与收包）、`uv_device.c`（枚举与插拔）、`uv_params.c`（参数取值）、`uv_common.c`（消息/格式化等小工具） |
 | `src/lexer_settings.c/.h` | 设置菜单里的「词法渲染规则」抽屉：草稿列表、拖动排序、试编译后才落盘 |
 | `src/term/` | **lua 终端页**（导航第三项，短名「终端」）。`term_page.c`（页面：doc_tabs 多标签 + `cui_terminal` 输出区 + 命令分派 + Tab 补全 + 状态栏）、`term_fs.c`（**虚拟工作目录**：`cd` 只改自己那份字符串，绝不调 `_chdir`/`SetCurrentDirectory`；路径归一化、列目录、读写、建/删/改/复制、补全、`rm` 护栏）、`term_vm.c`（一条标签一个 Lua 线程：作业队列 + 输出环形缓冲 + 中断）。三条约束写在各自文件头：① 命令只改虚拟机的执行环境，不改进程环境；② 虚拟机"谁建谁用"，界面线程只做 submit/interrupt/drain；③ Ctrl+C 有选区=复制、无选区=中断。**命令串行**：脚本没结束（`term_vm_alive`：正在跑、排队、还有没跑完的 `sys.task`）时输入行用 `cui_terminal` 的 `input_locked` 锁住，并以灰字显示正在跑的那条命令（`locked_text`）——不接受键入/Enter/Tab、不闪插入符，但仍可聚焦，Ctrl+C 照样能中断。**只挂 `sys.subscribe` 不锁输入**（脚本已结束，`term_vm_watching` 单独给状态栏显示"监听中"）。**输出实时刷新靠唤醒**：`term_page_set_waker` 把 `cui_app_wake` 挂到每条标签的 `term_vm` 上，终端线程每次写输出/推进协程/作业结束都投一条空消息叫醒帧循环——不挂的话界面静止时不出帧，`progress.lua` 这种 `sys.write` + `'\r'` 原地重画就只在光标闪烁（0.53 s）时跳一下，看着像"一秒才刷新一次"。投递是**合并**的（缓冲没被取空之前不重投），狂打印也灌不满消息队列。**每条命令结束补一个空行**：`term_exec` 返回"要不要补"，`term_page_tick` 在下一帧（脚本还要等 `term_vm_alive` 变假 + 输出搬干净）调 `term_gap`，让下一条命令的回显不会贴着上一条的输出 |
@@ -56,9 +57,9 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `mbedtls/` | **裁剪过的 Mbed TLS 4.3.0 密码学实现**（算法来自其 TF-PSA-Crypto 1.3.0 子模块）。只拷 `crypto` 扩展用得到的 8 个 .c（md5 / sha1 / sha256 / sha512 / aes / base64 / constant_time / platform_util）与它们引用到的头；TLS / X.509 / RSA / ECC / PSA 密钥管理一个都不带。配置是**本工程裁的** `include/psa/crypto_config.h`（上游 116 项 → 6 项），所以加算法 = 改配置 + 拷 .c。为什么用 `mbedtls/private/` 的头、怎么升级、未移植算法清单见 `mbedtls/README.md`。Release x64 实测只让 exe 涨 37 888 字节（+1.6%） |
 | `lua/` | 静态 Lua 5.5.1 源码（`src/`）。**只编 32 个文件，`lua.c` / `luac.c` 必须排除**——那两个是解释器与编译器的 `main()`，链进 GUI 会撞 `mainCRTStartup`。运行时已链进 exe，调用点是串口页的「Lua脚本」页签（经 `lua/ext/`，见下） |
 | `lua/ext/` | 脚本扩展：`lua_sys.c`（`sys` 模块 + MQTT 风格主题总线 + 协程调度）、`lua_serial.c`（`serial` 模块：`serial/win_serial.h` 与 `win_listports.h` 的封装——线路参数、状态线、收发、端口枚举——外加 `serial/tx`、`serial/rx`、`serial/rts/*`、`serial/dtr/*` 主题通道）、`lua_bytes.c`（`bytes` 模块：可写字节缓冲 + 二进制 pack/unpack + hex/base64）、`lua_json.c`（`json` 模块：jansson 包装的编码/解码/校验）、`lua_regex.c`（`regex` 模块：pcre2 包装，编译一次反复匹配）、`lua_http.c`（`http` 模块：`curl/ext/httpx` 包装，协程里同步写、后台异步跑，等网络时 `yield` 出让）、`lua_crypto.c`（`crypto` 模块：mbedtls 的 md5 / sha1 / sha256 / sha512 / base64 / AES-ECB·CBC·CTR·CFB·OFB + PKCS7）、`lua_ext.h`（宿主接口）、`README.md`（接口与主题的完整说明）。**一个串口一个虚拟机**；lua 终端页每条标签也各有一个（跑在标签自己的线程里，见 `src/term/`） |
-| `lua/api/` | **C 侧 Lua 接口的声明存根**（LuaLS `---@meta` 格式：`---@class` + `---@param` + `---@return` + 结尾 `return`）。一个 C 模块一个文件（`sys.lua` / `serial.lua` / `bytes.lua` / `json.lua` / `regex.lua` / `http.lua` / `crypto.lua` / `globals.lua` / `annot.lua`）。**每新增一个 C 实现的 Lua 接口，必须在对应文件里补声明**，否则外部编辑器里全是红线。`annot.lua` 是标注插件专用（由 `src/annotate.c` 注入到插件独立 Lua 状态，不在串口脚本 VM 里） |
+| `lua/api/` | **C 侧 Lua 接口的声明存根**（LuaLS `---@meta` 格式：`---@class` + `---@param` + `---@return` + 结尾 `return`）。一个 C 模块一个文件（`sys.lua` / `serial.lua` / `bytes.lua` / `json.lua` / `regex.lua` / `http.lua` / `crypto.lua` / `globals.lua`）。**每新增一个 C 实现的 Lua 接口，必须在对应文件里补声明**，否则外部编辑器里全是红线。标注插件不走 `annot.register` 注入（`lua/api/annot.lua` 已删），改由脚本头部 `-- ==LuaPlugin==` 声明，见 `lua/Plugin.md` |
 | `lua/examples/` | **接口说明对应的示例脚本**，一个主题一个文件（回显、总线、request 超时、RTS/DTR、发字节帧、JSON 报文、正则解析日志、HTTP 拉取与 POST、进度条 + 命令行参数）。要求能独立跑、头注释写清用途与接口，新手直接打开就能学着用。写作约定见 `lua/api/README.md` |
-| `lua/plugins/` | **现成插件**（不是接口存根，也不是最小示例）：拿去就能解决一个具体问题的脚本，带命令行参数、能被别的脚本 `dofile` 当模块用。现有：`datapoint.lua`（按 pk 从云端拉数据点定义，把一帧数据点 Hex 解析成 `{name = 值}`，从 Gagent_Debugger 的 `datapointproess.cpp` 移植）、`translate.lua`（5 家在线翻译——alibaba / bing / caiyun / iciba / iflyrec，从 NoteSerial 的 `lite_translators.py` 移植；爱词霸要 MD5 + AES-128-ECB，走 C 侧的 `crypto` 模块（原先自带纯 Lua 实现，已删））、`annotate/manual.lua`（日志标注菜单的默认插件「手写标注」，用宿主注入的 `annot.register{}` 登记；标注插件脚本会随资源包部署到 `script\plugins\annotate\`）。用法与协议说明写在各自文件头 |
+| `lua/plugins/` | **现成插件**（不是接口存根，也不是最小示例）：拿去就能解决一个具体问题的脚本，带命令行参数、能被别的脚本 `dofile` 当模块用。现有：`datapoint.lua`（按 pk 从云端拉数据点定义，把一帧数据点 Hex 解析成 `{name = 值}`，从 Gagent_Debugger 的 `datapointproess.cpp` 移植）、`translate.lua`（5 家在线翻译——alibaba / bing / caiyun / iciba / iflyrec，从 NoteSerial 的 `lite_translators.py` 移植；爱词霸要 MD5 + AES-128-ECB，走 C 侧的 `crypto` 模块（原先自带纯 Lua 实现，已删）；同时是标准 `annotate` 插件，头部 `-- ==LuaPlugin==` 声明「翻译/翻译选中文本」菜单与 `translator/from/to` 参数，默认必应英译中）。`lua/plugins/` 下的 `*.lua` 只要带 `-- ==LuaPlugin==` 头部就会随资源包部署到 `script\plugins\` 并被登记；`lua/plugins/annotate/` 已删除，内置「手写标注」由宿主提供，不再需要插件文件。插件格式规范与完整示例见 `lua/Plugin.md`，各脚本用法写在各自文件头 |
 | `lua/tests/` | **脚本侧自测**，一个模块一个文件（`bytes_test.lua` / `json_test.lua` / `regex_test.lua` / `sys_test.lua` / `serial_test.lua` / `http_test.lua`），各自打 `ALL OK` 或 `FAILS n`。**不进资源包**（只留在仓库）：要跑就手动拷到 `script\tests\` 在串口页选中，或按 `lua/tests/README.md` 里那几十行 `main` 拼一个控制台宿主（`lua_ext_open` → `lua_ext_run` → 循环 `lua_ext_pump`；`--harness` 是 GUI 注入版，不是这个用途）。改完 `lua/ext/` 里的实现就跑一遍对应文件；约定与统计见 `lua/tests/README.md` |
 | `lua/resource/` | **随 exe 打包的脚本文档资源**：`make_pack.py`（把 `lua/api` + `lua/examples` + `lua/plugins` 压成 raw DEFLATE，产出 **`assets/lua.pak`**；源文件摘要存 `lua/resource/.lua_pack.digest`，**没变就直接退出不重打**，该摘要文件不入库）、`lua_pack.c/.h`（用 **`FindResourceW(h, L"LUA_PACK", RT_RCDATA)`** 从 exe 资源段取包，**按文件增量**部署到 `%LOCALAPPDATA%\CIMTools\script\`，清单是 `script\.lua-pack.txt`）。资源声明在 `assets/app.rc`。改了 `lua/api`、`lua/examples` 或 `lua/plugins` 不必手动做什么：`Makefile` 的 `pack` 目标与 `tools/build_app.sh` 都会跑 `make_pack.py`，没变就跳过 |
 | `curl/` | **libcurl 8.24.0 源码 + 异步 HTTP 客户端**。`lib/` 是 libcurl 本体（含**手工维护的 `curl_config.h`**，由 curl 自己的 CMake 在 MSVC 下生成，**构建时不跑 CMake**）；`src/` 是 curl 命令行工具源码，**不参与编译**；`ext/` 是本工程封装的 `httpx`（libuv 事件循环 + curl multi）；`examples/` / `tests/` 是能独立编成控制台 exe 的例子与自测；`README.md` 是编译条件与线程模型的完整说明 |
@@ -276,24 +277,39 @@ copy / pin / close，两行及以上竖排且贴右上角对齐、上→下 clos
     同段可同时有两种标记（掩码 3）。
   - 旧式 hover tooltip 拼装**跳过卡片**（`lv_annotations_tooltip` 里 `if (n->card) continue`）：
     卡片自己负责显示全文，两套提示同时弹出会叠在一起。
-- **宿主会话** `src/annotate.h/.c`：`annot_plugins` 首次访问时加载 Lua 状态（页面创建时
-  调一次 `annot_plugin_count` 预热，不在绘制帧里建状态/扫盘；与串口脚本 VM 完全独立，
-  只有标准库 + 注入的 `annot` 表）；扫描
-  `%LOCALAPPDATA%\CIMTools\script\plugins\annotate\*.lua`（按文件名排序，单个脚本 ≤256 KiB，
-  最多 16 个插件），顶层 `annot.register{ id, title, kind="text", label, placeholder, run }`
-  登记；同 id 后加载覆盖；**一个插件都没有时退回内置「手写标注」**（开发期没打包也不缺功能）。
-  `annot_session_begin` 打开插件菜单（`cui_context_menu_open_at/begin_at` + `cui_menu_item`），
-  点插件关菜单并开 `cui_dialog` + `cui_textarea_ex` 多行输入；确定时先校验非空，再调
-  `run(ctx={content,start,end,length})`（有指令守卫：500×10000 条，超预算/报错显示在对话框
-  错误行，不卡界面），返回非空串则替换内容；最后 `cui_logview_view_annotation_set_card`
-  写卡片并归还请求槽位。取消 / 关闭对话框经 `annot_session_cancel` 调
-  `cui_logview_view_annotation_cancel` 归还槽位。会话的 `view` 在视图销毁前必须
+- **插件框架** `src/lua_plugin.h/.c`：独立 Lua VM（`lua_ext_open` 开标准库 + `sys`/`bytes`/
+  `json`/`regex`/`crypto`/`http`，不绑串口；`host.print` 空实现、`host.write` 返回 -1，
+  `host.wake` 调注册表 waker 唤醒界面）。启动时 `lua_plugin_registry_start` 起后台线程扫描
+  `%LOCALAPPDATA%\CIMTools\script\plugins\` 递归所有 `.lua`（跳过重解析点、≤8 层、按相对
+  路径排序、最多 128 个、读前 32 KiB），解析 `-- ==LuaPlugin==` … `-- ==/LuaPlugin==` 头部：
+  `@name`（必需）、`@version`/`@author`/`@description`/`@namespace`、`@type`（逗号分隔多类型，
+  当前支持 `annotate`）、`@menu[:类型] "菜单/路径":"函数名"`、`@param[:名] 类型[:约束]
+  [default=值] 说明`（`str`/`int`/`float`/`bool`/`enum:候选1,候选2`，int/float 可写
+  `a..b`/`a~b` 范围）；缺 `@name`/`@type`/结束标记的文件静默忽略。格式完整说明见
+  `lua/Plugin.md`。调用走 `lua_plugin_call_async`：懒加载插件脚本（模块返回值缓存进
+  registry，≤32 个；函数名按 `.` 查模块表再回退全局表），把入口函数塞进 `sys.task` 协程
+  `pcall(fn, input, params)`，结果写进 box；`lua_plugin_tick` 每帧推进 `lua_ext_pump` 并检查
+  box，`lua_plugin_call_poll` 把结果交给调用方（PENDING/TEXT/NIL/ERROR）；指令守卫
+  `lua_ext_set_guard(vm, ..., 2000)` 防死循环；`lua_plugin_call_abandon` 放弃在飞任务；
+  `lua_plugin_tick()` 在 `main.c` 每帧绘制时调一次，退出时 `lua_plugin_registry_shutdown` +
+  `lua_plugin_runtime_shutdown`。
+- **标注会话** `src/annotate.h/.c`：`annot_session` 维护菜单树（`annot_menu_node`，按 `/`
+  拆层、同标签合并、最多 160 节点 / 96 指令）、参数编辑值、阶段 `NONE/READ/RUN` 与
+  `request/start/end/plugin/action`。`annot_session_begin` 记录选区与请求槽位并打开菜单
+  （未扫描完显示「正在扫描插件…」，扫完遍历 `type_annotate` 插件建树，末尾加内置「手写
+  标注」）；选中项若有 `@param` 先开参数对话框（控件按类型选 `cui_input` / `cui_number` /
+  `cui_switch` / `cui_select`，越界或非法阻止提交），无参数或确认后 `ann_start_action`
+  调 `cui_logview_view_read_range` 异步读原文；READ 完成拿 `cui_logview_view_take_range`
+  调 `lua_plugin_call_async`，RUN 阶段轮询结果：返回字符串建卡片（第二项为区间数组时
+  各区间加上选区起始字节位置换算绝对坐标后 `cui_logview_view_annotation_set_card_ranges`，
+  否则 `set_card` 整段画波浪线），返回 nil / 报错弹「标注失败」对话框（透传插件第二返回
+  的失败原因）；等待期间显示 `cui_spinner` + 取消按钮（RUN 放弃任务 / READ 置
+  `cancel_pending` 待读取返回后归还槽位）。会话的 `view` 在视图销毁前必须
   `annot_session_detach`。
-- **页面接线**：`uv_page` 与 `lv_page` 各内嵌 `annot_plugins plugins; annot_session annot;`，
-  创建时 `annot_plugins_init` + `annot_session_init`（`menu_id` 分别是 `"uv.annot.menu"` /
-  `"logview/annot/menu"`），页面 draw 末尾（浮层）调 `annot_session_draw`，destroy 时
-  `annot_session_detach` + `annot_plugins_free`。视图创建后注册
-  `cui_logview_view_annotation_handler`（串口页 user = `uv_port*`，经 `a->owner` 找页；
+- **页面接线**：`uv_page` 与 `lv_page` 各内嵌 `annot_session annot;`，创建时
+  `annot_session_init`（`menu_id` 分别是 `"uv.annot.menu"` / `"logview/annot/menu"`），页面
+  draw 末尾（浮层）调 `annot_session_draw`，destroy 时 `annot_session_detach`。视图创建后
+  注册 `cui_logview_view_annotation_handler`（串口页 user = `uv_port*`，经 `a->owner` 找页；
   日志页 user = `lv_page*`，取当前选中标签视图），回调里 `annot_session_begin(...,
   q->request, q->start, q->end, -1, -1)`。右键菜单在「查找」下面加
   `cui_menu_item(ui, "标注", .icon=CUI_CODICON_EDIT, .shortcut="Ctrl+Shift+A",
@@ -308,8 +324,8 @@ copy / pin / close，两行及以上竖排且贴右上角对齐、上→下 clos
 - 测试：`widget/tests/test_logview.c` 的 `F 标注卡片` 段覆盖默认参数、四种拒绝约束、
   marks 掩码、cards 区间与 capacity、card_at 的 active 优先级、tooltip 隔离、删除清 active、
   destroy 安全。`cmd //c "build_logview.bat"` 后跑 `test_logview.exe`；应用构建用
-  `bash tools/build_app.sh`（自动跑 `make_pack.py` 把 `lua/plugins/annotate/manual.lua` 与
-  `lua/api/annot.lua` 打进 `assets/lua.pak`）。
+  `bash tools/build_app.sh`（自动跑 `make_pack.py` 把 `lua/plugins/translate.lua` 等打进
+  `assets/lua.pak`）。
 
 ### 帧内执行：可见性、资源与数据泵
 
@@ -1440,8 +1456,10 @@ git -c user.name="DeepSeek-V4.1-Flash" \
 - 首页在启动时默认选中上次打开过的串口；那个设备不在了（或没有记录）就用列表第一项。
 - 查找历史在标签页与串口面板之间共用：任意一处搜过的词，另一处按 Ctrl+F 就能捡回来。
 - 日志正文标注（日志页与串口页都有）：选中文本后右键「标注 Ctrl+Shift+A」（或正文内
-  Ctrl+Shift+A）弹出标注插件菜单（Lua 插件在 `script\plugins\annotate\*.lua`，默认「手写
-  标注」），输入内容后确认，在选中文本上方显示紧凑悬浮卡片、文本下方画绿色细波浪
+  Ctrl+Shift+A）弹出标注插件菜单（插件由 `%LOCALAPPDATA%\CIMTools\script\plugins\` 下所有带
+  `-- ==LuaPlugin==` 头部的 `.lua` 声明，菜单按插件类型 `annotate` 汇总，格式见 `lua/Plugin.md`；
+  内置「手写标注」始终在菜单末尾），插件返回文本（或文本 + 相对选区的字节区间数组，
+  只给有效区间画波浪线），在选中文本上方显示紧凑悬浮卡片、文本下方画绿色细波浪
   下划线，并用单像素柔和抗锯齿虚线连接线连起来（默认连卡片左侧头部、拖动后走最短路径）；卡片可拖手柄记偏移、
   可框选复制、右侧 close / pinned / copy 按钮（单行横排居中、左→右 copy / pin / close；多行竖排右上对齐、上→下 close / pin / copy；带 TIP），拖动不超出 logview 窗口范围，未钉住时离开文本/卡片延时 1 秒隐藏；
   锚点行滚出可见区不绘制。详见「标注（卡片 + 插件）」。

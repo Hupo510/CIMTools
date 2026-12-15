@@ -84,6 +84,7 @@
 #include "term/term_page.h"      /* Lua 终端页：标签条 + 每页一个虚拟机 */
 #include "appconfig.h"   /* 主题/强调色、高亮规则、查找历史、波特率、最近串口都在这 */
 #include "lua_pack.h"    /* 内嵌的 script 资源包（api 说明 + examples 示例） */
+#include "lua_plugin.h"  /* 插件框架：后台扫描 script\plugins 并执行 annotate 插件 */
 #include "lexer_settings.h"   /* 设置菜单里的词法渲染规则抽屉 */
 
 #include <stdio.h>
@@ -317,6 +318,10 @@ static void draw(app_state *s, cui_ctx *ui) {
      * 而"这一页画不画"取决于用户停在哪个页面。数据通路不能挂在可见性上。 */
     uartview_page_tick(ui, s->uartview);
 
+    /* 插件任务推进：选区读取/HTTP 回调到点后放进协程继续跑。每帧一次，
+     * 即使当前页面不画也要跑（后台页签里发起的翻译不能停在半路）。 */
+    lua_plugin_tick();
+
     /* ---- ② 主题：每帧最多切一次，且必须在任何绘制之前 ---- */
     bool page_light = logview_page_light(s->logview);
     if (page_light != s->light) {
@@ -463,6 +468,11 @@ int main(void) {
      * 把睡在消息循环里的主循环叫醒（静止时不出帧，也就没人去同步）。 */
     cim_config_attach_window(cui_app_native_window(s.app));
 
+    /* 插件扫描在后台线程跑（不阻塞启动）：递归读 %LOCALAPPDATA%\CIMTools\script\plugins
+     * 下所有 *.lua 的头部；完成时经 waker 敲醒主循环，菜单下次展开即可看到插件。 */
+    lua_plugin_registry_set_waker(app_wake, s.app);
+    lua_plugin_registry_start();
+
     /* 页面：内部编译高亮规则，并自带一个空标签页，等用户点开或拖入文件 */
     s.logview = logview_page_create(s.light);
     if (!s.logview) {
@@ -529,6 +539,9 @@ int main(void) {
     term_page_destroy(s.term);
     uartview_page_destroy(s.uartview);
     logview_page_destroy(s.logview);
+    /* 页面都拆完后再收插件：标注会话不再持有注册表里的插件指针。 */
+    lua_plugin_registry_shutdown();
+    lua_plugin_runtime_shutdown();
     cui_app_destroy(s.app);
     cim_config_shutdown();
     return 0;

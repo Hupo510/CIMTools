@@ -1,28 +1,25 @@
 /* ============================================================================
- *  annotate.h —— 标注菜单与标注插件（串口页 / 日志页共用的宿主侧会话）
+ *  annotate.h —— 标注菜单与标注会话（串口页 / 日志页共用的宿主侧会话）
  * ----------------------------------------------------------------------------
  *  组件（cui_logview）只负责"备注树 + 卡片自绘 + 悬停/拖动/复制"这些通用能力，
- *  "怎么打开标注、标注内容从哪来"属于宿主：两个页面都要在右键菜单的"查找"下面
- *  放一个"标注 Ctrl+Shift+A"，并且允许用 Lua 写的插件来生成标注内容。
- *  这份文件把那段宿主逻辑抽出来，两个页面各放一份 annot_session 即可。
+ *  "怎么打开标注、标注内容从哪来"属于宿主：两个页面都要在右键菜单的"标注
+ *  Ctrl+Shift+A"下面按插件注册的菜单路径弹出多级菜单，并调用对应 Lua 插件。
+ *
+ *  插件本身由 lua_plugin.h 的框架统一扫描 / 执行：
+ *      %LOCALAPPDATA%\\CIMTools\\script\\plugins\\**\\*.lua
+ *      头部 `-- ==LuaPlugin== ... -- ==/LuaPlugin==`，@type 含 annotate
+  *     时它的 @menu:annotate 条目会出现在标注菜单里（'/' 分隔层级）。
  *
  *  流程：
  *      右键菜单"标注" / Ctrl+Shift+A（组件经 annotation_handler 回调）
- *          → annot_session_begin()      打开标注插件菜单（cui_context_menu）
- *          → 点插件（"手写标注"）       打开内容输入对话框（cui_dialog + textarea）
- *          → 确定                       调 Lua 插件 run（可选）→
- *                                       cui_logview_view_annotation_set_card()
+ *          → annot_session_begin()          打开标注菜单（cui_context_menu）
+ *          → 点菜单项                       有 @param 时弹参数对话框，否则直接调用
+ *          → 异步读取选区原文（view read_range）
+ *          → lua_plugin_call_async()        放入 sys.task 协程，每帧 tick 推进
+ *          → 返回 nil / 字符串 / 字符串+区间
+ *          → 写卡片（set_card / set_card_ranges）或显示失败提示
  *
- *  Lua 插件：
- *      %LOCALAPPDATA%\\CIMTools\\script\\plugins\\annotate\\*.lua
- *      （由 lua/resource/make_pack.py 从 lua/plugins/annotate 打包部署）
- *      每个脚本顶层调用：
- *          annot.register{ id=..., title=..., kind="text",
- *                          label=..., placeholder=..., run=function(ctx) ... end }
- *      kind="text" 的插件由宿主弹出文本输入框；run 可省略；提供了 run 时在写回
- *      卡片前调用，ctx = { content, start, end, length }，返回非空字符串则替换
- *      用户输入的内容。插件目录为空/读取失败时退回内置的"手写标注"。
- *
+ *  插件返回约定见 lua/Plugin.md。宿主内置"手写标注"（不依赖插件文件）。
  *  线程约定：与 cui_logview 相同，只在 UI 线程调用。
  * ==========================================================================*/
 #ifndef CIMTOOLS_ANNOTATE_H
@@ -31,6 +28,7 @@
 #include <cui/cui.h>
 
 #include "cui_logview.h"
+#include "lua_plugin.h"
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -40,66 +38,82 @@
 extern "C" {
 #endif
 
-#define ANNOT_PLUGIN_MAX    16
-#define ANNOT_CONTENT_CAP   4096     /* 与备注层单条正文上限（LN_TEXT）一致 */
-#define ANNOT_ID_CAP        32
-#define ANNOT_TITLE_CAP     64
-#define ANNOT_LABEL_CAP     64
-#define ANNOT_HINT_CAP      128
-#define ANNOT_ERROR_CAP     192
+#define ANNOT_CONTENT_CAP       4096     /* 内置手写标注正文上限（与备注层一致） */
+#define ANNOT_ERROR_CAP         256
+#define ANNOT_MENU_NODES_MAX    160
+#define ANNOT_MENU_CMDS_MAX     96
+#define ANNOT_MENU_LABEL_CAP    64
+#define ANNOT_PARAM_VALUE_CAP   128
+#define ANNOT_PARAM_ID_CAP      32
 
-/* 一个已注册的标注插件。 */
 typedef struct {
-    char id[ANNOT_ID_CAP];
-    char title[ANNOT_TITLE_CAP];
-    int kind;                        /* 0 = 文本输入对话框（当前只实现这一种） */
-    char label[ANNOT_LABEL_CAP];     /* 输入框标签 */
-    char placeholder[ANNOT_HINT_CAP];
-    int run_ref;                     /* Lua registry 里的 run 函数引用；-1 = 没有 */
-} annot_plugin;
+    char label[ANNOT_MENU_LABEL_CAP];
+    int first_child;                     /* 子节点下标，-1 = 无 */
+    int next_sibling;                    /* 同级下一个节点，-1 = 无 */
+    int cmd;                             /* >= 0 是菜单叶子的命令下标；-1 是目录 */
+} annot_menu_node;
 
-/* 页面的插件表：Lua 状态在首次访问插件列表时加载（页面创建时调一次
- * annot_plugin_count 预热，之后菜单绘制路径不再建 Lua 状态/扫磁盘）。 */
 typedef struct {
-    void *L;                         /* lua_State*（annotate.c 内部使用） */
-    annot_plugin items[ANNOT_PLUGIN_MAX];
-    int count;
-    bool loaded;
-    char error[ANNOT_ERROR_CAP];     /* 最近一次加载错误（诊断用，不打断使用） */
-} annot_plugins;
+    const lua_plugin *plugin;            /* NULL = 内置手写标注 */
+    char action[LP_MENU_ACTION_CAP];     /* 调用的函数名（可含 '.' 层级） */
+} annot_command;
+
+typedef enum {
+    ANNOT_STAGE_NONE = 0,
+    ANNOT_STAGE_READ,                    /* 正在异步读取选中原文 */
+    ANNOT_STAGE_RUN                      /* 插件函数在跑（可能 yield 等 HTTP） */
+} annot_stage;
 
 /* 页面上的标注会话（每页一个，按值内嵌在 uv_page / lv_page 里）。 */
 typedef struct {
-    annot_plugins *plugins;
-    cui_logview_view *view;          /* 目标视图；视图销毁前宿主必须 detach */
-    const char *menu_id;             /* 右键菜单的静态 id 字符串 */
-    bool open;                       /* 插件菜单展开中 */
-    bool dialog_open;                /* 内容输入对话框展开中 */
-    bool just_opened;                /* 本帧刚打开菜单，需要定位 */
+    cui_logview_view *view;              /* 目标视图；视图销毁前宿主必须 detach */
+    const char *menu_id;                 /* 右键菜单的静态 id 字符串 */
+
+    bool open;                           /* 菜单展开中 */
+    bool just_opened;                    /* 本帧刚打开菜单，需要定位 */
+    bool dialog_open;                    /* 参数对话框 / 内置手写标注输入中 */
+    bool error_open;                     /* 失败提示对话框展开中 */
+    bool running;                        /* 正在读取选区或执行插件 */
+    bool cancel_pending;                 /* 取消请求：选区读完就丢弃，不再调插件 */
+    bool builtin;                        /* 当前 dialog 是内置手写标注 */
+    bool menu_built;                     /* 菜单树是否已按最新注册表建好 */
+
     float menu_x, menu_y;
-    uint64_t request;                /* annotation_handler 回调带来的请求号；0 = 右键入口 */
-    uint64_t start, end;             /* 原文选区 [start, end) */
-    int plugin;                      /* 当前对话框对应的插件下标 */
-    char content[ANNOT_CONTENT_CAP];
+    uint64_t request;                    /* annotation_handler 回调带来的请求号；0 = 右键入口 */
+    uint64_t start, end;                 /* 原文选区 [start, end) */
+
+    const lua_plugin *plugin;            /* 当前调用的插件（NULL = 内置手写） */
+    char action[LP_MENU_ACTION_CAP];
+    char title[LP_NAME_CAP];
     char error[ANNOT_ERROR_CAP];
-    uint64_t next_id;                /* 卡片备注 id 生成器（每页单调递增） */
+    char content[ANNOT_CONTENT_CAP];
+
+    annot_menu_node nodes[ANNOT_MENU_NODES_MAX];
+    int node_count;
+    int root_first;
+    annot_command cmds[ANNOT_MENU_CMDS_MAX];
+    int cmd_count;
+
+    char param_values[LP_PARAMS_MAX][ANNOT_PARAM_VALUE_CAP];
+    double param_numbers[LP_PARAMS_MAX];
+    bool param_bools[LP_PARAMS_MAX];
+    int param_enums[LP_PARAMS_MAX];
+    char param_ids[LP_PARAMS_MAX][ANNOT_PARAM_ID_CAP];
+
+    annot_stage stage;
+    uint64_t next_id;                    /* 卡片备注 id 生成器（每页单调递增） */
 } annot_session;
 
-void annot_plugins_init(annot_plugins *p);
-void annot_plugins_free(annot_plugins *p);
-int annot_plugin_count(annot_plugins *p);
-const annot_plugin *annot_plugin_at(annot_plugins *p, int index);
-
-void annot_session_init(annot_session *s, annot_plugins *plugins, const char *menu_id);
+void annot_session_init(annot_session *s, const char *menu_id);
 bool annot_session_active(const annot_session *s);
-/* 打开插件菜单。start/end 是已归一化的选区，x/y 是菜单弹出位置（窗口坐标）。 */
-void annot_session_begin(annot_session *s, annot_plugins *plugins, cui_logview_view *view,
+/* 打开标注菜单。start/end 是已归一化的选区，x/y 是菜单弹出位置（窗口坐标）。 */
+void annot_session_begin(annot_session *s, cui_logview_view *view,
                          uint64_t request, uint64_t start, uint64_t end, float x, float y);
-/* 取消未完成的请求并关闭菜单/对话框。 */
+/* 取消未完成的请求并关闭菜单/对话框/等待状态（插件任务会被放弃）。 */
 void annot_session_cancel(annot_session *s);
 /* 视图即将销毁：只清指针与状态，不再访问 view（不调取消接口）。 */
 void annot_session_detach(annot_session *s);
-/* 每帧在页面 draw 末尾调用（菜单/对话框都是 CUI 浮层）。 */
+/* 每帧在页面 draw 末尾调用（菜单/对话框/等待提示都是 CUI 浮层）。 */
 void annot_session_draw(cui_ctx *ui, annot_session *s);
 
 #ifdef __cplusplus

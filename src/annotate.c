@@ -1,30 +1,29 @@
 /* ============================================================================
- *  annotate.c —— 标注菜单 / 输入对话框 / Lua 标注插件加载
+ *  annotate.c —— 标注菜单 / 参数对话框 / 插件异步调用与结果落地
  * ----------------------------------------------------------------------------
  *  这里不碰 CUI 的绘制细节（菜单与对话框都是 CUI 公开控件），也不碰备注树
- *  （写完内容后调用 cui_logview_view_annotation_set_card）。它只做三件事：
+ *  （写完内容后调用 cui_logview_view_annotation_set_card[_ranges]）。它只做：
  *
- *    1) 加载 Lua 标注插件：扫描目录 %LOCALAPPDATA%\<app>\script\plugins\annotate\
- *       下的 *.lua，给每个脚本注入 annot 模块，用 annot.register{...} 登记；
- *       目录为空时退回内置的"手写标注"，保证功能始终可用。
- *    2) 插件菜单：右键"标注 Ctrl+Shift+A"后用 cui_context_menu 列出所有插件。
- *    3) 输入对话框：cui_dialog + 多行 textarea；确认后（可选）调用插件的 run
- *       函数加工内容，再创建标注卡片。取消/关闭时归还 annotation_handler 的
- *       请求槽位。
+ *    1) 按插件注册表（lua_plugin.h 后台扫描所得）里 @type 含 annotate 的插件
+ *       构建多级菜单：@menu:annotate "a/b/项":"函数名" 按 '/' 拆层级。
+ *    2) 选中菜单项后：有 @param 先弹参数对话框（str/int/float/bool/enum，
+ *       带默认值与范围），无参数直接发起调用。
+ *    3) 异步读取选区原文（cui_logview_view_read_range），经
+ *       lua_plugin_call_async 放进 sys.task 协程执行，每帧 tick 推进并显示等待
+ *       对话框；结果按三种约定落地：
+ *          · nil               → 失败提示
+ *          · 字符串            → 标注卡片 + 整段波浪线
+ *          · 字符串 + 区间数组 → 区间 [起始偏移, 长度] 加上选区起点换成绝对
+ *                                字节坐标，再 set_card_ranges
+ *    4) 内置"手写标注"（不依赖任何插件文件）：直接弹多行输入框写卡片。
  *
- *  插件脚本运行在与串口脚本不同的独立 Lua 状态里：标注插件只应做纯数据
- *  处理（改文案、补时间戳等），不绑定串口主题/IO；独立状态也避免用户脚本
- *  的全局变量污染标注插件。指令守卫按 5,000,000 条指令封顶，写死循环的
- *  插件会被中止并在对话框里显示错误，而不是卡死界面。
+ *  插件返回约定与头部/参数语法见 lua/Plugin.md。线程约定：只在 UI 线程调用。
  * ==========================================================================*/
 #include "annotate.h"
 
-#include "appconfig.h"
+#include "lua_plugin.h"
 
-#include "lua.h"
-#include "lauxlib.h"
-#include "lualib.h"
-
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,399 +33,713 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
-#include <wchar.h>
 #endif
 
 /* ============================================================================
- *  一、Lua 插件加载
+ *  一、小工具
  * ==========================================================================*/
-#define ANNOT_SCRIPT_MAX (256 * 1024)   /* 单个插件脚本上限：超过不加载 */
-
-/* 指令守卫：界面线程单线程调用，用文件级计数器即可。每 10000 条指令减一。 */
-static int g_annot_budget = 0;
-static void annot_lua_hook(lua_State *L, lua_Debug *ar) {
-    (void)ar;
-    if (--g_annot_budget <= 0) luaL_error(L, "annotation plugin exceeded instruction budget");
-}
-
-static void annot_copy_str(char *dst, size_t cap, const char *src) {
+static void ann_copy(char *dst, size_t cap, const char *src) {
     if (!cap) return;
     if (!src) { dst[0] = 0; return; }
-    size_t n = strlen(src);
-    if (n >= cap) n = cap - 1;
-    memcpy(dst, src, n);
-    dst[n] = 0;
+    snprintf(dst, cap, "%s", src);
 }
 
-/* 登记一个插件表：annot.register{ id, title, kind, label, placeholder, run } */
-static int annot_lua_register(lua_State *L) {
-    annot_plugins *p = (annot_plugins *)lua_touserdata(L, lua_upvalueindex(1));
-    if (!p) return 0;
-    if (!lua_istable(L, 1)) {
-        return luaL_error(L, "annot.register expects a table");
+static bool ann_ieq(const char *a, const char *b) {
+    while (*a && *b) {
+        char ca = *a++, cb = *b++;
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb - 'A' + 'a');
+        if (ca != cb) return false;
     }
-    const char *id = NULL, *title = NULL, *kind = NULL, *label = NULL, *placeholder = NULL;
-    lua_getfield(L, 1, "id");        id = lua_tostring(L, -1); lua_pop(L, 1);
-    lua_getfield(L, 1, "title");     title = lua_tostring(L, -1); lua_pop(L, 1);
-    lua_getfield(L, 1, "kind");      kind = lua_tostring(L, -1); lua_pop(L, 1);
-    lua_getfield(L, 1, "label");     label = lua_tostring(L, -1); lua_pop(L, 1);
-    lua_getfield(L, 1, "placeholder"); placeholder = lua_tostring(L, -1); lua_pop(L, 1);
-    if (!id || !id[0] || !title || !title[0]) {
-        return luaL_error(L, "annot.register: id and title are required");
-    }
-    int kind_id = 0;
-    if (kind && kind[0] && strcmp(kind, "text") != 0) {
-        return luaL_error(L, "annot.register: unsupported kind '%s' (only 'text')", kind);
-    }
-    /* 重复 id：原地替换（脚本热改/多个文件同 id 时后加载的生效）。 */
-    int slot = -1;
-    for (int i = 0; i < p->count; i++)
-        if (strcmp(p->items[i].id, id) == 0) { slot = i; break; }
-    if (slot < 0) {
-        if (p->count >= ANNOT_PLUGIN_MAX) {
-            return luaL_error(L, "annot.register: too many plugins (max %d)", ANNOT_PLUGIN_MAX);
-        }
-        slot = p->count++;
-        memset(&p->items[slot], 0, sizeof p->items[slot]);
-        p->items[slot].run_ref = -1;
-    } else {
-        if (p->items[slot].run_ref >= 0) luaL_unref(L, LUA_REGISTRYINDEX, p->items[slot].run_ref);
-        p->items[slot].run_ref = -1;
-    }
-    annot_plugin *item = &p->items[slot];
-    annot_copy_str(item->id, sizeof item->id, id);
-    annot_copy_str(item->title, sizeof item->title, title);
-    annot_copy_str(item->label, sizeof item->label, label && label[0] ? label : "标注内容");
-    annot_copy_str(item->placeholder, sizeof item->placeholder,
-                   placeholder && placeholder[0] ? placeholder : "输入标注内容…");
-    item->kind = kind_id;
-    lua_getfield(L, 1, "run");
-    if (lua_isfunction(L, -1)) item->run_ref = luaL_ref(L, LUA_REGISTRYINDEX);
-    else lua_pop(L, 1);
-    return 0;
+    return *a == *b;
 }
 
-/* 内置兜底：没有部署插件脚本（比如开发期只跑 exe 没打包）时仍然有"手写标注"。 */
-static void annot_add_builtin(annot_plugins *p) {
-    if (p->count > 0) return;
-    annot_plugin *it = &p->items[0];
-    memset(it, 0, sizeof *it);
-    it->run_ref = -1;
-    annot_copy_str(it->id, sizeof it->id, "manual");
-    annot_copy_str(it->title, sizeof it->title, "手写标注");
-    annot_copy_str(it->label, sizeof it->label, "标注内容");
-    annot_copy_str(it->placeholder, sizeof it->placeholder, "输入标注内容（可多行）…");
-    it->kind = 0;
-    p->count = 1;
-}
-
-#ifdef _WIN32
-/* 读取一个 UTF-16 路径的文本文件（≤ ANNOT_SCRIPT_MAX）。 */
-static bool annot_read_file(const wchar_t *path, char **out, size_t *out_len) {
-    HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
-                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    LARGE_INTEGER size;
-    if (!GetFileSizeEx(h, &size) || size.QuadPart <= 0 || size.QuadPart > ANNOT_SCRIPT_MAX) {
-        CloseHandle(h);
-        return false;
-    }
-    char *buf = (char *)malloc((size_t)size.QuadPart + 1);
-    if (!buf) { CloseHandle(h); return false; }
-    DWORD got = 0;
-    BOOL ok = ReadFile(h, buf, (DWORD)size.QuadPart, &got, NULL);
-    CloseHandle(h);
-    if (!ok) { free(buf); return false; }
-    buf[got] = 0;
-    *out = buf;
-    *out_len = got;
-    return true;
-}
-
-/* 扫描插件目录，收集文件名（按名字排序，菜单顺序稳定）。 */
-typedef struct { wchar_t name[128]; wchar_t path[1024]; } annot_file;
-static int annot_collect(const wchar_t *dir, annot_file *files, int cap) {
-    int n = 0;
-    wchar_t pattern[1024];
-    swprintf(pattern, 1024, L"%ls\\*.lua", dir);
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileW(pattern, &fd);
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    do {
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-        if (n >= cap) break;
-        swprintf(files[n].name, 128, L"%ls", fd.cFileName);
-        swprintf(files[n].path, 1024, L"%ls\\%ls", dir, fd.cFileName);
-        n++;
-    } while (FindNextFileW(h, &fd));
-    FindClose(h);
-    /* 简单稳定排序（按文件名，忽略大小写差异；中文/ASCII 都可用） */
-    for (int i = 1; i < n; i++) {
-        annot_file key = files[i];
-        int j = i - 1;
-        while (j >= 0 && wcscmp(files[j].name, key.name) > 0) {
-            files[j + 1] = files[j];
-            j--;
-        }
-        files[j + 1] = key;
-    }
-    return n;
-}
-#endif
-
-/* 首次访问时加载：建 Lua 状态 → 注入 annot 模块 → 加载插件目录下的脚本 → 兜底。
- * 页面创建时会调 annot_plugin_count 预热一次，避免在绘制帧里做磁盘 IO。 */
-static void annot_plugins_load(annot_plugins *p) {
-    if (!p || p->loaded) return;
-    p->loaded = true;
-    p->count = 0;
-    p->error[0] = 0;
-    lua_State *L = luaL_newstate();
-    if (!L) {
-        annot_copy_str(p->error, sizeof p->error, "cannot create Lua state");
-        annot_add_builtin(p);
-        return;
-    }
-    p->L = L;
-    luaL_openlibs(L);
-    lua_newtable(L);
-    lua_pushlightuserdata(L, p);
-    lua_pushcclosure(L, annot_lua_register, 1);
-    lua_setfield(L, -2, "register");
-    lua_pushboolean(L, 1);
-    lua_setfield(L, -2, "available");
-    lua_setglobal(L, "annot");
-#ifdef _WIN32
-    const wchar_t *base = cim_config_dir_w();
-    if (base && base[0]) {
-        wchar_t dir[1024];
-        swprintf(dir, 1024, L"%ls\\script\\plugins\\annotate", base);
-        annot_file files[32];
-        int n = annot_collect(dir, files, 32);
-        for (int i = 0; i < n; i++) {
-            char *src = NULL;
-            size_t len = 0;
-            if (!annot_read_file(files[i].path, &src, &len)) {
-                if (!p->error[0]) annot_copy_str(p->error, sizeof p->error, "cannot read plugin script");
-                continue;
-            }
-            char name[256];
-            WideCharToMultiByte(CP_UTF8, 0, files[i].name, -1, name, sizeof name, NULL, NULL);
-            /* 加载期同样加指令守卫：插件顶层写死循环不能卡死界面 */
-            g_annot_budget = 500;
-            lua_sethook(L, annot_lua_hook, LUA_MASKCOUNT, 10000);
-            int status = luaL_loadbufferx(L, src, len, name, "t");
-            if (status == LUA_OK) status = lua_pcall(L, 0, 0, 0);
-            lua_sethook(L, NULL, 0, 0);
-            if (status != LUA_OK) {
-                const char *msg = lua_tostring(L, -1);
-                snprintf(p->error, sizeof p->error, "%s: %s", name, msg ? msg : "error");
-                lua_pop(L, 1);
-            }
-            free(src);
-        }
-    }
-#endif
-    annot_add_builtin(p);
-}
-
-void annot_plugins_init(annot_plugins *p) {
-    if (!p) return;
-    memset(p, 0, sizeof *p);
-}
-
-void annot_plugins_free(annot_plugins *p) {
-    if (!p) return;
-    if (p->L) {
-        lua_close((lua_State *)p->L);
-        p->L = NULL;
-    }
-    p->count = 0;
-    p->loaded = false;
-    p->error[0] = 0;
-}
-
-int annot_plugin_count(annot_plugins *p) {
-    if (!p) return 0;
-    annot_plugins_load(p);
-    return p->count;
-}
-
-const annot_plugin *annot_plugin_at(annot_plugins *p, int index) {
-    if (!p) return NULL;
-    annot_plugins_load(p);
-    if (index < 0 || index >= p->count) return NULL;
-    return &p->items[index];
-}
-
-/* 调用插件的 run 函数（如果注册了）。返回 false 表示脚本报错；out 为空串表
- * 示"沿用用户输入"。 */
-static bool annot_plugin_call(annot_plugins *p, int index, const char *content,
-                              uint64_t start, uint64_t end,
-                              char *out, size_t cap, char *err, size_t errcap) {
-    if (out && cap) out[0] = 0;
-    const annot_plugin *it = annot_plugin_at(p, index);
-    if (!it || it->run_ref < 0 || !p->L) return true;
-    lua_State *L = (lua_State *)p->L;
-    int top = lua_gettop(L);
-    lua_rawgeti(L, LUA_REGISTRYINDEX, it->run_ref);
-    if (!lua_isfunction(L, -1)) {
-        lua_settop(L, top);
-        return true;
-    }
-    lua_createtable(L, 0, 4);
-    lua_pushstring(L, content ? content : "");
-    lua_setfield(L, -2, "content");
-    lua_pushinteger(L, (lua_Integer)start);
-    lua_setfield(L, -2, "start");
-    lua_pushinteger(L, (lua_Integer)end);
-    lua_setfield(L, -2, "end");
-    lua_pushinteger(L, (lua_Integer)(end - start));
-    lua_setfield(L, -2, "length");
-
-    g_annot_budget = 500;   /* 500 * 10000 条指令 */
-    lua_sethook(L, annot_lua_hook, LUA_MASKCOUNT, 10000);
-    int status = lua_pcall(L, 1, 1, 0);
-    lua_sethook(L, NULL, 0, 0);
-    if (status != LUA_OK) {
-        const char *msg = lua_tostring(L, -1);
-        if (err && errcap) annot_copy_str(err, errcap, msg ? msg : "plugin error");
-        lua_settop(L, top);
-        return false;
-    }
-    if (lua_isstring(L, -1)) {
-        const char *res = lua_tostring(L, -1);
-        if (res && res[0] && out && cap) annot_copy_str(out, cap, res);
-    }
-    lua_settop(L, top);
-    return true;
-}
-
-/* ============================================================================
- *  二、标注会话
- * ==========================================================================*/
-void annot_session_init(annot_session *s, annot_plugins *plugins, const char *menu_id) {
+static void ann_release_request(annot_session *s) {
     if (!s) return;
-    memset(s, 0, sizeof *s);
-    s->plugins = plugins;
-    s->menu_id = menu_id ? menu_id : "annot.menu";
-    s->plugin = -1;
-}
-
-bool annot_session_active(const annot_session *s) {
-    return s && (s->open || s->dialog_open);
-}
-
-void annot_session_cancel(annot_session *s) {
-    if (!s) return;
-    if (s->request && s->view) {
-        cui_logview_view_annotation_cancel(s->view, s->request);
-    }
+    if (s->request && s->view) cui_logview_view_annotation_cancel(s->view, s->request);
     s->request = 0;
-    s->open = false;
-    s->dialog_open = false;
-    s->just_opened = false;
-    s->plugin = -1;
-    s->error[0] = 0;
 }
 
-void annot_session_detach(annot_session *s) {
+/* 失败：关掉参数/输入/等待对话框，改弹失败提示。 */
+static void ann_fail(annot_session *s, const char *fmt, ...) {
     if (!s) return;
-    s->view = NULL;
-    s->request = 0;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(s->error, sizeof s->error, fmt, ap);
+    va_end(ap);
+    s->running = false;
+    s->stage = ANNOT_STAGE_NONE;
+    s->cancel_pending = false;
+    s->dialog_open = false;
     s->open = false;
-    s->dialog_open = false;
-    s->just_opened = false;
-    s->plugin = -1;
-    s->error[0] = 0;
+    s->error_open = true;
+    ann_release_request(s);
 }
 
-void annot_session_begin(annot_session *s, annot_plugins *plugins, cui_logview_view *view,
-                         uint64_t request, uint64_t start, uint64_t end, float x, float y) {
-    if (!s) return;
-    /* 已有未决请求先归还槽位（同一个页面重复触发标注时） */
-    if (s->request && s->view && (s->view != view || s->request != request))
-        cui_logview_view_annotation_cancel(s->view, s->request);
-    s->plugins = plugins;
-    s->view = view;
-    if (start > end) { uint64_t t = start; start = end; end = t; }
-    s->request = request;
-    s->start = start;
-    s->end = end;
-    s->plugin = -1;
-    s->open = true;
-    s->dialog_open = false;
-    s->just_opened = true;
-    s->menu_x = x;
-    s->menu_y = y;
-    s->content[0] = 0;
-    s->error[0] = 0;
+static void ann_card_error(cui_logview_status st, char *err, size_t errcap) {
+    const char *why = st == CUI_LOGVIEW_LIMIT ? "标注内容超过上限"
+                    : st == CUI_LOGVIEW_NOMEM ? "内存不足"
+                    : st == CUI_LOGVIEW_RANGE ? "选区范围无效"
+                    : st == CUI_LOGVIEW_INVALID ? "标注内容或标记区间无效"
+                    : "标注失败";
+    snprintf(err, errcap, "%s（%d）", why, (int)st);
 }
 
-/* 确定按钮：校验 → 调插件 run → set_card。失败时把原因写进 s->error 并保持
- * 对话框打开；成功时归还请求槽位并关闭对话框。 */
-static bool annot_session_submit(annot_session *s) {
-    if (!s || !s->view) return false;
-    size_t len = strlen(s->content);
-    bool blank = true;
-    for (size_t i = 0; i < len; i++) {
-        if (s->content[i] != ' ' && s->content[i] != '\t' && s->content[i] != '\r' && s->content[i] != '\n') {
-            blank = false;
-            break;
-        }
-    }
-    if (blank) {
-        annot_copy_str(s->error, sizeof s->error, "请输入标注内容");
+/* 新建卡片。ranges 是插件返回的相对选区起点的 [offset, length]；为 NULL /
+ * range_count=0 时整段选中文本画波浪线。成功返回 true。 */
+static bool ann_create_card(annot_session *s, const char *text,
+                            const lua_plugin_range *ranges, size_t range_count,
+                            char *err, size_t errcap) {
+    if (!s || !s->view) {
+        snprintf(err, errcap, "目标视图不可用");
         return false;
     }
-    char result[ANNOT_CONTENT_CAP];
-    const char *content = s->content;
-    const annot_plugin *pl = annot_plugin_at(s->plugins, s->plugin);
-    if (pl && pl->kind == 0 && pl->run_ref >= 0) {
-        char err[ANNOT_ERROR_CAP];
-        err[0] = 0;
-        bool ok = annot_plugin_call(s->plugins, s->plugin, s->content, s->start, s->end,
-                                    result, sizeof result, err, sizeof err);
-        if (!ok) {
-            snprintf(s->error, sizeof s->error, "插件执行失败：%s", err[0] ? err : "未知错误");
-            return false;
-        }
-        if (result[0]) content = result;
-    }
-    if (!content[0]) {
-        annot_copy_str(s->error, sizeof s->error, "请输入标注内容");
+    if (!text || !text[0]) {
+        snprintf(err, errcap, "插件返回了空的标注内容");
         return false;
     }
-    /* 生成不与现有卡片冲突的 id（与时间相关，首次使用从时钟起步） */
+    static const size_t k_max_ranges = 256;
+    if (range_count > k_max_ranges) {
+        snprintf(err, errcap, "标记区间过多（最多 256 个）");
+        return false;
+    }
+    cui_logview_annotation_range abs_ranges[256];
+    if (range_count) {
+        uint64_t span = s->end > s->start ? s->end - s->start : 0;
+        for (size_t i = 0; i < range_count; i++) {
+            long long off = ranges[i].offset;
+            long long len = ranges[i].length;
+            if (off < 0 || len <= 0 || (uint64_t)off >= span ||
+                (uint64_t)len > span - (uint64_t)off) {
+                snprintf(err, errcap, "标记区间超出选中文本范围（第 %d 个）", (int)i + 1);
+                return false;
+            }
+            abs_ranges[i].start = s->start + (uint64_t)off;
+            abs_ranges[i].end = abs_ranges[i].start + (uint64_t)len;
+        }
+    }
     uint64_t id = s->next_id ? s->next_id + 1 : (((uint64_t)GetTickCount64() << 8) | 1u);
     if (!id) id = 1;
     for (int tries = 0; tries < 64; tries++, id++) {
         cui_logview_annotation_card tmp;
         if (!cui_logview_view_annotation_card_get(s->view, id, &tmp)) break;
     }
-    cui_logview_status st = cui_logview_view_annotation_set_card(s->view, id, s->start, s->end,
-                                                                 content, NULL);
+    cui_logview_status st;
+    if (range_count) {
+        st = cui_logview_view_annotation_set_card_ranges(s->view, id, s->start, s->end,
+                                                        text, NULL, abs_ranges, range_count);
+    } else {
+        st = cui_logview_view_annotation_set_card(s->view, id, s->start, s->end, text, NULL);
+    }
     if (st != CUI_LOGVIEW_OK) {
-        const char *why = st == CUI_LOGVIEW_LIMIT ? "标注内容超过上限"
-                        : st == CUI_LOGVIEW_NOMEM ? "内存不足"
-                        : st == CUI_LOGVIEW_RANGE ? "选区范围无效"
-                        : "标注失败";
-        snprintf(s->error, sizeof s->error, "%s（%d）", why, (int)st);
+        ann_card_error(st, err, errcap);
         return false;
     }
     s->next_id = id;
-    if (s->request) {
-        cui_logview_view_annotation_cancel(s->view, s->request);
-        s->request = 0;
+    return true;
+}
+
+/* ============================================================================
+ *  二、菜单树（按注册表里 annotate 类型的 @menu 条目构建）
+ * ==========================================================================*/
+static int ann_child_get(annot_session *s, int *first, const char *label) {
+    int prev = -1;
+    for (int n = *first; n >= 0; n = s->nodes[n].next_sibling) {
+        if (strcmp(s->nodes[n].label, label) == 0) return n;
+        prev = n;
     }
-    s->dialog_open = false;
+    if (s->node_count >= ANNOT_MENU_NODES_MAX) return -1;
+    int idx = s->node_count++;
+    annot_menu_node *nd = &s->nodes[idx];
+    memset(nd, 0, sizeof *nd);
+    ann_copy(nd->label, sizeof nd->label, label);
+    nd->first_child = -1;
+    nd->next_sibling = -1;
+    nd->cmd = -1;
+    if (prev >= 0) s->nodes[prev].next_sibling = idx;
+    else *first = idx;
+    return idx;
+}
+
+static void ann_add_path(annot_session *s, const char *path, int cmd) {
+    if (!s || !path || !path[0]) return;
+    int *first = &s->root_first;
+    int last = -1;
+    const char *p = path;
+    while (*p) {
+        const char *slash = strchr(p, '/');
+        size_t n = slash ? (size_t)(slash - p) : strlen(p);
+        const char *b = p;
+        const char *e = p + n;
+        while (b < e && (*b == ' ' || *b == '\t')) b++;
+        while (e > b && (e[-1] == ' ' || e[-1] == '\t')) e--;
+        char seg[ANNOT_MENU_LABEL_CAP];
+        size_t sn = (size_t)(e - b);
+        if (sn >= sizeof seg) sn = sizeof seg - 1;
+        memcpy(seg, b, sn);
+        seg[sn] = 0;
+        if (sn) {
+            int node = ann_child_get(s, first, seg);
+            if (node < 0) return;
+            last = node;
+            first = &s->nodes[node].first_child;
+        }
+        if (!slash) break;
+        p = slash + 1;
+    }
+    if (last >= 0) s->nodes[last].cmd = cmd;
+}
+
+static int ann_add_command(annot_session *s, const lua_plugin *plugin,
+                           const char *path, const char *action) {
+    if (s->cmd_count >= ANNOT_MENU_CMDS_MAX) return -1;
+    int cmd = s->cmd_count++;
+    s->cmds[cmd].plugin = plugin;
+    ann_copy(s->cmds[cmd].action, sizeof s->cmds[cmd].action, action ? action : "");
+    ann_add_path(s, path, cmd);
+    return cmd;
+}
+
+static void ann_build_menu(annot_session *s) {
+    s->node_count = 0;
+    s->root_first = -1;
+    s->cmd_count = 0;
+    s->menu_built = true;
+    int count = lua_plugin_registry_count();
+    for (int i = 0; i < count; i++) {
+        const lua_plugin *pl = lua_plugin_registry_at(i);
+        if (!pl || !pl->type_annotate) continue;
+        for (int m = 0; m < pl->menu_count; m++) {
+            const lua_plugin_menu *mn = &pl->menus[m];
+            if (mn->type[0] && !ann_ieq(mn->type, "annotate")) continue;
+            if (!mn->path[0] || !mn->action[0]) continue;
+            ann_add_command(s, pl, mn->path, mn->action);
+        }
+    }
+    /* 内置兜底：不依赖插件文件，任何环境都能手写一条标注。 */
+    ann_add_command(s, NULL, "手写标注", "");
+}
+
+/* 递归画一层菜单；返回被选中的 cmd 下标，-1 表示本帧没有点中。 */
+static int ann_render_nodes(cui_ctx *ui, annot_session *s, int first) {
+    for (int n = first; n >= 0; n = s->nodes[n].next_sibling) {
+        annot_menu_node *nd = &s->nodes[n];
+        if (nd->first_child >= 0) {
+            if (cui_menu_submenu_begin(ui, nd->label, NULL)) {
+                int hit = ann_render_nodes(ui, s, nd->first_child);
+                cui_menu_submenu_end(ui);
+                if (hit >= 0) return hit;
+            }
+        } else {
+            if (cui_menu_item(ui, nd->label, .icon = CUI_CODICON_EDIT) && nd->cmd >= 0)
+                return nd->cmd;
+        }
+    }
+    return -1;
+}
+
+/* ============================================================================
+ *  三、参数初始化 / 校验 / 发起调用
+ * ==========================================================================*/
+static void ann_init_params(annot_session *s, const lua_plugin *pl) {
+    for (int i = 0; i < pl->param_count && i < LP_PARAMS_MAX; i++) {
+        const lua_plugin_param *pr = &pl->params[i];
+        snprintf(s->param_ids[i], sizeof s->param_ids[i], "annot.param.%d", i);
+        s->param_values[i][0] = 0;
+        s->param_numbers[i] = 0;
+        s->param_bools[i] = false;
+        s->param_enums[i] = 0;
+        switch (pr->type) {
+        case LP_PARAM_STR:
+            if (pr->has_default) ann_copy(s->param_values[i], sizeof s->param_values[i], pr->default_str);
+            break;
+        case LP_PARAM_ENUM:
+            if (pr->has_default) {
+                for (int j = 0; j < pr->enum_count; j++) {
+                    if (strcmp(pr->enum_values[j], pr->default_str) == 0) {
+                        s->param_enums[i] = j;
+                        break;
+                    }
+                }
+            }
+            break;
+        case LP_PARAM_INT:
+        case LP_PARAM_FLOAT:
+            if (pr->has_default) {
+                char *end = NULL;
+                double v = strtod(pr->default_str, &end);
+                if (end && end != pr->default_str) s->param_numbers[i] = v;
+            }
+            break;
+        case LP_PARAM_BOOL:
+            s->param_bools[i] = pr->has_default && strcmp(pr->default_str, "true") == 0;
+            break;
+        }
+    }
+}
+
+/* 把对话框里的值规范化到 param_values（供 lua_plugin_call_async 直接使用）。
+ * 校验失败把原因写进 s->error 并返回 false，对话框保持打开。 */
+static bool ann_params_prepare(annot_session *s, const lua_plugin *pl) {
+    for (int i = 0; i < pl->param_count && i < LP_PARAMS_MAX; i++) {
+        const lua_plugin_param *pr = &pl->params[i];
+        const char *label = pr->desc[0] ? pr->desc : pr->name;
+        switch (pr->type) {
+        case LP_PARAM_STR:
+            break;
+        case LP_PARAM_ENUM: {
+            int idx = s->param_enums[i];
+            if (idx < 0 || idx >= pr->enum_count) idx = pr->enum_count ? 0 : 0;
+            s->param_enums[i] = idx;
+            ann_copy(s->param_values[i], sizeof s->param_values[i],
+                     pr->enum_count ? pr->enum_values[idx] : "");
+            break;
+        }
+        case LP_PARAM_INT: {
+            double d = s->param_numbers[i];
+            if (pr->has_min && d < pr->min_val) {
+                snprintf(s->error, sizeof s->error, "参数「%s」不能小于 %.0f", label, pr->min_val);
+                return false;
+            }
+            if (pr->has_max && d > pr->max_val) {
+                snprintf(s->error, sizeof s->error, "参数「%s」不能大于 %.0f", label, pr->max_val);
+                return false;
+            }
+            long long v = (long long)d;
+            if (pr->has_min && (double)v < pr->min_val) v = (long long)pr->min_val;
+            if (pr->has_max && (double)v > pr->max_val) v = (long long)pr->max_val;
+            snprintf(s->param_values[i], sizeof s->param_values[i], "%lld", v);
+            break;
+        }
+        case LP_PARAM_FLOAT: {
+            double d = s->param_numbers[i];
+            if (pr->has_min && d < pr->min_val) {
+                snprintf(s->error, sizeof s->error, "参数「%s」不能小于 %g", label, pr->min_val);
+                return false;
+            }
+            if (pr->has_max && d > pr->max_val) {
+                snprintf(s->error, sizeof s->error, "参数「%s」不能大于 %g", label, pr->max_val);
+                return false;
+            }
+            snprintf(s->param_values[i], sizeof s->param_values[i], "%.17g", d);
+            break;
+        }
+        case LP_PARAM_BOOL:
+            ann_copy(s->param_values[i], sizeof s->param_values[i],
+                     s->param_bools[i] ? "true" : "false");
+            break;
+        }
+    }
     s->error[0] = 0;
     return true;
 }
 
+static bool ann_start_action(annot_session *s) {
+    if (!s || !s->view) {
+        ann_fail(s, "目标视图不可用");
+        return false;
+    }
+    if (s->running) return true;
+    if (s->start >= s->end) {
+        ann_fail(s, "选区范围无效");
+        return false;
+    }
+    cui_logview_status st = cui_logview_view_read_range(s->view, s->start, s->end);
+    if (st != CUI_LOGVIEW_OK) {
+        if (st == CUI_LOGVIEW_WOULD_BLOCK) ann_fail(s, "正在读取上一段选区，请稍后重试");
+        else if (st == CUI_LOGVIEW_LIMIT) ann_fail(s, "选区超过单次读取上限");
+        else if (st == CUI_LOGVIEW_RANGE) ann_fail(s, "选区范围无效");
+        else ann_fail(s, "读取选区失败（%d）", (int)st);
+        return false;
+    }
+    s->running = true;
+    s->cancel_pending = false;
+    s->stage = ANNOT_STAGE_READ;
+    s->error[0] = 0;
+    return true;
+}
+
+/* 选中菜单项：有参数先弹对话框，否则直接发起插件调用；内置手写弹输入框。 */
+static void ann_pick_command(annot_session *s, int cmd_index) {
+    if (!s || cmd_index < 0 || cmd_index >= s->cmd_count) return;
+    annot_command *c = &s->cmds[cmd_index];
+    s->error[0] = 0;
+    if (!c->plugin) {
+        s->builtin = true;
+        s->plugin = NULL;
+        s->action[0] = 0;
+        ann_copy(s->title, sizeof s->title, "手写标注");
+        s->content[0] = 0;
+        s->dialog_open = true;
+        s->error_open = false;
+        return;
+    }
+    s->builtin = false;
+    s->plugin = c->plugin;
+    ann_copy(s->action, sizeof s->action, c->action);
+    ann_copy(s->title, sizeof s->title, c->plugin->name[0] ? c->plugin->name : "标注");
+    if (c->plugin->param_count > 0) {
+        ann_init_params(s, c->plugin);
+        s->dialog_open = true;
+        s->error_open = false;
+        return;
+    }
+    s->dialog_open = false;
+    ann_start_action(s);
+}
+
+/* 内置手写：校验非空 → 直接写卡片。失败留在对话框里显示错误。 */
+static bool ann_builtin_submit(annot_session *s) {
+    if (!s || !s->view) return false;
+    const char *content = s->content;
+    size_t len = strlen(content);
+    bool blank = true;
+    for (size_t i = 0; i < len; i++) {
+        if (content[i] != ' ' && content[i] != '\t' && content[i] != '\r' && content[i] != '\n') {
+            blank = false;
+            break;
+        }
+    }
+    if (blank) {
+        ann_copy(s->error, sizeof s->error, "请输入标注内容");
+        return false;
+    }
+    char err[ANNOT_ERROR_CAP];
+    if (!ann_create_card(s, content, NULL, 0, err, sizeof err)) {
+        ann_copy(s->error, sizeof s->error, err);
+        return false;
+    }
+    ann_release_request(s);
+    s->dialog_open = false;
+    s->builtin = false;
+    s->error[0] = 0;
+    return true;
+}
+
+/* ============================================================================
+ *  四、运行中的异步推进
+ * ==========================================================================*/
+static void ann_poll_running(cui_ctx *ui, annot_session *s) {
+    lua_plugin_tick();
+    if (s->stage == ANNOT_STAGE_READ) {
+        char *text = NULL;
+        size_t len = 0;
+        cui_logview_status st = cui_logview_view_take_range(s->view, &text, &len);
+        if (st == CUI_LOGVIEW_PENDING) {
+            cui_request_wakeup(ui, .02f);
+            return;
+        }
+        if (st != CUI_LOGVIEW_OK) {
+            free(text);
+            if (s->cancel_pending) {
+                s->running = false;
+                s->stage = ANNOT_STAGE_NONE;
+                s->cancel_pending = false;
+                return;
+            }
+            const char *why = st == CUI_LOGVIEW_LIMIT ? "选区超过单次读取上限"
+                            : st == CUI_LOGVIEW_NOMEM ? "内存不足"
+                            : st == CUI_LOGVIEW_RANGE ? "选区范围无效"
+                            : "读取选区失败";
+            ann_fail(s, "%s（%d）", why, (int)st);
+            return;
+        }
+        if (s->cancel_pending) {
+            free(text);
+            s->running = false;
+            s->stage = ANNOT_STAGE_NONE;
+            s->cancel_pending = false;
+            return;
+        }
+        if (!s->plugin) {
+            free(text);
+            s->running = false;
+            s->stage = ANNOT_STAGE_NONE;
+            return;
+        }
+        const char *vals[LP_PARAMS_MAX];
+        int vcount = s->plugin->param_count;
+        if (vcount > LP_PARAMS_MAX) vcount = LP_PARAMS_MAX;
+        for (int i = 0; i < vcount; i++) vals[i] = s->param_values[i];
+        char err[ANNOT_ERROR_CAP];
+        err[0] = 0;
+        bool ok = lua_plugin_call_async(s->plugin, s->action, text, len, vals, vcount,
+                                        err, sizeof err);
+        free(text);
+        if (!ok) {
+            ann_fail(s, "%s", err[0] ? err : "无法启动插件");
+            return;
+        }
+        s->stage = ANNOT_STAGE_RUN;
+        return;
+    }
+    if (s->stage == ANNOT_STAGE_RUN) {
+        lua_plugin_result res;
+        lua_plugin_result_kind kind = lua_plugin_call_poll(&res);
+        if (kind == LP_RESULT_PENDING) {
+            cui_request_wakeup(ui, .05f);
+            return;
+        }
+        if (kind == LP_RESULT_IDLE) {
+            s->running = false;
+            s->stage = ANNOT_STAGE_NONE;
+            if (!s->cancel_pending) ann_fail(s, "插件任务已结束");
+            s->cancel_pending = false;
+            return;
+        }
+        s->running = false;
+        s->stage = ANNOT_STAGE_NONE;
+        if (s->cancel_pending) {
+            s->cancel_pending = false;
+            lua_plugin_result_free(&res);
+            return;
+        }
+        if (kind == LP_RESULT_TEXT) {
+            char perr[ANNOT_ERROR_CAP];
+            perr[0] = 0;
+            bool ok = false;
+            if (!res.text) {
+                ann_copy(perr, sizeof perr, "插件返回了空的标注内容");
+            } else if (res.text_len && memchr(res.text, 0, res.text_len)) {
+                ann_copy(perr, sizeof perr, "标注内容包含 NUL 字符");
+            } else {
+                ok = ann_create_card(s, res.text, res.ranges, res.range_count, perr, sizeof perr);
+            }
+            lua_plugin_result_free(&res);
+            if (ok) {
+                ann_release_request(s);
+                s->error[0] = 0;
+                s->error_open = false;
+            } else {
+                ann_fail(s, "%s", perr[0] ? perr : "标注失败");
+            }
+        } else if (kind == LP_RESULT_NIL) {
+            char why[ANNOT_ERROR_CAP];
+            ann_copy(why, sizeof why, res.error[0] ? res.error : "插件返回了 nil，标注失败");
+            lua_plugin_result_free(&res);
+            ann_fail(s, "%s", why);
+        } else {
+            char why[ANNOT_ERROR_CAP];
+            ann_copy(why, sizeof why, res.error[0] ? res.error : "插件执行出错");
+            lua_plugin_result_free(&res);
+            ann_fail(s, "%s", why);
+        }
+        return;
+    }
+}
+
+/* ============================================================================
+ *  五、会话生命周期
+ * ==========================================================================*/
+void annot_session_init(annot_session *s, const char *menu_id) {
+    if (!s) return;
+    memset(s, 0, sizeof *s);
+    s->menu_id = menu_id ? menu_id : "annot.menu";
+    s->root_first = -1;
+    for (int i = 0; i < ANNOT_MENU_NODES_MAX; i++) {
+        s->nodes[i].first_child = -1;
+        s->nodes[i].next_sibling = -1;
+        s->nodes[i].cmd = -1;
+    }
+}
+
+bool annot_session_active(const annot_session *s) {
+    return s && (s->open || s->dialog_open || s->error_open || s->running);
+}
+
+void annot_session_cancel(annot_session *s) {
+    if (!s) return;
+    if (s->running) {
+        if (s->stage == ANNOT_STAGE_RUN) {
+            lua_plugin_call_abandon();
+            s->running = false;
+            s->stage = ANNOT_STAGE_NONE;
+            s->cancel_pending = false;
+        } else if (s->stage == ANNOT_STAGE_READ) {
+            /* 选区读取还在路上：等它回来后丢弃，不启动插件。 */
+            s->cancel_pending = true;
+        }
+    }
+    ann_release_request(s);
+    s->open = false;
+    s->dialog_open = false;
+    s->error_open = false;
+    s->just_opened = false;
+    s->menu_built = false;
+    s->builtin = false;
+    s->plugin = NULL;
+    s->error[0] = 0;
+}
+
+void annot_session_detach(annot_session *s) {
+    if (!s) return;
+    if (s->running && s->stage == ANNOT_STAGE_RUN) lua_plugin_call_abandon();
+    s->view = NULL;
+    s->request = 0;
+    s->open = false;
+    s->dialog_open = false;
+    s->error_open = false;
+    s->running = false;
+    s->cancel_pending = false;
+    s->just_opened = false;
+    s->menu_built = false;
+    s->builtin = false;
+    s->stage = ANNOT_STAGE_NONE;
+    s->plugin = NULL;
+    s->action[0] = 0;
+    s->error[0] = 0;
+}
+
+void annot_session_begin(annot_session *s, cui_logview_view *view,
+                         uint64_t request, uint64_t start, uint64_t end, float x, float y) {
+    if (!s) return;
+    if (s->request && s->view && (s->view != view || s->request != request))
+        cui_logview_view_annotation_cancel(s->view, s->request);
+    if (s->running && s->stage == ANNOT_STAGE_RUN) lua_plugin_call_abandon();
+    s->view = view;
+    if (start > end) { uint64_t t = start; start = end; end = t; }
+    s->request = request;
+    s->start = start;
+    s->end = end;
+    s->plugin = NULL;
+    s->action[0] = 0;
+    s->builtin = false;
+    s->open = true;
+    s->dialog_open = false;
+    s->error_open = false;
+    s->running = false;
+    s->cancel_pending = false;
+    s->stage = ANNOT_STAGE_NONE;
+    s->just_opened = true;
+    s->menu_built = false;
+    s->menu_x = x;
+    s->menu_y = y;
+    s->content[0] = 0;
+    s->error[0] = 0;
+}
+
+/* ============================================================================
+ *  六、绘制
+ * ==========================================================================*/
+static void ann_draw_param_dialog(cui_ctx *ui, annot_session *s) {
+    const lua_plugin *pl = s->plugin;
+    if (!pl) { s->dialog_open = false; return; }
+    bool open = true;
+    bool do_submit = false;
+    const char *desc = pl->description[0] ? pl->description : "设置本次标注调用的参数。";
+    cui_dialog(ui, s->title, &open, .description = desc, .width = 460) {
+        bool submitted = false;
+        for (int i = 0; i < pl->param_count && i < LP_PARAMS_MAX; i++) {
+            const lua_plugin_param *pr = &pl->params[i];
+            const char *label = pr->desc[0] ? pr->desc : pr->name;
+            switch (pr->type) {
+            case LP_PARAM_STR: {
+                int r = cui_input(ui, s->param_ids[i], s->param_values[i],
+                                  sizeof s->param_values[i],
+                                  .label = label, .width = CUI_FILL);
+                if (r & CUI_CHANGED) s->error[0] = 0;
+                if (r & CUI_SUBMITTED) submitted = true;
+                break;
+            }
+            case LP_PARAM_INT: {
+                double lo = pr->has_min ? pr->min_val : -9007199254740991.0;
+                double hi = pr->has_max ? pr->max_val : 9007199254740991.0;
+                if (cui_number(ui, s->param_ids[i], &s->param_numbers[i], lo, hi,
+                               .label = label, .step = 1, .decimals = 0, .width = CUI_FILL))
+                    s->error[0] = 0;
+                break;
+            }
+            case LP_PARAM_FLOAT: {
+                double lo = pr->has_min ? pr->min_val : -1e15;
+                double hi = pr->has_max ? pr->max_val : 1e15;
+                if (cui_number(ui, s->param_ids[i], &s->param_numbers[i], lo, hi,
+                               .label = label, .step = 0.1, .decimals = 4, .width = CUI_FILL))
+                    s->error[0] = 0;
+                break;
+            }
+            case LP_PARAM_BOOL: {
+                if (cui_switch(ui, label, &s->param_bools[i])) s->error[0] = 0;
+                break;
+            }
+            case LP_PARAM_ENUM: {
+                const char *items[LP_PARAM_ENUM_MAX];
+                int n = pr->enum_count;
+                if (n > LP_PARAM_ENUM_MAX) n = LP_PARAM_ENUM_MAX;
+                for (int j = 0; j < n; j++) items[j] = pr->enum_values[j];
+                int idx = s->param_enums[i];
+                if (cui_select(ui, s->param_ids[i], items, n, &idx,
+                               .label = label, .width = CUI_FILL)) {
+                    s->param_enums[i] = idx;
+                    s->error[0] = 0;
+                }
+                break;
+            }
+            }
+        }
+        if (s->error[0]) {
+            cui_text(ui, s->error, .size = 12, .color = CUI_COLOR_DANGER);
+        }
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, "取消")) open = false;
+            if (cui_button(ui, "确定", .variant = CUI_BUTTON_PRIMARY)) submitted = true;
+            if (submitted) do_submit = true;
+        }
+    }
+    if (open && do_submit) {
+        if (ann_params_prepare(s, pl)) {
+            s->dialog_open = false;
+            s->error[0] = 0;
+            ann_start_action(s);
+        }
+    }
+    if (!open && s->dialog_open) {
+        s->dialog_open = false;
+        annot_session_cancel(s);
+    }
+}
+
+static void ann_draw_input_dialog(cui_ctx *ui, annot_session *s) {
+    bool open = true;
+    bool do_submit = false;
+    cui_input_opts io;
+    memset(&io, 0, sizeof io);
+    io.label = "标注内容";
+    io.placeholder = "输入标注内容（可多行）…";
+    io.autofocus = true;
+    io.height = 110;
+    io.error = s->error[0] ? s->error : NULL;
+    cui_dialog(ui, s->title, &open,
+               .description = "为选中的文本添加标注；卡片会显示在选中行上方，"
+                              "可拖动手柄、钉住常驻或复制完整内容。",
+               .width = 440) {
+        int r = cui_textarea_ex(ui, "annot.content", s->content, sizeof s->content, &io);
+        if (r & CUI_CHANGED) s->error[0] = 0;
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, "取消")) open = false;
+            bool go = (r & CUI_SUBMITTED) != 0;
+            if (cui_button(ui, "确定", .variant = CUI_BUTTON_PRIMARY)) go = true;
+            if (go) do_submit = true;
+        }
+    }
+    if (open && do_submit) {
+        if (ann_builtin_submit(s)) open = false;
+    }
+    if (!open && s->dialog_open) {
+        s->dialog_open = false;
+        annot_session_cancel(s);
+    }
+}
+
 void annot_session_draw(cui_ctx *ui, annot_session *s) {
-    if (!ui || !s || !annot_session_active(s)) return;
-    if (!s->view) { s->open = false; s->dialog_open = false; return; }
+    if (!ui || !s) return;
+    if (!s->view) {
+        if (annot_session_active(s)) annot_session_detach(s);
+        return;
+    }
+    if (!annot_session_active(s)) return;
+
+    /* 0) 异步任务推进：选区读取完成 → 调插件；插件完成 → 写卡片 / 报失败。 */
+    if (s->running) ann_poll_running(ui, s);
 
     /* 1) 插件菜单 */
     if (s->open) {
@@ -441,62 +754,81 @@ void annot_session_draw(cui_ctx *ui, annot_session *s) {
             cui_context_menu_open_at(ui, s->menu_id, mx, my);
             s->just_opened = false;
         }
+        int picked = -1;
         if (cui_context_menu_begin_at(ui, s->menu_id)) {
-            int n = annot_plugin_count(s->plugins);
-            if (n <= 0) {
-                cui_menu_item(ui, "没有可用的标注插件", .disabled = true);
-            }
-            for (int i = 0; i < n; i++) {
-                const annot_plugin *pl = annot_plugin_at(s->plugins, i);
-                if (!pl) continue;
-                if (cui_menu_item(ui, pl->title, .icon = CUI_CODICON_EDIT)) {
-                    s->open = false;
-                    cui_popover_close(ui, s->menu_id);
-                    if (pl->kind == 0) {
-                        s->dialog_open = true;
-                        s->plugin = i;
-                        s->content[0] = 0;
-                        s->error[0] = 0;
+            if (!lua_plugin_registry_ready()) {
+                cui_menu_item(ui, "正在扫描插件…", .disabled = true);
+                s->menu_built = false;
+            } else {
+                if (!s->menu_built) ann_build_menu(s);
+                if (s->root_first < 0) {
+                    cui_menu_item(ui, "没有可用的标注插件", .disabled = true);
+                } else {
+                    picked = ann_render_nodes(ui, s, s->root_first);
+                    if (picked >= 0) {
+                        s->open = false;
+                        cui_popover_close(ui, s->menu_id);
                     }
-                    break;
+                }
+                const char *regerr = lua_plugin_registry_error();
+                if (regerr && regerr[0]) {
+                    cui_menu_separator(ui);
+                    cui_menu_label(ui, regerr);
                 }
             }
             cui_context_menu_end(ui);
         } else {
             /* 菜单被 Esc / 点击外部关闭 */
             s->open = false;
-            if (!s->dialog_open) annot_session_cancel(s);
+            if (!s->dialog_open && !s->error_open && !s->running) annot_session_cancel(s);
+        }
+        if (picked >= 0) ann_pick_command(s, picked);
+    }
+
+    /* 2) 参数 / 手写输入对话框 */
+    if (s->dialog_open) {
+        if (s->builtin) ann_draw_input_dialog(ui, s);
+        else ann_draw_param_dialog(ui, s);
+    }
+
+    /* 3) 等待对话框（选区读取 / 插件执行期间） */
+    if (s->running && !s->cancel_pending) {
+        bool open = true;
+        const char *title = s->title[0] ? s->title : "正在标注";
+        cui_dialog(ui, title, &open, .description = "正在处理选中的文本，请稍候…", .width = 360) {
+            cui_row(ui, .gap = 10, .align = CUI_ALIGN_CENTER) {
+                cui_spinner(ui, 20);
+                cui_text(ui, s->stage == ANNOT_STAGE_READ ? "正在读取选中文本…" : "正在调用标注插件…",
+                         .size = 13);
+            }
+            cui_dialog_footer(ui) {
+                if (cui_button(ui, "取消")) open = false;
+            }
+        }
+        if (!open) {
+            if (s->stage == ANNOT_STAGE_RUN) {
+                lua_plugin_call_abandon();
+                s->running = false;
+                s->stage = ANNOT_STAGE_NONE;
+                ann_release_request(s);
+            } else if (s->stage == ANNOT_STAGE_READ) {
+                s->cancel_pending = true;
+            }
         }
     }
 
-    /* 2) 内容输入对话框 */
-    if (s->dialog_open) {
-        const annot_plugin *pl = annot_plugin_at(s->plugins, s->plugin);
-        const char *title = pl && pl->title[0] ? pl->title : "手写标注";
-        cui_input_opts io;
-        memset(&io, 0, sizeof io);
-        io.label = pl && pl->label[0] ? pl->label : "标注内容";
-        io.placeholder = pl && pl->placeholder[0] ? pl->placeholder : "输入标注内容…";
-        io.autofocus = true;
-        io.height = 110;
-        io.error = s->error[0] ? s->error : NULL;
+    /* 4) 失败提示对话框 */
+    if (s->error_open) {
         bool open = true;
-        cui_dialog(ui, title, &open,
-                   .description = "为选中的文本添加标注；卡片会显示在选中行上方，"
-                                  "可拖动手柄、钉住常驻或复制完整内容。",
-                   .width = 440) {
-            int r = cui_textarea_ex(ui, "annot.content", s->content, sizeof s->content, &io);
-            if (r & CUI_CHANGED) s->error[0] = 0;
+        cui_dialog(ui, "标注失败", &open, .width = 420) {
+            cui_text(ui, s->error[0] ? s->error : "插件未返回有效标注", .size = 13);
             cui_dialog_footer(ui) {
-                if (cui_button(ui, "取消")) open = false;
-                bool go = (r & CUI_SUBMITTED) != 0;
-                if (cui_button(ui, "确定", .variant = CUI_BUTTON_PRIMARY)) go = true;
-                if (go && annot_session_submit(s)) open = false;
+                if (cui_button(ui, "确定", .variant = CUI_BUTTON_PRIMARY)) open = false;
             }
         }
-        if (!open && s->dialog_open) {
-            s->dialog_open = false;
-            annot_session_cancel(s);
+        if (!open) {
+            s->error_open = false;
+            s->error[0] = 0;
         }
     }
 }
