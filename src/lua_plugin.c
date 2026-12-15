@@ -156,6 +156,79 @@ static bool lp_parse_double_full(const char *s, double *out) {
 }
 
 /* ============================================================================
+ *  一·补、参数值规范化 / 默认值
+ * ==========================================================================*/
+bool lua_plugin_param_normalize(const lua_plugin_param *pr, const char *value,
+                                char *out, size_t cap) {
+    if (!pr || !value || !out || !cap) return false;
+    out[0] = 0;
+    switch (pr->type) {
+    case LP_PARAM_STR:
+        if (strlen(value) >= cap) return false;
+        memcpy(out, value, strlen(value) + 1);
+        return true;
+    case LP_PARAM_ENUM:
+        for (int i = 0; i < pr->enum_count; i++) {
+            if (strcmp(pr->enum_values[i], value) == 0) {
+                lp_copy(out, cap, value);
+                return true;
+            }
+        }
+        return false;
+    case LP_PARAM_INT: {
+        long long v = 0;
+        if (!lp_parse_ll_full(value, &v)) return false;
+        if ((pr->has_min && (double)v < pr->min_val) ||
+            (pr->has_max && (double)v > pr->max_val)) return false;
+        snprintf(out, cap, "%lld", v);
+        return true;
+    }
+    case LP_PARAM_FLOAT: {
+        double v = 0;
+        if (!lp_parse_double_full(value, &v)) return false;
+        if ((pr->has_min && v < pr->min_val) ||
+            (pr->has_max && v > pr->max_val)) return false;
+        snprintf(out, cap, "%.17g", v);
+        return true;
+    }
+    case LP_PARAM_BOOL: {
+        bool ok = true, v = false;
+        if (lp_ascii_ieq(value, "true") || !strcmp(value, "1") ||
+            lp_ascii_ieq(value, "yes") || lp_ascii_ieq(value, "on")) v = true;
+        else if (lp_ascii_ieq(value, "false") || !strcmp(value, "0") ||
+                 lp_ascii_ieq(value, "no") || lp_ascii_ieq(value, "off")) v = false;
+        else ok = false;
+        if (!ok) return false;
+        lp_copy(out, cap, v ? "true" : "false");
+        return true;
+    }
+    }
+    return false;
+}
+
+void lua_plugin_param_default_text(const lua_plugin_param *pr, char *out, size_t cap) {
+    if (!out || !cap) return;
+    out[0] = 0;
+    if (!pr) return;
+    if (pr->type == LP_PARAM_ENUM) {
+        if (pr->has_default) lp_copy(out, cap, pr->default_str);
+        else if (pr->enum_count) lp_copy(out, cap, pr->enum_values[0]);
+        return;
+    }
+    if (pr->has_default) {
+        lp_copy(out, cap, pr->default_str);
+        return;
+    }
+    switch (pr->type) {
+    case LP_PARAM_INT:
+    case LP_PARAM_FLOAT: lp_copy(out, cap, "0"); break;
+    case LP_PARAM_BOOL:  lp_copy(out, cap, "false"); break;
+    case LP_PARAM_STR:
+    default: break;
+    }
+}
+
+/* ============================================================================
  *  二、头解析
  * ==========================================================================*/
 static const char *const LP_OPEN  = "==LuaPlugin==";
@@ -336,7 +409,12 @@ static bool lp_parse_param(const char *sub, const char *rest, lua_plugin_param *
             while (*p && *p != ' ' && *p != '\t' && *p != '\r' && sn2 + 1 < sizeof seg) seg[sn2++] = *p++;
         }
         seg[sn2] = 0;
-        if (sn2) {
+        /* 独立单词 temp / temporary / 临时：标记这是临时参数（不进取设置抽屉，
+         * 由调用方在当前 Lua 虚拟机首次调用时弹框询问）。 */
+        if (sn2 && (lp_ascii_ieq(seg, "temp") || lp_ascii_ieq(seg, "temporary") ||
+                    !strcmp(seg, "临时"))) {
+            out->temporary = true;
+        } else if (sn2) {
             size_t cur = strlen(out->desc);
             if (cur && cur + 1 < sizeof out->desc) out->desc[cur++] = ' ';
             if (cur + sn2 < sizeof out->desc) {
@@ -754,7 +832,7 @@ static bool lp_runtime_ensure(char *err, size_t errcap) {
     h.wake = lp_host_wake;
     g_vm = lua_ext_open(&h);
     if (!g_vm) {
-        snprintf(err, errcap, "无法创建插件 Lua 虚拟机");
+        if (err && errcap) snprintf(err, errcap, "无法创建插件 Lua 虚拟机");
         return false;
     }
     lua_ext_set_guard(g_vm, lp_guard, NULL, 2000);
@@ -764,7 +842,7 @@ static bool lp_runtime_ensure(char *err, size_t errcap) {
     if (st == LUA_OK) st = lua_pcall(L, 0, 1, 0);
     if (st != LUA_OK) {
         const char *msg = lua_tostring(L, -1);
-        snprintf(err, errcap, "插件运行时初始化失败：%s", msg ? msg : "未知错误");
+        if (err && errcap) snprintf(err, errcap, "插件运行时初始化失败：%s", msg ? msg : "未知错误");
         lua_settop(L, 0);
         lua_ext_close(g_vm);
         g_vm = NULL;
@@ -777,6 +855,102 @@ static bool lp_runtime_ensure(char *err, size_t errcap) {
         g_modules[i].ref = LUA_NOREF;
     }
     return true;
+}
+
+bool lua_plugin_runtime_ensure(char *err, size_t errcap) {
+    if (err && errcap) err[0] = 0;
+    return lp_runtime_ensure(err, errcap);
+}
+
+/* ---- 临时参数：存在当前 VM 的 registry["plugin_temp_params"] 表里 ----
+ * 结构是 { [插件键] = { [参数名] = 规范化后的值文本 } }，插件键优先 @namespace，
+ * 没有就是相对路径。表挂在 VM 的 registry 上，随 lua_ext_close 一起销毁；以后
+ * 若重建/多开 VM，各 VM 的临时参数天然互相独立，各自都要重新询问一次。 */
+static const char k_temp_table_field[] = "plugin_temp_params";
+
+static const char *lp_plugin_key(const lua_plugin *pl) {
+    if (!pl) return "";
+    return pl->namespace[0] ? pl->namespace : pl->rel_path;
+}
+
+static const lua_plugin_param *lp_find_param(const lua_plugin *pl, const char *name) {
+    if (!pl || !name || !name[0]) return NULL;
+    for (int i = 0; i < pl->param_count && i < LP_PARAMS_MAX; i++)
+        if (strcmp(pl->params[i].name, name) == 0) return &pl->params[i];
+    return NULL;
+}
+
+/* 把临时参数表压到栈顶；create=false 时没有就返回 false（栈上不留东西）。 */
+static bool lp_temp_push_table(lua_State *L, bool create) {
+    lua_getfield(L, LUA_REGISTRYINDEX, k_temp_table_field);
+    if (lua_istable(L, -1)) return true;
+    lua_pop(L, 1);
+    if (!create) return false;
+    lua_newtable(L);
+    lua_pushvalue(L, -1);
+    lua_setfield(L, LUA_REGISTRYINDEX, k_temp_table_field);
+    return true;
+}
+
+bool lua_plugin_temp_get(const lua_plugin *pl, const char *name, char *out, size_t cap) {
+    if (out && cap) out[0] = 0;
+    if (!g_vm || !pl || !name || !name[0] || !out || !cap) return false;
+    lua_State *L = g_vm->L;
+    int top = lua_gettop(L);
+    bool found = false;
+    if (lp_temp_push_table(L, false)) {                     /* 总表 */
+        lua_getfield(L, -1, lp_plugin_key(pl));             /* 总表, 插件表 */
+        if (lua_istable(L, -1)) {
+            lua_getfield(L, -1, name);                      /* 总表, 插件表, 值 */
+            if (lua_isstring(L, -1)) {
+                const char *s = lua_tostring(L, -1);
+                lp_copy(out, cap, s ? s : "");
+                found = true;
+            }
+        }
+    }
+    lua_settop(L, top);
+    return found;
+}
+
+bool lua_plugin_temp_set(const lua_plugin *pl, const char *name, const char *value) {
+    if (!pl || !name || !name[0]) return false;
+    const lua_plugin_param *pr = lp_find_param(pl, name);
+    if (!pr || !pr->temporary) return false;
+    char norm[LP_PARAM_VALUE_CAP];
+    if (!lua_plugin_param_normalize(pr, value, norm, sizeof norm)) return false;
+    if (!lp_runtime_ensure(NULL, 0)) return false;
+    lua_State *L = g_vm->L;
+    int top = lua_gettop(L);
+    if (!lp_temp_push_table(L, true)) { lua_settop(L, top); return false; }
+    lua_getfield(L, -1, lp_plugin_key(pl));                 /* 总表, 插件表(或 nil) */
+    if (!lua_istable(L, -1)) {
+        lua_pop(L, 1);                                      /* 总表 */
+        lua_newtable(L);                                    /* 总表, 插件表 */
+        lua_pushvalue(L, -1);                               /* 总表, 插件表, 插件表 */
+        lua_setfield(L, -3, lp_plugin_key(pl));             /* 总表, 插件表 */
+    }
+    lua_pushstring(L, norm);
+    lua_setfield(L, -2, name);
+    lua_settop(L, top);
+    return true;
+}
+
+int lua_plugin_temp_missing(const lua_plugin *pl, bool *missing) {
+    if (!pl || !missing) return -1;
+    for (int i = 0; i < LP_PARAMS_MAX; i++) missing[i] = false;
+    if (!lp_runtime_ensure(NULL, 0)) return -1;
+    int n = 0;
+    char buf[LP_PARAM_VALUE_CAP];
+    for (int i = 0; i < pl->param_count && i < LP_PARAMS_MAX; i++) {
+        const lua_plugin_param *pr = &pl->params[i];
+        if (!pr->temporary) continue;
+        if (!lua_plugin_temp_get(pl, pr->name, buf, sizeof buf)) {
+            missing[i] = true;
+            n++;
+        }
+    }
+    return n;
 }
 
 static lp_module *lp_module_find(const char *rel_path) {

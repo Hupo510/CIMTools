@@ -13,7 +13,10 @@
  *  流程：
  *      右键菜单"标注" / Ctrl+Shift+A（组件经 annotation_handler 回调）
  *          → annot_session_begin()          打开标注菜单（cui_context_menu）
- *          → 点菜单项                       有 @param 时弹参数对话框，否则直接调用
+ *          → 点菜单项                       普通 @param 取"设置 → 插件参数…"里
+ *                                           保存的值（没有就用默认值）；带 temp
+ *                                           标记的临时参数在当前 Lua 虚拟机里没有
+ *                                           记录时先弹框询问并记进 VM；都齐了直接调用
  *          → 异步读取选区原文（view read_range）
  *          → lua_plugin_call_async()        放入 sys.task 协程，每帧 tick 推进
  *          → 返回 nil / 字符串 / 字符串+区间
@@ -43,7 +46,7 @@ extern "C" {
 #define ANNOT_MENU_NODES_MAX    160
 #define ANNOT_MENU_CMDS_MAX     96
 #define ANNOT_MENU_LABEL_CAP    64
-#define ANNOT_PARAM_VALUE_CAP   128
+#define ANNOT_PARAM_VALUE_CAP   LP_PARAM_VALUE_CAP
 #define ANNOT_PARAM_ID_CAP      32
 
 typedef struct {
@@ -76,6 +79,7 @@ typedef struct {
     bool running;                        /* 正在读取选区或执行插件 */
     bool cancel_pending;                 /* 取消请求：选区读完就丢弃，不再调插件 */
     bool builtin;                        /* 当前 dialog 是内置手写标注 */
+    bool temp_dialog;                    /* 当前参数对话框在询问缺失的临时参数 */
     bool menu_built;                     /* 菜单树是否已按最新注册表建好 */
 
     float menu_x, menu_y;
@@ -99,6 +103,7 @@ typedef struct {
     bool param_bools[LP_PARAMS_MAX];
     int param_enums[LP_PARAMS_MAX];
     char param_ids[LP_PARAMS_MAX][ANNOT_PARAM_ID_CAP];
+    bool param_ask[LP_PARAMS_MAX];       /* 参数对话框里展示/编辑哪些参数（缺失的临时参数） */
 
     annot_stage stage;
     uint64_t next_id;                    /* 卡片备注 id 生成器（每页单调递增） */

@@ -16,7 +16,7 @@
  *      ① 建窗口、设主题与中文字体（CUI 内置 Inter 不含 CJK，不换字体全是方框）
  *      ② 用 cui_sidenav 做导航：条目 → 页面下标，点谁画谁
  *      ③ 侧栏底部的"设置"弹出浮层菜单：一级「主题」悬停展开二级面板
- *         （明暗 + 强调色），另有「词法渲染规则…」
+ *         （明暗 + 强调色），另有「插件参数…」（plugins.json）与「词法渲染规则…」
  *      ④ 每帧把主题意图统一施加给 CUI 与页面（两侧必须一起切）
  *
  *  业务规则（11 条日志高亮正则）、标签页、状态栏都在页面里，main 不碰。
@@ -86,6 +86,7 @@
 #include "lua_pack.h"    /* 内嵌的 script 资源包（api 说明 + examples 示例） */
 #include "lua_plugin.h"  /* 插件框架：后台扫描 script\plugins 并执行 annotate 插件 */
 #include "lexer_settings.h"   /* 设置菜单里的词法渲染规则抽屉 */
+#include "plugin_settings.h"   /* 设置菜单里的插件参数抽屉 + plugins.json 持久参数 */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -158,6 +159,8 @@ typedef struct {
     term_page *term;                    /* Lua 终端页面（多标签，每页一个执行环境） */
     lexer_panel *lexer;                 /* 词法规则抽屉：一份规则，两个页面共用 */
     bool lexer_open;                    /* 抽屉的开合意图（关闭动画期间仍为 true） */
+    plugin_panel *plugin_settings;      /* 插件参数抽屉：持久参数保存到 plugins.json */
+    bool plugin_settings_open;          /* 插件参数抽屉的开合意图 */
 
     int page;                           /* 当前页面下标，双向绑定到 sidenav */
     int nav_mode;                       /* 侧边栏形态 CUI_SIDENAV_*，双向绑定 */
@@ -267,6 +270,10 @@ static void draw_settings_menu(app_state *s, cui_ctx *ui) {
     cui_popover(ui, SETTINGS_MENU, .placement = CUI_PLACE_RIGHT, .pad = 6, .menu = true, .min_width = 200) {
         cui_menu_submenu(ui, "主题") { draw_theme_submenu(s, ui); }
         cui_menu_separator(ui);
+        /* 插件参数：普通 @param 在抽屉里设置并保存到 plugins.json；带 temp 标记的
+         * 临时参数不在这里，首次调用插件时弹框询问并记在当前 Lua 虚拟机里。 */
+        if (cui_menu_item(ui, "插件参数…", .icon = CUI_CODICON_PLUG))
+            s->plugin_settings_open = true;
         /* 规则是全局的：抽屉里改完，日志页与串口页同时换新规则（见 draw 末尾）。 */
         if (cui_menu_item(ui, "词法渲染规则…", .icon = CUI_CODICON_REGEX))
             s->lexer_open = true;
@@ -364,6 +371,10 @@ static void draw(app_state *s, cui_ctx *ui) {
         uartview_page_reload_rules(ui, s->uartview);
     }
 
+    /* ---- ③·补 插件参数抽屉（导航栏"设置"菜单 → 插件参数…）----
+     * 只编辑 plugins.json 里的持久参数；调用插件时按需读取，不需要通知页面。 */
+    plugin_panel_draw(ui, s->plugin_settings, &s->plugin_settings_open);
+
     /* ---- ④ 收尾 ----
      * 查找历史与跨实例同步都在帧首的 cim_config_tick() 里做（见 ⓪），这里不再重复。
      * 历史晚一帧落盘，人眼看不出差别，但换来的是"帧内只有一个入口改配置"。 */
@@ -415,6 +426,8 @@ int main(void) {
      * 不会先闪一下深色再变浅）。读不到文件时全部走默认值，不算错误。 */
     cim_config_load();
     s.light = cim_config_light();
+    /* 插件持久参数（plugins.json）与 config 同目录；文件不存在/损坏都按默认值。 */
+    plugin_settings_load();
 
     /* 内嵌的 script 资源（api 接口说明 + examples 示例）同步到
      * %LOCALAPPDATA%\CIMTools\script：按文件比对，只写真正新增/变过的那些，
@@ -512,6 +525,15 @@ int main(void) {
         cui_app_destroy(s.app);
         return 6;
     }
+    s.plugin_settings = plugin_panel_create();
+    if (!s.plugin_settings) {
+        lexer_panel_destroy(s.lexer);
+        term_page_destroy(s.term);
+        uartview_page_destroy(s.uartview);
+        logview_page_destroy(s.logview);
+        cui_app_destroy(s.app);
+        return 6;
+    }
     /* 命令行给了路径就直接打开（走页面的排队机制，第一帧生效），并切到日志页：
      * 默认页是串口，用户显式给了一个日志文件，就该落在能看见它的那一页 */
     if (initial_path[0]) {
@@ -536,10 +558,12 @@ int main(void) {
     /* 退出顺序不能反：页面借用 CUI 的字体与绘制上下文，必须先于 app 销毁。
      * 页面内部会把日志视图、标签、高亮规则一起收掉。 */
     lexer_panel_destroy(s.lexer);
+    plugin_panel_destroy(s.plugin_settings);
     term_page_destroy(s.term);
     uartview_page_destroy(s.uartview);
     logview_page_destroy(s.logview);
-    /* 页面都拆完后再收插件：标注会话不再持有注册表里的插件指针。 */
+    /* 页面与抽屉都拆完后再收插件：标注会话/设置抽屉不再持有注册表里的插件指针。 */
+    plugin_settings_shutdown();
     lua_plugin_registry_shutdown();
     lua_plugin_runtime_shutdown();
     cui_app_destroy(s.app);

@@ -189,6 +189,9 @@
     <ClCompile Include="..\src\lua_plugin.c">
       <Filter>源文件\src</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\plugin_settings.c">
+      <Filter>源文件\src</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\logview.c">
       <Filter>源文件\src</Filter>
     </ClCompile>
@@ -561,6 +564,9 @@
       <Filter>头文件\src</Filter>
     </ClInclude>
     <ClInclude Include="..\src\lua_plugin.h">
+      <Filter>头文件\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\plugin_settings.h">
       <Filter>头文件\src</Filter>
     </ClInclude>
     <ClInclude Include="..\src\uartview\uartview.h">

@@ -6,8 +6,10 @@
  *
  *    1) 按插件注册表（lua_plugin.h 后台扫描所得）里 @type 含 annotate 的插件
  *       构建多级菜单：@menu:annotate "a/b/项":"函数名" 按 '/' 拆层级。
- *    2) 选中菜单项后：有 @param 先弹参数对话框（str/int/float/bool/enum，
- *       带默认值与范围），无参数直接发起调用。
+ *    2) 选中菜单项后：先把当前生效值凑齐——普通 @param 取"设置 → 插件参数…"
+ *       保存到 plugins.json 的值（缺省用 @param 默认值），没有对话框；带 temp
+ *       标记的临时参数如果当前 Lua 虚拟机里还没记录，则先弹询问对话框（只问
+ *       缺的那些），确认后记进该 VM（随 VM 销毁），再继续调用。
  *    3) 异步读取选区原文（cui_logview_view_read_range），经
  *       lua_plugin_call_async 放进 sys.task 协程执行，每帧 tick 推进并显示等待
  *       对话框；结果按三种约定落地：
@@ -22,6 +24,7 @@
 #include "annotate.h"
 
 #include "lua_plugin.h"
+#include "plugin_settings.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -241,94 +244,122 @@ static int ann_render_nodes(cui_ctx *ui, annot_session *s, int first) {
 /* ============================================================================
  *  三、参数初始化 / 校验 / 发起调用
  * ==========================================================================*/
-static void ann_init_params(annot_session *s, const lua_plugin *pl) {
+/* 把当前生效值填满 param_values：临时参数取当前 Lua VM 里的记录（可能还缺），
+ * 普通参数取"设置 → 插件参数…"保存的 plugins.json，没有再用 @param 默认值。 */
+static void ann_collect_values(annot_session *s, const lua_plugin *pl) {
+    for (int i = 0; i < LP_PARAMS_MAX; i++) s->param_values[i][0] = 0;
     for (int i = 0; i < pl->param_count && i < LP_PARAMS_MAX; i++) {
         const lua_plugin_param *pr = &pl->params[i];
-        snprintf(s->param_ids[i], sizeof s->param_ids[i], "annot.param.%d", i);
+        char v[LP_PARAM_VALUE_CAP];
+        v[0] = 0;
+        bool got = pr->temporary ? lua_plugin_temp_get(pl, pr->name, v, sizeof v)
+                                 : plugin_settings_get(pl, pr->name, v, sizeof v);
+        if (!got) lua_plugin_param_default_text(pr, v, sizeof v);
+        snprintf(s->param_values[i], sizeof s->param_values[i], "%s", v);
+    }
+}
+
+/* 打开临时参数询问对话框：只把当前 VM 里还缺的临时参数设为"要编辑"，
+ * 初值取 @param 的 default（没有就是空串 / 0 / false / 枚举首项）。 */
+static void ann_init_temp_dialog(annot_session *s, const lua_plugin *pl, const bool *missing) {
+    for (int i = 0; i < LP_PARAMS_MAX; i++) s->param_ask[i] = false;
+    for (int i = 0; i < pl->param_count && i < LP_PARAMS_MAX; i++) {
+        if (!missing[i]) continue;
+        const lua_plugin_param *pr = &pl->params[i];
+        s->param_ask[i] = true;
+        snprintf(s->param_ids[i], sizeof s->param_ids[i], "annot.temp.%d", i);
+        char def[LP_PARAM_VALUE_CAP];
+        lua_plugin_param_default_text(pr, def, sizeof def);
         s->param_values[i][0] = 0;
         s->param_numbers[i] = 0;
         s->param_bools[i] = false;
         s->param_enums[i] = 0;
         switch (pr->type) {
         case LP_PARAM_STR:
-            if (pr->has_default) ann_copy(s->param_values[i], sizeof s->param_values[i], pr->default_str);
+            snprintf(s->param_values[i], sizeof s->param_values[i], "%s", def);
             break;
         case LP_PARAM_ENUM:
-            if (pr->has_default) {
-                for (int j = 0; j < pr->enum_count; j++) {
-                    if (strcmp(pr->enum_values[j], pr->default_str) == 0) {
-                        s->param_enums[i] = j;
-                        break;
-                    }
-                }
+            for (int j = 0; j < pr->enum_count; j++) {
+                if (strcmp(pr->enum_values[j], def) == 0) { s->param_enums[i] = j; break; }
             }
             break;
         case LP_PARAM_INT:
-        case LP_PARAM_FLOAT:
-            if (pr->has_default) {
-                char *end = NULL;
-                double v = strtod(pr->default_str, &end);
-                if (end && end != pr->default_str) s->param_numbers[i] = v;
-            }
+        case LP_PARAM_FLOAT: {
+            char *end = NULL;
+            double v = strtod(def, &end);
+            if (end && end != def) s->param_numbers[i] = v;
             break;
+        }
         case LP_PARAM_BOOL:
-            s->param_bools[i] = pr->has_default && strcmp(pr->default_str, "true") == 0;
+            s->param_bools[i] = strcmp(def, "true") == 0;
             break;
         }
     }
 }
 
-/* 把对话框里的值规范化到 param_values（供 lua_plugin_call_async 直接使用）。
- * 校验失败把原因写进 s->error 并返回 false，对话框保持打开。 */
+/* 把临时参数对话框里的值校验并规范化回 param_values。校验失败把原因写进
+ * s->error 并返回 false，对话框保持打开。未被询问的参数（普通参数 / 已有记录的
+ * 临时参数）保持 ann_collect_values 填好的生效值不动。 */
 static bool ann_params_prepare(annot_session *s, const lua_plugin *pl) {
     for (int i = 0; i < pl->param_count && i < LP_PARAMS_MAX; i++) {
+        if (!s->param_ask[i]) continue;
         const lua_plugin_param *pr = &pl->params[i];
         const char *label = pr->desc[0] ? pr->desc : pr->name;
+        char candidate[LP_PARAM_VALUE_CAP];
         switch (pr->type) {
         case LP_PARAM_STR:
+            snprintf(candidate, sizeof candidate, "%s", s->param_values[i]);
             break;
         case LP_PARAM_ENUM: {
             int idx = s->param_enums[i];
-            if (idx < 0 || idx >= pr->enum_count) idx = pr->enum_count ? 0 : 0;
+            if (idx < 0 || idx >= pr->enum_count) idx = 0;
             s->param_enums[i] = idx;
-            ann_copy(s->param_values[i], sizeof s->param_values[i],
+            snprintf(candidate, sizeof candidate, "%s",
                      pr->enum_count ? pr->enum_values[idx] : "");
             break;
         }
-        case LP_PARAM_INT: {
-            double d = s->param_numbers[i];
-            if (pr->has_min && d < pr->min_val) {
+        case LP_PARAM_INT:
+            if (pr->has_min && s->param_numbers[i] < pr->min_val) {
                 snprintf(s->error, sizeof s->error, "参数「%s」不能小于 %.0f", label, pr->min_val);
                 return false;
             }
-            if (pr->has_max && d > pr->max_val) {
+            if (pr->has_max && s->param_numbers[i] > pr->max_val) {
                 snprintf(s->error, sizeof s->error, "参数「%s」不能大于 %.0f", label, pr->max_val);
                 return false;
             }
-            long long v = (long long)d;
-            if (pr->has_min && (double)v < pr->min_val) v = (long long)pr->min_val;
-            if (pr->has_max && (double)v > pr->max_val) v = (long long)pr->max_val;
-            snprintf(s->param_values[i], sizeof s->param_values[i], "%lld", v);
+            snprintf(candidate, sizeof candidate, "%lld", (long long)s->param_numbers[i]);
             break;
-        }
-        case LP_PARAM_FLOAT: {
-            double d = s->param_numbers[i];
-            if (pr->has_min && d < pr->min_val) {
+        case LP_PARAM_FLOAT:
+            if (pr->has_min && s->param_numbers[i] < pr->min_val) {
                 snprintf(s->error, sizeof s->error, "参数「%s」不能小于 %g", label, pr->min_val);
                 return false;
             }
-            if (pr->has_max && d > pr->max_val) {
+            if (pr->has_max && s->param_numbers[i] > pr->max_val) {
                 snprintf(s->error, sizeof s->error, "参数「%s」不能大于 %g", label, pr->max_val);
                 return false;
             }
-            snprintf(s->param_values[i], sizeof s->param_values[i], "%.17g", d);
+            snprintf(candidate, sizeof candidate, "%.17g", s->param_numbers[i]);
             break;
-        }
         case LP_PARAM_BOOL:
-            ann_copy(s->param_values[i], sizeof s->param_values[i],
-                     s->param_bools[i] ? "true" : "false");
+            snprintf(candidate, sizeof candidate, "%s", s->param_bools[i] ? "true" : "false");
             break;
         }
+        if (pr->temporary && pr->type == LP_PARAM_STR) {
+            bool blank = true;
+            for (const char *q = candidate; *q; q++) {
+                if (*q != ' ' && *q != '\t' && *q != '\r' && *q != '\n') { blank = false; break; }
+            }
+            if (blank) {
+                snprintf(s->error, sizeof s->error, "请填写参数「%s」", label);
+                return false;
+            }
+        }
+        char norm[LP_PARAM_VALUE_CAP];
+        if (!lua_plugin_param_normalize(pr, candidate, norm, sizeof norm)) {
+            snprintf(s->error, sizeof s->error, "参数「%s」的值不合法", label);
+            return false;
+        }
+        snprintf(s->param_values[i], sizeof s->param_values[i], "%s", norm);
     }
     s->error[0] = 0;
     return true;
@@ -359,11 +390,15 @@ static bool ann_start_action(annot_session *s) {
     return true;
 }
 
-/* 选中菜单项：有参数先弹对话框，否则直接发起插件调用；内置手写弹输入框。 */
+/* 选中菜单项：先把当前生效值凑齐（普通参数取设置页保存的值，临时参数取当前
+ * Lua VM 里的记录）；仍有缺失的临时参数则先弹询问对话框，否则直接发起调用；
+ * 内置手写弹输入框。 */
 static void ann_pick_command(annot_session *s, int cmd_index) {
     if (!s || cmd_index < 0 || cmd_index >= s->cmd_count) return;
     annot_command *c = &s->cmds[cmd_index];
     s->error[0] = 0;
+    for (int i = 0; i < LP_PARAMS_MAX; i++) s->param_ask[i] = false;
+    s->temp_dialog = false;
     if (!c->plugin) {
         s->builtin = true;
         s->plugin = NULL;
@@ -378,13 +413,31 @@ static void ann_pick_command(annot_session *s, int cmd_index) {
     s->plugin = c->plugin;
     ann_copy(s->action, sizeof s->action, c->action);
     ann_copy(s->title, sizeof s->title, c->plugin->name[0] ? c->plugin->name : "标注");
-    if (c->plugin->param_count > 0) {
-        ann_init_params(s, c->plugin);
+    ann_collect_values(s, c->plugin);
+
+    char vm_err[ANNOT_ERROR_CAP];
+    vm_err[0] = 0;
+    if (!lua_plugin_runtime_ensure(vm_err, sizeof vm_err)) {
+        s->open = false;
+        ann_fail(s, "%s", vm_err[0] ? vm_err : "无法创建插件 Lua 虚拟机");
+        return;
+    }
+    bool missing[LP_PARAMS_MAX];
+    int nmiss = lua_plugin_temp_missing(c->plugin, missing);
+    if (nmiss < 0) {
+        s->open = false;
+        ann_fail(s, "无法读取临时参数记录");
+        return;
+    }
+    if (nmiss > 0) {
+        ann_init_temp_dialog(s, c->plugin, missing);
+        s->temp_dialog = true;
         s->dialog_open = true;
         s->error_open = false;
         return;
     }
     s->dialog_open = false;
+    s->error_open = false;
     ann_start_action(s);
 }
 
@@ -567,6 +620,8 @@ void annot_session_cancel(annot_session *s) {
     s->just_opened = false;
     s->menu_built = false;
     s->builtin = false;
+    s->temp_dialog = false;
+    for (int i = 0; i < LP_PARAMS_MAX; i++) s->param_ask[i] = false;
     s->plugin = NULL;
     s->error[0] = 0;
 }
@@ -584,6 +639,8 @@ void annot_session_detach(annot_session *s) {
     s->just_opened = false;
     s->menu_built = false;
     s->builtin = false;
+    s->temp_dialog = false;
+    for (int i = 0; i < LP_PARAMS_MAX; i++) s->param_ask[i] = false;
     s->stage = ANNOT_STAGE_NONE;
     s->plugin = NULL;
     s->action[0] = 0;
@@ -604,6 +661,8 @@ void annot_session_begin(annot_session *s, cui_logview_view *view,
     s->plugin = NULL;
     s->action[0] = 0;
     s->builtin = false;
+    s->temp_dialog = false;
+    for (int i = 0; i < LP_PARAMS_MAX; i++) s->param_ask[i] = false;
     s->open = true;
     s->dialog_open = false;
     s->error_open = false;
@@ -626,10 +685,18 @@ static void ann_draw_param_dialog(cui_ctx *ui, annot_session *s) {
     if (!pl) { s->dialog_open = false; return; }
     bool open = true;
     bool do_submit = false;
-    const char *desc = pl->description[0] ? pl->description : "设置本次标注调用的参数。";
-    cui_dialog(ui, s->title, &open, .description = desc, .width = 460) {
+    char title[LP_NAME_CAP + 32];
+    if (s->temp_dialog)
+        snprintf(title, sizeof title, "%s · 临时参数", s->title[0] ? s->title : pl->name);
+    else
+        snprintf(title, sizeof title, "%s", s->title[0] ? s->title : pl->name);
+    const char *desc = s->temp_dialog
+        ? "首次调用该插件需要填写临时参数；确认后记在当前 Lua 虚拟机中，本次运行期间不再询问。"
+        : (pl->description[0] ? pl->description : "设置本次标注调用的参数。");
+    cui_dialog(ui, title, &open, .description = desc, .width = 460) {
         bool submitted = false;
         for (int i = 0; i < pl->param_count && i < LP_PARAMS_MAX; i++) {
+            if (!s->param_ask[i]) continue;
             const lua_plugin_param *pr = &pl->params[i];
             const char *label = pr->desc[0] ? pr->desc : pr->name;
             switch (pr->type) {
@@ -687,13 +754,34 @@ static void ann_draw_param_dialog(cui_ctx *ui, annot_session *s) {
     }
     if (open && do_submit) {
         if (ann_params_prepare(s, pl)) {
-            s->dialog_open = false;
-            s->error[0] = 0;
-            ann_start_action(s);
+            bool stored = true;
+            char serr[ANNOT_ERROR_CAP];
+            serr[0] = 0;
+            if (s->temp_dialog) {
+                for (int i = 0; i < pl->param_count && i < LP_PARAMS_MAX; i++) {
+                    if (!s->param_ask[i]) continue;
+                    if (!lua_plugin_temp_set(pl, pl->params[i].name, s->param_values[i])) {
+                        const lua_plugin_param *pr = &pl->params[i];
+                        snprintf(serr, sizeof serr, "无法记录临时参数「%s」",
+                                 pr->desc[0] ? pr->desc : pr->name);
+                        stored = false;
+                        break;
+                    }
+                }
+            }
+            if (!stored) {
+                ann_copy(s->error, sizeof s->error, serr[0] ? serr : "无法记录临时参数");
+            } else {
+                s->dialog_open = false;
+                s->temp_dialog = false;
+                s->error[0] = 0;
+                ann_start_action(s);
+            }
         }
     }
     if (!open && s->dialog_open) {
         s->dialog_open = false;
+        s->temp_dialog = false;
         annot_session_cancel(s);
     }
 }

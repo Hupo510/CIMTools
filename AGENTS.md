@@ -48,6 +48,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `src/lua_plugin.c/.h` | **Lua 插件注册表与异步运行宿主**（独立于串口脚本 VM）：启动时后台线程递归扫描 `%LOCALAPPDATA%\CIMTools\script\plugins\` 下所有 `.lua`（≤8 层、≤128 个、只读文件前 32 KiB），解析首行 `-- ==LuaPlugin==` 头部（`@name/@version/@author/@description/@namespace/@type`、`@menu[:类型] "菜单/路径":"函数名"`、`@param[:名] 类型[:约束] [default=值] 说明`），扫描完成经 waker 唤醒界面；调用时懒加载插件脚本（模块返回表或全局函数，按 `.` 查表，≤32 个模块缓存），在 `sys.task` 协程里 `pcall` 执行并推进 `lua_ext_pump`，宿主屏蔽插件输出、指令守卫 2000 条/次、`host.wake` 唤醒帧循环；`lua_plugin_tick` 每帧推进，结果经 `lua_plugin_call_poll` 交回（nil / 字符串 / 字符串+最多 256 个 `[offset,len]` 区间）。格式说明见 `lua/Plugin.md` |
 | `src/uartview/` | 串口调试器页面。**一个导航模块一个目录**：`uartview.c`（页面骨架与生命周期 + 对外 API）、`uartview.h`（对外头，外部只 include 它）、`uartview_internal.h`（内部头：常量、`uv_port`/`uv_page`、跨文件静态表与函数原型）。功能按页面分区拆成 `uv_setup.c`（主页与收藏）、`uv_logview.c`（接收日志页与右键菜单）、`uv_send.c` / `uv_send_multi.c`（两个发送页签）、`uv_event.c`（输出日志页签）、`uv_lua.c`（Lua 页签 + 脚本宿主）、`uv_status.c`（底部状态栏）、`uv_layout.c`（分栏与中段骨架）、`uv_tabs.c`（标签条）、`uv_port.c`（串口生命周期与收包）、`uv_device.c`（枚举与插拔）、`uv_params.c`（参数取值）、`uv_common.c`（消息/格式化等小工具） |
 | `src/lexer_settings.c/.h` | 设置菜单里的「词法渲染规则」抽屉：草稿列表、拖动排序、试编译后才落盘 |
+| `src/plugin_settings.c/.h` | 设置菜单里的「插件参数…」抽屉（720 宽）+ 持久参数存储：抽屉内左右分栏——左侧 `cui_nav_item`（`cui_scroll` id `ps.nav`，宽 190，同组 `ps.nav` 共享滑动高亮）列出"声明过 `@param` 的插件"，点击切换 `sel_plugin` 并把右侧 `cui_scroll`（id `ps.detail`）滚回顶部；右侧显示选中插件的名称/相对路径·版本/描述与普通参数控件（输入框/数字/开关/下拉，id `ps.<插件下标>.<参数下标>`），临时参数（`@param` 带 `temp`）只列灰字"（临时参数，首次调用时询问）"。修改只写草稿并去抖 250 ms 落盘，关闭抽屉立即补写，写到 `%LOCALAPPDATA%\CIMTools\plugins.json`（`{"version":1,"plugins":{"<@namespace|相对路径>":{"<参数>":<按类型存的值>}}}`，写临时文件再原子替换）；插件目录后台扫描完成后自动同步（扫描中显示 spinner 占位），无任何参数插件时显示空提示 |
 | `src/term/` | **lua 终端页**（导航第三项，短名「终端」）。`term_page.c`（页面：doc_tabs 多标签 + `cui_terminal` 输出区 + 命令分派 + Tab 补全 + 状态栏）、`term_fs.c`（**虚拟工作目录**：`cd` 只改自己那份字符串，绝不调 `_chdir`/`SetCurrentDirectory`；路径归一化、列目录、读写、建/删/改/复制、补全、`rm` 护栏）、`term_vm.c`（一条标签一个 Lua 线程：作业队列 + 输出环形缓冲 + 中断）。三条约束写在各自文件头：① 命令只改虚拟机的执行环境，不改进程环境；② 虚拟机"谁建谁用"，界面线程只做 submit/interrupt/drain；③ Ctrl+C 有选区=复制、无选区=中断。**命令串行**：脚本没结束（`term_vm_alive`：正在跑、排队、还有没跑完的 `sys.task`）时输入行用 `cui_terminal` 的 `input_locked` 锁住，并以灰字显示正在跑的那条命令（`locked_text`）——不接受键入/Enter/Tab、不闪插入符，但仍可聚焦，Ctrl+C 照样能中断。**只挂 `sys.subscribe` 不锁输入**（脚本已结束，`term_vm_watching` 单独给状态栏显示"监听中"）。**输出实时刷新靠唤醒**：`term_page_set_waker` 把 `cui_app_wake` 挂到每条标签的 `term_vm` 上，终端线程每次写输出/推进协程/作业结束都投一条空消息叫醒帧循环——不挂的话界面静止时不出帧，`progress.lua` 这种 `sys.write` + `'\r'` 原地重画就只在光标闪烁（0.53 s）时跳一下，看着像"一秒才刷新一次"。投递是**合并**的（缓冲没被取空之前不重投），狂打印也灌不满消息队列。**每条命令结束补一个空行**：`term_exec` 返回"要不要补"，`term_page_tick` 在下一帧（脚本还要等 `term_vm_alive` 变假 + 输出搬干净）调 `term_gap`，让下一条命令的回显不会贴着上一条的输出 |
 | `widget/` | 可复用 CUI 组件；`cui_logview*` 是日志引擎，`cui_status_ext` 是状态栏紧凑控件，`cui_path_select` 是路径栏式的文件选择器（`cui_path_bar` 的皮 + `cui_tree_table` 的列表，支持多级目录与「大小/修改时间/类型」详情列） |
 | `serial/` | Windows SetupAPI 串口枚举、重叠 I/O 读写、设备通知 |
@@ -59,7 +60,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `lua/ext/` | 脚本扩展：`lua_sys.c`（`sys` 模块 + MQTT 风格主题总线 + 协程调度）、`lua_serial.c`（`serial` 模块：`serial/win_serial.h` 与 `win_listports.h` 的封装——线路参数、状态线、收发、端口枚举——外加 `serial/tx`、`serial/rx`、`serial/rts/*`、`serial/dtr/*` 主题通道）、`lua_bytes.c`（`bytes` 模块：可写字节缓冲 + 二进制 pack/unpack + hex/base64）、`lua_json.c`（`json` 模块：jansson 包装的编码/解码/校验）、`lua_regex.c`（`regex` 模块：pcre2 包装，编译一次反复匹配）、`lua_http.c`（`http` 模块：`curl/ext/httpx` 包装，协程里同步写、后台异步跑，等网络时 `yield` 出让）、`lua_crypto.c`（`crypto` 模块：mbedtls 的 md5 / sha1 / sha256 / sha512 / base64 / AES-ECB·CBC·CTR·CFB·OFB + PKCS7）、`lua_ext.h`（宿主接口）、`README.md`（接口与主题的完整说明）。**一个串口一个虚拟机**；lua 终端页每条标签也各有一个（跑在标签自己的线程里，见 `src/term/`） |
 | `lua/api/` | **C 侧 Lua 接口的声明存根**（LuaLS `---@meta` 格式：`---@class` + `---@param` + `---@return` + 结尾 `return`）。一个 C 模块一个文件（`sys.lua` / `serial.lua` / `bytes.lua` / `json.lua` / `regex.lua` / `http.lua` / `crypto.lua` / `globals.lua`）。**每新增一个 C 实现的 Lua 接口，必须在对应文件里补声明**，否则外部编辑器里全是红线。标注插件不走 `annot.register` 注入（`lua/api/annot.lua` 已删），改由脚本头部 `-- ==LuaPlugin==` 声明，见 `lua/Plugin.md` |
 | `lua/examples/` | **接口说明对应的示例脚本**，一个主题一个文件（回显、总线、request 超时、RTS/DTR、发字节帧、JSON 报文、正则解析日志、HTTP 拉取与 POST、进度条 + 命令行参数）。要求能独立跑、头注释写清用途与接口，新手直接打开就能学着用。写作约定见 `lua/api/README.md` |
-| `lua/plugins/` | **现成插件**（不是接口存根，也不是最小示例）：拿去就能解决一个具体问题的脚本，带命令行参数、能被别的脚本 `dofile` 当模块用。现有：`datapoint.lua`（按 pk 从云端拉数据点定义，把一帧数据点 Hex 解析成 `{name = 值}`，从 Gagent_Debugger 的 `datapointproess.cpp` 移植）、`translate.lua`（5 家在线翻译——alibaba / bing / caiyun / iciba / iflyrec，从 NoteSerial 的 `lite_translators.py` 移植；爱词霸要 MD5 + AES-128-ECB，走 C 侧的 `crypto` 模块（原先自带纯 Lua 实现，已删）；同时是标准 `annotate` 插件，头部 `-- ==LuaPlugin==` 声明「翻译/翻译选中文本」菜单与 `translator/from/to` 参数，默认必应英译中）。`lua/plugins/` 下的 `*.lua` 只要带 `-- ==LuaPlugin==` 头部就会随资源包部署到 `script\plugins\` 并被登记；`lua/plugins/annotate/` 已删除，内置「手写标注」由宿主提供，不再需要插件文件。插件格式规范与完整示例见 `lua/Plugin.md`，各脚本用法写在各自文件头 |
+| `lua/plugins/` | **现成插件**（不是接口存根，也不是最小示例）：拿去就能解决一个具体问题的脚本，带命令行参数、能被别的脚本 `dofile` 当模块用。现有：`datapoint.lua`（按 pk 从云端拉数据点定义，把一帧数据点 Hex 解析成 `{name = 值}`，从 Gagent_Debugger 的 `datapointproess.cpp` 移植；同时是 `annotate` 插件「数据点/解析选中Hex」，`api`/`pk` 声明为 `temp` 临时参数，首次调用弹框询问）、`translate.lua`（5 家在线翻译——alibaba / bing / caiyun / iciba / iflyrec，从 NoteSerial 的 `lite_translators.py` 移植；爱词霸要 MD5 + AES-128-ECB，走 C 侧的 `crypto` 模块（原先自带纯 Lua 实现，已删）；同时是标准 `annotate` 插件，头部 `-- ==LuaPlugin==` 声明「翻译/翻译选中文本」菜单与 `translator/from/to` 参数，默认必应英译中）。`lua/plugins/` 下的 `*.lua` 只要带 `-- ==LuaPlugin==` 头部就会随资源包部署到 `script\plugins\` 并被登记（普通 `@param` 在设置抽屉里配置并存进 `plugins.json`，带 `temp` 的临时参数按 Lua 虚拟机首次调用时弹框询问）；`lua/plugins/annotate/` 已删除，内置「手写标注」由宿主提供，不再需要插件文件。插件格式规范与完整示例见 `lua/Plugin.md`，各脚本用法写在各自文件头 |
 | `lua/tests/` | **脚本侧自测**，一个模块一个文件（`bytes_test.lua` / `json_test.lua` / `regex_test.lua` / `sys_test.lua` / `serial_test.lua` / `http_test.lua`），各自打 `ALL OK` 或 `FAILS n`。**不进资源包**（只留在仓库）：要跑就手动拷到 `script\tests\` 在串口页选中，或按 `lua/tests/README.md` 里那几十行 `main` 拼一个控制台宿主（`lua_ext_open` → `lua_ext_run` → 循环 `lua_ext_pump`；`--harness` 是 GUI 注入版，不是这个用途）。改完 `lua/ext/` 里的实现就跑一遍对应文件；约定与统计见 `lua/tests/README.md` |
 | `lua/resource/` | **随 exe 打包的脚本文档资源**：`make_pack.py`（把 `lua/api` + `lua/examples` + `lua/plugins` 压成 raw DEFLATE，产出 **`assets/lua.pak`**；源文件摘要存 `lua/resource/.lua_pack.digest`，**没变就直接退出不重打**，该摘要文件不入库）、`lua_pack.c/.h`（用 **`FindResourceW(h, L"LUA_PACK", RT_RCDATA)`** 从 exe 资源段取包，**按文件增量**部署到 `%LOCALAPPDATA%\CIMTools\script\`，清单是 `script\.lua-pack.txt`）。资源声明在 `assets/app.rc`。改了 `lua/api`、`lua/examples` 或 `lua/plugins` 不必手动做什么：`Makefile` 的 `pack` 目标与 `tools/build_app.sh` 都会跑 `make_pack.py`，没变就跳过 |
 | `curl/` | **libcurl 8.24.0 源码 + 异步 HTTP 客户端**。`lib/` 是 libcurl 本体（含**手工维护的 `curl_config.h`**，由 curl 自己的 CMake 在 MSVC 下生成，**构建时不跑 CMake**）；`src/` 是 curl 命令行工具源码，**不参与编译**；`ext/` 是本工程封装的 `httpx`（libuv 事件循环 + curl multi）；`examples/` / `tests/` 是能独立编成控制台 exe 的例子与自测；`README.md` 是编译条件与线程模型的完整说明 |
@@ -284,8 +285,11 @@ copy / pin / close，两行及以上竖排且贴右上角对齐、上→下 clos
   路径排序、最多 128 个、读前 32 KiB），解析 `-- ==LuaPlugin==` … `-- ==/LuaPlugin==` 头部：
   `@name`（必需）、`@version`/`@author`/`@description`/`@namespace`、`@type`（逗号分隔多类型，
   当前支持 `annotate`）、`@menu[:类型] "菜单/路径":"函数名"`、`@param[:名] 类型[:约束]
-  [default=值] 说明`（`str`/`int`/`float`/`bool`/`enum:候选1,候选2`，int/float 可写
-  `a..b`/`a~b` 范围）；缺 `@name`/`@type`/结束标记的文件静默忽略。格式完整说明见
+  [default=值] [temp] 说明`（`str`/`int`/`float`/`bool`/`enum:候选1,候选2`，int/float 可写
+  `a..b`/`a~b` 范围；独立单词 `temp`/`temporary`/`临时` 标记临时参数——不进取设置抽屉，
+  首次调用时按当前 Lua 虚拟机弹框询问并记在 VM registry 表 `plugin_temp_params` 里，随 VM
+  销毁）；缺 `@name`/`@type`/结束标记的文件静默忽略。另导出 `lua_plugin_param_normalize` /
+  `lua_plugin_param_default_text` / `lua_plugin_runtime_ensure` / `lua_plugin_temp_get/set/missing`。格式完整说明见
   `lua/Plugin.md`。调用走 `lua_plugin_call_async`：懒加载插件脚本（模块返回值缓存进
   registry，≤32 个；函数名按 `.` 查模块表再回退全局表），把入口函数塞进 `sys.task` 协程
   `pcall(fn, input, params)`，结果写进 box；`lua_plugin_tick` 每帧推进 `lua_ext_pump` 并检查
@@ -297,9 +301,13 @@ copy / pin / close，两行及以上竖排且贴右上角对齐、上→下 clos
   拆层、同标签合并、最多 160 节点 / 96 指令）、参数编辑值、阶段 `NONE/READ/RUN` 与
   `request/start/end/plugin/action`。`annot_session_begin` 记录选区与请求槽位并打开菜单
   （未扫描完显示「正在扫描插件…」，扫完遍历 `type_annotate` 插件建树，末尾加内置「手写
-  标注」）；选中项若有 `@param` 先开参数对话框（控件按类型选 `cui_input` / `cui_number` /
-  `cui_switch` / `cui_select`，越界或非法阻止提交），无参数或确认后 `ann_start_action`
-  调 `cui_logview_view_read_range` 异步读原文；READ 完成拿 `cui_logview_view_take_range`
+  标注」）；点中插件后 `ann_collect_values` 先凑齐生效值：普通参数读 `plugin_settings_get`
+  （`plugins.json`，缺省用 `@param` 默认值），临时参数读 `lua_plugin_temp_get`；当前 VM 仍缺
+  临时参数时 `lua_plugin_temp_missing` 报出缺失项，用 `ann_init_temp_dialog` 只对缺失的临时
+  参数弹「… · 临时参数」对话框（控件按类型选 `cui_input` / `cui_number` / `cui_switch` /
+  `cui_select`，字符串不能为空、越界/非法阻止提交；确认后 `lua_plugin_temp_set` 记进 VM），
+  都齐了直接 `ann_start_action`（普通参数不再每次弹框）调 `cui_logview_view_read_range`
+  异步读原文；READ 完成拿 `cui_logview_view_take_range`
   调 `lua_plugin_call_async`，RUN 阶段轮询结果：返回字符串建卡片（第二项为区间数组时
   各区间加上选区起始字节位置换算绝对坐标后 `cui_logview_view_annotation_set_card_ranges`，
   否则 `set_card` 整段画波浪线），返回 nil / 报错弹「标注失败」对话框（透传插件第二返回

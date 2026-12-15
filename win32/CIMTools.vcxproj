@@ -125,6 +125,7 @@
     <ClCompile Include="..\src\lua_plugin.c" />
     <ClCompile Include="..\src\appconfig.c" />
     <ClCompile Include="..\src\lexer_settings.c" />
+    <ClCompile Include="..\src\plugin_settings.c" />
     <ClCompile Include="..\src\main.c" />
     <ClCompile Include="..\src\rawlog.c" />
     <ClCompile Include="..\src\uartview\uartview.c" />
@@ -357,6 +358,7 @@
     <ClInclude Include="..\src\lua_plugin.h" />
     <ClInclude Include="..\src\appconfig.h" />
     <ClInclude Include="..\src\lexer_settings.h" />
+    <ClInclude Include="..\src\plugin_settings.h" />
     <ClInclude Include="..\src\uartview\uartview.h" />
     <ClInclude Include="..\src\uartview\uartview_internal.h" />
     <ClInclude Include="..\pcre2\include\pcre2.h" />

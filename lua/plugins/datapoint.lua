@@ -1,3 +1,15 @@
+-- ==LuaPlugin==
+-- @name 数据点解析
+-- @version 1.0
+-- @author CUI-Serial
+-- @description 按接口域名与产品 Key 拉取数据点定义，把选中的十六进制数据解析为 JSON
+-- @namespace datapoint.plugin
+-- @type annotate
+-- @menu:annotate "数据点/解析选中Hex":"annotate_hex"
+-- @param:api str temp 接口域名（例：api.gizwits.com）
+-- @param:pk str temp 产品 Key
+-- ==/LuaPlugin==
+
 -- ============================================================================
 --  datapoint.lua —— 数据点解析插件
 -- ----------------------------------------------------------------------------
@@ -567,6 +579,22 @@ function datapoint.query(api, pk, hex)
     local defs, err = datapoint.defs(api, pk)
     if not defs then return nil, err end
     return datapoint.decode_hex(defs, hex)
+end
+
+-- ===========================================================================
+--  六·补、标注插件入口
+-- ===========================================================================
+-- 选中一段十六进制数据点文本（可含空格/换行、0x 前缀）；api 与 pk 都声明为
+-- temp 临时参数：宿主在当前 Lua 虚拟机首次调用时弹框询问并记在 VM 里，
+-- 同一 VM 内后续调用不再询问。
+function datapoint.annotate_hex(input, params)
+    local api = params and params.api or ""
+    local pk = params and params.pk or ""
+    local hex = tostring(input or "")
+    if hex:gsub("%s+", "") == "" then return nil, "选中的文本是空的" end
+    local obj, err = datapoint.query(api, pk, hex)
+    if not obj then return nil, tostring(err) end
+    return json.encode(obj, { indent = 2 })
 end
 
 -- ===========================================================================

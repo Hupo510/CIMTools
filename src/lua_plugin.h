@@ -42,6 +42,7 @@ extern "C" {
 #define LP_PARAM_ENUM_MAX 8
 #define LP_PARAM_ENUM_CAP 32
 #define LP_PARAMS_MAX    16
+#define LP_PARAM_VALUE_CAP 128
 #define LP_REL_PATH_CAP  260
 #define LP_PATH_CAP      1024
 
@@ -58,6 +59,9 @@ typedef enum lua_plugin_param_type {
 typedef struct {
     char name[LP_PARAM_NAME_CAP];
     lua_plugin_param_type type;
+    bool temporary;                      /* @param 行带 temp：临时参数，不进取设置抽屉，
+                                          * 由调用方（标注会话）在当前 Lua 虚拟机首次调用时
+                                          * 弹框询问，并记进该 VM（随 VM 销毁） */
     char spec[LP_PARAM_SPEC_CAP];        /* 类型冒号后的原始文本（范围/枚举） */
     char enum_values[LP_PARAM_ENUM_MAX][LP_PARAM_ENUM_CAP];
     int enum_count;
@@ -127,6 +131,26 @@ bool lua_plugin_registry_ready(void);
 int lua_plugin_registry_count(void);
 const lua_plugin *lua_plugin_registry_at(int index);
 const char *lua_plugin_registry_error(void);
+
+/* ---- 参数值工具 ---- */
+/* 按参数类型与约束校验并规范化一段值文本（str 原样；enum 必须是候选值之一；
+ * int/float 解析数字并检查 @param 声明的范围；bool 接受 true/false/1/0/yes/no/
+ * on/off 并规范成 true/false）。成功返回 true 并把规范化文本写进 out。 */
+bool lua_plugin_param_normalize(const lua_plugin_param *pr, const char *value,
+                                char *out, size_t cap);
+/* 参数没有任何已存值时使用的文本：@param 声明的 default，否则类型零值
+ * （str 空串、int/float 0、bool false、enum 首项）。 */
+void lua_plugin_param_default_text(const lua_plugin_param *pr, char *out, size_t cap);
+
+/* ---- 临时参数（保存在 Lua 虚拟机内，随 VM 销毁） ----
+ * 运行时 VM 是懒创建的；临时参数挂在 VM 的 registry 表里，因此同一进程里
+ * 换一台 VM（重建/重启）就算新的"首次"，需要重新询问；VM 关闭时一起销毁。 */
+bool lua_plugin_runtime_ensure(char *err, size_t errcap);
+bool lua_plugin_temp_get(const lua_plugin *pl, const char *name, char *out, size_t cap);
+bool lua_plugin_temp_set(const lua_plugin *pl, const char *name, const char *value);
+/* 按 params 下标填 missing[]（每个临时参数缺没缺），返回缺失个数；VM 创建
+ * 失败返回 -1。missing 容量至少为 LP_PARAMS_MAX。 */
+int lua_plugin_temp_missing(const lua_plugin *pl, bool *missing);
 
 /* ---- 异步执行（UI 线程） ---- */
 /* 发起调用：input 是长度计数的原始字节（不要求 NUL 结尾）。成功返回 true 后

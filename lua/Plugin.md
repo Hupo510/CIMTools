@@ -45,7 +45,7 @@ CIMTools 的插件是一组放在固定目录下的 `.lua` 脚本。程序启动
 | `@namespace` | 可选 | 命名空间，辅助唯一性（例如 `translate.plugin`） |
 | `@type` | 必需 | 插件类型，多个类型用英文逗号分隔（如 `annotate,export`）。当前支持的调用类型只有 `annotate`（日志标注） |
 | `@menu` | 标注插件必需 | 菜单条目，可写多行；格式见下 |
-| `@param` | 可选 | 调用时传给入口函数的参数声明，可写多行；格式见下 |
+| `@param` | 可选 | 调用时传给入口函数的参数声明，可写多行：普通参数在"设置 → 插件参数…"抽屉里配置并存进 `plugins.json`，带 `temp` 标记的是临时参数（首次调用时弹框询问、记在 Lua 虚拟机里）；格式见下 |
 
 > 头部必须同时具备 `@name`、至少一个 `@type` 以及结束标记 `-- ==/LuaPlugin==`，
 > 否则该文件会被当作普通脚本跳过。
@@ -99,9 +99,43 @@ CIMTools 的插件是一组放在固定目录下的 `.lua` 脚本。程序启动
      值之一；`int`/`float` 写数字。
    - 类型 token 之后、`default=` 之后剩下的所有文本都是参数说明（显示在控件上方
      的标签上）。
-   - 调用带 `@param` 的菜单项时，宿主会先弹出参数对话框（默认值已预填，可修改，
-     超出范围或格式错误会阻止提交），确认后才调用入口函数；没有 `@param` 的菜单项
-     直接调用。
+   - **临时参数**：在参数行里加一个独立单词 `temp`（也可写 `temporary` / `临时`），
+     这个参数就是临时参数。例如：
+
+     ```lua
+     -- @param:api str temp 接口域名（例：api.gizwits.com）
+     -- @param:region enum:cn,us default=us temp 区域
+     ```
+
+     - 临时参数**不在设置抽屉里编辑**（"设置 → 插件参数…"里只列出一行提示
+       "临时参数，首次调用时询问"）。
+     - 在选中文本的右键菜单（或 `Ctrl+Shift+A`）里点中带临时参数的插件时，如果
+       当前插件 Lua 虚拟机里还没有该参数的记录，宿主会先弹出"临时参数"对话框，
+       只问缺失的那几个（`default` 已预填）；确认后值记进这个 Lua 虚拟机内部，
+       同一虚拟机内后续调用直接复用、不再询问；虚拟机销毁/重建后重新询问。
+     - 临时参数**不会**写入 `plugins.json`。
+     - 字符串类临时参数提交时不能为空（会提示"请填写参数「…」"）；int/float/enum
+       仍按声明的范围/候选值校验。
+   - **普通参数（没有 `temp` 标记）**：在导航栏"设置 → 插件参数…"抽屉里编辑
+     （左侧 `cui_nav_item` 选插件、右侧改该插件的参数），修改后自动保存到
+     `%LOCALAPPDATA%\CIMTools\plugins.json`（去抖 250 ms，
+     关闭抽屉时补写）。调用插件时直接使用保存的值；没保存过就用 `default`，再没有
+     就用类型零值（str 空串、int/float 0、bool false、enum 首项）。**调用时不再弹
+     参数对话框**，超出范围/非法的存储值按"没设置"回退默认值。
+   - `plugins.json` 结构（值按 `@param` 类型存成 JSON 的 string / integer / real /
+     bool）：
+
+     ```json
+     {
+       "version": 1,
+       "plugins": {
+         "translate.plugin": { "translator": "bing", "from": "en", "to": "zh" }
+       }
+     }
+     ```
+
+     插件键优先用 `@namespace`，没有 `@namespace` 时用相对 `plugins` 根目录的路径
+     （`/` 分隔）。修改 `plugins.json` 后重启程序生效。
 
    示例：
 
@@ -110,6 +144,7 @@ CIMTools 的插件是一组放在固定目录下的 `.lua` 脚本。程序启动
    -- @param:lang enum:auto,zh,en default=auto 目标语言
    -- @param:verbose bool default=false 输出详细日志
    -- @param:prefix str default="note: " 标注前缀
+   -- @param:api str temp 接口域名（临时参数：首次调用时询问，不进取设置页）
    ```
 
 ---
@@ -136,6 +171,9 @@ CIMTools 的插件是一组放在固定目录下的 `.lua` 脚本。程序启动
   end
   ```
 
+- 临时参数（`temp`）保存在插件 Lua 虚拟机的 registry 表里，键是
+  `@namespace`（缺省相对路径）+ 参数名；值不会落盘，虚拟机关闭时随之销毁，因此
+  不同虚拟机（或重建后的虚拟机）各自需要重新询问一次。
 - 返回值：见下一节的 `annotate` 类型约定；宿主会释放返回值，不需要自己清理。
 - 调用以 `pcall` 包裹：脚本抛错会被捕获并作为失败原因显示，不会崩溃。
 
@@ -216,7 +254,41 @@ return {
 
 ---
 
-## 四、完整示例：翻译插件（`lua/plugins/translate.lua`）
+## 四、参数设置与临时参数
+
+- **设置页面**：导航栏左下角"设置"→「插件参数…」打开右侧抽屉（720 宽）。插件目录
+  后台扫描完成后，抽屉左右分栏：左侧 `cui_nav_item` 列表（`cui_scroll` id `ps.nav`）
+  列出每个"声明过 `@param` 的插件"，点击切换；右侧独立滚动区（`ps.detail`）显示选中
+  插件的名称、相对路径·版本、描述和参数——普通参数按类型显示输入框 / 数字框 / 开关 /
+  下拉框（与 `@param` 的类型一一对应），临时参数只显示一行"（临时参数，首次调用时
+  询问）"提示；插件只有临时参数时也会出现在左侧列表里。切换插件时右侧自动回到顶部。
+- **落盘位置**：`%LOCALAPPDATA%\CIMTools\plugins.json`；`CIM_CONFIG_DIR` 环境变量
+  同样会改变配置目录（调试/验收用）。文件不存在或字段非法都按默认值处理。
+- **临时参数**：由 `@param` 行里的 `temp` 关键字声明；首次调用（按 Lua 虚拟机计）
+  时在标注流程里弹框询问，确认后记录在该虚拟机内部，随虚拟机销毁。
+
+### 示例：数据点解析插件（`lua/plugins/datapoint.lua`）
+
+`lua/plugins/datapoint.lua` 头部把接口域名与产品 Key 声明为临时参数：
+
+```lua
+-- @name 数据点解析
+-- @namespace datapoint.plugin
+-- @type annotate
+-- @menu:annotate "数据点/解析选中Hex":"annotate_hex"
+-- @param:api str temp 接口域名（例：api.gizwits.com）
+-- @param:pk str temp 产品 Key
+```
+
+在日志里选中一段十六进制数据 → 右键"标注"→「数据点 → 解析选中Hex」：首次调用时
+弹出"数据点解析 · 临时参数"对话框填写 api 和 pk，确认后把选中的 Hex 交给
+`datapoint.annotate_hex` 在线拉取数据点定义并解析，结果以 JSON 文本作为标注卡片；
+同一运行期间再次解析不再询问 api/pk。两个参数都不会出现在设置抽屉的可编辑项里，
+也不会写进 `plugins.json`。
+
+---
+
+## 五、完整示例：翻译插件（`lua/plugins/translate.lua`）
 
 `lua/plugins/translate.lua` 既是可被终端/脚本 `dofile` 的翻译模块，也是一个标准
 的 `annotate` 插件：
@@ -236,8 +308,9 @@ return {
 -- ==/LuaPlugin==
 ```
 
-选中文本点"翻译 → 翻译选中文本"后：弹出参数对话框（默认 `bing / en / zh`），
-确认后宿主读取选中原文并调用：
+`translator` / `from` / `to` 都是普通参数：在"设置 → 插件参数…"里按需修改并保存到
+`plugins.json`（不修改就使用声明的默认值 `bing / en / zh`）。选中文本点"翻译 → 翻译
+选中文本"后不再弹参数框，宿主直接读取选中原文并调用：
 
 ```lua
 local text, err = translate.translate_text(input, {
@@ -250,12 +323,13 @@ if text == nil then return nil, tostring(err) end
 return text
 ```
 
-只要参数对话框保持默认（`bing / en / zh`），就是"必应英译中"；把源语言/目标语言改成
-其他选项即可翻译成对应语言，把服务商换成 `iciba` / `alibaba` 等即可切换翻译服务。
+只要设置保持默认（`bing / en / zh`），就是"必应英译中"；在设置抽屉里把源语言/目标
+语言改成其他选项即可翻译成对应语言，把服务商换成 `iciba` / `alibaba` 等即可切换
+翻译服务（修改后下次调用生效，无需重启）。
 
 ---
 
-## 五、编写与调试提示
+## 六、编写与调试提示
 
 - 修改插件文件后重新启动程序（或重新加载页面）即可生效；插件目录的扫描只在启动
   时做一次。
