@@ -236,7 +236,7 @@ main()
   - 下划线：`lv_rows_paint` 里 `lv_annotations_marks(v, c->start)`，bit0 画直线，
     bit1 画正弦小波浪（周期 7 DIP、振幅 1 DIP），由专用 `lv_draw_wave_1px` 按物理
     像素列做 4×4 子采样面积覆盖率绘制；相位按全局 x 对齐，颜色走
-    `v->appearance.theme.annotation_wave`（深色 `#7ee38f` / 浅色 `#3ec077`）。
+    `v->appearance.theme.annotation_wave`（深色 `#7ee38f` / 浅色 `#1a7f37`，浅色底用更深绿保证对比度）。
     单像素线专用绘制：
     - CUI 新增 `cui_draw_pixel_samples`（`cui/src/cui_draw.c`）：按整数物理像素
       坐标直接填充 1×1 实心方块，无羽化扩展、不经过 UI 坐标取整；`coverage`
@@ -248,6 +248,8 @@ main()
       加宽/发糊），主体像素按主题原色实心输出。
     - `lv_draw_link_1px`：沿主轴逐列（陡线逐行）在候选像素内 4×4 子采样统计到
       线段的距离 ≤ 0.5px 的覆盖率，同样恒为 1 像素宽、主体原色、边缘平滑。
+      水平/垂直连接线（副轴差 < 0.25 物理像素）会把线中心吸附到像素中心
+      （`floor + 0.5`），避免线落在像素边界上时两侧各 50% 覆盖而显示成 2 像素。
     效果对齐参考线（细、连续、柔和但清晰），纯黑/纯白可保持完整对比度。
     同段可同时有两种标记（掩码 3）。
   - 旧式 hover tooltip 拼装**跳过卡片**（`lv_annotations_tooltip` 里 `if (n->card) continue`）：

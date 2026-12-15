@@ -916,7 +916,7 @@ void cui_logview_theme_light(cui_logview_theme *t) {
     t->selection = CUI_RGB(0xadd6ff); t->caret = CUI_RGB(0x000000);
     t->scrollbar = CUI_RGB(0xeeeeee); t->thumb = CUI_RGB(0x9aa4af);
     t->search = CUI_RGB(0xffedab); t->current_search = CUI_RGB(0xf0bd54);
-    t->annotation = CUI_RGB(0x0969da); t->annotation_wave = CUI_RGB(0x3ec077);
+    t->annotation = CUI_RGB(0x0969da); t->annotation_wave = CUI_RGB(0x1a7f37);   /* 浅色底：深绿，保证对比度 */
     t->tooltip_background = CUI_RGB(0xf3f5f7); t->tooltip_foreground = CUI_RGB(0x24292f);
 }
 
@@ -2021,12 +2021,23 @@ static void lv_draw_wave_1px(cui_ctx *ui, float left, float right, float origin_
 /* 专用绘制：单像素连接线（波浪线 → 卡片）。
  * 沿主轴逐列（陡线逐行）在候选像素内做 4×4 子采样，统计到线段的距离 ≤ 0.5px
  * 的面积覆盖率：恒为 1 物理像素宽、不增粗，主体原色、边缘线性覆盖率柔和过渡，
- * 与波浪线同一套光栅标准。 */
+ * 与波浪线同一套光栅标准。
+ * 水平/垂直连接线先把线中心吸附到物理像素中心（floor + 0.5）：若线恰好压在
+ * 像素边界上，距离 ≤0.5px 会把左右/上下各一列都算成约 50% 覆盖，视觉上变成
+ * 2 个像素；吸附到像素中心后只有一列 coverage=1、邻列为 0，严格 1 像素。 */
 static void lv_draw_link_1px(cui_ctx *ui, cui_vec2 a, cui_vec2 b, cui_color color) {
     float scale = cui_dpi_scale(ui);
     if (scale <= 0) return;
     float ax = a.x * scale, ay = a.y * scale;
     float bx = b.x * scale, by = b.y * scale;
+    if (fabsf(bx - ax) < 0.25f) {
+        float sx = floorf((ax + bx) * 0.5f) + 0.5f;
+        ax = bx = sx;
+    }
+    if (fabsf(by - ay) < 0.25f) {
+        float sy = floorf((ay + by) * 0.5f) + 0.5f;
+        ay = by = sy;
+    }
     int x0 = (int)floorf(fminf(ax, bx)) - 1;
     int x1 = (int)ceilf(fmaxf(ax, bx)) + 1;
     int y0 = (int)floorf(fminf(ay, by)) - 1;
