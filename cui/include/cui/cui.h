@@ -5258,6 +5258,14 @@ CUI_API void cui_draw_rect_gradient(cui_ctx *ui, cui_rect r, cui_corners radius,
 CUI_API void cui_draw_shadow(cui_ctx *ui, cui_rect r, cui_corners radius, float blur, float spread, cui_vec2 offset, cui_color color);
 CUI_API void cui_draw_line(cui_ctx *ui, cui_vec2 a, cui_vec2 b, float thickness, cui_color color);
 CUI_API void cui_draw_polyline(cui_ctx *ui, const cui_vec2 *points, int count, float thickness, cui_color color, bool closed);
+/* 物理像素采样点：直接按整数物理像素坐标填充 1×1 实心像素方块，无羽化、
+ * 无变换；coverage 是 0..1 覆盖率（仅用于单像素线的边缘平滑过渡，1 表示
+ * 按颜色原值实心输出，不通过整体压 alpha 来变细）。 */
+typedef struct cui_pixel_sample {
+    int x, y;          /* 物理像素坐标（像素左上角） */
+    float coverage;    /* 0..1 覆盖率 */
+} cui_pixel_sample;
+CUI_API void cui_draw_pixel_samples(cui_ctx *ui, const cui_pixel_sample *samples, int count, cui_color color);
 CUI_API void cui_draw_polygon(cui_ctx *ui, const cui_vec2 *points, int count, cui_color color);   /* 凸 */
 CUI_API void cui_draw_circle(cui_ctx *ui, cui_vec2 center, float radius, cui_color color);
 CUI_API void cui_draw_arc(cui_ctx *ui, cui_vec2 center, float radius, float a0, float a1, float thickness, cui_color color);

@@ -711,6 +711,66 @@ void cui_draw_polyline(cui_ctx *ui, const cui_vec2 *pts, int n, float thick, cui
 }
 
 /**
+ * @brief 按整数物理像素坐标批量填充 1×1 实心像素方块。
+ *
+ * 用于自绘单像素细线：每个采样点对应一个物理像素格，坐标不再经 UI 缩放
+ * 或变换取整，直接输出整数像素边界上的实心四边形，因此不会产生位置模糊；
+ * 不做羽化扩展，coverage 仅乘到颜色 alpha 上做像素级覆盖率（1 时按原色
+ * 输出，不通过整体降 alpha 把线压细）。重复/相邻像素由调用方自行合并。
+ *
+ * @param ui 上下文，非空
+ * @param samples 像素采样点数组，物理像素坐标，借用，长度不少于 count
+ * @param count 采样点数；<= 0 时返回
+ * @param color 颜色，可为主题 token；会被全局变换透明度合成
+ * @note 会跳过与当前裁剪区不相交的采样点；裁剪坐标同样是物理像素
+ */
+void cui_draw_pixel_samples(cui_ctx *ui, const cui_pixel_sample *samples, int count, cui_color col) {
+    if (count <= 0) return;
+    col = cui_color_of(ui, col);
+    if (col.a == 0) return;
+    cui_xform x = cui__xf(ui);
+    col = cui__xa(col, x.alpha);
+    if (col.a == 0) return;
+    /* 先统计可见点，再一次性预留，避免为裁剪外像素占顶点。 */
+    int vis = 0;
+    for (int i = 0; i < count; i++) {
+        float cov = samples[i].coverage;
+        if (cov <= 0.0f) continue;
+        if (cov < 0.999f && (uint8_t)((float)col.a * (cov > 1.0f ? 1.0f : cov) + 0.5f) == 0) continue;
+        float fx = (float)samples[i].x, fy = (float)samples[i].y;
+        if (cui__clip_rejects(ui, fx, fy, fx + 1.0f, fy + 1.0f)) continue;
+        vis++;
+    }
+    if (vis <= 0) return;
+    cui__set_texture(ui, 0);
+    uint32_t base;
+    cui_vertex *v = cui__reserve(ui, vis * 4, vis * 6, &base);
+    uint32_t *ix = cui__idx(ui, vis * 6);
+    int out = 0;
+    for (int i = 0; i < count; i++) {
+        float cov = samples[i].coverage;
+        if (cov <= 0.0f) continue;
+        if (cov > 1.0f) cov = 1.0f;
+        float fx = (float)samples[i].x, fy = (float)samples[i].y;
+        if (cui__clip_rejects(ui, fx, fy, fx + 1.0f, fy + 1.0f)) continue;
+        cui_color c = col;
+        if (cov < 0.999f) {
+            /* 仅边缘覆盖率做平滑；整数覆盖率保持原色字节不变。 */
+            c.a = (uint8_t)((float)col.a * cov + 0.5f);
+        }
+        cui_vertex *q = &v[out * 4];
+        cui__solid_vertex(&q[0], fx,        fy,        c);
+        cui__solid_vertex(&q[1], fx + 1.0f, fy,        c);
+        cui__solid_vertex(&q[2], fx + 1.0f, fy + 1.0f, c);
+        cui__solid_vertex(&q[3], fx,        fy + 1.0f, c);
+        uint32_t b = base + (uint32_t)out * 4;
+        ix[out * 6 + 0] = b;     ix[out * 6 + 1] = b + 1; ix[out * 6 + 2] = b + 2;
+        ix[out * 6 + 3] = b;     ix[out * 6 + 4] = b + 2; ix[out * 6 + 5] = b + 3;
+        out++;
+    }
+}
+
+/**
  * @brief 画两点之间的线段，是折线在 n=2 时的特例。
  *
  * @param ui 上下文，非空

@@ -1952,14 +1952,143 @@ static void lv_progress_paint(cui_ctx *ui, cui_rect rect, cui_logview_view *v) {
  *  长行裁掉右边缘；备注下划线画在选区之下则看不见。4.5 这一层是因为选区
  *  必然整块覆盖 3，不补一层的话"选中一段"就等于把这段的命中标记删掉。
  * -------------------------------------------------------------------------*/
-/* 亚像素细线的视觉粗细：光栅上任何线至少占 1 物理像素，0.1/0.3 物理像素
- * 只能靠不透明度表达。直接按线宽线性乘 alpha 会让 0.1px 只剩 10%，连纯黑/
- * 纯白都显得很弱；这里用 0.4 次幂压缩（0.1→0.40、0.3→0.62），既保留细线
- * 的轻微感，又保证颜色有足够对比，且不再做硬边锐化（避免显得又粗又重）。 */
-static float lv_thin_alpha(float phys_px) {
-    if (phys_px >= 1.0f) return 1.0f;
-    if (phys_px <= 0.02f) return 0.02f;
-    return powf(phys_px, 0.4f);
+/* 单像素线光栅化工具：4×4 子采样 + 距离场覆盖率，得到真实的 1 物理像素宽
+ * 线段面积覆盖率（0..1）。主体像素 coverage=1 按主题原色输出，边缘像素按
+ * 实际覆盖率与背景自然过渡（线性 alpha，不做 gamma 提亮，避免把线“加宽”），
+ * 观感是细而连续、柔和的单像素线。坐标均为物理像素连续坐标（像素边为整数）。 */
+#define LV_LINE_SS 4
+#define LV_LINE_SS_INV (1.0f / ((float)(LV_LINE_SS * LV_LINE_SS)))
+#define LV_LINE_W (0.5f)   /* 1 物理像素线宽的一半（半径） */
+
+static float lv_dist_point_seg(float px, float py, float ax, float ay, float bx, float by) {
+    float vx = bx - ax, vy = by - ay;
+    float l2 = vx * vx + vy * vy;
+    float t = l2 > 1e-8f ? ((px - ax) * vx + (py - ay) * vy) / l2 : 0.0f;
+    if (t < 0.0f) t = 0.0f;
+    if (t > 1.0f) t = 1.0f;
+    float dx = px - (ax + vx * t), dy = py - (ay + vy * t);
+    return sqrtf(dx * dx + dy * dy);
+}
+
+/* 专用绘制：单像素波浪下划线。
+ * 按物理像素列在波峰/波谷附近逐像素做 4×4 子采样，用“采样点到正弦曲线的
+ * 垂直距离 ≤ 线宽一半”统计面积覆盖率：线宽严格 1 物理像素、不增粗，边缘
+ * 柔和过渡（线性覆盖率），主体按主题原色实心输出。相位按全局 x 连续，跨
+ * 字素自然衔接。 */
+static void lv_draw_wave_1px(cui_ctx *ui, float left, float right, float origin_x,
+                             float base, float amp, float period, cui_color color) {
+    if (right <= left) return;
+    float scale = cui_dpi_scale(ui);
+    if (scale <= 0) return;
+    int px0 = (int)floorf(left * scale);
+    int px1 = (int)floorf(right * scale);
+    if (px1 <= px0) px1 = px0 + 1;
+    int cols = px1 - px0;
+    if (cols > 4096) cols = 4096;
+    cui_pixel_sample *sm = cui_frame_alloc(ui, sizeof(cui_pixel_sample) * (size_t)cols * 6);
+    if (!sm) return;
+    const float tau = 6.28318530718f;
+    float k = tau / period;
+    int n = 0;
+    for (int i = 0; i < cols; i++) {
+        int col = px0 + i;
+        float xc_log = ((float)col + 0.5f) / scale;
+        float yc_phys = (base + sinf((xc_log - origin_x) * k) * amp) * scale;
+        int row_c = (int)floorf(yc_phys);
+        /* 一个像素列内曲线纵向最多偏移 |slope|·1px（<1px），取中心行上下各 2 行。 */
+        for (int ry = row_c - 2; ry <= row_c + 2; ry++) {
+            float cov = 0.0f;
+            for (int sy = 0; sy < LV_LINE_SS; sy++) {
+                float py = (float)ry + ((float)sy + 0.5f) / (float)LV_LINE_SS;
+                for (int sx = 0; sx < LV_LINE_SS; sx++) {
+                    float px = (float)col + ((float)sx + 0.5f) / (float)LV_LINE_SS;
+                    float phase = (px / scale - origin_x) * k;
+                    float yphys = (base + sinf(phase) * amp) * scale;
+                    float slope = amp * k * cosf(phase);
+                    float dist = fabsf(py - yphys) / sqrtf(1.0f + slope * slope);
+                    if (dist <= LV_LINE_W) cov += LV_LINE_SS_INV;
+                }
+            }
+            if (cov > 0.001f) {
+                if (cov > 1.0f) cov = 1.0f;
+                sm[n++] = (cui_pixel_sample){ col, ry, cov };
+            }
+        }
+    }
+    if (n > 0) cui_draw_pixel_samples(ui, sm, n, color);
+}
+
+/* 专用绘制：单像素连接线（波浪线 → 卡片）。
+ * 沿主轴逐列（陡线逐行）在候选像素内做 4×4 子采样，统计到线段的距离 ≤ 0.5px
+ * 的面积覆盖率：恒为 1 物理像素宽、不增粗，主体原色、边缘线性覆盖率柔和过渡，
+ * 与波浪线同一套光栅标准。 */
+static void lv_draw_link_1px(cui_ctx *ui, cui_vec2 a, cui_vec2 b, cui_color color) {
+    float scale = cui_dpi_scale(ui);
+    if (scale <= 0) return;
+    float ax = a.x * scale, ay = a.y * scale;
+    float bx = b.x * scale, by = b.y * scale;
+    int x0 = (int)floorf(fminf(ax, bx)) - 1;
+    int x1 = (int)ceilf(fmaxf(ax, bx)) + 1;
+    int y0 = (int)floorf(fminf(ay, by)) - 1;
+    int y1 = (int)ceilf(fmaxf(ay, by)) + 1;
+    int cols = x1 - x0, rows = y1 - y0;
+    if (cols <= 0 || rows <= 0) return;
+    bool xmajor = fabsf(bx - ax) >= fabsf(by - ay);
+    int major = xmajor ? cols : rows;
+    if (major > 8192) major = 8192;
+    cui_pixel_sample *sm = cui_frame_alloc(ui, sizeof(cui_pixel_sample) * (size_t)major * 6);
+    if (!sm) return;
+    int n = 0;
+    if (xmajor) {
+        for (int x = x0; x < x1 && x < x0 + major; x++) {
+            float t = fabsf(bx - ax) > 1e-6f ? (((float)x + 0.5f) - ax) / (bx - ax) : 0.0f;
+            if (t < 0.0f) t = 0.0f;
+            if (t > 1.0f) t = 1.0f;
+            float yc = ay + (by - ay) * t;
+            int rc = (int)floorf(yc);
+            for (int ry = rc - 2; ry <= rc + 2; ry++) {
+                if (ry < y0 || ry >= y1) continue;
+                float cov = 0.0f;
+                for (int sy = 0; sy < LV_LINE_SS; sy++) {
+                    float py = (float)ry + ((float)sy + 0.5f) / (float)LV_LINE_SS;
+                    for (int sx = 0; sx < LV_LINE_SS; sx++) {
+                        float px = (float)x + ((float)sx + 0.5f) / (float)LV_LINE_SS;
+                        if (lv_dist_point_seg(px, py, ax, ay, bx, by) <= LV_LINE_W)
+                            cov += LV_LINE_SS_INV;
+                    }
+                }
+                if (cov > 0.001f) {
+                    if (cov > 1.0f) cov = 1.0f;
+                    sm[n++] = (cui_pixel_sample){ x, ry, cov };
+                }
+            }
+        }
+    } else {
+        for (int y = y0; y < y1 && y < y0 + major; y++) {
+            float t = fabsf(by - ay) > 1e-6f ? (((float)y + 0.5f) - ay) / (by - ay) : 0.0f;
+            if (t < 0.0f) t = 0.0f;
+            if (t > 1.0f) t = 1.0f;
+            float xc = ax + (bx - ax) * t;
+            int cc = (int)floorf(xc);
+            for (int rx = cc - 2; rx <= cc + 2; rx++) {
+                if (rx < x0 || rx >= x1) continue;
+                float cov = 0.0f;
+                for (int sy = 0; sy < LV_LINE_SS; sy++) {
+                    float py = (float)y + ((float)sy + 0.5f) / (float)LV_LINE_SS;
+                    for (int sx = 0; sx < LV_LINE_SS; sx++) {
+                        float px = (float)rx + ((float)sx + 0.5f) / (float)LV_LINE_SS;
+                        if (lv_dist_point_seg(px, py, ax, ay, bx, by) <= LV_LINE_W)
+                            cov += LV_LINE_SS_INV;
+                    }
+                }
+                if (cov > 0.001f) {
+                    if (cov > 1.0f) cov = 1.0f;
+                    sm[n++] = (cui_pixel_sample){ rx, y, cov };
+                }
+            }
+        }
+    }
+    if (n > 0) cui_draw_pixel_samples(ui, sm, n, color);
 }
 
 void lv_rows_paint(cui_ctx *ui, cui_logview_view *v, lv_snapshot *s, cui_rect rect, cui_id id) {
@@ -2086,27 +2215,12 @@ void lv_rows_paint(cui_ctx *ui, cui_logview_view *v, lv_snapshot *s, cui_rect re
                 cui_draw_rect(ui, (cui_rect){text_x + c->x, y + s->line_height - pixel, c->width, pixel},
                     CUI_CORNERS(0), v->appearance.theme.annotation);
             if (note_marks & 2u) {
-                /* 平滑小波浪（对照参考图）：周期 7 DIP、振幅 1 DIP，圆润的正弦波；
-                 * 视觉线宽 0.3 物理像素：光栅按 1 物理像素羽化线绘制，粗细由
-                 * lv_thin_alpha(0.3)≈0.62 的不透明度表达（非线性压缩，纯黑/纯白
-                 * 也能保持足够对比），柔和绿色 #7ee38f。相位按正文全局 x 连续，
-                 * 跨字素处首尾自然衔接。 */
+                /* 单像素波浪下划线：周期 7 DIP、振幅 1 DIP 的正弦波，由专用
+                 * 函数按物理像素逐点绘制，线宽严格 1 物理像素、颜色取主题原值。 */
                 float left = text_x + c->x, width = c->width;
                 float base = y + s->line_height - 1.0f - 2.0f * pixel;
-                float amp = 1.0f;
-                const float period = 7.0f;   /* 一个完整波浪 7 DIP */
-                const float tau = 6.28318530718f;
-                int segs = (int)ceilf(width);
-                if (segs < 1) segs = 1;
-                if (segs > 64) segs = 64;
-                cui_vec2 pts[66];
-                for (int j = 0; j <= segs; j++) {
-                    float px = left + width * (float)j / (float)segs;
-                    float phase = (px - text_x) * (tau / period);
-                    pts[j] = (cui_vec2){ px, base + sinf(phase) * amp };
-                }
-                cui_draw_polyline(ui, pts, segs + 1, pixel,
-                                  cui_alpha(v->appearance.theme.annotation_wave, lv_thin_alpha(0.3f)), false);
+                lv_draw_wave_1px(ui, left, left + width, text_x, base, 1.0f, 7.0f,
+                                 v->appearance.theme.annotation_wave);
             }
         }
         /* 光标：只在焦点归我、位置落在本行、且处于"亮"的那 65% 周期时绘制。
@@ -2521,12 +2635,12 @@ static void lv_card_link_geom(cui_logview_view *v, lv_snapshot *s, cui_rect rect
     if (f->link_valid && best < 0.5f) f->link_valid = false;  /* 卡片压在波浪线上：无需连线 */
 }
 
-/* 连接线绘制：视觉 0.1 物理像素细线（1px 羽化几何 + lv_thin_alpha 不透明度），颜色跟随波浪下划线色。 */
+/* 连接线绘制：调用专用单像素连接线函数，线宽 1 物理像素、颜色原值。 */
 static void lv_card_link_paint(cui_ctx *ui, cui_node *n, void *data) {
     (void)n;
     lv_card_link_data *p = data;
     if (!p) return;
-    cui_draw_line(ui, p->a, p->b, p->thick, p->color);
+    lv_draw_link_1px(ui, p->a, p->b, p->color);
 }
 
 /* 自绘：阴影 → 圆角面与描边 → 左侧手柄 → 正文（选区底色 + 文本）→ 右侧按钮。 */
@@ -2770,8 +2884,8 @@ static void lv_card_build(cui_ctx *ui, cui_logview_view *v, lv_card_frame *f,
             if (ld) {
                 ld->a = (cui_vec2){f->link_ax, f->link_ay};
                 ld->b = (cui_vec2){f->link_bx, f->link_by};
-                ld->thick = pixel;   /* 1 物理像素几何，细线视觉由 alpha 控制 */
-                ld->color = cui_alpha(v->appearance.theme.annotation_wave, lv_thin_alpha(0.1f));
+                ld->thick = pixel;   /* 兼容字段：实际线宽固定 1 物理像素 */
+                ld->color = v->appearance.theme.annotation_wave;
                 float minx = fminf(f->link_ax, f->link_bx) - 2;
                 float miny = fminf(f->link_ay, f->link_by) - 2;
                 float bw = fabsf(f->link_bx - f->link_ax) + 4;
