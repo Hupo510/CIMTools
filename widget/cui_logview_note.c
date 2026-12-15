@@ -780,6 +780,7 @@ static void ln_collect_cards(const ln_node *n, uint64_t lo, uint64_t hi,
             lv_annotation_card_ref *r = &out[*count];
             r->id = n->id;
             r->start = n->start;
+            r->end = n->end;
             r->text = n->text ? n->text : "";
             r->pinned = n->pinned;
             r->dx = n->dx;
@@ -804,6 +805,7 @@ bool lv_annotations_card(cui_logview_view *v, uint64_t id, lv_annotation_card_re
     if (!n || !n->card) return false;
     out->id = n->id;
     out->start = n->start;
+    out->end = n->end;
     out->text = n->text ? n->text : "";
     out->pinned = n->pinned;
     out->dx = n->dx;

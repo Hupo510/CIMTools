@@ -629,17 +629,19 @@ static void test_cards(void) {
     lv_annotation_card_ref refs[4];
     memset(refs, 0, sizeof refs);
     OK(lv_annotations_cards(&g_view, 0, 10, refs, 4) == 1, "cards([0,10)) 只命中 start=0 的 4 号");
-    OK(refs[0].id == 4 && refs[0].start == 0 && refs[0].text && strcmp(refs[0].text, "叠在普通备注上") == 0,
-       "card_ref 带 start 与正文");
+    OK(refs[0].id == 4 && refs[0].start == 0 && refs[0].end == 8 &&
+       refs[0].text && strcmp(refs[0].text, "叠在普通备注上") == 0,
+       "card_ref 带 start/end 与正文");
     OK(lv_annotations_cards(&g_view, 0, 25, refs, 4) == 2, "cards([0,25)) 命中 2 张卡片");
-    OK(refs[0].id == 4 && refs[1].id == 1 && refs[1].start == 10, "结果按 start 升序");
+    OK(refs[0].id == 4 && refs[1].id == 1 && refs[1].start == 10 && refs[1].end == 20,
+       "结果按 start 升序");
     OK(lv_annotations_cards(&g_view, 0, 25, refs, 1) == 2, "capacity=1 仍报告总数 2");
     OK(lv_annotations_cards(&g_view, 25, 30, refs, 4) == 0, "区间外 0 张");
     OK(lv_annotations_cards(&g_view, 10, 10, refs, 4) == 0, "空区间 0 张");
 
     /* 单条查询与写回 */
     lv_annotation_card_ref one;
-    OK(lv_annotations_card(&g_view, 1, &one) && one.id == 1 && one.start == 10 &&
+    OK(lv_annotations_card(&g_view, 1, &one) && one.id == 1 && one.start == 10 && one.end == 20 &&
        !one.pinned && one.dx == 0.0f && one.dy == -6.0f, "lv_annotations_card(1) 字段一致");
     OK(!lv_annotations_card(&g_view, 3, &one), "普通备注查不到卡片");
     OK(lv_annotations_card_write(&g_view, 1, true, 12.5f, 20.25f) == CUI_LOGVIEW_OK, "写回 pinned/偏移");

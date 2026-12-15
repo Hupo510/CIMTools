@@ -2077,8 +2077,9 @@ void lv_rows_paint(cui_ctx *ui, cui_logview_view *v, lv_snapshot *s, cui_rect re
                     CUI_CORNERS(0), v->appearance.theme.annotation);
             if (note_marks & 2u) {
                 /* 平滑小波浪（对照参考图）：周期 7 DIP、振幅 1 DIP，圆润的正弦波；
-                 * 线宽 0.75 物理像素，柔和绿色 #59a869。相位按正文全局 x 连续，
-                 * 跨字素处首尾自然衔接。 */
+                 * 线宽 0.5 物理像素（cui__polyline_px 对 <1 像素的线按比例压低
+                 * alpha 再按 1 像素抗锯齿绘制），柔和绿色 #59a869。相位按正文
+                 * 全局 x 连续，跨字素处首尾自然衔接。 */
                 float left = text_x + c->x, width = c->width;
                 float base = y + s->line_height - 1.0f - 2.0f * pixel;
                 float amp = 1.0f;
@@ -2093,7 +2094,7 @@ void lv_rows_paint(cui_ctx *ui, cui_logview_view *v, lv_snapshot *s, cui_rect re
                     float phase = (px - text_x) * (tau / period);
                     pts[j] = (cui_vec2){ px, base + sinf(phase) * amp };
                 }
-                cui_draw_polyline(ui, pts, segs + 1, 0.75f * pixel,
+                cui_draw_polyline(ui, pts, segs + 1, 0.5f * pixel,
                                   v->appearance.theme.annotation_wave, false);
             }
         }
@@ -2226,8 +2227,10 @@ static void lv_paint(cui_ctx *ui, cui_rect rect, void *user) {
  *  左侧 6 点手柄（CUI_ICON_GRIP_VERTICAL，按住拖动，把新偏移写回 note 树）、
  *  中间多行文本（按宽度折行，鼠标拖选 + Ctrl+C）、右侧 close / pin / copy
  *  三个按钮（指针进入卡片才显示，避免平时占满视线）。卡片尺寸尽量紧凑：宽度
- *  刚好包住文字（超长才折行），高度由文字行数决定；右侧高度够就竖排、不够
- *  （1~2 行）则横排。按钮悬停时给简短提示。
+ *  刚好包住文字（超长才折行），高度由文字行数决定；单行时按钮横排，两行及
+ *  以上竖排（竖排按钮高度按卡片高度动态收缩，绝不溢出卡片）。按钮悬停时给
+ *  简短提示。卡片与本卡片的波浪下划线之间画一条 1 物理像素细线，取两者间
+ *  的最短路径，指示标注属于哪段文本。
  *
  *  z 序取 CUI__Z_HOVER：在正文（主树）与 Peek 浮层之上、查找栏（CUI__Z_FIND）
  *  与弹出层/对话框（CUI__Z_LAYER+）之下；卡片不会盖住查找栏或模态框。
@@ -2266,11 +2269,15 @@ typedef struct {
     float line_h;
     int line_count;
     bool truncated;
-    bool btn_vertical;             /* 右侧三个按钮：高度够则竖排，不够则横排 */
+    bool btn_vertical;             /* 右侧三个按钮：单行横排，多行竖排 */
+    float btn_h, btn_gap, btn_icon;/* 竖排时为塞进卡片高度而动态收缩的按钮度量 */
     int text_len;
     const char *text;              /* 帧内存副本：即使本帧删除备注，绘制回调仍安全 */
     cui_text_layout_line *lines;   /* 折行结果（帧内存） */
     bool deleted;                  /* 本帧被 close 按钮删掉，不再绘制 */
+    /* 卡片到底下波浪线的最短连接线（窗口坐标；valid=false 表示不画）。 */
+    bool link_valid;
+    float link_ax, link_ay, link_bx, link_by;
 } lv_card_frame;
 
 /* 交给绘制回调的数据（帧内存，值拷贝语义）。 */
@@ -2286,12 +2293,20 @@ typedef struct {
     const cui_text_layout_line *lines;
     int sel_a, sel_b;
     bool show_buttons;
-    bool btn_vertical;
+    cui_rect btn[3];               /* 三个按钮的窗口坐标矩形（命中与绘制共用，避免错位） */
+    float btn_icon;
     bool pinned;
     bool dragging;
     int hot_button;
     double copied_at;
 } lv_card_paint_data;
+
+/* 连接线节点的绘制数据（窗口坐标）。 */
+typedef struct {
+    cui_vec2 a, b;
+    float thick;
+    cui_color color;
+} lv_card_link_data;
 
 static float lv_card_clamp(float v, float lo, float hi) {
     return v < lo ? lo : (v > hi ? hi : v);
@@ -2312,29 +2327,38 @@ static float lv_card_natural_width(cui_ctx *ui, cui_font font, float size, const
     return best;
 }
 
+/* 计算结果面板（Peek）插入点所在显示行；无面板或未找到返回 -1。 */
+static int lv_card_zone_row(cui_logview_view *v, lv_snapshot *s) {
+    if (!v->find.peek) return -1;
+    for (unsigned i = s->top; i < s->count; i++) {
+        lv_row *rr = &s->rows[i];
+        if (rr->start > v->find.zone_anchor) break;
+        if (rr->start <= v->find.zone_anchor &&
+            (rr->next > v->find.zone_anchor ||
+             (rr->start == rr->end && rr->end == v->find.zone_anchor)))
+            return (int)i;
+    }
+    return -1;
+}
+
+/* 显示行顶部的窗口 y：与 lv_rows_paint 的几何完全一致，并计入 Peek 插入空隙。 */
+static float lv_card_row_top(cui_logview_view *v, lv_snapshot *s, cui_rect rect,
+                             unsigned i, int zone_row) {
+    float y = rect.y + 4 + (float)(i - s->top) * s->line_height;
+    if (zone_row >= 0 && (int)i > zone_row) y += v->find.zone_gap;
+    return y;
+}
+
 /* 找到卡片锚点（start 所在显示行的首字素 x 与行顶 y）。
  * 只接受当前可见的显示行；锚点行滚出视口返回 false（卡片不绘制）。
  * 与 lv_rows_paint 使用同一套行几何：y = rect.y + 4 + (i - top) * line_h，
  * 并补上 Peek 面板在第 zone_row 行之后插入的 zone_gap。 */
 static bool lv_card_anchor(cui_logview_view *v, lv_snapshot *s, cui_rect rect,
                            uint64_t start, float *out_x, float *out_y, int *out_row) {
-    int zone_row = -1;
-    if (v->find.peek) {
-        for (unsigned i = s->top; i < s->count; i++) {
-            lv_row *rr = &s->rows[i];
-            if (rr->start > v->find.zone_anchor) break;
-            if (rr->start <= v->find.zone_anchor &&
-                (rr->next > v->find.zone_anchor ||
-                 (rr->start == rr->end && rr->end == v->find.zone_anchor))) {
-                zone_row = (int)i;
-                break;
-            }
-        }
-    }
+    int zone_row = lv_card_zone_row(v, s);
     float text_x = rect.x + v->gutter;
     for (unsigned i = s->top; i < s->count; i++) {
-        float base_y = rect.y + 4 + (float)(i - s->top) * s->line_height;
-        if (zone_row >= 0 && (int)i > zone_row) base_y += v->find.zone_gap;
+        float base_y = lv_card_row_top(v, s, rect, i, zone_row);
         if (base_y >= rect.y + rect.h) break;
         lv_row *r = &s->rows[i];
         if (r->next > r->start && start >= r->start && start < r->next) {
@@ -2348,10 +2372,11 @@ static bool lv_card_anchor(cui_logview_view *v, lv_snapshot *s, cui_rect rect,
 }
 
 /* 计算卡片的尺寸与位置。宽度先由正文自然宽度决定（不设下限，短文本刚好包住；
- * 只有超过 LV_CARD_MAX_TEXT 才封顶折行），高度 = 折行后的行数 × 行高，不再为
- * 竖排按钮预留额外高度；右侧按钮区域在文字高度够 3 个竖排时取窄列，否则横排
- * 占一行宽。位置 = 锚点 + (dx,dy) 并夹在窗口安全区（与 CUI 浮动层的 8 DIP
- * 视口边距一致，保证布局后的 rect 与这里交互命中的矩形完全重合）。 */
+ * 只有超过 LV_CARD_MAX_TEXT 才封顶折行），高度 = 折行后的行数 × 行高。
+ * 按钮排布：单行横排（高度不够竖排）；两行及以上竖排，竖排按钮高度按卡片
+ * 高度动态收缩，保证 3 个按钮完整落在卡片内。位置 = 锚点 + (dx,dy) 并夹在
+ * 窗口安全区（与 CUI 浮动层的 8 DIP 视口边距一致，保证布局后的 rect 与这里
+ * 交互命中的矩形完全重合）。 */
 static void lv_card_measure(cui_ctx *ui, lv_card_frame *f, float font_size) {
     cui_font font = CUI_FONT_BODY;
     float line_h = fmaxf(font_size * 1.25f, cui__font_line_height(ui, font, font_size));
@@ -2361,13 +2386,25 @@ static void lv_card_measure(cui_ctx *ui, lv_card_frame *f, float font_size) {
     f->line_count = n < 1 ? 1 : (n > LV_CARD_MAX_LINES ? LV_CARD_MAX_LINES : n);
     f->truncated = n > LV_CARD_MAX_LINES;
     f->line_h = line_h;
-    float stack_h = 3 * LV_CARD_BTN_H + 2 * LV_CARD_BTN_GAP;
-    f->btn_vertical = (float)f->line_count * line_h >= stack_h;
+    f->h = (float)f->line_count * line_h + 2 * LV_CARD_PAD;
+    f->btn_vertical = f->line_count >= 2;
+    if (f->btn_vertical) {
+        /* 竖排：上下各留 1 DIP、按钮间 1 DIP，剩余高度均分给 3 个按钮。 */
+        f->btn_gap = 1.0f;
+        f->btn_h = (f->h - 2.0f - 2.0f * f->btn_gap) / 3.0f;
+        if (f->btn_h > LV_CARD_BTN_H) f->btn_h = LV_CARD_BTN_H;
+        if (f->btn_h < 8.0f) f->btn_h = 8.0f;
+        f->btn_icon = fminf(13.0f, f->btn_h - 1.0f);
+        if (f->btn_icon < 6.0f) f->btn_icon = 6.0f;
+    } else {
+        f->btn_h = LV_CARD_BTN_H;
+        f->btn_gap = LV_CARD_BTN_GAP;
+        f->btn_icon = 13.0f;
+    }
     float btn_area_w = f->btn_vertical ? LV_CARD_BTN_W : (3 * LV_CARD_BTN_W + 2 * LV_CARD_BTN_GAP);
     f->text_x = LV_CARD_PAD + LV_CARD_GRIP_W + LV_CARD_GAP;
     f->text_w = tw;
     f->w = f->text_x + tw + LV_CARD_GAP + btn_area_w + LV_CARD_PAD;
-    f->h = (float)f->line_count * line_h + 2 * LV_CARD_PAD;
     f->text_y = LV_CARD_PAD;
     cui_vec2 vp = cui_viewport_size(ui);
     float x = f->anchor_x + f->ref.dx;
@@ -2378,21 +2415,28 @@ static void lv_card_measure(cui_ctx *ui, lv_card_frame *f, float font_size) {
     f->y = roundf(y);
 }
 
-static cui_rect lv_card_button_rect(const lv_card_frame *f, int index) {
+/* 右侧三个按钮的几何：命中、绘制、提示共用同一份矩形。
+ * 横排顺序 close / pin / copy（左→右）；竖排顺序 close / pin / copy（上→下）。 */
+typedef struct { cui_rect r[3]; float icon; } lv_card_buttons;
+
+static lv_card_buttons lv_card_button_geom(const lv_card_frame *f) {
+    lv_card_buttons b;
     if (f->btn_vertical) {
-        float total = 3 * LV_CARD_BTN_H + 2 * LV_CARD_BTN_GAP;
-        return (cui_rect){
-            f->x + f->w - LV_CARD_PAD - LV_CARD_BTN_W,
-            f->y + (f->h - total) * .5f + (float)index * (LV_CARD_BTN_H + LV_CARD_BTN_GAP),
-            LV_CARD_BTN_W, LV_CARD_BTN_H
-        };
+        float total = 3 * f->btn_h + 2 * f->btn_gap;
+        float x = f->x + f->w - LV_CARD_PAD - LV_CARD_BTN_W;
+        float y = f->y + (f->h - total) * .5f;
+        for (int i = 0; i < 3; i++)
+            b.r[i] = (cui_rect){ x, y + (float)i * (f->btn_h + f->btn_gap), LV_CARD_BTN_W, f->btn_h };
+    } else {
+        float total = 3 * LV_CARD_BTN_W + 2 * LV_CARD_BTN_GAP;
+        float x = f->x + f->w - LV_CARD_PAD - total;
+        float y = f->y + (f->h - LV_CARD_BTN_H) * .5f;
+        for (int i = 0; i < 3; i++)
+            b.r[i] = (cui_rect){ x + (float)i * (LV_CARD_BTN_W + LV_CARD_BTN_GAP), y,
+                                 LV_CARD_BTN_W, LV_CARD_BTN_H };
     }
-    float total = 3 * LV_CARD_BTN_W + 2 * LV_CARD_BTN_GAP;
-    return (cui_rect){
-        f->x + f->w - LV_CARD_PAD - total + (float)index * (LV_CARD_BTN_W + LV_CARD_BTN_GAP),
-        f->y + (f->h - LV_CARD_BTN_H) * .5f,
-        LV_CARD_BTN_W, LV_CARD_BTN_H
-    };
+    b.icon = f->btn_icon;
+    return b;
 }
 
 /* 卡片正文命中：窗口坐标 → 字节偏移（夹在正文范围内）。 */
@@ -2412,6 +2456,63 @@ static int lv_card_text_hit(cui_ctx *ui, const lv_card_frame *f, float font_size
     if (pos < 0) pos = 0;
     if (pos > f->text_len) pos = f->text_len;
     return pos;
+}
+
+/* 计算卡片到底下波浪下划线的最短连接线（窗口坐标，存入 f->link_*）。
+ * 波浪线可能因选中文本跨多行而分成多段；逐段求它与卡片矩形的最短距离，
+ * 取距离最小的那一段。水平线段与轴对齐矩形的最短路径：横向有交集时是
+ * 竖直线（线性区间内任取，取卡片中线位置），无交集时连到最近端点与
+ * 卡片最近角/边。连接线起点落在波浪线中心，终点落在卡片边缘。 */
+static void lv_card_link_geom(cui_logview_view *v, lv_snapshot *s, cui_rect rect,
+                              lv_card_frame *f, float pixel) {
+    f->link_valid = false;
+    uint64_t start = f->ref.start, end = f->ref.end;
+    if (end <= start) return;
+    float text_x = rect.x + v->gutter;
+    int zone_row = lv_card_zone_row(v, s);
+    float rx0 = f->x, rx1 = f->x + f->w, ry0 = f->y, ry1 = f->y + f->h;
+    float best = 1e30f;
+    for (unsigned i = s->top; i < s->count; i++) {
+        float y = lv_card_row_top(v, s, rect, i, zone_row);
+        if (y >= rect.y + rect.h) break;
+        lv_row *r = &s->rows[i];
+        if (r->next <= start || r->start >= end) continue;
+        bool any = false;
+        float x0 = 0, x1 = 0;
+        for (unsigned k = 0; k < r->count; k++) {
+            lv_cell *c = &r->cells[k];
+            if (c->start >= start && c->start < end) {
+                float a = text_x + c->x, b = a + c->width;
+                if (!any) { x0 = a; x1 = b; any = true; }
+                else { if (a < x0) x0 = a; if (b > x1) x1 = b; }
+            }
+        }
+        if (!any) continue;
+        float wy = y + s->line_height - 1.0f - 2.0f * pixel;  /* 与波浪线基准 y 一致 */
+        float px;
+        if (rx1 < x0) px = x0;
+        else if (rx0 > x1) px = x1;
+        else px = lv_card_clamp((rx0 + rx1) * .5f, x0, x1);
+        float qx = lv_card_clamp(px, rx0, rx1);
+        float qy = lv_card_clamp(wy, ry0, ry1);
+        float dx = px - qx, dy = wy - qy;
+        float d = sqrtf(dx * dx + dy * dy);
+        if (d < best) {
+            best = d;
+            f->link_valid = true;
+            f->link_ax = px; f->link_ay = wy;
+            f->link_bx = qx; f->link_by = qy;
+        }
+    }
+    if (f->link_valid && best < 0.5f) f->link_valid = false;  /* 卡片压在波浪线上：无需连线 */
+}
+
+/* 连接线绘制：1 物理像素细线，颜色跟随波浪下划线色。 */
+static void lv_card_link_paint(cui_ctx *ui, cui_node *n, void *data) {
+    (void)n;
+    lv_card_link_data *p = data;
+    if (!p) return;
+    cui_draw_line(ui, p->a, p->b, p->thick, p->color);
 }
 
 /* 自绘：阴影 → 圆角面与描边 → 左侧手柄 → 正文（选区底色 + 文本）→ 右侧按钮。 */
@@ -2466,13 +2567,11 @@ static void lv_card_paint(cui_ctx *ui, cui_node *n, void *data) {
             muted, "...", -1);
     }
     cui_pop_clip(ui);
-    /* 右侧按钮：只有指针停在卡片上才显示；排布方向由卡片高度决定，
+    /* 右侧按钮：只有指针停在卡片上才显示；矩形与命中/提示共用同一份几何，
      * 热区高亮、钉住/复制成功用强调色。 */
     if (p->show_buttons) {
-        cui_rect br = { r.x + p->w - LV_CARD_PAD - LV_CARD_BTN_W,
-                        r.y + (p->h - LV_CARD_BTN_H) * .5f,
-                        LV_CARD_BTN_W, LV_CARD_BTN_H };
         for (int i = 0; i < 3; i++) {
+            cui_rect br = p->btn[i];
             bool hot = p->hot_button == i;
             if (hot) cui_draw_rect(ui, br, CUI_CORNERS(4), hover_bg);
             const char *icon = i == 0 ? CUI_CODICON_CLOSE
@@ -2481,9 +2580,7 @@ static void lv_card_paint(cui_ctx *ui, cui_node *n, void *data) {
             cui_color c = hot ? fg : muted;
             if (i == 1 && p->pinned) c = accent;
             if (i == 2 && p->copied_at > 0 && cui_time(ui) - p->copied_at < .9) c = accent;
-            cui_draw_icon(ui, icon, br, 13, c);
-            if (p->btn_vertical) br.y += LV_CARD_BTN_H + LV_CARD_BTN_GAP;
-            else br.x -= LV_CARD_BTN_W + LV_CARD_BTN_GAP;
+            cui_draw_icon(ui, icon, br, p->btn_icon, c);
         }
     }
 }
@@ -2491,7 +2588,8 @@ static void lv_card_paint(cui_ctx *ui, cui_node *n, void *data) {
 /* 建一张卡片：交互（拖动 / 选区 / 按钮 / 复制）在构建阶段处理，绘制在帧末
  * 由 lv_card_paint 完成。返回后调用方只关心 f->deleted（本帧被删除）。 */
 static void lv_card_build(cui_ctx *ui, cui_logview_view *v, lv_card_frame *f,
-                          cui_vec2 mouse, cui_id canvas_id, float font_size, double now) {
+                          cui_vec2 mouse, cui_id canvas_id, float font_size, double now,
+                          lv_snapshot *s, cui_rect rect) {
     cui_push_id_int(ui, (int)canvas_id);
     cui_push_id_int(ui, (int)(uint32_t)(f->ref.id ^ (f->ref.id >> 32)));
     cui_id node_id = cui_make_id(ui, "annotation-card");
@@ -2505,9 +2603,10 @@ static void lv_card_build(cui_ctx *ui, cui_logview_view *v, lv_card_frame *f,
 
     bool down = cui_mouse_down(ui, CUI_MOUSE_LEFT);
     float lx = mouse.x - f->x, ly = mouse.y - f->y;
+    lv_card_buttons btns = lv_card_button_geom(f);
     int hot_btn = -1;
     for (int b = 0; b < 3 && ir.hovered; b++) {
-        cui_rect br = lv_card_button_rect(f, b);
+        cui_rect br = btns.r[b];
         if (mouse.x >= br.x && mouse.x < br.x + br.w &&
             mouse.y >= br.y && mouse.y < br.y + br.h) { hot_btn = b; break; }
     }
@@ -2632,6 +2731,7 @@ static void lv_card_build(cui_ctx *ui, cui_logview_view *v, lv_card_frame *f,
     if (!f->deleted) {
         lv_card_paint_data *pd = cui_frame_alloc(ui, sizeof *pd);
         if (!pd) { cui_pop_id(ui); cui_pop_id(ui); return; }
+        lv_card_buttons pb = lv_card_button_geom(f);   /* 拖动后位置可能已变，重算 */
         pd->font = CUI_FONT_BODY;
         pd->font_size = font_size;
         pd->line_h = f->line_h;
@@ -2642,11 +2742,37 @@ static void lv_card_build(cui_ctx *ui, cui_logview_view *v, lv_card_frame *f,
         pd->line_count = f->line_count; pd->truncated = f->truncated; pd->lines = f->lines;
         pd->sel_a = cs->sel_a; pd->sel_b = cs->sel_b;
         pd->show_buttons = ir.hovered || ir.active;
-        pd->btn_vertical = f->btn_vertical;
+        for (int b = 0; b < 3; b++) pd->btn[b] = pb.r[b];
+        pd->btn_icon = pb.icon;
         pd->pinned = f->ref.pinned;
         pd->dragging = cs->grip_drag;
         pd->hot_button = hot_btn;
         pd->copied_at = cs->copied_at;
+        /* 连接线在卡片下方一层、正文上方：从波浪下划线到卡片的最短路径。 */
+        float pixel = 1.0f / cui_dpi_scale(ui);
+        lv_card_link_geom(v, s, rect, f, pixel);
+        if (f->link_valid) {
+            lv_card_link_data *ld = cui_frame_alloc(ui, sizeof *ld);
+            if (ld) {
+                ld->a = (cui_vec2){f->link_ax, f->link_ay};
+                ld->b = (cui_vec2){f->link_bx, f->link_by};
+                ld->thick = pixel;   /* 1 物理像素细线 */
+                ld->color = v->appearance.theme.annotation_wave;
+                float minx = fminf(f->link_ax, f->link_bx) - 2;
+                float miny = fminf(f->link_ay, f->link_by) - 2;
+                float bw = fabsf(f->link_bx - f->link_ax) + 4;
+                float bh = fabsf(f->link_by - f->link_ay) + 4;
+                cui_id link_id = cui_make_id(ui, "annotation-link");
+                int lroot = cui__float_begin(ui, link_id, CUI__Z_HOVER - 1, 0, CUI__PLACE_POINT, 0);
+                cui_node *ln = &ui->nodes[lroot];
+                ln->fpos = true;
+                ln->fx = minx; ln->fy = miny;
+                ln->w = CUI_PX(fmaxf(1.0f, bw)); ln->h = CUI_PX(fmaxf(1.0f, bh));
+                ln->paint = lv_card_link_paint;
+                ln->paint_data = ld;
+                cui__float_end(ui);
+            }
+        }
         int root = cui__float_begin(ui, node_id, CUI__Z_HOVER, 0, CUI__PLACE_POINT, 0);
         cui_node *cn = &ui->nodes[root];
         cn->fpos = true;
@@ -2782,7 +2908,7 @@ static void lv_cards_ui(cui_ctx *ui, cui_logview_view *v, cui_canvas_result hit,
         if (f->deleted) continue;
         bool shown = f->ref.pinned || f->ref.id == v->card.active;
         if (!shown) continue;
-        lv_card_build(ui, v, f, mouse, canvas_id, font_size, now);
+        lv_card_build(ui, v, f, mouse, canvas_id, font_size, now, s, hit.rect);
         if (f->deleted) {
             if (v->card.active == f->ref.id) lv_card_clear(v);
         }

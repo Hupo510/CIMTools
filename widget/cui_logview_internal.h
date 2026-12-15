@@ -458,7 +458,7 @@ void lv_annotations_clear_hover(cui_logview_view *v);
  * 不增删备注期间有效。collect 返回 [lo, hi) 区间内（按 start 落在区间内）
  * 的卡片标注，最多写 capacity 条，返回值是真实命中数（可能大于 capacity）。 */
 typedef struct {
-    uint64_t id, start;
+    uint64_t id, start, end;
     const char *text;
     bool pinned;
     float dx, dy;
