@@ -663,7 +663,7 @@ static cui_logview_status ln_set(cui_logview_view *v, uint64_t id,
     if (card) {
         node->pinned = spec ? spec->pinned : false;
         node->dx = spec && isfinite(spec->dx) ? spec->dx : 0.0f;
-        node->dy = spec && isfinite(spec->dy) ? spec->dy : -6.0f;
+        node->dy = spec && isfinite(spec->dy) ? spec->dy : 0.0f;
     }
 
     /* 新节点就绪，现在才拆旧的 */

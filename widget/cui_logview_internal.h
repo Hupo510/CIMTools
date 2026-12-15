@@ -316,6 +316,8 @@ struct cui_logview_view {
         uint64_t active;
         bool sticky, inside;
         double hide_at;      /* 悬停离开后的隐藏时刻（cui_time；0 = 未在倒计时） */
+        double hover_since;  /* 指针停在标注文本上的起算时刻（0 = 未计时） */
+        float hover_x, hover_y; /* 计时起点的指针位置，用于判断是否移动 */
     } card;
     lv_find find;
     /* 双击选词：以小片 READ 异步向前/向后扩展，最多持有一个任务，不保存整个单词 */

@@ -2385,6 +2385,8 @@ static void lv_paint(cui_ctx *ui, cui_rect rect, void *user) {
 #define LV_CARD_BTN_GAP     2.0f
 #define LV_CARD_BTN_EDGE    2.0f   /* 按钮组距卡片上/下边缘的留白（贴右上角对齐） */
 #define LV_CARD_HIDE_DELAY  1.0      /* 指针离开选中文本/卡片后，非钉住卡片延时隐藏的秒数 */
+#define LV_CARD_HOVER_DELAY 0.3      /* 指针停在标注文本上静止触发卡片显示的毫秒数（秒） */
+#define LV_CARD_HOVER_SLOP  1.5f     /* 判定"静止"的指针位移容差（DIP），微小抖动不算移动 */
 #define LV_CARD_VIEW_MAX    64       /* 一屏最多同时处理的卡片锚点数（防止病态数据拖慢一帧） */
 
 /* 单张卡片的交互状态（cui_state 持久化，按卡片 id 隔离）：
@@ -2401,7 +2403,7 @@ typedef struct {
 typedef struct {
     lv_annotation_card_ref ref;
     int row;
-    float anchor_x, anchor_y;      /* 选中文本首行左上角（窗口坐标） */
+    float anchor_x, anchor_y;      /* 选中文本首行首字素 x 与文字上边缘 y（窗口坐标） */
     float w, h, x, y;              /* 卡片矩形（窗口坐标） */
     float text_x, text_y, text_w;  /* 正文列相对卡片左上角的位置 */
     float line_h;
@@ -2487,21 +2489,24 @@ static float lv_card_row_top(cui_logview_view *v, lv_snapshot *s, cui_rect rect,
     return y;
 }
 
-/* 找到卡片锚点（start 所在显示行的首字素 x 与行顶 y）。
+/* 找到卡片锚点（start 所在显示行的首字素 x 与**文字上边缘** y）。
  * 只接受当前可见的显示行；锚点行滚出视口返回 false（卡片不绘制）。
  * 与 lv_rows_paint 使用同一套行几何：y = rect.y + 4 + (i - top) * line_h，
- * 并补上 Peek 面板在第 zone_row 行之后插入的 zone_gap。 */
-static bool lv_card_anchor(cui_logview_view *v, lv_snapshot *s, cui_rect rect,
+ * 并补上 Peek 面板在第 zone_row 行之后插入的 zone_gap；再按同样公式加上
+ * text_pad（行顶到文字上边缘的距离），使默认位置 (dy=0) 的卡片底部
+ * 正好紧贴文字上边缘。 */
+static bool lv_card_anchor(cui_ctx *ui, cui_logview_view *v, lv_snapshot *s, cui_rect rect,
                            uint64_t start, float *out_x, float *out_y, int *out_row) {
     int zone_row = lv_card_zone_row(v, s);
     float text_x = rect.x + v->gutter;
+    float text_pad = s->baseline - cui__font_ascent(ui, v->draw_font, s->font_size);
     for (unsigned i = s->top; i < s->count; i++) {
         float base_y = lv_card_row_top(v, s, rect, i, zone_row);
         if (base_y >= rect.y + rect.h) break;
         lv_row *r = &s->rows[i];
         if (r->next > r->start && start >= r->start && start < r->next) {
             *out_x = text_x + lv_x(r, start);
-            *out_y = base_y;
+            *out_y = base_y + text_pad;
             *out_row = (int)i;
             return true;
         }
@@ -2548,7 +2553,7 @@ static void lv_card_measure(cui_ctx *ui, lv_card_frame *f, float font_size) {
     f->text_y = LV_CARD_PAD;
     cui_vec2 vp = cui_viewport_size(ui);
     float x = f->anchor_x + f->ref.dx;
-    float y = f->anchor_y + f->ref.dy - f->h;   /* dy 是卡片左下角相对锚点行顶的偏移 */
+    float y = f->anchor_y + f->ref.dy - f->h;   /* dy 是卡片左下角相对文字上边缘的偏移；默认 0 = 紧贴文字上边缘 */
     x = lv_card_clamp(x, 8, fmaxf(8, vp.x - 8 - f->w));
     y = lv_card_clamp(y, 8, fmaxf(8, vp.y - 8 - f->h));
     f->x = roundf(x);
@@ -2597,16 +2602,19 @@ static int lv_card_text_hit(cui_ctx *ui, const lv_card_frame *f, float font_size
     return pos;
 }
 
-/* 计算卡片到底下波浪下划线的最短连接线（窗口坐标，存入 f->link_*）。
+/* 计算卡片到波浪下划线的连接线（窗口坐标，存入 f->link_*）。
  * 波浪线可能因选中文本跨多行而分成多段；逐段求它与卡片矩形的最短距离，
- * 取距离最小的那一段。水平线段与轴对齐矩形的最短路径：横向有交集时是
- * 竖直线（线性区间内任取，取卡片中线位置），无交集时连到最近端点与
- * 卡片最近角/边。连接线起点落在波浪线中心，终点落在卡片边缘。 */
+ * 取距离最小的那一段。默认位置（未拖动，dx=dy=0）时优先匹配卡片左侧
+ * 头部：终点固定在卡片左边缘（卡片在文字上方时即左下角），起点取波浪线
+ * 横向离卡片左边缘最近的点；拖动后走最短路径：横向有交集时是竖直线
+ * （线性区间内取卡片中线位置），无交集时连到最近端点与卡片最近角/边。
+ * 连接线起点落在波浪线中心，终点落在卡片边缘。 */
 static void lv_card_link_geom(cui_logview_view *v, lv_snapshot *s, cui_rect rect,
                               lv_card_frame *f, float pixel) {
     f->link_valid = false;
     uint64_t start = f->ref.start, end = f->ref.end;
     if (end <= start) return;
+    bool default_pos = f->ref.dx == 0.0f && f->ref.dy == 0.0f;
     float text_x = rect.x + v->gutter;
     int zone_row = lv_card_zone_row(v, s);
     float rx0 = f->x, rx1 = f->x + f->w, ry0 = f->y, ry1 = f->y + f->h;
@@ -2628,12 +2636,19 @@ static void lv_card_link_geom(cui_logview_view *v, lv_snapshot *s, cui_rect rect
         }
         if (!any) continue;
         float wy = y + s->line_height - 1.0f - 2.0f * pixel;  /* 与波浪线基准 y 一致 */
-        float px;
-        if (rx1 < x0) px = x0;
-        else if (rx0 > x1) px = x1;
-        else px = lv_card_clamp((rx0 + rx1) * .5f, x0, x1);
-        float qx = lv_card_clamp(px, rx0, rx1);
-        float qy = lv_card_clamp(wy, ry0, ry1);
+        float px, qx, qy;
+        if (default_pos) {
+            /* 默认位置：优先连到卡片左侧头部（左边缘，卡片在文字上方时即左下角）。 */
+            qx = rx0;
+            qy = lv_card_clamp(wy, ry0, ry1);
+            px = lv_card_clamp(rx0, x0, x1);
+        } else {
+            if (rx1 < x0) px = x0;
+            else if (rx0 > x1) px = x1;
+            else px = lv_card_clamp((rx0 + rx1) * .5f, x0, x1);
+            qx = lv_card_clamp(px, rx0, rx1);
+            qy = lv_card_clamp(wy, ry0, ry1);
+        }
         float dx = px - qx, dy = wy - qy;
         float d = sqrtf(dx * dx + dy * dy);
         if (d < best) {
@@ -2933,6 +2948,7 @@ static void lv_card_clear(cui_logview_view *v) {
     v->card.sticky = false;
     v->card.inside = false;
     v->card.hide_at = 0;
+    v->card.hover_since = 0;
 }
 
 /* 每帧的卡片入口：收集可见行上的卡片 → 更新显示状态 → 逐张构建/绘制。 */
@@ -2967,7 +2983,7 @@ static void lv_cards_ui(cui_ctx *ui, cui_logview_view *v, cui_canvas_result hit,
         f->ref = raw[i];
         if (!f->ref.text) continue;
         f->text_len = (int)strlen(f->ref.text);
-        if (!lv_card_anchor(v, s, hit.rect, f->ref.start,
+        if (!lv_card_anchor(ui, v, s, hit.rect, f->ref.start,
                             &f->anchor_x, &f->anchor_y, &f->row))
             continue;
         fn++;
@@ -2992,6 +3008,33 @@ static void lv_cards_ui(cui_ctx *ui, cui_logview_view *v, cui_canvas_result hit,
     for (int i = 0; i < fn; i++) if (frames[i].ref.id == v->card.active) { active_found = true; break; }
     if (v->card.active && !active_found) lv_card_clear(v);
     double now = cui_time(ui);
+    /* 悬停文本的 300ms 判定：鼠标滑过不触发，必须在已标注文本上静止满
+     * LV_CARD_HOVER_DELAY 才显示卡片；指针移动超过容差会重新计时。
+     * 已显示的卡片（active 就是 hover_id，或 pinned/拖动中）不受影响。 */
+    uint64_t hover_show = 0;
+    bool hover_waiting = false;
+    if (hover_id) {
+        if (v->card.active == hover_id) {
+            hover_show = hover_id;
+            v->card.hover_since = 0;
+        } else {
+            if (v->card.hover_since <= 0 ||
+                fabsf(mouse.x - v->card.hover_x) > LV_CARD_HOVER_SLOP ||
+                fabsf(mouse.y - v->card.hover_y) > LV_CARD_HOVER_SLOP) {
+                v->card.hover_since = now;
+                v->card.hover_x = mouse.x;
+                v->card.hover_y = mouse.y;
+            }
+            if (now - v->card.hover_since >= LV_CARD_HOVER_DELAY) {
+                hover_show = hover_id;
+                v->card.hover_since = 0;
+            } else {
+                hover_waiting = true;
+            }
+        }
+    } else {
+        v->card.hover_since = 0;
+    }
     /* 指针压在当前显示的某张卡片上（只考虑 pinned 或 active 的卡片）。 */
     uint64_t over_id = 0;
     for (int i = 0; i < fn; i++) {
@@ -3013,9 +3056,9 @@ static void lv_cards_ui(cui_ctx *ui, cui_logview_view *v, cui_canvas_result hit,
         if (v->card.active != over_id) v->card.active = over_id;
         v->card.sticky = false;   /* 指针已经进入卡片：之后离开按悬停规则延时隐藏 */
         v->card.hide_at = 0;
-    } else if (hover_id) {
-        v->card.active = hover_id;
-        v->card.sticky = false;   /* 指针落在标注文本上：离开后延时 1 秒再隐藏 */
+    } else if (hover_show) {
+        v->card.active = hover_show;
+        v->card.sticky = false;   /* 指针在标注文本上静止满 300ms：离开后延时 1 秒再隐藏 */
         v->card.hide_at = 0;
     } else if (down) {
         /* 按住左键（拖手柄/拖选正文）：保持可见，不计时 */
@@ -3052,7 +3095,7 @@ static void lv_cards_ui(cui_ctx *ui, cui_logview_view *v, cui_canvas_result hit,
             if (v->card.active == f->ref.id) lv_card_clear(v);
         }
     }
-    if (v->card.active || v->card.sticky || v->card.inside) cui_request_wakeup(ui, .05f);
+    if (v->card.active || v->card.sticky || v->card.inside || hover_waiting) cui_request_wakeup(ui, .05f);
 }
 
 /* ----------------------------------------------------------------------------

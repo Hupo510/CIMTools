@@ -598,7 +598,7 @@ static void test_cards(void) {
        "set_card(1,[10,20)) 使用默认参数成功");
     cui_logview_annotation_card card;
     OK(cui_logview_view_annotation_card_get(&g_view, 1, &card), "card_get(1) 命中");
-    OK(!card.pinned && card.dx == 0.0f && card.dy == -6.0f, "默认参数 = 未钉住 (0,-6)");
+    OK(!card.pinned && card.dx == 0.0f && card.dy == 0.0f, "默认参数 = 未钉住 (0,0)");
     /* 新建后 active 指向它并要求保持显示（sticky），直到指针移入再移出 */
     OK(g_view.card.active == 1 && g_view.card.sticky && !g_view.card.inside,
        "新建卡片立刻成为 active 且 sticky");
@@ -642,7 +642,7 @@ static void test_cards(void) {
     /* 单条查询与写回 */
     lv_annotation_card_ref one;
     OK(lv_annotations_card(&g_view, 1, &one) && one.id == 1 && one.start == 10 && one.end == 20 &&
-       !one.pinned && one.dx == 0.0f && one.dy == -6.0f, "lv_annotations_card(1) 字段一致");
+       !one.pinned && one.dx == 0.0f && one.dy == 0.0f, "lv_annotations_card(1) 字段一致");
     OK(!lv_annotations_card(&g_view, 3, &one), "普通备注查不到卡片");
     OK(lv_annotations_card_write(&g_view, 1, true, 12.5f, 20.25f) == CUI_LOGVIEW_OK, "写回 pinned/偏移");
     OK(lv_annotations_card(&g_view, 1, &one) && one.pinned && one.dx == 12.5f && one.dy == 20.25f,
