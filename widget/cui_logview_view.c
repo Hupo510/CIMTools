@@ -902,6 +902,8 @@ void cui_logview_theme_default(cui_logview_theme *t) {
     t->scrollbar = CUI_RGB(0x202936); t->thumb = CUI_RGB(0x697a91);
     t->search = CUI_RGB(0x665020); t->current_search = CUI_RGB(0xd38a25);
     t->annotation = CUI_RGB(0x83d5cb); t->annotation_wave = CUI_RGB(0x7ee38f);   /* 标注波浪线：提亮后的柔和绿色 */
+    /* 标注卡片：比日志底色 #151a22 明显更亮的蓝灰，带 90% 不透明度（微透出下方正文）。 */
+    t->annotation_card_background = CUI_RGBA(0x2b374ae6); t->annotation_card_border = CUI_RGB(0x4a5a73);
     t->tooltip_background = CUI_RGB(0x263445); t->tooltip_foreground = CUI_RGB(0xf0f3f7);
 }
 
@@ -917,6 +919,8 @@ void cui_logview_theme_light(cui_logview_theme *t) {
     t->scrollbar = CUI_RGB(0xeeeeee); t->thumb = CUI_RGB(0x9aa4af);
     t->search = CUI_RGB(0xffedab); t->current_search = CUI_RGB(0xf0bd54);
     t->annotation = CUI_RGB(0x0969da); t->annotation_wave = CUI_RGB(0x1a7f37);   /* 浅色底：深绿，保证对比度 */
+    /* 标注卡片：白底日志上用淡蓝灰底 + 浅蓝灰描边区分，带 90% 不透明度。 */
+    t->annotation_card_background = CUI_RGBA(0xe4ecf7e6); t->annotation_card_border = CUI_RGB(0xb8c6d9);
     t->tooltip_background = CUI_RGB(0xf3f5f7); t->tooltip_foreground = CUI_RGB(0x24292f);
 }
 
@@ -2431,6 +2435,7 @@ typedef struct {
     int line_count;
     bool truncated;
     const cui_text_layout_line *lines;
+    cui_color card_bg, card_border;
     int sel_a, sel_b;
     bool show_buttons;
     cui_rect btn[3];               /* 三个按钮的窗口坐标矩形（命中与绘制共用，避免错位） */
@@ -2681,8 +2686,9 @@ static void lv_card_paint(cui_ctx *ui, cui_node *n, void *data) {
     if (!p) return;
     cui_rect r = n->rect;
     float radius = fmaxf(6.0f, ui->theme.radius_control - 4.0f);
-    cui_color surface = cui_color_of(ui, CUI_C(ui, SURFACE));
-    cui_color border = cui_color_of(ui, CUI_C(ui, BORDER));
+    /* 卡片底色来自日志主题（可带 alpha，半透明透出下方正文）；文字/图标仍为不透明前景色。 */
+    cui_color surface = p->card_bg;
+    cui_color border = p->card_border;
     cui_color fg = cui_color_of(ui, CUI_C(ui, FOREGROUND));
     cui_color muted = cui_color_of(ui, CUI_C(ui, TEXT_MUTED));
     cui_color accent = cui_color_of(ui, CUI_C(ui, ACCENT));
@@ -2906,6 +2912,8 @@ static void lv_card_build(cui_ctx *ui, cui_logview_view *v, lv_card_frame *f,
         pd->text_x = f->text_x; pd->text_y = f->text_y; pd->text_w = f->text_w;
         pd->text = f->text; pd->text_len = f->text_len;
         pd->line_count = f->line_count; pd->truncated = f->truncated; pd->lines = f->lines;
+        pd->card_bg = v->appearance.theme.annotation_card_background;
+        pd->card_border = v->appearance.theme.annotation_card_border;
         pd->sel_a = cs->sel_a; pd->sel_b = cs->sel_b;
         pd->show_buttons = ir.hovered || ir.active;
         for (int b = 0; b < 3; b++) { pd->btn[b] = pb.r[b]; pd->btn_action[b] = pb.act[b]; }

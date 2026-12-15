@@ -567,6 +567,7 @@ typedef struct {
     cui_color background, foreground, line_number, current_line, selection, caret;
     cui_color control_background, control_foreground, scrollbar, thumb;
     cui_color search, current_search, annotation, annotation_wave, tooltip_background, tooltip_foreground;
+    cui_color annotation_card_background, annotation_card_border; /* 标注卡片底色/描边（底色带 alpha，半透明透出正文） */
     cui_color gutter_background, gutter_border, active_line_number; /* 编辑器式行号栏 */
 } cui_logview_theme;
 
@@ -913,6 +914,8 @@ size_t cui_logview_view_annotations_at(cui_logview_view *view, uint64_t offset, 
  * close / pinned / copy 三个按钮（指针悬停在卡片上时显示；单行横排垂直居中，
  * 左→右顺序 copy / pin / close；多行竖排贴右上角对齐，上→下 close / pin / copy）。
  * 拖动卡片时位置夹在 logview 画布（窗口）范围内，不会拖出 logview。
+ * 卡片底色/描边取日志主题 annotation_card_background / annotation_card_border（随明暗
+ * 主题适配且与日志背景区分）；底色带 alpha 可轻微透出下方正文，文字与图标保持不透明。
  *
  * 卡片由组件在正文内容之上自绘（z 序低于查找栏、查找结果与弹出层），位置由
  * "选中文本首行文字上边缘 + (dx, dy)"决定：
