@@ -2711,12 +2711,16 @@ static void lv_cards_ui(cui_ctx *ui, cui_logview_view *v, cui_canvas_result hit,
         v->card.active = hover_id;
         v->card.sticky = false;   /* 指针已落在标注文本上：离开文本后按悬停规则隐藏 */
     } else if (was_inside) {
-        /* 刚从卡片移出到空白处：结束 sticky，非钉住卡片隐藏 */
-        v->card.sticky = false;
-        if (!active_pinned) v->card.active = 0;
+        /* 刚从卡片移出到空白处：结束 sticky，非钉住卡片隐藏。
+         * 按住左键不算"移出"——拖手柄/拖选正文时指针本来就会离开卡片范围，
+         * 这时必须保持卡片可见，等松手之后再按悬停规则收尾。 */
+        if (!down) {
+            v->card.sticky = false;
+            if (!active_pinned) v->card.active = 0;
+        }
     } else if (v->card.sticky) {
         /* 新建后的保持期：不动 */
-    } else if (v->card.active && !active_pinned) {
+    } else if (v->card.active && !active_pinned && !down) {
         v->card.active = 0;
     }
     /* 在正文其它地方按下：视为"点了别处"，清掉 sticky/悬停态 */
