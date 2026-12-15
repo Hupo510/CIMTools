@@ -2638,12 +2638,13 @@ static int lv_card_text_hit(cui_ctx *ui, const lv_card_frame *f, float font_size
 }
 
 /* 计算卡片到波浪下划线的连接线（窗口坐标，存入 f->link_*）。
- * 波浪线可能因选中文本跨多行而分成多段；逐段求它与卡片矩形的最短距离，
- * 取距离最小的那一段。默认位置（未拖动，dx=dy=0）时优先匹配卡片左侧
- * 头部：终点固定在卡片左边缘（卡片在文字上方时即左下角），起点取波浪线
- * 横向离卡片左边缘最近的点；拖动后走最短路径：横向有交集时是竖直线
- * （线性区间内取卡片中线位置），无交集时连到最近端点与卡片最近角/边。
- * 连接线起点落在波浪线中心，终点落在卡片边缘。 */
+ * 连接线在波浪下划线一侧只允许连到整段波浪线的开头或结尾（选中文本的首字素
+ * 左缘 / 末字素右缘，跨行选区即首行波浪的起点与末行波浪的终点），不允许从波浪
+ * 线中间某点引出；两个端点候选分别求到卡片矩形的距离，取距离更近的一个。
+ * 默认位置（未拖动，dx=dy=0）时优先匹配卡片左侧头部：卡片终点取左边缘
+ * （卡片在文字上方时即左下角），由 clamp(wy) 落在卡片垂直范围内；拖动后走
+ * 最短路径：端点水平落在卡片范围内时是竖直线，否则连到卡片最近角/边。
+ * 连接线起点落在波浪线基准线上，终点落在卡片边缘。 */
 static void lv_card_link_geom(cui_logview_view *v, lv_snapshot *s, cui_rect rect,
                               lv_card_frame *f, float pixel) {
     f->link_valid = false;
@@ -2653,7 +2654,9 @@ static void lv_card_link_geom(cui_logview_view *v, lv_snapshot *s, cui_rect rect
     float text_x = rect.x + v->gutter;
     int zone_row = lv_card_zone_row(v, s);
     float rx0 = f->x, rx1 = f->x + f->w, ry0 = f->y, ry1 = f->y + f->h;
-    float best = 1e30f;
+    /* 收集整段波浪线的两个端点：首段左缘（开头）与末段右缘（结尾）。 */
+    bool have = false;
+    float sx = 0, sy = 0, ex = 0, ey = 0;
     for (unsigned i = s->top; i < s->count; i++) {
         float y = lv_card_row_top(v, s, rect, i, zone_row);
         if (y >= rect.y + rect.h) break;
@@ -2671,25 +2674,30 @@ static void lv_card_link_geom(cui_logview_view *v, lv_snapshot *s, cui_rect rect
         }
         if (!any) continue;
         float wy = y + s->line_height - 1.0f - 2.0f * pixel;  /* 与波浪线基准 y 一致 */
-        float px, qx, qy;
+        if (!have) { sx = x0; sy = wy; ex = x1; ey = wy; have = true; }
+        else { ex = x1; ey = wy; }
+    }
+    if (!have) return;
+    float px[2] = { sx, ex }, py[2] = { sy, ey };
+    int cand_n = 2;
+    if (ex == sx && ey == sy) cand_n = 1;  /* 单段且退化：两个端点重合 */
+    float best = 1e30f;
+    for (int ci = 0; ci < cand_n; ci++) {
+        float qx, qy;
         if (default_pos) {
             /* 默认位置：优先连到卡片左侧头部（左边缘，卡片在文字上方时即左下角）。 */
             qx = rx0;
-            qy = lv_card_clamp(wy, ry0, ry1);
-            px = lv_card_clamp(rx0, x0, x1);
+            qy = lv_card_clamp(py[ci], ry0, ry1);
         } else {
-            if (rx1 < x0) px = x0;
-            else if (rx0 > x1) px = x1;
-            else px = lv_card_clamp((rx0 + rx1) * .5f, x0, x1);
-            qx = lv_card_clamp(px, rx0, rx1);
-            qy = lv_card_clamp(wy, ry0, ry1);
+            qx = lv_card_clamp(px[ci], rx0, rx1);
+            qy = lv_card_clamp(py[ci], ry0, ry1);
         }
-        float dx = px - qx, dy = wy - qy;
+        float dx = px[ci] - qx, dy = py[ci] - qy;
         float d = sqrtf(dx * dx + dy * dy);
         if (d < best) {
             best = d;
             f->link_valid = true;
-            f->link_ax = px; f->link_ay = wy;
+            f->link_ax = px[ci]; f->link_ay = py[ci];
             f->link_bx = qx; f->link_by = qy;
         }
     }
