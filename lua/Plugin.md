@@ -329,6 +329,39 @@ local ascii, ranges = hexbase.annotate_ascii("[15:26:48.177] 48 69 00 0D 0A 41 F
 超过标注上限 256 段时，`hexbase` 会把间隔最小的相邻区间自动合并，保证结果始终能
 被标注宿主接受。
 
+### 示例：时间戳转日期插件（`lua/plugins/timestamp.lua`）
+
+头部声明普通参数 `timezone` 与标注菜单：
+
+```lua
+-- @name 时间戳转日期
+-- @namespace timestamp.plugin
+-- @type annotate
+-- @menu:annotate "字符串格式转换/时间戳转日期":"annotate_timestamp"
+-- @param:timezone enum:Asia/Shanghai,Asia/Tokyo,Asia/Singapore,Europe/London,America/New_York,America/Los_Angeles,UTC default=Asia/Shanghai 时区
+```
+
+选中日志里的整数时间戳（单独一个或混在其他文字里）→ 右键"标注"→「字符串格式转换 →
+时间戳转日期」：
+
+- 单位自动判断：9~10 位按秒、11~13 位按毫秒；其它数字原样保留，不会误转。
+- 秒单位格式化为 `%Y-%m-%d %H:%M:%S`，毫秒单位追加三位小数 `.%03d`。
+- `timezone` 是普通参数（存 `plugins.json`），默认 `Asia/Shanghai`（北京时间 UTC+8，
+  不改设置即可直接用）；设置抽屉里还能选 `Asia/Tokyo`、`Asia/Singapore`、
+  `Europe/London`、`America/New_York`、`America/Los_Angeles`、`UTC`。伦敦/纽约/
+  洛杉矶按 IANA 夏令时规则换算（欧洲 3 月最后一个周日到 10 月最后一个周日；美国
+  3 月第二个周日到 11 月第一个周日）。
+- 转换后保留选中文本里的其他文字，返回 `文本, 区间数组`，波浪线只标在原时间戳数字下。
+
+```lua
+local ts = require("timestamp")
+ts.format(1797390023, "Asia/Shanghai")       --> "2026-12-16 11:00:23"
+ts.format(1797390023123, "Asia/Shanghai")    --> "2026-12-16 11:00:23.123"
+ts.format(1797390023, "America/New_York")    --> "2026-12-15 22:00:23"
+local out, ranges = ts.convert_text("t=1797390023 ok")
+-- → out = "t=2026-12-16 11:00:23 ok", ranges = { { 2, 10 } }
+```
+
 ---
 
 ## 五、完整示例：翻译插件（`lua/plugins/translate.lua`）
