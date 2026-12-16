@@ -11,7 +11,8 @@
  *    导航栏"设置"菜单 →「插件参数…」打开右侧抽屉（cui_sheet，宽 720）。启动时插件
  *    目录在后台线程扫描，抽屉内左右分栏：
  *        · 左：cui_nav_item 列表（cui_scroll id "ps.nav"）——每个"声明过 @param 的
- *          插件"一项，点击切换 sel_plugin，并把右侧详情滚回顶部；
+ *          插件"一项（图标 CUI_ICON_PACKAGE），点击切换 sel_plugin，并把右侧详情
+ *          滚回顶部；
  *        · 右：选中插件的详情（cui_scroll id "ps.detail"）——名称/路径·版本/描述，
  *          普通参数按类型画输入框 / 数字框 / 开关 / 下拉，临时参数（temp）只列一行
  *          提示"首次调用时询问"，不可编辑。
@@ -509,7 +510,7 @@ bool plugin_panel_draw(cui_ctx *ui, plugin_panel *p, bool *open) {
                             cui_push_id_int(ui, i);
                             const char *nav_label = pl->name[0] ? pl->name : pl->rel_path;
                             bool is_sel = p->sel_plugin == i;
-                            if (cui_nav_item(ui, nav_label, .icon = CUI_CODICON_PLUG,
+                            if (cui_nav_item(ui, nav_label, .icon = CUI_ICON_PACKAGE,
                                              .selected = is_sel, .group = "ps.nav")) {
                                 if (!is_sel) {
                                     p->sel_plugin = i;

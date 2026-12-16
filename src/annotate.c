@@ -6,7 +6,8 @@
  *
  *    1) 按插件注册表（lua_plugin.h 后台扫描所得）里 @type 含 annotate 的插件
  *       构建多级菜单：@menu:annotate "a/b/项":"函数名" 按 '/' 拆层级；内置的
- *       "手写标注"永远排在菜单第一位，各项（含子菜单）图标统一 CUI_ICON_PACKAGE。
+ *       "手写标注"永远排在菜单第一位（图标 CUI_ICON_PENCIL），其余插件菜单项
+ *       用 CUI_ICON_PACKAGE；父菜单（不可直接执行）用 CUI_ICON_FOLDER。
  *    2) 选中菜单项后：先把当前生效值凑齐——普通 @param 取"设置 → 插件参数…"
  *       保存到 plugins.json 的值（缺省用 @param 默认值），没有对话框；带 temp
  *       标记的临时参数如果当前 Lua 虚拟机里还没记录，则先弹询问对话框（只问
@@ -229,14 +230,18 @@ static int ann_render_nodes(cui_ctx *ui, annot_session *s, int first) {
     for (int n = first; n >= 0; n = s->nodes[n].next_sibling) {
         annot_menu_node *nd = &s->nodes[n];
         if (nd->first_child >= 0) {
-            const cui_menu_submenu_opts so = { .icon = CUI_ICON_PACKAGE };
+            /* 父菜单只负责展开子项、不能直接执行 → 文件夹图标 */
+            const cui_menu_submenu_opts so = { .icon = CUI_ICON_FOLDER };
             if (cui_menu_submenu_begin(ui, nd->label, &so)) {
                 int hit = ann_render_nodes(ui, s, nd->first_child);
                 cui_menu_submenu_end(ui);
                 if (hit >= 0) return hit;
             }
         } else {
-            if (cui_menu_item(ui, nd->label, .icon = CUI_ICON_PACKAGE) && nd->cmd >= 0)
+            /* 内置"手写标注"（plugin == NULL）用铅笔，其余插件菜单项用包裹 */
+            const char *icon = (nd->cmd >= 0 && !s->cmds[nd->cmd].plugin)
+                                   ? CUI_ICON_PENCIL : CUI_ICON_PACKAGE;
+            if (cui_menu_item(ui, nd->label, .icon = icon) && nd->cmd >= 0)
                 return nd->cmd;
         }
     }

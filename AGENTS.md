@@ -44,7 +44,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `src/main.c` | 应用外壳、侧栏导航、页面路由、主题同步、页面生命周期 |
 | `src/appconfig.c/.h` | **全部程序配置**的读写与多实例同步，分两份文件：`config.json`（共享设置：主题/强调色、词法规则、查找历史、自定义波特率、串口参数收藏）实时同步；`state.json`（本机状态：分栏比例、默认波特率、最近串口、单条发送、多条发送、Lua 上次脚本）只在启动读一次 |
 | `src/logview.c/.h` | 日志查看器页面、多标签、文件操作、共享规则入口 |
-| `src/annotate.c/.h` | **标注菜单与标注会话**（串口页 / 日志页共用）：每页内嵌一份 `annot_session`；按 `lua_plugin` 注册表里 `type=annotate` 的菜单建多级菜单树（`cui_context_menu` + `cui_menu_submenu`，内置「手写标注」永远排在第一项，其余菜单全部来自插件；子菜单与菜单项图标统一 `CUI_ICON_PACKAGE`），点击后按插件 `@param` 弹参数对话框（str/int/float/bool/enum + 范围校验）或内置多行输入对话框（`cui_dialog` + `cui_textarea_ex`），再经 `cui_logview_view_read_range` 异步读取选中原文 → `lua_plugin_call_async` 调用插件函数 → 按三种返回（nil 失败 / 字符串整段 / 字符串+区间数组）建卡片并归还请求槽位；等待期间显示取消对话框，失败弹「标注失败」 |
+| `src/annotate.c/.h` | **标注菜单与标注会话**（串口页 / 日志页共用）：每页内嵌一份 `annot_session`；按 `lua_plugin` 注册表里 `type=annotate` 的菜单建多级菜单树（`cui_context_menu` + `cui_menu_submenu`，内置「手写标注」永远排在第一项，其余菜单全部来自插件；插件菜单项图标用 `CUI_ICON_PACKAGE`，只能展开子项的父菜单用 `CUI_ICON_FOLDER`，内置「手写标注」用 `CUI_ICON_PENCIL`），点击后按插件 `@param` 弹参数对话框（str/int/float/bool/enum + 范围校验）或内置多行输入对话框（`cui_dialog` + `cui_textarea_ex`），再经 `cui_logview_view_read_range` 异步读取选中原文 → `lua_plugin_call_async` 调用插件函数 → 按三种返回（nil 失败 / 字符串整段 / 字符串+区间数组）建卡片并归还请求槽位；等待期间显示取消对话框，失败弹「标注失败」 |
 | `src/lua_plugin.c/.h` | **Lua 插件注册表与异步运行宿主**（独立于串口脚本 VM）：启动时后台线程递归扫描 `%LOCALAPPDATA%\CIMTools\script\plugins\` 下所有 `.lua`（≤8 层、≤128 个、只读文件前 32 KiB），解析首行 `-- ==LuaPlugin==` 头部（`@name/@version/@author/@description/@namespace/@type`、`@menu[:类型] "菜单/路径":"函数名"`、`@param[:名] 类型[:约束] [default=值] 说明`），扫描完成经 waker 唤醒界面；调用时懒加载插件脚本（模块返回表或全局函数，按 `.` 查表，≤32 个模块缓存），在 `sys.task` 协程里 `pcall` 执行并推进 `lua_ext_pump`，宿主屏蔽插件输出、指令守卫 2000 条/次、`host.wake` 唤醒帧循环；`lua_plugin_tick` 每帧推进，结果经 `lua_plugin_call_poll` 交回（nil / 字符串 / 字符串+最多 256 个 `[offset,len]` 区间）。格式说明见 `lua/Plugin.md` |
 | `src/uartview/` | 串口调试器页面。**一个导航模块一个目录**：`uartview.c`（页面骨架与生命周期 + 对外 API）、`uartview.h`（对外头，外部只 include 它）、`uartview_internal.h`（内部头：常量、`uv_port`/`uv_page`、跨文件静态表与函数原型）。功能按页面分区拆成 `uv_setup.c`（主页与收藏）、`uv_logview.c`（接收日志页与右键菜单）、`uv_send.c` / `uv_send_multi.c`（两个发送页签）、`uv_event.c`（输出日志页签）、`uv_lua.c`（Lua 页签 + 脚本宿主）、`uv_status.c`（底部状态栏）、`uv_layout.c`（分栏与中段骨架）、`uv_tabs.c`（标签条）、`uv_port.c`（串口生命周期与收包）、`uv_device.c`（枚举与插拔）、`uv_params.c`（参数取值）、`uv_common.c`（消息/格式化等小工具） |
 | `src/lexer_settings.c/.h` | 设置菜单里的「词法渲染规则」抽屉：草稿列表、拖动排序、试编译后才落盘 |
@@ -320,7 +320,7 @@ copy / pin / close，两行及以上竖排且贴右上角对齐、上→下 clos
   注册 `cui_logview_view_annotation_handler`（串口页 user = `uv_port*`，经 `a->owner` 找页；
   日志页 user = `lv_page*`，取当前选中标签视图），回调里 `annot_session_begin(...,
   q->request, q->start, q->end, -1, -1)`。右键菜单在「查找」下面加
-  `cui_menu_item(ui, "标注", .icon=CUI_CODICON_EDIT, .shortcut="Ctrl+Shift+A",
+  `cui_menu_item(ui, "标注", .icon=CUI_ICON_TAG, .shortcut="Ctrl+Shift+A",
   .disabled=!has_selection)`，点击时用 `cui_logview_view_get_state` 归一化选区并以鼠标位置
   作为菜单弹出点（`request=0`）。视图销毁点（`uv_port_stop`、`uv_view_reset`、
   `lv_close_tab`、`lv_apply` 的 dying 队列、两页 destroy）都要先摘掉会话：
@@ -1466,7 +1466,7 @@ git -c user.name="DeepSeek-V4.1-Flash" \
 - 日志正文标注（日志页与串口页都有）：选中文本后右键「标注 Ctrl+Shift+A」（或正文内
   Ctrl+Shift+A）弹出标注插件菜单（插件由 `%LOCALAPPDATA%\CIMTools\script\plugins\` 下所有带
   `-- ==LuaPlugin==` 头部的 `.lua` 声明，菜单按插件类型 `annotate` 汇总，格式见 `lua/Plugin.md`；
-  内置「手写标注」永远在菜单第一位，其余来自插件，菜单图标统一 `CUI_ICON_PACKAGE`），插件返回文本（或文本 + 相对选区的字节区间数组，
+  内置「手写标注」永远在菜单第一位（`CUI_ICON_PENCIL`），其余来自插件：菜单项 `CUI_ICON_PACKAGE`，只能展开子项的父菜单 `CUI_ICON_FOLDER`；右键一级「标注」入口 `CUI_ICON_TAG`），插件返回文本（或文本 + 相对选区的字节区间数组，
   只给有效区间画波浪线），在选中文本上方显示紧凑悬浮卡片、文本下方画绿色细波浪
   下划线，并用单像素柔和抗锯齿虚线连接线连起来（默认连卡片左侧头部、拖动后走最短路径）；卡片可拖手柄记偏移、
   可框选复制、右侧 close / pinned / copy 按钮（单行横排居中、左→右 copy / pin / close；多行竖排右上对齐、上→下 close / pin / copy；带 TIP），拖动不超出 logview 窗口范围，未钉住时离开文本/卡片延时 1 秒隐藏；

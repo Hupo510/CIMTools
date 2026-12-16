@@ -868,7 +868,7 @@ static void lv_context_menu(cui_ctx *ui, lv_page *p, lv_tab *t, cui_id body_id, 
         cui_logview_view_search_open_selection(t->view);
         lv_msg(p, "查找");
     }
-    if (cui_menu_item(ui, "标注", .icon = CUI_ICON_PACKAGE, .shortcut = "Ctrl+Shift+A",
+    if (cui_menu_item(ui, "标注", .icon = CUI_ICON_TAG, .shortcut = "Ctrl+Shift+A",
                       .disabled = !has_selection)) {
         uint64_t sel0 = st.anchor < st.caret ? st.anchor : st.caret;
         uint64_t sel1 = st.anchor < st.caret ? st.caret : st.anchor;

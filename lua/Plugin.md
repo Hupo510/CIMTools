@@ -13,7 +13,8 @@ CIMTools 的插件是一组放在固定目录下的 `.lua` 脚本。程序启动
   `%LOCALAPPDATA%\CIMTools\script\plugins\translate.lua`；用户自己新增或修改的
   文件不会被覆盖。
 - 宿主内置一项"手写标注"，不依赖任何插件文件，**永远排在标注菜单第一位**；
-  插件声明的菜单（含多级子菜单）排在其后，菜单项图标统一用 `CUI_ICON_PACKAGE`。
+  插件声明的菜单排在其后：插件菜单项图标用 `CUI_ICON_PACKAGE`，只能展开子项的父菜单（不可直接执行）用 `CUI_ICON_FOLDER`；
+  右键菜单里的「标注」入口用 `CUI_ICON_TAG`，内置「手写标注」用 `CUI_ICON_PENCIL`。
 
 ---
 
