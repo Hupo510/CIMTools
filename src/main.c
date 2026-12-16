@@ -272,7 +272,7 @@ static void draw_settings_menu(app_state *s, cui_ctx *ui) {
         cui_menu_separator(ui);
         /* 插件参数：普通 @param 在抽屉里设置并保存到 plugins.json；带 temp 标记的
          * 临时参数不在这里，首次调用插件时弹框询问并记在当前 Lua 虚拟机里。 */
-        if (cui_menu_item(ui, "插件参数…", .icon = CUI_CODICON_PLUG))
+        if (cui_menu_item(ui, "插件参数…", .icon = CUI_ICON_PACKAGE))
             s->plugin_settings_open = true;
         /* 规则是全局的：抽屉里改完，日志页与串口页同时换新规则（见 draw 末尾）。 */
         if (cui_menu_item(ui, "词法渲染规则…", .icon = CUI_CODICON_REGEX))

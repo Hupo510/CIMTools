@@ -298,7 +298,7 @@ void uv_context_menu(cui_ctx *ui, uv_page *p) {
         cui_logview_view_search_open_selection(a->view);
         uv_msg_at(p, a->slot, "查找");
     }
-    if (cui_menu_item(ui, "标注", .icon = CUI_CODICON_EDIT, .shortcut = "Ctrl+Shift+A",
+    if (cui_menu_item(ui, "标注", .icon = CUI_ICON_TAG, .shortcut = "Ctrl+Shift+A",
                       .disabled = !has_selection)) {
         uint64_t sel0 = st.anchor < st.caret ? st.anchor : st.caret;
         uint64_t sel1 = st.anchor < st.caret ? st.caret : st.anchor;
