@@ -267,7 +267,7 @@ return {
 - **临时参数**：由 `@param` 行里的 `temp` 关键字声明；首次调用（按 Lua 虚拟机计）
   时在标注流程里弹框询问，确认后记录在该虚拟机内部，随虚拟机销毁。
 
-### 示例：数据点解析插件（`lua/plugins/datapoint.lua`）
+### 示例：数据点解析插件（`lua/plugins/datapoint.lua` + `lua/plugins/hexbase.lua`）
 
 `lua/plugins/datapoint.lua` 头部把接口域名与产品 Key 声明为临时参数：
 
@@ -275,16 +275,36 @@ return {
 -- @name 数据点解析
 -- @namespace datapoint.plugin
 -- @type annotate
--- @menu:annotate "数据点/解析选中Hex":"annotate_hex"
--- @param:api str temp 接口域名（例：api.gizwits.com）
+-- @menu:annotate "GAgent解析/解析数据点":"annotate_datapoint"
+-- @param:api enum:api.gizwits.com,euapi.gizwits.com,usapi.gizwits.com,api2.iotsdk.com temp 接口域名
 -- @param:pk str temp 产品 Key
 ```
 
-在日志里选中一段十六进制数据 → 右键"标注"→「数据点 → 解析选中Hex」：首次调用时
-弹出"数据点解析 · 临时参数"对话框填写 api 和 pk，确认后把选中的 Hex 交给
-`datapoint.annotate_hex` 在线拉取数据点定义并解析，结果以 JSON 文本作为标注卡片；
-同一运行期间再次解析不再询问 api/pk。两个参数都不会出现在设置抽屉的可编辑项里，
-也不会写进 `plugins.json`。
+在日志里选中一段十六进制数据 → 右键"标注"→「GAgent解析 → 解析数据点」：首次调用时
+弹出"数据点解析 · 临时参数"对话框填写 api 和 pk，确认后把选中文本交给
+`datapoint.annotate_datapoint`，它先经同目录的 `hexbase.lua` 从"带日志前缀的 Hex
+流"里提取合法 Hex 字节并算出区间，再在线拉取数据点定义解析，返回 `JSON 文本,
+区间数组`；卡片显示 JSON，波浪线只画在原选区里真正是 Hex 的部分（时间戳/行前缀
+不覆盖）。同一运行期间再次解析不再询问 api/pk。两个参数都不会出现在设置抽屉的
+可编辑项里，也不会写进 `plugins.json`。
+
+`hexbase.lua` 是普通 Lua 模块（无 `-- ==LuaPlugin==` 头，不单独出现在标注菜单里，
+随 `lua.pak` 部署到 `script\plugins\`），按"空白 / 逗号 / 分号"切字段，只认整段
+都是合法 Hex 的字段（两位十六进制、任意偶数位连续十六进制、可带 `0x` 前缀），
+因此不依赖固定的时间戳/日志前缀格式——时间戳里的数字、英文说明、奇数位串都会被
+忽略；同一行相邻的合法字段合并成一段区间，换行或遇到非 Hex 文字就断开：
+
+```lua
+local hexbase = dofile("hexbase.lua")      -- 与 datapoint.lua 同目录
+local bytes, ranges, err = hexbase.decode(text)
+-- 例：decode("[15:26:48.177] 49 53 44 55")
+--   → bytes = "\x49\x53\x44\x55"
+--   → ranges = { { 15, 11 } }   -- [起始偏移, 长度]，0 基、按字节；与上面 annotate 区间规则一致
+local bytes2, err2 = hexbase.to_bytes(text)   -- 只要字节串
+```
+
+超过标注上限 256 段时，`hexbase` 会把间隔最小的相邻区间自动合并，保证结果始终能
+被标注宿主接受。
 
 ---
 

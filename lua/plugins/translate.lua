@@ -1,11 +1,11 @@
 -- ==LuaPlugin==
 -- @name 文本翻译
--- @version 1.0
--- @author CUI-Serial
+-- @version 1.1
+-- @author Hupo
 -- @description 调用在线翻译服务翻译选中的日志文本，默认必应英译中；可在参数里更换服务商与语言
 -- @namespace translate.plugin
 -- @type annotate
--- @menu:annotate "翻译/翻译选中文本":"annotate_text"
+-- @menu:annotate "翻译选中文本":"annotate_text"
 -- @param:translator enum:bing,iciba,alibaba,caiyun,iflyrec default=bing 翻译服务商
 -- @param:from enum:auto,en,zh,ja,ko,fr,de,es,ru default=en 源语言
 -- @param:to enum:auto,en,zh,ja,ko,fr,de,es,ru default=zh 目标语言
@@ -13,11 +13,6 @@
 -- ============================================================================
 --  translate.lua —— 多服务商翻译插件
 -- ----------------------------------------------------------------------------
---  从 D:\Hupo\NoteSerial\script\transopy\lite_translators.py 移植。那份是
---  translators v6.0.2（by UlionTse）里抽出来的 5 家服务商精简版。
---
---  原版依赖 → 这里的实现
---
 --    requests        → http（协程里同步写、后台异步跑，见 lua/api/http.lua）
 --    json            → json
 --    lxml xpath      → regex + 手写标签扫描（只用三四处固定结构，不值得引 XML 解析）
