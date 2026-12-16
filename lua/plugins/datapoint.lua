@@ -584,40 +584,11 @@ end
 -- ===========================================================================
 --  六·补、标注插件入口
 -- ===========================================================================
--- 同目录的 hexbase.lua 负责从"带日志前缀的 Hex 流"里挑合法 Hex 并给区间：
--- 每次扫描插件目录后文件部署在 script\plugins\，这里按配置目录/安装目录找，
--- 找到后缓存（插件 VM / 终端脚本各自一份，不重复 dofile）。
-local hexbase_mod, hexbase_err = nil, nil
-
-local function load_hexbase()
-    if hexbase_mod then return hexbase_mod end
-    if hexbase_err then return nil, hexbase_err end
-    local paths = {}
-    local function add_dir(dir)
-        if not dir or dir == "" then return end
-        dir = dir:gsub("[/\\]+$", "")
-        paths[#paths + 1] = dir .. "\\hexbase.lua"
-        paths[#paths + 1] = dir .. "/hexbase.lua"
-    end
-    local cfg = os.getenv("CIM_CONFIG_DIR")
-    if cfg and cfg ~= "" then add_dir(cfg .. "\\script\\plugins") end
-    local la = os.getenv("LOCALAPPDATA")
-    if la and la ~= "" then add_dir(la .. "\\CIMTools\\script\\plugins") end
-    add_dir("lua/plugins")
-    add_dir("plugins")
-    paths[#paths + 1] = "hexbase.lua"
-    local last = nil
-    for _, p in ipairs(paths) do
-        local ok, mod = pcall(dofile, p)
-        if ok and type(mod) == "table" and type(mod.decode) == "function" then
-            hexbase_mod = mod
-            return mod
-        end
-        if not ok then last = mod end
-    end
-    hexbase_err = "找不到 hexbase.lua（应与 datapoint.lua 同目录）：" .. tostring(last or "文件不存在")
-    return nil, hexbase_err
-end
+-- 同目录的 hexbase.lua 是普通 Lua 模块（同时也是「字符串格式转换/HEX转ASCII」
+-- 标注插件）：插件 Lua 虚拟机的 package.path 已包含
+-- %LOCALAPPDATA%\CIMTools\script\plugins\?.lua（见 src/lua_plugin.c），直接
+-- require 即可；这里 pcall 一下，失败原因延迟到调用标注时返回给用户。
+local hexbase_ok, hexbase_or_err = pcall(require, "hexbase")
 
 -- 选中一段十六进制数据点文本：允许带日志/时间戳前缀（每行前缀格式可以不同，
 -- 例如 `[16:01:17.595] 20 38 ...`、多行续帧，或第一行直接以 Hex 开头），
@@ -630,9 +601,10 @@ function datapoint.annotate_datapoint(input, params)
     local pk = params and params.pk or ""
     local text = tostring(input or "")
     if text:gsub("%s+", "") == "" then return nil, "选中的文本是空的" end
-    local hx, herr = load_hexbase()
-    if not hx then return nil, tostring(herr) end
-    local raw, ranges, perr = hx.decode(text)
+    if not hexbase_ok or type(hexbase_or_err) ~= "table" or type(hexbase_or_err.decode) ~= "function" then
+        return nil, "无法加载 hexbase 模块：" .. tostring(hexbase_or_err)
+    end
+    local raw, ranges, perr = hexbase_or_err.decode(text)
     if not raw then return nil, tostring(perr or "选中的文本里没有合法的十六进制数据") end
     local defs, derr = datapoint.defs(api, pk)
     if not defs then return nil, derr end

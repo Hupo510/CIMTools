@@ -12,7 +12,8 @@ CIMTools 的插件是一组放在固定目录下的 `.lua` 脚本。程序启动
 - 内置的 `lua/plugins/translate.lua` 会由内嵌资源包部署到
   `%LOCALAPPDATA%\CIMTools\script\plugins\translate.lua`；用户自己新增或修改的
   文件不会被覆盖。
-- 宿主内置一项"手写标注"，不依赖任何插件文件，始终出现在标注菜单里。
+- 宿主内置一项"手写标注"，不依赖任何插件文件，**永远排在标注菜单第一位**；
+  插件声明的菜单（含多级子菜单）排在其后，菜单项图标统一用 `CUI_ICON_PACKAGE`。
 
 ---
 
@@ -154,6 +155,11 @@ CIMTools 的插件是一组放在固定目录下的 `.lua` 脚本。程序启动
 - 插件运行在**独立的 Lua 虚拟机**里（不与串口脚本共用状态），包含标准库以及
   `sys`、`bytes`、`json`、`regex`、`crypto`、`http` 模块；没有绑定串口（`serial`
   调用不可用）。指令数有守卫上限，死循环会被中止并报错，不会卡住界面。
+- 插件 VM 的 `package.path` 已包含部署目录的 `script\plugins\?.lua` 与
+  `script\plugins\?\init.lua`（终端脚本 VM 还包含 `script\?.lua`），同目录或
+  子目录模块可直接 `require("hexbase")` 加载，不需要手写 `dofile` 搜路径；例如
+  `datapoint.lua` 就是 `local ok, hx = pcall(require, "hexbase")`。`require` 的模块
+  缓存在当前虚拟机的 `package.loaded` 里，虚拟机关闭即释放。
 - 宿主加载插件脚本时执行一次顶层代码，**脚本应 `return` 一个模块表**（推荐把入口
   函数挂在表上）；也可以把入口函数定义为全局函数。入口函数名由 `@menu` 指定。
 - 调用入口函数时，宿主会把它放进 `sys.task` 协程里执行，因此入口函数里可以像
@@ -288,19 +294,36 @@ return {
 不覆盖）。同一运行期间再次解析不再询问 api/pk。两个参数都不会出现在设置抽屉的
 可编辑项里，也不会写进 `plugins.json`。
 
-`hexbase.lua` 是普通 Lua 模块（无 `-- ==LuaPlugin==` 头，不单独出现在标注菜单里，
-随 `lua.pak` 部署到 `script\plugins\`），按"空白 / 逗号 / 分号"切字段，只认整段
-都是合法 Hex 的字段（两位十六进制、任意偶数位连续十六进制、可带 `0x` 前缀），
-因此不依赖固定的时间戳/日志前缀格式——时间戳里的数字、英文说明、奇数位串都会被
-忽略；同一行相邻的合法字段合并成一段区间，换行或遇到非 Hex 文字就断开：
+`hexbase.lua` 既是普通 Lua 模块（随 `lua.pak` 部署到 `script\plugins\`，供
+`datapoint.lua` 等直接 `require("hexbase")` 或终端脚本 `require` 使用），也是一个
+标准 `annotate` 插件：头部声明菜单「字符串格式转换/HEX转ASCII」→
+`annotate_ascii`。它按"空白 / 逗号 / 分号"切字段，只认整段都是合法 Hex 的字段
+（两位十六进制、任意偶数位连续十六进制、可带 `0x` 前缀），因此不依赖固定的
+时间戳/日志前缀格式——时间戳里的数字、英文说明、奇数位串都会被忽略；同一行相邻
+的合法字段合并成一段区间，换行或遇到非 Hex 文字就断开：
 
 ```lua
-local hexbase = dofile("hexbase.lua")      -- 与 datapoint.lua 同目录
+local hexbase = require("hexbase")         -- 插件 VM / 终端脚本都可直接 require
 local bytes, ranges, err = hexbase.decode(text)
 -- 例：decode("[15:26:48.177] 49 53 44 55")
 --   → bytes = "\x49\x53\x44\x55"
 --   → ranges = { { 15, 11 } }   -- [起始偏移, 长度]，0 基、按字节；与上面 annotate 区间规则一致
 local bytes2, err2 = hexbase.to_bytes(text)   -- 只要字节串
+local ascii = hexbase.format_ascii(bytes)     -- 字节 → ASCII（不可见字节 \xHH）
+```
+
+Hex 转 ASCII（菜单「字符串格式转换/HEX转ASCII」）：选中任意带前缀/换行的 Hex
+文本，插件用 `decode` 提取全部合法 Hex 字节并保留区间，再交给 `format_ascii`
+逐字节格式化为 ASCII 文本——`0x20~0x7E` 的可见字符原样输出，其余字节（控制字符、
+`0x7F`、`0x80~0xFF`）以及 Hex 里的 NUL 结束符 `0x00` 都格式化成 `\xHH`（两位大写
+十六进制，如 `\x0D`、`\x00`）；遇到 `0x00` **不结束转换**，后面的字节继续格式化。
+返回 `ASCII 文本, 区间数组`，波浪线仍只画在选区里 Hex 部分。
+
+```lua
+-- 菜单「字符串格式转换/HEX转ASCII」；也等价于：
+local ascii, ranges = hexbase.annotate_ascii("[15:26:48.177] 48 69 00 0D 0A 41 FF")
+-- → ascii  = "Hi\x00\x0D\x0AA\xFF"
+-- → ranges = { { 15, 20 } }   -- 整段 Hex 字段（前缀不覆盖）
 ```
 
 超过标注上限 256 段时，`hexbase` 会把间隔最小的相邻区间自动合并，保证结果始终能

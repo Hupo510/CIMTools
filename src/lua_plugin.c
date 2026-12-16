@@ -835,6 +835,22 @@ static bool lp_runtime_ensure(char *err, size_t errcap) {
         if (err && errcap) snprintf(err, errcap, "无法创建插件 Lua 虚拟机");
         return false;
     }
+    /* 插件脚本用 require("hexbase") 这样的模块名加载同目录/子目录脚本：默认
+     * package.path 只有进程工作目录的 .\?.lua，桌面启动时根本找不到部署目录。
+     * 把 %config%\script\plugins 下的 ?.lua 与 ?\init.lua 插到最前面。 */
+    {
+        const wchar_t *base = cim_config_dir_w();
+        wchar_t wdir[LP_PATH_CAP];
+        if (base && base[0] &&
+            _snwprintf(wdir, LP_PATH_CAP,
+                       L"%ls\\script\\plugins\\?.lua;%ls\\script\\plugins\\?\\init.lua",
+                       base, base) > 0) {
+            wdir[LP_PATH_CAP - 1] = 0;
+            char u8[LP_PATH_CAP * 4];
+            lp_wide_to_utf8(wdir, u8, sizeof u8);
+            if (u8[0]) lua_ext_add_package_path(g_vm, u8);
+        }
+    }
     lua_ext_set_guard(g_vm, lp_guard, NULL, 2000);
     lua_State *L = g_vm->L;
     g_guard_budget = 500;

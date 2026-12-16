@@ -58,6 +58,11 @@ typedef struct lua_ext_vm lua_ext_vm;
  * host 结构本身，但 host 里的字符串（port_name）要活到 close。 */
 lua_ext_vm *lua_ext_open(const lua_ext_host *host);
 
+/* 往 package.path 最前面插入一段搜索路径（分号分段的 `?.lua` / `?\init.lua` 模板，
+ * 宿主负责拼成 UTF-8 文本）。插件 VM 用它把 require 指到部署出来的 plugins 目录；
+ * 重复调用按宿主给出的顺序由新到旧排列。 */
+void lua_ext_add_package_path(lua_ext_vm *vm, const char *entry);
+
 /* 关掉虚拟机：所有协程、订阅、缓存随 lua_close 一起释放。可以传 NULL。 */
 void lua_ext_close(lua_ext_vm *vm);
 

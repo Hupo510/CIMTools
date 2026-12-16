@@ -1,5 +1,14 @@
+-- ==LuaPlugin==
+-- @name Hex转ASCII
+-- @version 1.0
+-- @author Hupo
+-- @description 从选中文本中提取十六进制内容并格式化为 ASCII（不可见字符与 NUL 写成 \xHH，不因 NUL 中止）
+-- @namespace hexbase.plugin
+-- @type annotate
+-- @menu:annotate "字符串格式转换/HEX转ASCII":"annotate_ascii"
+-- ==/LuaPlugin==
 -- ============================================================================
---  hexbase.lua —— 从日志 / 选区文本里提取十六进制字节流 + 标注区间
+--  hexbase.lua —— 从日志 / 选区文本里提取十六进制字节流 + 标注区间 + HEX转ASCII
 -- ----------------------------------------------------------------------------
 --  为什么单独一份：日志和 GAgent 报文里的 Hex 往往不是"干净的一段字符串"，
 --  而是每行前面带各种前缀（例：`[15:26:48.177] 49 53 44 ...`、`[16:01:17.595]`
@@ -28,13 +37,22 @@
 --
 --  用法
 --
---    local hexbase = dofile("hexbase.lua")      -- 与 datapoint.lua 同目录
+--    local hexbase = require("hexbase")         -- 插件 VM / 终端脚本均可 require
 --    local raw, ranges, err = hexbase.decode(text)
 --    -- raw    : 二进制字节串（一个合法字节都没有时为 nil）
 --    -- ranges : { { offset0, length }, ... }，相对原 text 的字节坐标
 --    -- err    : 失败原因（仅 raw == nil 时非 nil）
 --
 --    local raw, err = hexbase.to_bytes(text)    -- 只取字节串的简写
+--    local ascii = hexbase.format_ascii(raw)    -- 字节 → ASCII 文本（不可见字节 \xHH）
+--
+--  标注插件（菜单「字符串格式转换/HEX转ASCII」）
+--
+--    选中带任意日志前缀的 Hex 文本 → 右键"标注"→「字符串格式转换 → HEX转ASCII」，
+--    入口 annotate_ascii 用 decode 提取合法 Hex 的字节并保留区间，再以
+--    format_ascii 输出可读 ASCII：0x20~0x7E 原样保留；其余字节（含 Hex 里的
+--    NUL 结束符 0x00、控制字符、DEL、0x80~0xFF）格式化为 \xHH（两位大写），
+--    遇到 0x00 继续往后转换不中止。返回 文本, 区间数组（波浪线只标 Hex 部分）。
 -- ============================================================================
 
 local hexbase = {}
@@ -141,6 +159,34 @@ end
 function hexbase.to_bytes(text)
     local raw, _, err = hexbase.decode(text)
     return raw, err
+end
+
+-- 字节串 → ASCII 文本：可见 ASCII（0x20~0x7E）原样保留；惰性/不可见字节（控制
+-- 字符、0x7F、非 ASCII 0x80~0xFF，以及 Hex 里的 NUL 结束符 0x00）格式化为
+-- \xHH（两位大写十六进制）。遇到 0x00 **不终止**，继续转换后面的字节。
+function hexbase.format_ascii(raw)
+    if type(raw) ~= "string" then return "" end
+    local out = {}
+    for i = 1, #raw do
+        local b = raw:byte(i)
+        if b >= 0x20 and b <= 0x7E then
+            out[#out + 1] = string.char(b)
+        else
+            out[#out + 1] = string.format("\\x%02X", b)
+        end
+    end
+    return table.concat(out)
+end
+hexbase.bytes_to_ascii = hexbase.format_ascii
+
+-- 标注插件入口：菜单「字符串格式转换/HEX转ASCII」。从选中文本里按 decode 的
+-- 通用规则挑出合法 Hex，转成字节再格式化为 ASCII；返回 文本, 区间数组
+-- （波浪线只画在原选区里的 Hex 部分，前缀/时间戳不覆盖）。
+function hexbase.annotate_ascii(input, params)
+    local text = tostring(input or "")
+    local raw, ranges, err = hexbase.decode(text)
+    if not raw then return nil, err or "选中的文本里没有合法的十六进制数据" end
+    return hexbase.format_ascii(raw), ranges
 end
 
 return hexbase

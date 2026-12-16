@@ -709,6 +709,26 @@ lua_ext_vm *lua_ext_open(const lua_ext_host *host) {
     return vm;
 }
 
+void lua_ext_add_package_path(lua_ext_vm *vm, const char *entry) {
+    if (!vm || !vm->L || !entry || !entry[0]) return;
+    lua_State *L = vm->L;
+    int top = lua_gettop(L);
+    lua_getglobal(L, "package");
+    if (!lua_istable(L, -1)) { lua_settop(L, top); return; }
+    lua_getfield(L, -1, "path");              /* package, old */
+    if (!lua_isstring(L, -1)) {
+        lua_pop(L, 1);
+        lua_pushliteral(L, "");
+    }
+    lua_pushstring(L, entry);                 /* package, old, entry */
+    lua_pushliteral(L, ";");                  /* package, old, entry, ";" */
+    lua_pushvalue(L, -3);                     /* package, old, entry, ";", old */
+    lua_concat(L, 3);                         /* package, old, entry..";"..old */
+    lua_replace(L, -2);                       /* package, old(combined) */
+    lua_setfield(L, -2, "path");              /* package */
+    lua_settop(L, top);
+}
+
 void lua_ext_close(lua_ext_vm *vm) {
     if (!vm) return;
     if (vm->L) {

@@ -188,6 +188,21 @@ bool uv_lua_dir(wchar_t *out, size_t cap) {
     return true;
 }
 
+/* 给终端脚本的 package.path 补上 script\ 与 script\plugins\：
+ * 脚本里可以直接 require("hexbase") / require("datapoint") 等同目录模块。 */
+static void uv_lua_add_require_paths(lua_ext_vm *vm) {
+    wchar_t dir[MAX_PATH];
+    if (!vm || !uv_lua_dir(dir, MAX_PATH)) return;
+    wchar_t spec[MAX_PATH * 4];
+    if (_snwprintf(spec, MAX_PATH * 4,
+                   L"%ls\\?.lua;%ls\\?\\init.lua;%ls\\plugins\\?.lua;%ls\\plugins\\?\\init.lua",
+                   dir, dir, dir, dir) < 0) return;
+    spec[MAX_PATH * 4 - 1] = 0;
+    char u8[4096];
+    if (!WideCharToMultiByte(CP_UTF8, 0, spec, -1, u8, (int)sizeof u8, NULL, NULL)) return;
+    lua_ext_add_package_path(vm, u8);
+}
+
 void uv_lua_note(uv_lua_state *s, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
@@ -873,6 +888,7 @@ void uv_lua_run_toggle(uv_page *p, uv_port *a) {
         uv_lua_note(s, "创建 Lua 虚拟机失败（内存不足）");
         return;
     }
+    uv_lua_add_require_paths(vm);
     /* 启动行要在 run 之前写：顶层代码里的 print 会立刻进日志，先写启动行才
      * 读得顺（"在 X 上运行脚本" → 脚本自己说的话）。跑失败时紧跟一行失败原因，
      * 日志里也是一对完整的开始/结束。 */

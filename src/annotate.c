@@ -5,7 +5,8 @@
  *  （写完内容后调用 cui_logview_view_annotation_set_card[_ranges]）。它只做：
  *
  *    1) 按插件注册表（lua_plugin.h 后台扫描所得）里 @type 含 annotate 的插件
- *       构建多级菜单：@menu:annotate "a/b/项":"函数名" 按 '/' 拆层级。
+ *       构建多级菜单：@menu:annotate "a/b/项":"函数名" 按 '/' 拆层级；内置的
+ *       "手写标注"永远排在菜单第一位，各项（含子菜单）图标统一 CUI_ICON_PACKAGE。
  *    2) 选中菜单项后：先把当前生效值凑齐——普通 @param 取"设置 → 插件参数…"
  *       保存到 plugins.json 的值（缺省用 @param 默认值），没有对话框；带 temp
  *       标记的临时参数如果当前 Lua 虚拟机里还没记录，则先弹询问对话框（只问
@@ -208,6 +209,8 @@ static void ann_build_menu(annot_session *s) {
     s->root_first = -1;
     s->cmd_count = 0;
     s->menu_built = true;
+    /* 内置"手写标注"不依赖插件文件，永远排在菜单第一位。 */
+    ann_add_command(s, NULL, "手写标注", "");
     int count = lua_plugin_registry_count();
     for (int i = 0; i < count; i++) {
         const lua_plugin *pl = lua_plugin_registry_at(i);
@@ -219,8 +222,6 @@ static void ann_build_menu(annot_session *s) {
             ann_add_command(s, pl, mn->path, mn->action);
         }
     }
-    /* 内置兜底：不依赖插件文件，任何环境都能手写一条标注。 */
-    ann_add_command(s, NULL, "手写标注", "");
 }
 
 /* 递归画一层菜单；返回被选中的 cmd 下标，-1 表示本帧没有点中。 */
@@ -228,13 +229,14 @@ static int ann_render_nodes(cui_ctx *ui, annot_session *s, int first) {
     for (int n = first; n >= 0; n = s->nodes[n].next_sibling) {
         annot_menu_node *nd = &s->nodes[n];
         if (nd->first_child >= 0) {
-            if (cui_menu_submenu_begin(ui, nd->label, NULL)) {
+            const cui_menu_submenu_opts so = { .icon = CUI_ICON_PACKAGE };
+            if (cui_menu_submenu_begin(ui, nd->label, &so)) {
                 int hit = ann_render_nodes(ui, s, nd->first_child);
                 cui_menu_submenu_end(ui);
                 if (hit >= 0) return hit;
             }
         } else {
-            if (cui_menu_item(ui, nd->label, .icon = CUI_CODICON_EDIT) && nd->cmd >= 0)
+            if (cui_menu_item(ui, nd->label, .icon = CUI_ICON_PACKAGE) && nd->cmd >= 0)
                 return nd->cmd;
         }
     }
