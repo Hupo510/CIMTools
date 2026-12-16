@@ -9,6 +9,8 @@
  *      内容与包里一致         → 不动（连修改时间都不改）
  *      内容是上次部署的旧版本 → 覆盖成新版
  *      内容被用户改过         → 保留用户的，不再覆盖
+ *      清单里有但包里已没有   → 上次部署且用户没改过的旧文件顺手删除（例如插件
+ *                               移动/改名留下的旧副本）；用户改过的不动
  *
  *  怎么认出"上次部署的旧版本"：script\.lua-pack.txt 记着每个文件上次部署时
  *  的 FNV-1a 哈希。当前盘上的哈希 == 记录值 → 说明用户没动过，可以安全升级；
@@ -170,6 +172,7 @@ typedef struct pk_rec {
     char rel[PACK_MAX_REL];
     unsigned long long hash;
     bool keep;                 /* true = 盘上这份是用户改过的，别再覆盖 */
+    bool seen;                 /* 本次资源包里还有这个文件 */
 } pk_rec;
 
 static pk_rec *pk_rec_find(pk_rec *recs, int n, const char *rel) {
@@ -210,6 +213,7 @@ static int pk_rec_parse(const char *text, size_t len, pk_rec *recs, int cap) {
                             snprintf(recs[n].rel, sizeof recs[n].rel, "%s", rel);
                             recs[n].hash = h;
                             recs[n].keep = (text[i + 17] == 'k');
+                            recs[n].seen = false;
                             n++;
                         }
                     }
@@ -292,8 +296,8 @@ int lua_pack_deploy(void) {
     if (!pk_dir(base, MAX_PATH)) return -1;
     pk_mkdirs(base, L"");
 
-    /* 清单：最多 count + 一个余量；解析失败的旧记录丢掉即可 */
-    recs = (pk_rec *)calloc((size_t)count + 1, sizeof *recs);
+    /* 清单：旧记录（最多 PACK_MAX_ENTRIES）+ 本次包里的新记录；解析失败的旧记录丢掉即可 */
+    recs = (pk_rec *)calloc((size_t)PACK_MAX_ENTRIES + count + 2, sizeof *recs);
     if (!recs) return -1;
     if (_snwprintf(mpath, MAX_PATH, L"%ls\\%ls", base, MANIFEST_NAME) < 0) mpath[0] = 0;
     if (mpath[0]) {
@@ -308,7 +312,7 @@ int lua_pack_deploy(void) {
                 }
             }
         }
-        if (old_text) nrecs = pk_rec_parse((const char *)old_text, old_len, recs, (int)count);
+        if (old_text) nrecs = pk_rec_parse((const char *)old_text, old_len, recs, PACK_MAX_ENTRIES);
     }
 
     for (unsigned i = 0; i < count; i++) {
@@ -332,6 +336,10 @@ int lua_pack_deploy(void) {
         memcpy(rel, name, nlen);
         rel[nlen] = 0;
         if (!pk_rel_ok(rel)) { p += clen; left -= clen; continue; }
+        {
+            pk_rec *rr = pk_rec_find(recs, nrecs, rel);
+            if (rr) rr->seen = true;          /* 包里有这个名字：不能当作过期旧文件删掉 */
+        }
 
         raw = (unsigned char *)malloc(rlen ? rlen : 1);
         if (!raw) { p += clen; left -= clen; continue; }
@@ -350,6 +358,7 @@ int lua_pack_deploy(void) {
         disk = pk_read(path, &dlen);
         if (disk) { have_disk = true; dh = pk_hash(disk, dlen); }
         r = pk_rec_find(recs, nrecs, rel);
+        if (r) r->seen = true;
 
         if (!have_disk) {
             do_write = true;                  /* 没有：装一份 */
@@ -377,9 +386,11 @@ int lua_pack_deploy(void) {
         bool rec_pack = wrote_ok || (have_disk && dh == nh);
         bool rec_disk = !rec_pack && have_disk && !do_write;
         if (rec_pack || rec_disk) {
-            if (!r && nrecs < (int)count + 1) {
+            if (!r && nrecs < (int)PACK_MAX_ENTRIES + (int)count + 1) {
                 r = &recs[nrecs++];
+                memset(r, 0, sizeof *r);
                 snprintf(r->rel, sizeof r->rel, "%s", rel);
+                r->seen = true;
             }
             if (r) {
                 r->hash = rec_pack ? nh : dh;
@@ -389,6 +400,37 @@ int lua_pack_deploy(void) {
 
         free(raw);
         free(disk);
+    }
+
+    /* 包里已经没有的旧记录（例如插件被移动/改名）：如果盘上还是上次部署的
+     * 内容（用户没改过），就顺手删掉旧副本并从清单里去掉，免得扫描出重名插件；
+     * 用户改过的保留，记录也一并去掉，以后不再碰它。 */
+    {
+        int kept = 0;
+        for (int i = 0; i < nrecs; i++) {
+            pk_rec *r = &recs[i];
+            if (r->seen) {
+                if (kept != i) recs[kept] = *r;
+                kept++;
+                continue;
+            }
+            if (r->keep) continue;
+            wchar_t wrel[PACK_MAX_REL], path[MAX_PATH * 2];
+            if (!pk_wide(r->rel, wrel, PACK_MAX_REL)) continue;
+            if (_snwprintf(path, MAX_PATH * 2, L"%ls\\%ls", base, wrel) < 0) continue;
+            path[MAX_PATH * 2 - 1] = 0;
+            size_t dlen = 0;
+            unsigned char *disk = pk_read(path, &dlen);
+            if (!disk) continue;                 /* 盘上已经没有了：丢掉记录 */
+            unsigned long long dh = pk_hash(disk, dlen);
+            free(disk);
+            if (dh != r->hash) continue;         /* 用户改过：保留文件，丢掉记录 */
+            if (!DeleteFileW(path)) {            /* 删失败：留着记录下次再试 */
+                if (kept != i) recs[kept] = *r;
+                kept++;
+            }
+        }
+        nrecs = kept;
     }
 
     /* 清单只在真的变了时写盘；顺序排过，比较就是逐字节 memcmp */

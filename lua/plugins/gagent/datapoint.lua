@@ -11,7 +11,7 @@
 -- ==/LuaPlugin==
 
 -- ============================================================================
---  datapoint.lua —— 数据点解析插件
+--  gagent/datapoint.lua —— 数据点解析插件（GAgent 协议解析系列，放在 plugins/gagent/）
 -- ----------------------------------------------------------------------------
 --  从 Gagent_Debugger 的 app/datapointproess.cpp 移植（dataPointStandardControl
 --  / dataPointVar_lenControl 两条解析路径）。原来那两个函数是往 QTableWidget
@@ -22,18 +22,18 @@
 --
 --    1) 命令行（终端页里直接跑）：
 --
---         lua plugins/datapoint.lua api.gizwits.com 9cbf01b8ee7d4bfabb743401e17d3453 1c0000...
+--         lua plugins/gagent/datapoint.lua api.gizwits.com 9cbf01b8ee7d4bfabb743401e17d3453 1c0000...
 --
 --       三个参数依次是 api / pk / data，跑完打出一段 JSON。定长产品可以直接给
 --       "数据段"（不带 attr_flags），比如：
 --
---         lua plugins/datapoint.lua api.gizwits.com d8bae5a42f5f49a0ae661a67dfd082b9 150a
+--         lua plugins/gagent/datapoint.lua api.gizwits.com d8bae5a42f5f49a0ae661a67dfd082b9 150a
 --         → {"Power":1,"Mode":"抽湿","WindSpeed":"中速","Temp":27}
 --
 --    2) 当模块用（自己脚本里解析一帧）：
 --
 --         local dir = (os.getenv("LOCALAPPDATA") or "") .. "\\CIMTools\\script"
---         local dp  = dofile(dir .. "\\plugins\\datapoint.lua")
+--         local dp  = dofile(dir .. "\\plugins\\gagent\\datapoint.lua")
 --         sys.task(function()
 --           local obj, err = dp.query("api.gizwits.com", pk, hex)
 --           if not obj then print(err); return end
@@ -42,7 +42,7 @@
 --
 --       为什么不用相对路径：`dofile` 走的是**进程的工作目录**，不是终端里的当前
 --       目录（那个是虚拟的，只有 `lua <文件>` 这类命令走它）。从桌面图标启动时
---       进程 cwd 是安装目录，`dofile("plugins/datapoint.lua")` 会报
+--       进程 cwd 是安装目录，`dofile("plugins/gagent/datapoint.lua")` 会报
 --       "No such file or directory"。
 --
 --       已经拿到定义表的话可以省掉网络：dp.decode(defs, 原始字节)。
@@ -584,7 +584,7 @@ end
 -- ===========================================================================
 --  六·补、标注插件入口
 -- ===========================================================================
--- 同目录的 hexbase.lua 是普通 Lua 模块（同时也是「字符串格式转换/HEX转ASCII」
+-- plugins 根目录的 hexbase.lua 是普通 Lua 模块（同时也是「字符串格式转换/HEX转ASCII」
 -- 标注插件）：插件 Lua 虚拟机的 package.path 已包含
 -- %LOCALAPPDATA%\CIMTools\script\plugins\?.lua（见 src/lua_plugin.c），直接
 -- require 即可；这里 pcall 一下，失败原因延迟到调用标注时返回给用户。
@@ -618,11 +618,11 @@ end
 -- ===========================================================================
 
 local function usage()
-    print("用法：lua plugins/datapoint.lua <api> <pk> <data>")
+    print("用法：lua plugins/gagent/datapoint.lua <api> <pk> <data>")
     print("  api   接口域名，例：api.gizwits.com（也可以带 https://）")
     print("  pk    产品 Key，例：9cbf01b8ee7d4bfabb743401e17d3453")
     print("  data  数据点数据（Hex，从 attr_flags 开始；带 action 字节也能识别）")
-    print("例：lua plugins/datapoint.lua api.gizwits.com 9cbf01b8ee7d4bfabb743401e17d3453 1c00…09a5")
+    print("例：lua plugins/gagent/datapoint.lua api.gizwits.com 9cbf01b8ee7d4bfabb743401e17d3453 1c00…09a5")
 end
 
 local function main()

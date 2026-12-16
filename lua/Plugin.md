@@ -158,7 +158,8 @@ CIMTools 的插件是一组放在固定目录下的 `.lua` 脚本。程序启动
 - 插件 VM 的 `package.path` 已包含部署目录的 `script\plugins\?.lua` 与
   `script\plugins\?\init.lua`（终端脚本 VM 还包含 `script\?.lua`），同目录或
   子目录模块可直接 `require("hexbase")` 加载，不需要手写 `dofile` 搜路径；例如
-  `datapoint.lua` 就是 `local ok, hx = pcall(require, "hexbase")`。`require` 的模块
+  `gagent/datapoint.lua` 就是 `local ok, hx = pcall(require, "hexbase")`；子目录模块
+  写成 `require("gagent.gatbase")`（`.` 换成相对 `script\plugins\` 的目录层级）。`require` 的模块
   缓存在当前虚拟机的 `package.loaded` 里，虚拟机关闭即释放。
 - 宿主加载插件脚本时执行一次顶层代码，**脚本应 `return` 一个模块表**（推荐把入口
   函数挂在表上）；也可以把入口函数定义为全局函数。入口函数名由 `@menu` 指定。
@@ -273,9 +274,9 @@ return {
 - **临时参数**：由 `@param` 行里的 `temp` 关键字声明；首次调用（按 Lua 虚拟机计）
   时在标注流程里弹框询问，确认后记录在该虚拟机内部，随虚拟机销毁。
 
-### 示例：数据点解析插件（`lua/plugins/datapoint.lua` + `lua/plugins/hexbase.lua`）
+### 示例：数据点解析插件（`lua/plugins/gagent/datapoint.lua` + `lua/plugins/hexbase.lua`）
 
-`lua/plugins/datapoint.lua` 头部把接口域名与产品 Key 声明为临时参数：
+`lua/plugins/gagent/datapoint.lua` 头部把接口域名与产品 Key 声明为临时参数：
 
 ```lua
 -- @name 数据点解析
@@ -288,9 +289,9 @@ return {
 
 在日志里选中一段十六进制数据 → 右键"标注"→「GAgent解析 → 解析数据点」：首次调用时
 弹出"数据点解析 · 临时参数"对话框填写 api 和 pk，确认后把选中文本交给
-`datapoint.annotate_datapoint`，它先经同目录的 `hexbase.lua` 从"带日志前缀的 Hex
-流"里提取合法 Hex 字节并算出区间，再在线拉取数据点定义解析，返回 `JSON 文本,
-区间数组`；卡片显示 JSON，波浪线只画在原选区里真正是 Hex 的部分（时间戳/行前缀
+`datapoint.annotate_datapoint`，它先经 `require("hexbase")` 加载 plugins 根目录的
+`hexbase.lua`，从"带日志前缀的 Hex 流"里提取合法 Hex 字节并算出区间，再在线拉取
+数据点定义解析，返回 `JSON 文本, 区间数组`；卡片显示 JSON，波浪线只画在原选区里真正是 Hex 的部分（时间戳/行前缀
 不覆盖）。同一运行期间再次解析不再询问 api/pk。两个参数都不会出现在设置抽屉的
 可编辑项里，也不会写进 `plugins.json`。
 
@@ -361,6 +362,49 @@ ts.format(1797390023, "America/New_York")    --> "2026-12-15 22:00:23"
 local out, ranges = ts.convert_text("t=1797390023 ok")
 -- → out = "t=2026-12-16 11:00:23 ok", ranges = { { 2, 10 } }
 ```
+
+---
+
+### 示例：GAgent 协议解析插件（`lua/plugins/gagent/`）
+
+`lua/plugins/gagent/` 下的协议解析插件从 NoteSerial 的 Python 插件
+`script/gagent/`（`gatbase.py` / `gatp0.py` / `gatmcu.py`）一对一翻译成 Lua，
+目录内的 `datapoint.lua` 也归在这里：
+
+| 文件 | 作用 |
+| --- | --- |
+| `gagent/gatbase.lua` | 公共模块（无插件头）：`GType`（STR/HEX/INT）、`GDir`（命令方向）、`GData`（字段解析：`dlen=0` STR 读到 `\0`、`extend` 用前 `dlen` 字节大端长度、`dlen=0` HEX/INT 吃剩余字节、枚举输出 `[值]说明`）、`GCmd`（输出 `名称(0xXXXX) 方向` 后依次解析字段）、`from_hex` / `to_hex` / `utf8_clean` |
+| `gagent/gatp0.lua` | P0 协议：帧头 `00 00 00 03` + 1~4 字节变长剩余长度 + flag + 2 字节 cmd + 字段；`GatP0.parse` / `GatP0.parse_p0` 与标注插件「GAgent解析/P0协议解析」入口 `annotate_p0`（`@namespace gagent.p0.plugin`） |
+| `gagent/gatmcu.lua` | MCU 串口协议：帧头 `FF FF` + 载荷（去掉 `FF 55` 里的 `55`、末字节校验和）+ `rlen/cmd/sn/flag/字段`；`GatMCU.parse` / `GatMCU.parse_mcu` 与标注插件「GAgent解析/MCU协议解析」入口 `annotate_mcu`（`@namespace gagent.mcu.plugin`） |
+| `gagent/datapoint.lua` | 数据点解析（见上一节），菜单仍为「GAgent解析/解析数据点」 |
+
+两个标注插件都用 `hexbase.decode` 从选中文本里剔除日志/时间戳前缀和非 Hex 文字，
+只把合法 Hex 字节交给各自的 `parse`，解析成多行文本后返回 `文本, 区间数组`
+（波浪线只标选区里的 Hex 部分）。选中一段带前缀的 P0/MCU 报文 → 右键"标注"→
+「GAgent解析 → P0协议解析 / MCU协议解析」即可：
+
+```lua
+local p0  = require("gagent.gatp0")
+local mcu = require("gagent.gatmcu")
+
+-- 例：P0 心跳帧（帧头 00000003，剩余长度 0，flag 0，cmd 0x0015）
+print(p0.parse_p0("0000000300000015"))
+-- P0协议数据: len=0 flag=0x00 cmd=0x0015 data=
+-- 心跳(0x0015) APP2DEV
+
+-- 例：MCU 获取设备信息帧（FFFF + rlen=0006 cmd=01 sn=00 flag=0000 + 校验和 07）
+print(mcu.parse_mcu("FFFF00060100000007"))
+-- MCU协议数据: len=6, cmd=0x01, sn=0x00, flag=0x0000, payload=
+-- 获取设备信息(0x0001) MOD2MCU
+
+-- 标注入口（input 为选中文本，可以带 `[16:01:17.595] ` 这类前缀）
+local text, ranges = p0.annotate_p0("[16:01:17.595] 00 00 00 03 00 00 00 15")
+local text2, ranges2 = mcu.annotate_mcu("[16:01:17.595] FF FF 00 06 01 00 00 00 07")
+```
+
+`parse_p0(hex)` / `parse_mcu(hex)` 与 Python 版一致：参数是十六进制文本，出错时
+返回中文错误说明字符串（帧头错误、长度不足、校验和错误等）；直接调用
+`GatP0.parse(bytes)` / `GatMCU.parse(bytes)` 则抛 Lua 错误，适合 `pcall` 捕获。
 
 ---
 
