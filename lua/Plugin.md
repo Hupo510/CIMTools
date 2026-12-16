@@ -409,6 +409,53 @@ local text2, ranges2 = mcu.annotate_mcu("[16:01:17.595] FF FF 00 06 01 00 00 00 
 
 ---
 
+### 示例：Modbus 解析插件（`lua/plugins/modbus.lua`）
+
+头部声明标注菜单「通用协议解析/Modbus解析」：
+
+```lua
+-- @name Modbus解析
+-- @namespace modbus.plugin
+-- @type annotate
+-- @menu:annotate "通用协议解析/Modbus解析":"annotate_modbus"
+```
+
+选中日志里的 Modbus 十六进制帧（可带时间戳前缀、空格、换行、`0x` 前缀）→ 右键
+"标注"→「通用协议解析 → Modbus解析」：
+
+- 自动识别 **Modbus RTU**（从站地址 + PDU + CRC16 低字节在前，按 CRC16 定位帧边界
+  并校验）和 **Modbus TCP**（MBAP：事务标识 / 协议标识=0 / 长度 / 单元标识 + PDU，
+  按 MBAP 长度切帧）；选中连续多帧时逐帧解析。
+- 支持功能码 `0x01`~`0x18` 与 `0x2B`（含 MEI `0x0E` 读设备标识）：读/写线圈与
+  离散输入、读/写保持/输入寄存器、写单个/多个寄存器与线圈、屏蔽写寄存器、读/写
+  多个寄存器、读 FIFO 队列、读异常状态、诊断、通信事件计数器/日志、报告服务器
+  标识、读/写文件记录，以及功能码最高位置 1 的异常响应（异常码带中英文说明）。
+- 请求/响应按 PDU 长度与字段自动判断；输出操作命令（功能码 + 中英文名 + 请求/
+  响应）、地址、数量、字节数、各寄存器偏移/绝对地址与十六进制、十进制、有符号值、
+  线圈位值与置位地址、写入值等详细结构。响应帧不含起始地址时按 `#0` 偏移列出。
+- 返回 `解析文本, 区间数组`，波浪线只覆盖选区里的 Hex 部分。
+
+```lua
+local modbus = require("modbus")
+print(modbus.parse_hex("01 03 00 00 00 02 C4 0B"))
+-- Modbus RTU | 从站地址: 1 (0x01) | CRC16: 0x0BC4 (校验正确)
+-- 操作: 0x03 读保持寄存器 (Read Holding Registers) [请求]
+--   起始地址: 0x0000 (0)
+--   保持寄存器数量: 2
+
+print(modbus.parse_hex("00 01 00 00 00 06 01 03 00 00 00 02"))
+-- Modbus TCP | 事务 ID: 0x0001 (1) | 协议 ID: 0x0000 (Modbus) | 长度: 6 | 单元 ID: 1 (0x01)
+-- 操作: 0x03 读保持寄存器 (Read Holding Registers) [请求]
+--   起始地址: 0x0000 (0)
+--   保持寄存器数量: 2
+```
+
+`modbus.parse(raw)` 返回 `"rtu"/"tcp", 帧数组`，`modbus.format(raw)` 返回文本或
+`nil, 错误原因`，`modbus.crc16(bytes)` 计算 Modbus CRC16；标注入口失败时返回
+`nil, 原因`（CRC 错误、长度不符、字段非法等）。
+
+---
+
 ## 五、完整示例：翻译插件（`lua/plugins/translate.lua`）
 
 `lua/plugins/translate.lua` 既是可被终端/脚本 `dofile` 的翻译模块，也是一个标准
