@@ -96,6 +96,9 @@
     <ClCompile Include="..\cui\src\cui_devtools.c">
       <Filter>源文件\cui</Filter>
     </ClCompile>
+    <ClCompile Include="..\cui\src\cui_files.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
     <ClCompile Include="..\cui\src\cui_hex.c">
       <Filter>源文件\cui</Filter>
     </ClCompile>

@@ -33,6 +33,11 @@
 #define HV_MAX_FAVORITES   64            /* request.json 里最多保存 64 个收藏接口 */
 #define HV_URL_CAP         2048
 #define HV_BODY_CAP        (64 * 1024)   /* 请求体编辑缓冲（每页 64 KiB） */
+#define HV_MAX_BODY_FIELDS 16            /* form-data / urlencoded 字段上限 */
+#define HV_GQL_VARS_CAP    4096          /* GraphQL variables 编辑缓冲 */
+#define HV_FILE_PATH_CAP   520           /* binary 请求体文件路径 */
+#define HV_BINARY_MAX      (32u * 1024u * 1024u) /* 二进制请求体最大 32 MiB */
+#define HV_BINARY_PREVIEW  (64u * 1024u) /* Content 预览最多读 64 KiB 二进制 */
 #define HV_MAX_PARAMS      24
 #define HV_MAX_HEADERS     32
 #define HV_AUTH_CAP        512
@@ -41,8 +46,18 @@
 #define HV_JSON_VIEW_MAX   (512 * 1024)  /* 超过就改用代码编辑器，避免每帧解析大树 */
 #define HV_MD_VIEW_MAX     (256 * 1024)
 
-/* 请求体类型（顺序即 Body 页签的下拉顺序） */
-enum { HV_BODY_NONE = 0, HV_BODY_JSON, HV_BODY_TEXT, HV_BODY_XML, HV_BODY_FORM, HV_BODY_COUNT };
+/* 请求体类型（顺序即 Body 页签的单选顺序，对齐 Postman） */
+enum {
+    HV_BODY_NONE = 0,
+    HV_BODY_FORM_DATA,      /* multipart/form-data：字段列表 */
+    HV_BODY_URLENCODED,     /* application/x-www-form-urlencoded：字段列表 */
+    HV_BODY_RAW,            /* 原始文本 + 子格式（raw_lang 决定 Content-Type） */
+    HV_BODY_BINARY,         /* 单个本地文件，application/octet-stream */
+    HV_BODY_GRAPHQL,        /* GraphQL query + variables，包成 JSON */
+    HV_BODY_COUNT
+};
+/* raw 子格式（顺序即格式下拉顺序） */
+enum { HV_RAW_TEXT = 0, HV_RAW_JSON, HV_RAW_XML, HV_RAW_HTML, HV_RAW_JAVASCRIPT, HV_RAW_COUNT };
 /* 认证方式 */
 enum { HV_AUTH_NONE = 0, HV_AUTH_BEARER, HV_AUTH_BASIC, HV_AUTH_APIKEY, HV_AUTH_COUNT };
 /* 请求页中段页签 */
@@ -75,8 +90,13 @@ typedef struct hv_spec {
     char auth_b[HV_AUTH_CAP];               /* Basic 密码 / API Key 值 */
     char auth_in[16];                       /* API Key 位置："header" / "query" */
     int body_kind;                          /* HV_BODY_* */
-    char *body;                             /* NUL 结尾；容量见 body_cap（可写编辑器缓冲） */
+    int raw_lang;                           /* HV_RAW_*，body_kind == HV_BODY_RAW 时的子格式 */
+    char *body;                             /* NUL 结尾；容量见 body_cap（raw/GraphQL query） */
     size_t body_cap;
+    cui_kv_pair body_fields[HV_MAX_BODY_FIELDS];
+    int body_field_count;                   /* form-data / urlencoded 字段数 */
+    char body_file[HV_FILE_PATH_CAP];       /* binary 请求体文件路径（UTF-8） */
+    char gql_vars[HV_GQL_VARS_CAP];         /* GraphQL variables（JSON 文本） */
     char timeout_text[16];                  /* Options 页签里的超时输入框文本（毫秒） */
     int timeout_ms;
     bool follow;                            /* 跟随 3xx */
@@ -110,6 +130,7 @@ typedef struct hv_request {
     hv_spec spec;
 
     int fav_id;                             /* 来自/已收藏的收藏 id，0 = 未收藏 */
+    bool body_file_dlg;                     /* binary 的选文件对话框是否打开 */
     int req_tab;                            /* HV_RTAB_* */
     int resp_tab;                           /* HV_RESP_* */
     int body_view;                          /* hv_view_mode；HV_VIEW_AUTO = 自动 */
@@ -213,6 +234,10 @@ void hv_auto_name_tag(const hv_spec *spec, char *name, size_t name_cap,
                       char *tag, size_t tag_cap);
 int hv_parse_timeout(const hv_spec *spec);
 char *hv_raw_buf(http_page *p, size_t need, size_t *cap_out);
+bool hv_url_encode_append(char *out, size_t cap, size_t *len, const char *s);
+bool hv_file_info(const char *utf8_path, size_t *size_out, char *err, size_t err_cap);
+char *hv_read_file(const char *utf8_path, size_t max_read, size_t *read_out,
+                   size_t *full_out, char *err, size_t err_cap);
 
 /* ---- hv_page.c ---------------------------------------------------------- */
 int hv_page_new_request(http_page *p, const hv_spec *src, int fav_id);

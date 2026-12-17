@@ -108,6 +108,11 @@ static bool hv_url_enc_append(char *out, size_t cap, size_t *len, const char *s)
     return true;
 }
 
+bool hv_url_encode_append(char *out, size_t cap, size_t *len, const char *s) {
+    if (!out || !cap || !len || *len >= cap) return false;
+    return hv_url_enc_append(out, cap, len, s ? s : "");
+}
+
 bool hv_url_append_query(char *url, size_t cap, const char *key, const char *val) {
     if (!url || !key || !key[0]) return false;
     char tail[256];
@@ -252,4 +257,114 @@ int hv_parse_timeout(const hv_spec *spec) {
     long v = strtol(s, &end, 10);
     if (end == s || v < 100 || v > 600000) return 30000;
     return (int)v;
+}
+
+/* ------------------------------------------------------------------------ */
+/* 二进制请求体：UTF-8 路径 -> 本地文件                                       */
+/* ------------------------------------------------------------------------ */
+
+#ifdef _WIN32
+static bool hv_path_to_wide(const char *utf8_path, wchar_t *out, size_t cap) {
+    if (!out || cap == 0) return false;
+    out[0] = 0;
+    if (!utf8_path || !utf8_path[0]) return false;
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8_path, -1, out, (int)cap);
+    if (n <= 0) n = MultiByteToWideChar(CP_ACP, 0, utf8_path, -1, out, (int)cap);
+    if (n <= 0) { out[0] = 0; return false; }
+    out[cap - 1] = 0;
+    return true;
+}
+#endif
+
+bool hv_file_info(const char *utf8_path, size_t *size_out, char *err, size_t err_cap) {
+    if (size_out) *size_out = 0;
+    if (err && err_cap) err[0] = 0;
+    if (!utf8_path || !utf8_path[0]) {
+        if (err && err_cap) snprintf(err, err_cap, "请先选择要发送的二进制文件");
+        return false;
+    }
+#ifdef _WIN32
+    wchar_t wp[1024];
+    if (!hv_path_to_wide(utf8_path, wp, sizeof wp / sizeof wp[0])) {
+        if (err && err_cap) snprintf(err, err_cap, "文件路径无效");
+        return false;
+    }
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (!GetFileAttributesExW(wp, GetFileExInfoStandard, &fad)) {
+        if (err && err_cap) {
+            DWORD e = GetLastError();
+            if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND)
+                snprintf(err, err_cap, "文件不存在");
+            else
+                snprintf(err, err_cap, "无法读取文件信息（错误 %lu）", (unsigned long)e);
+        }
+        return false;
+    }
+    if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+        if (err && err_cap) snprintf(err, err_cap, "路径是目录，不是文件");
+        return false;
+    }
+    ULARGE_INTEGER li;
+    li.HighPart = fad.nFileSizeHigh;
+    li.LowPart = fad.nFileSizeLow;
+    if (li.QuadPart > (ULONGLONG)HV_BINARY_MAX) {
+        if (err && err_cap)
+            snprintf(err, err_cap, "文件过大（%llu 字节，最大 32 MiB）",
+                     (unsigned long long)li.QuadPart);
+        return false;
+    }
+    if (size_out) *size_out = (size_t)li.QuadPart;
+    return true;
+#else
+    if (err && err_cap) snprintf(err, err_cap, "当前平台不支持文件请求体");
+    return false;
+#endif
+}
+
+/* max_read：最多读取的字节数（0 = 读完整文件，上限 HV_BINARY_MAX）。
+ * 返回的缓冲 malloc 分配、附加 NUL 结尾；full_out 给完整文件大小（可能大于
+ * 实际读取的 *read_out，用于 Content 预览只显示前一段）。 */
+char *hv_read_file(const char *utf8_path, size_t max_read, size_t *read_out,
+                   size_t *full_out, char *err, size_t err_cap) {
+    if (read_out) *read_out = 0;
+    if (full_out) *full_out = 0;
+    size_t full = 0;
+    if (!hv_file_info(utf8_path, &full, err, err_cap)) return NULL;
+    if (full_out) *full_out = full;
+    size_t want = full;
+    if (max_read > 0 && want > max_read) want = max_read;
+#ifdef _WIN32
+    wchar_t wp[1024];
+    if (!hv_path_to_wide(utf8_path, wp, sizeof wp / sizeof wp[0])) {
+        if (err && err_cap) snprintf(err, err_cap, "文件路径无效");
+        return NULL;
+    }
+    FILE *f = _wfopen(wp, L"rb");
+    if (!f) {
+        if (err && err_cap) {
+            DWORD e = GetLastError();
+            snprintf(err, err_cap, "无法打开文件（错误 %lu）", (unsigned long)e);
+        }
+        return NULL;
+    }
+    char *buf = (char *)malloc(want + 1);
+    if (!buf) {
+        fclose(f);
+        if (err && err_cap) snprintf(err, err_cap, "内存不足，无法读取文件");
+        return NULL;
+    }
+    size_t got = want > 0 ? fread(buf, 1, want, f) : 0;
+    fclose(f);
+    if (want > 0 && got != want) {
+        free(buf);
+        if (err && err_cap) snprintf(err, err_cap, "读取文件失败（只读到 %zu / %zu 字节）", got, want);
+        return NULL;
+    }
+    buf[got] = 0;
+    if (read_out) *read_out = got;
+    return buf;
+#else
+    if (err && err_cap) snprintf(err, err_cap, "当前平台不支持文件请求体");
+    return NULL;
+#endif
 }

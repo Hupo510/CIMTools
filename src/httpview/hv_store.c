@@ -17,7 +17,14 @@
  *            "params": [ { "key": "status", "value": "open", "enabled": true } ],
  *            "headers": [ { "key": "Accept", "value": "application/json", "enabled": true } ],
  *            "auth": { "kind": 0, "a": "", "b": "", "in": "header" },
- *            "body": { "kind": 0, "text": "" },
+ *            "body": {
+ *                "kind": 0,                 // 0 none / 1 form-data / 2 urlencoded / 3 raw / 4 binary / 5 GraphQL
+ *                "text": "",                // raw 文本 或 GraphQL query
+ *                "raw_lang": 0,             // 0 Text / 1 JSON / 2 XML / 3 HTML / 4 JavaScript（仅 raw）
+ *                "fields": [],              // form-data / urlencoded 字段 [{key,value,enabled}]
+ *                "file": "",                // binary 文件路径
+ *                "gql_vars": ""             // GraphQL variables（JSON 文本）
+ *            },
  *            "options": { "follow": true, "verify": true, "timeout_ms": 30000 }
  *          }
  *        ]
@@ -25,6 +32,8 @@
  *
  *  写盘用临时文件 + MoveFileExW 原子替换（与 plugin_settings.c 同一套），读失败
  *  保留空收藏并把原因写进 store.err，不影响页面打开。
+ *  当前写 version = 2；读 version < 2 的旧文件时把旧 body.kind（1 JSON / 2 Text /
+ *  3 XML / 4 Form）映射为新语义（raw 子格式 / urlencoded）。
  * ==========================================================================*/
 
 #include "httpview_internal.h"
@@ -73,6 +82,11 @@ bool hv_spec_copy(hv_spec *dst, const hv_spec *src, size_t body_cap) {
     if (t.method < 0 || t.method >= CUI_HTTP_OPTIONS + 1) t.method = CUI_HTTP_GET;
     if (t.auth_kind < 0 || t.auth_kind >= HV_AUTH_COUNT) t.auth_kind = HV_AUTH_NONE;
     if (t.body_kind < 0 || t.body_kind >= HV_BODY_COUNT) t.body_kind = HV_BODY_NONE;
+    if (t.raw_lang < 0 || t.raw_lang >= HV_RAW_COUNT) t.raw_lang = HV_RAW_TEXT;
+    if (t.body_field_count < 0) t.body_field_count = 0;
+    if (t.body_field_count > HV_MAX_BODY_FIELDS) t.body_field_count = HV_MAX_BODY_FIELDS;
+    t.body_file[sizeof t.body_file - 1] = 0;
+    t.gql_vars[sizeof t.gql_vars - 1] = 0;
     if (t.param_count < 0) t.param_count = 0;
     if (t.param_count > HV_MAX_PARAMS) t.param_count = HV_MAX_PARAMS;
     if (t.header_count < 0) t.header_count = 0;
@@ -161,7 +175,49 @@ static json_t *hv_save_pairs(const cui_kv_pair *pairs, int count, int cap) {
     return arr;
 }
 
-static void hv_spec_from_json(hv_spec *s, json_t *o) {
+static void hv_pct_decode(const char *s, size_t n, char *out, size_t cap) {
+    size_t o = 0;
+    if (!out || cap == 0) return;
+    for (size_t i = 0; i < n && o + 1 < cap; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '+') {
+            out[o++] = ' ';
+        } else if (c == '%' && i + 2 < n &&
+                   ((s[i + 1] >= '0' && s[i + 1] <= '9') || (s[i + 1] >= 'a' && s[i + 1] <= 'f') || (s[i + 1] >= 'A' && s[i + 1] <= 'F')) &&
+                   ((s[i + 2] >= '0' && s[i + 2] <= '9') || (s[i + 2] >= 'a' && s[i + 2] <= 'f') || (s[i + 2] >= 'A' && s[i + 2] <= 'F'))) {
+            int hi = s[i + 1] <= '9' ? s[i + 1] - '0' : (s[i + 1] | 32) - 'a' + 10;
+            int lo = s[i + 2] <= '9' ? s[i + 2] - '0' : (s[i + 2] | 32) - 'a' + 10;
+            out[o++] = (char)((hi << 4) | lo);
+            i += 2;
+        } else {
+            out[o++] = (char)c;
+        }
+    }
+    out[o] = 0;
+}
+
+static void hv_legacy_form_to_fields(hv_spec *s) {
+    const char *p = s->body;
+    while (p && *p && s->body_field_count < HV_MAX_BODY_FIELDS) {
+        const char *amp = strchr(p, '&');
+        size_t n = amp ? (size_t)(amp - p) : strlen(p);
+        if (n > 0) {
+            const char *eq = memchr(p, '=', n);
+            size_t kn = eq ? (size_t)(eq - p) : n;
+            const char *vs = eq ? eq + 1 : p + n;
+            size_t vn = eq ? n - kn - 1 : 0;
+            cui_kv_pair *kv = &s->body_fields[s->body_field_count++];
+            memset(kv, 0, sizeof *kv);
+            kv->enabled = true;
+            hv_pct_decode(p, kn, kv->key, sizeof kv->key);
+            hv_pct_decode(vs, vn, kv->value, sizeof kv->value);
+        }
+        if (!amp) break;
+        p = amp + 1;
+    }
+}
+
+static void hv_spec_from_json(hv_spec *s, json_t *o, int version) {
     hv_spec_init(s);
     if (!json_is_object(o)) return;
     int m = hv_ji(o, "method", CUI_HTTP_GET);
@@ -185,14 +241,35 @@ static void hv_spec_from_json(hv_spec *s, json_t *o) {
     json_t *body = json_object_get(o, "body");
     if (json_is_object(body)) {
         int k = hv_ji(body, "kind", HV_BODY_NONE);
-        if (k < 0 || k >= HV_BODY_COUNT) k = HV_BODY_NONE;
-        s->body_kind = k;
+        bool legacy_form = false;
+        if (version < 2) {
+            /* v1：1 = JSON、2 = Text、3 = XML、4 = Form(URL-encoded) */
+            switch (k) {
+            case 1: s->body_kind = HV_BODY_RAW; s->raw_lang = HV_RAW_JSON; break;
+            case 2: s->body_kind = HV_BODY_RAW; s->raw_lang = HV_RAW_TEXT; break;
+            case 3: s->body_kind = HV_BODY_RAW; s->raw_lang = HV_RAW_XML; break;
+            case 4: s->body_kind = HV_BODY_URLENCODED; legacy_form = true; break;
+            default: s->body_kind = HV_BODY_NONE; break;
+            }
+        } else {
+            if (k < 0 || k >= HV_BODY_COUNT) k = HV_BODY_NONE;
+            s->body_kind = k;
+            int rl = hv_ji(body, "raw_lang", HV_RAW_TEXT);
+            if (rl < 0 || rl >= HV_RAW_COUNT) rl = HV_RAW_TEXT;
+            s->raw_lang = rl;
+            hv_load_pairs(json_object_get(body, "fields"), s->body_fields,
+                          &s->body_field_count, HV_MAX_BODY_FIELDS);
+            hv_str_copy(s->body_file, sizeof s->body_file, hv_js(body, "file"));
+            hv_str_copy(s->gql_vars, sizeof s->gql_vars, hv_js(body, "gql_vars"));
+        }
         const char *text = hv_js(body, "text");
         if (text) {
             size_t n = strlen(text) + 1;
             s->body = (char *)malloc(n);
             if (s->body) { memcpy(s->body, text, n); s->body_cap = n; }
         }
+        /* v1 的 Form 类型是整段 URL-encoded 文本；迁移成字段列表，保持发送语义 */
+        if (legacy_form && s->body && s->body[0]) hv_legacy_form_to_fields(s);
     }
 
     json_t *opt = json_object_get(o, "options");
@@ -229,6 +306,12 @@ static json_t *hv_spec_to_json(const hv_spec *s) {
     if (!body) { json_decref(o); return NULL; }
     json_object_set_new(body, "kind", json_integer(s->body_kind));
     json_object_set_new(body, "text", json_string(hv_spec_body(s)));
+    json_object_set_new(body, "raw_lang", json_integer(s->raw_lang));
+    json_t *bfields = hv_save_pairs(s->body_fields, s->body_field_count, HV_MAX_BODY_FIELDS);
+    if (!bfields) { json_decref(body); json_decref(o); return NULL; }
+    json_object_set_new(body, "fields", bfields);
+    json_object_set_new(body, "file", json_string(s->body_file));
+    json_object_set_new(body, "gql_vars", json_string(s->gql_vars));
     json_object_set_new(o, "body", body);
 
     json_t *opt = json_object();
@@ -315,6 +398,7 @@ bool hv_store_load(hv_store *st) {
         if (root) json_decref(root);
         return false;
     }
+    int version = hv_ji(root, "version", 1);
     json_t *arr = json_object_get(root, "favorites");
     if (json_is_array(arr)) {
         size_t i;
@@ -329,7 +413,7 @@ bool hv_store_load(hv_store *st) {
             if (f->id >= st->next_id) st->next_id = f->id + 1;
             hv_str_copy(f->name, sizeof f->name, hv_js(v, "name"));
             hv_str_copy(f->tag, sizeof f->tag, hv_js(v, "tag"));
-            hv_spec_from_json(&f->spec, v);
+            hv_spec_from_json(&f->spec, v, version);
             st->fav_count++;
         }
     }
@@ -354,7 +438,7 @@ bool hv_store_save(hv_store *st) {
     }
     json_t *root = json_object();
     if (!root) return false;
-    json_object_set_new(root, "version", json_integer(1));
+    json_object_set_new(root, "version", json_integer(2));
     json_object_set_new(root, "selected", json_integer(st->selected));
     json_t *arr = json_array();
     if (!arr) { json_decref(root); return false; }

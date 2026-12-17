@@ -854,9 +854,10 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   每帧无条件调 `httpview_page_tick(ui, s.http)`（驱动 httpx 完成队列，与页面是否可见无关）。
 - 文件按功能区拆：`hv_page.c`（页面骨架、`cui_doc_tabs` 标签、槽位生命周期、httpx 回调入口）、
   `hv_home.c`（首页 API Explorer + 收藏管理 + 空状态）、`hv_request.c`（上段请求栏/收藏星标 +
-  中段五个参数页签 + 发送/取消）、`hv_response.c`（下段响应 Body/Headers、自动格式检测与查看器、
-  状态行）、`hv_store.c`（`hv_spec` 生命周期 + `request.json` 读写）、`hv_common.c`（Base64、
-  查询参数追加、字节格式化、标签/收藏名推导）。对外只 `httpview.h`，内部共享
+  中段六个参数页签 + 发送/取消）、`hv_response.c`（下段响应 Body/Headers/Content、自动格式检测与
+  查看器、状态行）、`hv_store.c`（`hv_spec` 生命周期 + `request.json` 读写 + v1 迁移）、
+  `hv_common.c`（Base64、查询参数追加、文件读取/大小查询、字节格式化、标签/收藏名推导）。
+  对外只 `httpview.h`，内部共享
   `httpview_internal.h`（与 `uartview` 同一套拆分约定）。
 - 标签页：`cui_doc_tabs` 固定首页（`no_close`，标题带 `##http.home`）+ 每个请求页一个槽位
   （`HV_MAX_TABS = 12`，标题 `方法 host/path##r<id>`，tooltip 为完整 URL），末尾 `+` 新建空白
@@ -866,11 +867,30 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
 - 请求页三段：上 = `cui_request_bar`（loading 时变 Cancel，URL 输入框 Enter 也触发发送）+ 收藏
   星标按钮（`CUI_ICON_BOOKMARK`，已有 `fav_id` 时高亮并更新对应收藏）；中 = `cui_tabs`
   `Params / Authorization / Headers / Body / Options / Content`（固定 40% 页高、内部滚动；
-  Params/Headers 用 `cui_kv_editor`，Body 类型下拉 + `cui_code_editor`，Authorization 按类型切换
-  Bearer Token / Basic 用户名密码 / API Key 键值+位置，Options 开关跟随重定向/校验 TLS + 总超时
-  输入，Content 用只读代码编辑器显示原始 HTTP/1.1 请求包：请求行 + Host/User-Agent/Accept +
-  用户头/认证/自动 Content-Type/Content-Length + 空行 + 请求体，由 `hv_req_build_wire` 与发送共用
-  同一份线格式拆解，用户已写 Host/User-Agent/Accept/Content-Length 时不再重复列默认值）；
+  Params/Headers 用 `cui_kv_editor`，Authorization 按类型切换 Bearer Token / Basic 用户名密码 /
+  API Key 键值+位置，Options 开关跟随重定向/校验 TLS + 总超时输入，Content 用只读代码编辑器显示
+  原始 HTTP/1.1 请求包：请求行 + Host/User-Agent/Accept + 用户头/认证/自动 Content-Type/
+  Content-Length + 空行 + 请求体，由 `hv_req_build_wire` 与发送共用同一份线格式拆解，用户已写
+  Host/User-Agent/Accept/Content-Length 时不再重复列默认值）。**Body 页签对齐 Postman**：顶部
+  `cui_radio` 一行六种类型 `none / form-data / x-www-form-urlencoded / raw / binary / GraphQL`：
+  - `none`：不发送请求体（POST/PUT/PATCH 时仍显式空体 `Content-Length: 0`）；
+  - `form-data`：`cui_kv_editor` 字段列表（`HV_MAX_BODY_FIELDS=16`，勾选且字段名非空才发送），
+    发送时生成 `multipart/form-data; boundary=----CIMToolsFormBoundary7MA4YWxkTrZu0gW`（固定
+    boundary 保证 Content 预览与实发一致，字段名引号/反斜杠转义）；
+  - `x-www-form-urlencoded`：同样用 `cui_kv_editor` 字段列表，`key=value&…` 且 key/value 做
+    百分号编码（非 unreserved 字节 `%HH`）；
+  - `raw`：格式下拉 `Text/JSON/XML/HTML/JavaScript`（`raw_lang`）决定 `cui_code_editor` 高亮
+    语言、占位符与默认 Content-Type（`text/plain; charset=utf-8` / `application/json` /
+    `application/xml` / `text/html; charset=utf-8` / `application/javascript; charset=utf-8`）；
+  - `binary`：路径输入框 + 「选择文件…」按钮（`cui_file_picker`，`cui_files.c`，打开状态存
+    `hv_request::body_file_dlg`），显示文件大小/错误，发送时读取原始字节并默认
+    `application/octet-stream`（上限 32 MiB）；
+  - `GraphQL`：左右并排 Query（`lang="graphql"`）+ Variables（`lang="json"`，4 KiB 固定缓冲）
+    双编辑器，发送时 jansson 校验 Variables 并组装 `{"query":"…","variables":…}`（空 Variables
+    省略，非法 JSON 报中文错误），默认 `application/json`。
+  所有类型自动补的 Content-Type 在 Headers 已有同名头时以用户为准；生成的请求体由
+  `hv_wire::body_alloc` 持有（`hv_wire_free` 释放）；Content 页预览 binary 最多读 64 KiB 并按
+  `\xHH` 转义 + 尾注（`Content-Length` 仍显示完整文件长度）。
   下 = `cui_tabs` `Body / Headers / Content`，页签行右侧固定显示三段带标签的状态：
   `Status: 200 OK`、`Duration: 180 ms`、`Size: 1.2 KB`（标题中字重前景色，结果按状态语义高亮：
   2xx `CUI_COLOR_SUCCESS`、3xx `CUI_COLOR_INFO`、4xx `CUI_COLOR_WARNING`、5xx/无响应
@@ -885,10 +905,10 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   `spec.timeout_text`（100–600000 ms，非法按 30000 并回写）；认证自动附加（Bearer
   `Authorization: Bearer`、Basic `Authorization: Basic base64(user:pass)`、API Key 到头
   `<key>: <value>` 或追加为查询参数并百分号编码），用户手动写了同名请求头则以手动为准；
-  Body 非「无」时按类型自动补 Content-Type（JSON/Text/XML/Form）；**POST/PUT/PATCH 且 Body=无**
-  时显式传空串（`Content-Length: 0`），并在没有用户头时加 `Content-Type:`/`Expect:` 抑制 libcurl
-  默认的表单 Content-Type 与 100-continue；`httpx_request` 会拷贝 URL/方法/体/头，栈上临时缓冲
-  调用后即可释放。成功后记 `pending/loading/started_ms`，取消走 `httpx_cancel` 等回调
+  Body 按六种类型生成（Content-Type 见上）；**POST/PUT/PATCH 且 Body=无** 时显式传空串
+  （`Content-Length: 0`），并在没有用户头时加 `Content-Type:`/`Expect:` 抑制 libcurl 默认的
+  表单 Content-Type 与 100-continue；`httpx_request` 会拷贝 URL/方法/体/头，调用后即
+  `hv_wire_free` 释放生成的体。成功后记 `pending/loading/started_ms`，取消走 `httpx_cancel` 等回调
   `HTTPX_ERR_ABORTED` 回来统一走错误路径。发送与 Content 预览共用 `hv_req_build_wire`，
   避免两处请求行/认证/头/体拼装分叉。
 - 响应 `hv_resp_apply`（由 `httpview_page_tick` 里的 `httpx_client_pump` 在 UI 线程执行）：
@@ -911,18 +931,23 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   「视图」下拉手动覆盖（自动/JSON/Markdown/代码/HEX/图片/文本）。响应视图/滚动/编辑器 id 都带
   `resp_gen`，换响应自动重置滚动、选区与折叠状态。
 - `request.json`（`%LOCALAPPDATA%\CIMTools\request.json`，由 `hv_store.c` 独立管理，不走
-  `appconfig.c`）：`{"version":1,"selected":N,"favorites":[{"id","name","tag","method","url",
-  "params":[...],"headers":[...],"auth":{"kind","a","b","in"},"body":{"kind","text"},
-  "options":{"follow","verify","timeout_ms"}}]}`。写盘临时文件 + `MoveFileExW` 原子替换；
+  `appconfig.c`）：`{"version":2,"selected":N,"favorites":[{"id","name","tag","method","url",
+  "params":[...],"headers":[...],"auth":{"kind","a","b","in"},"body":{"kind","text","raw_lang",
+  "fields":[{"key","value","enabled"}],"file","gql_vars"},"options":{"follow","verify",
+  "timeout_ms"}}]}`（`kind`：0 none / 1 form-data / 2 urlencoded / 3 raw / 4 binary / 5 GraphQL；
+  `raw_lang`：0 Text / 1 JSON / 2 XML / 3 HTML / 4 JavaScript）。兼容读 `version:1` 旧文件：
+  旧 `body.kind` 1 JSON/2 Text/3 XML 映射为 raw + 对应 `raw_lang`，旧 4 Form 的 `text` 按 `&`/`=`
+  拆分并百分号解码迁成 `fields`。写盘临时文件 + `MoveFileExW` 原子替换；
   读取失败保留空收藏并把原因放进 `store.err`（首页红字显示）。请求页星标：`fav_id` 指向的收藏
   还在则更新（按自动名/主机更新 name/tag），否则新增（最多 64 个），立即写盘并 toast；首页
   API Explorer 由收藏构造端点（path 高亮参数、query 参数值/请求头名作为参数说明、tag 默认 host，
   分组折叠由组件负责），`Try it` 克隆完整规格到新请求页并切过去，「删除选中」移除当前选中收藏，
   「新建请求」创建空白 GET 页；首页选中项变化经 `store_dirty` 去抖 300 ms 落盘（销毁时补写）。
 - CUI 按需裁剪新增（`win32/CIMTools.vcxproj`）：`cui_devpanels.c`（request_bar / response_status /
-  api_explorer / url_params）、`cui_devtools.c`（kv_editor）、`cui_hex.c`、`cui_markdown.c`、
-  `cui_pickers.c`、`cui_regex.c` 以及它们互引依赖（缺一个就是链接期 LNK2019）。新增源文件记得三处
-  同步：`vcxproj`、`vcxproj.filters`、本文件目录职责表。
+  api_explorer / url_params）、`cui_devtools.c`（kv_editor）、`cui_files.c`（file_picker，binary
+  Body 用）、`cui_hex.c`、`cui_markdown.c`、`cui_pickers.c`、`cui_regex.c` 以及它们互引依赖
+  （缺一个就是链接期 LNK2019）。新增源文件记得三处同步：`vcxproj`、`vcxproj.filters`、本文件
+  目录职责表。
 - 两个界面修正：① 首页两个「新建请求」按钮（头部与空状态 `.action`）显示文本相同会得到同一个
   CUI id，点一次两条 `cui_button` 都命中、一次开出两个请求页；用 `"新建请求###http.home.new"` /
   `"新建请求###http.home.empty"` 的 `###` 键分开身份（`##` 前仍显示「新建请求」）。②
@@ -932,8 +957,11 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   共用同一中线。
 - 测试：`tools/build_app.sh --harness` + 本地 Python HTTP 服务 + `CIM_SCRIPT` 注入点击；已验证
   JSON/Markdown/JS/XML/文本/二进制/PNG/响应头/404/重定向/慢请求与取消/关闭在途标签/URL 非法/
-  连接失败/三种认证/表单与 JSON 请求体/POST echo/Params↔URL 双向同步/收藏新增/更新/删除与
-  `request.json` 落盘；截图在 `build/verify/hv_*.png`。
+  连接失败/三种认证/POST echo/Params↔URL 双向同步/收藏新增/更新/删除与 `request.json` 落盘；
+  Body 六类型逐一实测：form-data multipart 报文、urlencoded 百分号编码、raw JSON/Text 的
+  Content-Type、binary 原始 13 字节（hex 逐字节校验）、GraphQL 组包 JSON、none 的
+  `Content-Length: 0`、v1 request.json 迁移、以及 GraphQL Variables 非法 / binary 文件不存在
+  的错误提示；截图在 `build/verify/hv_body_*.png`。
 
 ### 配置与 JSON 持久化
 
@@ -1538,9 +1566,10 @@ git -c user.name="DeepSeek-V4.1-Flash" \
 - HTTP 接口调试（导航短名「HTTP」）：`cui_doc_tabs` 固定首页（API Explorer 列出
   `request.json` 里的收藏接口，可展开看参数、点 Try it 克隆为新请求页、删除选中或新建
   空白请求）+ 最多 12 个请求页；请求页上段方法/URL/Send/收藏星标，中段 Params /
-  Authorization / Headers / Body / Options，下段 Body / Headers 并右侧显示状态码/耗时/
-  大小；响应体自动识别 JSON / Markdown / 代码 / 二进制 HEX / PNG·JPEG 图片 / 文本
-  （支持视图下拉覆盖）。底层走 `curl/ext/httpx` 异步请求，收藏与选中项写
+  Authorization / Headers / Body / Options / Content，下段 Body / Headers / Content 并右侧
+  显示带标签的 Status/Duration/Size；请求 Body 支持 none/form-data/x-www-form-urlencoded/raw/
+  binary/GraphQL 六种类型，响应体自动识别 JSON / Markdown / 代码 / 二进制 HEX / PNG·JPEG 图片 /
+  文本（支持视图下拉覆盖）。底层走 `curl/ext/httpx` 异步请求，收藏与选中项写
   `%LOCALAPPDATA%\CIMTools\request.json`。
 - 串口配置包含波特率、5/6/7/8 数据位、1/1.5/2 停止位、无/奇/偶/标记/空格校验。
 - 串口设备面板支持竖排和横排切换。

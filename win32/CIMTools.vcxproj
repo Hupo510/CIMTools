@@ -91,6 +91,7 @@
     <ClCompile Include="..\cui\src\cui_code.c" />
     <ClCompile Include="..\cui\src\cui_devpanels.c" />
     <ClCompile Include="..\cui\src\cui_devtools.c" />
+    <ClCompile Include="..\cui\src\cui_files.c" />
     <ClCompile Include="..\cui\src\cui_hex.c" />
     <ClCompile Include="..\cui\src\cui_markdown.c" />
     <ClCompile Include="..\cui\src\cui_pickers.c" />
