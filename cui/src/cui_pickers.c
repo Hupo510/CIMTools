@@ -719,8 +719,8 @@ static void cui__paint_wheel(cui_ctx *ui, cui_node *n, void *data) {
     cui__wheel_paint *p = data;
     cui_rect r = n->rect;
     float cy = r.y + r.h * 0.5f;
-    float bl = p->join_l ? 0 : 4, br = p->join_r ? 0 : 4;
-    cui_corners bc = { p->join_l ? 0 : 9, p->join_r ? 0 : 9, p->join_r ? 0 : 9, p->join_l ? 0 : 9 };
+    float bl = p->join_l ? 0.f : 4.f, br = p->join_r ? 0.f : 4.f;
+    cui_corners bc = { p->join_l ? 0.f : 9.f, p->join_r ? 0.f : 9.f, p->join_r ? 0.f : 9.f, p->join_l ? 0.f : 9.f };
     cui_draw_rect(ui, (cui_rect){ r.x + bl, cy - p->row_h * 0.5f, r.w - bl - br, p->row_h }, bc, p->band);
     cui_push_clip(ui, r);
     const float step = 0.36f;             /* radians per row on the drum */
@@ -1039,7 +1039,7 @@ static void cui__paint_ruler(cui_ctx *ui, cui_node *n, void *data) {
         fade = fade * fade * (3 - 2 * fade);
         int ki = (int)lroundf(k);
         bool major = p->major > 0 && ki % p->major == 0;
-        float h = major ? 18 : (p->major > 1 && ki % (p->major / 2 ? p->major / 2 : 1) == 0 ? 12 : 8);
+        float h = major ? 18.f : (p->major > 1 && ki % (p->major / 2 ? p->major / 2 : 1) == 0 ? 12.f : 8.f);
         cui_color c = cui_alpha(major ? p->major_c : p->tick, fade);
         cui_draw_rect(ui, (cui_rect){ x - 0.5f, r.y + 8, 1, h }, CUI_CORNERS(0.5f), c);
         if (major) {
@@ -1101,7 +1101,7 @@ bool cui_ruler_slider_ex(cui_ctx *ui, const char *label, float *value, float min
         if (wheel == 0) ui->scroll_dx = 0;
     }
     if (ui->focus == rid) {
-        float k = (ui->mods & CUI_MOD_SHIFT) ? major : 1;
+        float k = (ui->mods & CUI_MOD_SHIFT) ? (float)major : 1.f;
         if (cui_key_pressed(ui, CUI_KEY_RIGHT) || cui_key_pressed(ui, CUI_KEY_UP)) *value = cui__clampf(*value + step * k, min, max);
         if (cui_key_pressed(ui, CUI_KEY_LEFT) || cui_key_pressed(ui, CUI_KEY_DOWN)) *value = cui__clampf(*value - step * k, min, max);
         if (!st->dragging) target = *value;
@@ -1517,7 +1517,7 @@ int cui_dropzone_ex(cui_ctx *ui, const char *id_str, const cui_dropzone_opts *o)
     cui_node *bn = &ui->nodes[box];
     bn->dir = o->compact ? CUI_ROW : CUI_COLUMN;
     bn->align = CUI_ALIGN_CENTER; bn->justify = CUI_JUSTIFY_CENTER;
-    bn->gap = o->compact ? 12 : 10;
+    bn->gap = o->compact ? 12.f : 10.f;
     bn->w = o->width.kind ? o->width : CUI_FILL;
     bn->h = CUI_PX(o->compact ? 64 : (o->height > 0 ? o->height : 168));
     bn->pad[0] = bn->pad[1] = bn->pad[2] = bn->pad[3] = 16;
@@ -1532,7 +1532,7 @@ int cui_dropzone_ex(cui_ctx *ui, const char *id_str, const cui_dropzone_opts *o)
     cui__mark_interactive(ui, box, CUI_IF_FOCUSABLE);
     if (r.hovered) cui__set_cursor(ui, CUI_CURSOR_HAND);
     cui__open(ui, box);
-    float isz = o->compact ? 36 : 44;
+    float isz = o->compact ? 36.f : 44.f;
     int ib = cui__node_new(ui, 0);
     cui_node *in = &ui->nodes[ib];
     in->w = CUI_PX(isz); in->h = CUI_PX(isz); in->radius = CUI_CORNERS(isz * 0.5f);
@@ -1544,7 +1544,7 @@ int cui_dropzone_ex(cui_ctx *ui, const char *id_str, const cui_dropzone_opts *o)
     cui__open(ui, ib);
     const char *icon = recent ? (st->rejected && !st->done_count ? CUI_ICON_CIRCLE_ALERT : CUI_ICON_CHECK) : (o->icon ? o->icon : CUI_ICON_UPLOAD);
     cui_color icol = recent ? (st->rejected && !st->done_count ? CUI_C(ui, DANGER) : CUI_C(ui, SUCCESS)) : cui_mix(CUI_C(ui, TEXT_SECONDARY), accent, st->drag);
-    cui__icon_swap(ui, id ^ 0x1C0u, icon, o->compact ? 16 : 19, icol);
+    cui__icon_swap(ui, id ^ 0x1C0u, icon, o->compact ? 16.f : 19.f, icol);
     cui__close(ui);
     int tc = cui__node_new(ui, 0);
     ui->nodes[tc].gap = 2;

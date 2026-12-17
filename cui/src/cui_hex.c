@@ -33,7 +33,7 @@ static cui__hex_geom cui__hex_make(float cw, int digits, int bpr, bool ascii, bo
     cui__hex_geom g;
     memset(&g, 0, sizeof g);
     g.bpr = bpr; g.digits = digits; g.ascii = ascii; g.cw = cw;
-    g.pad = tight ? 8 : 12;
+    g.pad = tight ? 8.f : 12.f;
     g.gg = cw;                          /* the small gap after every 8 bytes */
     g.x_off = g.pad;
     g.x_hex = g.pad + (float)digits * cw + (tight ? 1.5f : 2.0f) * cw;
@@ -270,7 +270,7 @@ static void cui__paint_hex(cui_ctx *ui, cui_node *n, void *data) {
         double total = p->view_rows + p->max_top;
         float thumb_h = CUI_MAX(28.0f, track_h * (float)(p->view_rows / total));
         float y = area.y + 3 + (float)(p->pos / p->max_top) * (track_h - thumb_h);
-        float w = p->bar_big ? 8 : 6;
+        float w = p->bar_big ? 8.f : 6.f;
         cui_color c = cui_alpha(p->bar, (p->bar_big ? 0.38f : 0.26f) * p->bar_t);
         cui_draw_rect(ui, (cui_rect){ r.x + r.w - w - 3, y, w, thumb_h }, CUI_CORNERS(w * 0.5f), c);
     }

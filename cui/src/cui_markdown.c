@@ -685,10 +685,10 @@ static void md_space(md_ctx *c, float h) {
 
 static float md_gap_before(md_ctx *c, const md_box *b, int prev, int kind, int level) {
     if (prev == BK_NONE) return 0;
-    float g = b->tight ? 4 : (c->compact ? 8 : 12);
-    if (kind == BK_HEADING) g = c->compact ? 12 : (level <= 2 ? 24 : 18);
-    else if (prev == BK_HEADING) g = c->compact ? 4 : 8;
-    if (kind == BK_HR || prev == BK_HR) g = c->compact ? 10 : 16;
+    float g = b->tight ? 4.f : (c->compact ? 8.f : 12.f);
+    if (kind == BK_HEADING) g = c->compact ? 12.f : (level <= 2 ? 24.f : 18.f);
+    else if (prev == BK_HEADING) g = c->compact ? 4.f : 8.f;
+    if (kind == BK_HR || prev == BK_HR) g = c->compact ? 10.f : 16.f;
     return g * c->u;
 }
 
