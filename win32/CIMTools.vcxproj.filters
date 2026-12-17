@@ -46,6 +46,12 @@
     <Filter Include="源文件\src\term">
       <UniqueIdentifier>{a7c41f30-5d82-4b19-8e6f-1c2d3e4f5a10}</UniqueIdentifier>
     </Filter>
+    <Filter Include="源文件\src\httpview">
+      <UniqueIdentifier>{c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\src\httpview">
+      <UniqueIdentifier>{d2e3f4a5-b6c7-4d8e-9f0a-1b2c3d4e5f60}</UniqueIdentifier>
+    </Filter>
     <Filter Include="头文件\src\uartview">
       <UniqueIdentifier>{a7c41f30-5d82-4b19-8e6f-1c2d3e4f5a02}</UniqueIdentifier>
     </Filter>
@@ -82,6 +88,24 @@
       <Filter>源文件\cui</Filter>
     </ClCompile>
     <ClCompile Include="..\cui\src\cui_code.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_devpanels.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_devtools.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_hex.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_markdown.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_pickers.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_regex.c">
       <Filter>源文件\cui</Filter>
     </ClCompile>
     <ClCompile Include="..\cui\src\cui_editor.c">
@@ -245,6 +269,24 @@
     </ClCompile>
     <ClCompile Include="..\src\term\term_page.c">
       <Filter>源文件\src\term</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\httpview\hv_common.c">
+      <Filter>源文件\src\httpview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\httpview\hv_home.c">
+      <Filter>源文件\src\httpview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\httpview\hv_page.c">
+      <Filter>源文件\src\httpview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\httpview\hv_request.c">
+      <Filter>源文件\src\httpview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\httpview\hv_response.c">
+      <Filter>源文件\src\httpview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\httpview\hv_store.c">
+      <Filter>源文件\src\httpview</Filter>
     </ClCompile>
     <ClCompile Include="..\widget\cui_sidenav.c">
       <Filter>源文件\widget</Filter>
@@ -745,6 +787,12 @@
     </ClInclude>
     <ClInclude Include="..\src\term\term_page.h">
       <Filter>头文件\src\term</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\httpview\httpview.h">
+      <Filter>头文件\src\httpview</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\httpview\httpview_internal.h">
+      <Filter>头文件\src\httpview</Filter>
     </ClInclude>
   </ItemGroup>
   <ItemGroup>

@@ -30,10 +30,13 @@
 ## 项目定位
 
 CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 作为即时模式 UI（IMGUI）
-框架，目前包含两个主要页面：
+框架，目前包含四个主要页面：
 
 - 日志查看器：多文件标签页、日志搜索、词法高亮、状态栏。
 - 串口调试器：串口枚举、连接、实时参数、后台接收、日志显示和发送。
+- Lua 终端：多标签虚拟工作目录与脚本执行环境。
+- HTTP 接口调试：API Explorer 收藏管理、请求构建（Params/Authorization/Headers/Body/Options）
+  与响应多格式查看（JSON/Markdown/代码/HEX/图片/文本）。
 
 工程使用 MSVC，C17，C++桥接 C++17，UTF-8 源码，Release x64 是主要构建目标。
 
@@ -49,6 +52,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `src/uartview/` | 串口调试器页面。**一个导航模块一个目录**：`uartview.c`（页面骨架与生命周期 + 对外 API）、`uartview.h`（对外头，外部只 include 它）、`uartview_internal.h`（内部头：常量、`uv_port`/`uv_page`、跨文件静态表与函数原型）。功能按页面分区拆成 `uv_setup.c`（主页与收藏）、`uv_logview.c`（接收日志页与右键菜单）、`uv_send.c` / `uv_send_multi.c`（两个发送页签）、`uv_event.c`（输出日志页签）、`uv_lua.c`（Lua 页签 + 脚本宿主）、`uv_status.c`（底部状态栏）、`uv_layout.c`（分栏与中段骨架）、`uv_tabs.c`（标签条）、`uv_port.c`（串口生命周期与收包）、`uv_device.c`（枚举与插拔）、`uv_params.c`（参数取值）、`uv_common.c`（消息/格式化等小工具） |
 | `src/lexer_settings.c/.h` | 设置菜单里的「词法渲染规则」抽屉：草稿列表、拖动排序、试编译后才落盘 |
 | `src/plugin_settings.c/.h` | 设置菜单里的「插件参数…」抽屉（720 宽）+ 持久参数存储：抽屉内左右分栏——左侧 `cui_nav_item`（`cui_scroll` id `ps.nav`，宽 190，同组 `ps.nav` 共享滑动高亮）列出"声明过 `@param` 的插件"，点击切换 `sel_plugin` 并把右侧 `cui_scroll`（id `ps.detail`）滚回顶部；右侧显示选中插件的名称/相对路径·版本/描述与普通参数控件（输入框/数字/开关/下拉，id `ps.<插件下标>.<参数下标>`），临时参数（`@param` 带 `temp`）只列灰字"（临时参数，首次调用时询问）"。修改只写草稿并去抖 250 ms 落盘，关闭抽屉立即补写，写到 `%LOCALAPPDATA%\CIMTools\plugins.json`（`{"version":1,"plugins":{"<@namespace|相对路径>":{"<参数>":<按类型存的值>}}}`，写临时文件再原子替换）；插件目录后台扫描完成后自动同步（扫描中显示 spinner 占位），无任何参数插件时显示空提示 |
+| `src/httpview/` | **HTTP 接口调试工作台**（导航第四项，短名「HTTP」）。`hv_page.c`（doc_tabs 骨架：固定首页 + 最多 12 个请求槽位、httpx 回调与槽位生命周期）、`hv_home.c`（首页 API Explorer：收藏列表、Try it 克隆请求、删除选中、新建请求）、`hv_request.c`（请求页上段 request_bar + 收藏星标、中段 Params/Authorization/Headers/Body/Options 页签、发送与取消）、`hv_response.c`（下段 Body/Headers 页签、状态/耗时/大小、自动响应格式检测与 JSON/Markdown/代码/HEX/图片/文本查看器）、`hv_store.c`（`hv_spec` 与 `%LOCALAPPDATA%\CIMTools\request.json` 收藏持久化）、`hv_common.c`（Base64/URL 编码/字节格式化/标签名推导）；底层请求用 `curl/ext/httpx.h`（libuv + libcurl multi 异步） |
 | `src/term/` | **lua 终端页**（导航第三项，短名「终端」）。`term_page.c`（页面：doc_tabs 多标签 + `cui_terminal` 输出区 + 命令分派 + Tab 补全 + 状态栏）、`term_fs.c`（**虚拟工作目录**：`cd` 只改自己那份字符串，绝不调 `_chdir`/`SetCurrentDirectory`；路径归一化、列目录、读写、建/删/改/复制、补全、`rm` 护栏）、`term_vm.c`（一条标签一个 Lua 线程：作业队列 + 输出环形缓冲 + 中断）。三条约束写在各自文件头：① 命令只改虚拟机的执行环境，不改进程环境；② 虚拟机"谁建谁用"，界面线程只做 submit/interrupt/drain；③ Ctrl+C 有选区=复制、无选区=中断。**命令串行**：脚本没结束（`term_vm_alive`：正在跑、排队、还有没跑完的 `sys.task`）时输入行用 `cui_terminal` 的 `input_locked` 锁住，并以灰字显示正在跑的那条命令（`locked_text`）——不接受键入/Enter/Tab、不闪插入符，但仍可聚焦，Ctrl+C 照样能中断。**只挂 `sys.subscribe` 不锁输入**（脚本已结束，`term_vm_watching` 单独给状态栏显示"监听中"）。**输出实时刷新靠唤醒**：`term_page_set_waker` 把 `cui_app_wake` 挂到每条标签的 `term_vm` 上，终端线程每次写输出/推进协程/作业结束都投一条空消息叫醒帧循环——不挂的话界面静止时不出帧，`progress.lua` 这种 `sys.write` + `'\r'` 原地重画就只在光标闪烁（0.53 s）时跳一下，看着像"一秒才刷新一次"。投递是**合并**的（缓冲没被取空之前不重投），狂打印也灌不满消息队列。**每条命令结束补一个空行**：`term_exec` 返回"要不要补"，`term_page_tick` 在下一帧（脚本还要等 `term_vm_alive` 变假 + 输出搬干净）调 `term_gap`，让下一条命令的回显不会贴着上一条的输出 |
 | `widget/` | 可复用 CUI 组件；`cui_logview*` 是日志引擎，`cui_status_ext` 是状态栏紧凑控件，`cui_path_select` 是路径栏式的文件选择器（`cui_path_bar` 的皮 + `cui_tree_table` 的列表，支持多级目录与「大小/修改时间/类型」详情列） |
 | `serial/` | Windows SetupAPI 串口枚举、重叠 I/O 读写、设备通知 |
@@ -92,7 +96,11 @@ main()
   -> cim_config_attach_window()  把 HWND 交给监听线程（用来唤醒主循环）
   -> logview_page_create()
   -> uartview_page_create()
-  -> cui_app_frame() 循环        draw() 开头调 cim_config_tick() 吸收共享配置的外部改动
+  -> term_page_create()
+  -> httpview_page_create()      读 request.json、起 httpx 客户端
+  -> cui_app_frame() 循环        draw() 开头调 cim_config_tick()，每帧 httpview_page_tick() 泵 httpx
+  -> httpview_page_destroy()
+  -> term_page_destroy()
   -> uartview_page_destroy()
   -> logview_page_destroy()
   -> cui_app_destroy()
@@ -839,6 +847,75 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   输入框里的回车是换行，别让在别处按的 Ctrl+Enter 也甩一条出去。它和发送按钮
   走同一个入口 `uv_send_now()`，所以两条路都会转那一圈。
 
+### HTTP 接口调试页（src/httpview）
+
+- 导航第四项：长名「HTTP接口调试」、短名「HTTP」，图标 `CUI_ICON_GLOBE`。接线五处都在
+  `src/main.c`：`k_nav`、`nav_index`、`page_id`、`draw_page()` 路由、create/destroy；主循环
+  每帧无条件调 `httpview_page_tick(ui, s.http)`（驱动 httpx 完成队列，与页面是否可见无关）。
+- 文件按功能区拆：`hv_page.c`（页面骨架、`cui_doc_tabs` 标签、槽位生命周期、httpx 回调入口）、
+  `hv_home.c`（首页 API Explorer + 收藏管理 + 空状态）、`hv_request.c`（上段请求栏/收藏星标 +
+  中段五个参数页签 + 发送/取消）、`hv_response.c`（下段响应 Body/Headers、自动格式检测与查看器、
+  状态行）、`hv_store.c`（`hv_spec` 生命周期 + `request.json` 读写）、`hv_common.c`（Base64、
+  查询参数追加、字节格式化、标签/收藏名推导）。对外只 `httpview.h`，内部共享
+  `httpview_internal.h`（与 `uartview` 同一套拆分约定）。
+- 标签页：`cui_doc_tabs` 固定首页（`no_close`，标题带 `##http.home`）+ 每个请求页一个槽位
+  （`HV_MAX_TABS = 12`，标题 `方法 host/path##r<id>`，tooltip 为完整 URL），末尾 `+` 新建空白
+  请求页。关闭标签时若请求在途：`httpx_cancel` 后把槽位标记 `used=false; closing=true; pending=true`，
+  **不复用**直到 httpx 回调到达（回调里见 `closing/!used` 只清标记），否则回调的 `user` 会悬垂；
+  页面销毁时先 `httpx_client_free`（未回调请求被静默丢弃）再释放所有槽位/纹理。
+- 请求页三段：上 = `cui_request_bar`（loading 时变 Cancel，URL 输入框 Enter 也触发发送）+ 收藏
+  星标按钮（`CUI_ICON_BOOKMARK`，已有 `fav_id` 时高亮并更新对应收藏）；中 = `cui_tabs`
+  `Params / Authorization / Headers / Body / Options`（固定 40% 页高、内部滚动；Params/Headers 用
+  `cui_kv_editor`，Body 类型下拉 + `cui_code_editor`，Authorization 按类型切换 Bearer Token /
+  Basic 用户名密码 / API Key 键值+位置，Options 开关跟随重定向/校验 TLS + 总超时输入）；
+  下 = `cui_tabs` `Body / Headers`，页签行右侧固定显示 `cui_response_status`（加载中 spinner +
+  「请求中…」，未发送「尚未发送」，完成显示状态码/耗时/大小；错误传 bytes=-1 隐藏大小）。
+- Params 与 URL 双向同步：URL 文本真的变化（`strcmp(prev_url, sp->url)`）才 `cui_url_params`
+  重建参数表（只切方法不冲掉禁用/暂存行）；参数表 `cui_kv_editor` 返回 true 时
+  `cui_url_set_params` 写回 URL；失败（URL 过长）`cui_toast` 警告。
+- 发送 `hv_req_send`：URL 去首尾空白且必须以 `http://` 或 `https://` 开头；总超时取
+  `spec.timeout_text`（100–600000 ms，非法按 30000 并回写）；认证自动附加（Bearer
+  `Authorization: Bearer`、Basic `Authorization: Basic base64(user:pass)`、API Key 到头
+  `<key>: <value>` 或追加为查询参数并百分号编码），用户手动写了同名请求头则以手动为准；
+  Body 非「无」时按类型自动补 Content-Type（JSON/Text/XML/Form）；**POST/PUT/PATCH 且 Body=无**
+  时显式传空串（`Content-Length: 0`），并在没有用户头时加 `Content-Type:`/`Expect:` 抑制 libcurl
+  默认的表单 Content-Type 与 100-continue；`httpx_request` 会拷贝 URL/方法/体/头，栈上临时缓冲
+  调用后即可释放。成功后记 `pending/loading/started_ms`，取消走 `httpx_cancel` 等回调
+  `HTTPX_ERR_ABORTED` 回来统一走错误路径。
+- 响应 `hv_resp_apply`（由 `httpview_page_tick` 里的 `httpx_client_pump` 在 UI 线程执行）：
+  先 `hv_resp_clear` 释放旧 body/heads/图片纹理（`cui_image_destroy`）并 `resp_gen++`，再复制
+  body/heads 为 NUL 结尾副本、解析状态行 + 响应头（最多 64 条、续行折叠、提取 Content-Type）；
+  耗时用 `GetTickCount64() - started_ms`；httpx 非 OK 写 `resp_err`，Body 用 `cui_alert` 显示、右
+  侧显示 No response/耗时。Headers 页用只读 `cui_kv_editor`（状态行单列一行）展示。
+- 自动格式检测（`hv_detect_cache`，每个响应只算一次缓存在 `view_gen`）：PNG/JPEG 魔数或
+  `image/png|jpeg` → **图片**（`cui__png_decode` 解 RGBA → `cui_image_create`，按可用宽高自适应
+  缩放并显示 `宽 × 高 · 大小`，解码失败提示仅支持 PNG/JPEG）；jansson 验证合法且 Content-Type
+  含 json 或首字符 `{`/`[` → **JSON**（≤512 KiB 用 `cui_json_view`，超过退回代码编辑器）；
+  Content-Type/URL 扩展名为 md 或纯文本启发式评分 ≥3 → **Markdown**（≤256 KiB 用 `cui_markdown`
+  +滚动）；Content-Type/扩展名（js/ts/python/rust/go/sql/shell/lua/c/cpp/html/xml/svg/css/yaml/
+  graphql 等）或 XML/HTML 开头嗅探 → **代码**（只读 `cui_code_editor`，语法高亮+行号）；
+  NUL/控制字符比例 >8% 或 octet-stream/pdf/zip/image 等 → **二进制**（`cui_hex_view`，虚拟滚动）；
+  其余 → **纯文本**（只读 `cui_code_editor` 无行号）。工具栏显示自动标签 + Content-Type，并给
+  「视图」下拉手动覆盖（自动/JSON/Markdown/代码/HEX/图片/文本）。响应视图/滚动/编辑器 id 都带
+  `resp_gen`，换响应自动重置滚动、选区与折叠状态。
+- `request.json`（`%LOCALAPPDATA%\CIMTools\request.json`，由 `hv_store.c` 独立管理，不走
+  `appconfig.c`）：`{"version":1,"selected":N,"favorites":[{"id","name","tag","method","url",
+  "params":[...],"headers":[...],"auth":{"kind","a","b","in"},"body":{"kind","text"},
+  "options":{"follow","verify","timeout_ms"}}]}`。写盘临时文件 + `MoveFileExW` 原子替换；
+  读取失败保留空收藏并把原因放进 `store.err`（首页红字显示）。请求页星标：`fav_id` 指向的收藏
+  还在则更新（按自动名/主机更新 name/tag），否则新增（最多 64 个），立即写盘并 toast；首页
+  API Explorer 由收藏构造端点（path 高亮参数、query 参数值/请求头名作为参数说明、tag 默认 host，
+  分组折叠由组件负责），`Try it` 克隆完整规格到新请求页并切过去，「删除选中」移除当前选中收藏，
+  「新建请求」创建空白 GET 页；首页选中项变化经 `store_dirty` 去抖 300 ms 落盘（销毁时补写）。
+- CUI 按需裁剪新增（`win32/CIMTools.vcxproj`）：`cui_devpanels.c`（request_bar / response_status /
+  api_explorer / url_params）、`cui_devtools.c`（kv_editor）、`cui_hex.c`、`cui_markdown.c`、
+  `cui_pickers.c`、`cui_regex.c` 以及它们互引依赖（缺一个就是链接期 LNK2019）。新增源文件记得三处
+  同步：`vcxproj`、`vcxproj.filters`、本文件目录职责表。
+- 测试：`tools/build_app.sh --harness` + 本地 Python HTTP 服务 + `CIM_SCRIPT` 注入点击；已验证
+  JSON/Markdown/JS/XML/文本/二进制/PNG/响应头/404/重定向/慢请求与取消/关闭在途标签/URL 非法/
+  连接失败/三种认证/表单与 JSON 请求体/POST echo/Params↔URL 双向同步/收藏新增/更新/删除与
+  `request.json` 落盘；截图在 `build/verify/hv_*.png`。
+
 ### 配置与 JSON 持久化
 
 - **只有一个配置入口：`src/appconfig.c/.h`**。界面代码不碰文件、不拼 JSON，只调
@@ -1424,8 +1501,8 @@ git -c user.name="DeepSeek-V4.1-Flash" \
 
 ## 当前功能基线
 
-- 侧栏顺序为「串口」在上、「日志」在下，启动默认停在串口页；长名称“串口调试器/
-  日志查看器”，短名称“串口/日志”。
+- 侧栏顺序为「串口」「日志」「终端」「HTTP」在上、「设置」钉在底部，启动默认停在串口页；
+  长名称「串口调试器/日志查看器/lua终端/HTTP接口调试」，短名称「串口/日志/终端/HTTP」。
 - 侧栏「设置」弹出的一级菜单只有「主题」和「词法渲染规则…」。指针落在「主题」
   上自动展开右侧二级面板（`cui_menu_submenu`，右方向键同样展开，Esc 只收二级），
   面板里是明暗分段控件 + 8 个强调色色点；点色点/分段不关菜单，可以连着试。
@@ -1439,6 +1516,13 @@ git -c user.name="DeepSeek-V4.1-Flash" \
   不一致是正常的。
 - 切浅色/深色时窗口标题栏（非客户区）跟着变，任何一个入口切都一样；
   做法见「主题（含窗口标题栏）」。
+- HTTP 接口调试（导航短名「HTTP」）：`cui_doc_tabs` 固定首页（API Explorer 列出
+  `request.json` 里的收藏接口，可展开看参数、点 Try it 克隆为新请求页、删除选中或新建
+  空白请求）+ 最多 12 个请求页；请求页上段方法/URL/Send/收藏星标，中段 Params /
+  Authorization / Headers / Body / Options，下段 Body / Headers 并右侧显示状态码/耗时/
+  大小；响应体自动识别 JSON / Markdown / 代码 / 二进制 HEX / PNG·JPEG 图片 / 文本
+  （支持视图下拉覆盖）。底层走 `curl/ext/httpx` 异步请求，收藏与选中项写
+  `%LOCALAPPDATA%\CIMTools\request.json`。
 - 串口配置包含波特率、5/6/7/8 数据位、1/1.5/2 停止位、无/奇/偶/标记/空格校验。
 - 串口设备面板支持竖排和横排切换。
 - 串口接收日志与日志查看器共用词法规则。

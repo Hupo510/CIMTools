@@ -89,6 +89,12 @@
   <ItemGroup>
     <ClCompile Include="..\cui\src\cui_charts.c" />
     <ClCompile Include="..\cui\src\cui_code.c" />
+    <ClCompile Include="..\cui\src\cui_devpanels.c" />
+    <ClCompile Include="..\cui\src\cui_devtools.c" />
+    <ClCompile Include="..\cui\src\cui_hex.c" />
+    <ClCompile Include="..\cui\src\cui_markdown.c" />
+    <ClCompile Include="..\cui\src\cui_pickers.c" />
+    <ClCompile Include="..\cui\src\cui_regex.c" />
     <ClCompile Include="..\cui\src\cui_editor.c" />
     <ClCompile Include="..\cui\src\cui_grid.c" />
     <ClCompile Include="..\cui\src\cui_treetable.c" />
@@ -145,6 +151,12 @@
     <ClCompile Include="..\src\term\term_fs.c" />
     <ClCompile Include="..\src\term\term_vm.c" />
     <ClCompile Include="..\src\term\term_page.c" />
+    <ClCompile Include="..\src\httpview\hv_common.c" />
+    <ClCompile Include="..\src\httpview\hv_home.c" />
+    <ClCompile Include="..\src\httpview\hv_page.c" />
+    <ClCompile Include="..\src\httpview\hv_request.c" />
+    <ClCompile Include="..\src\httpview\hv_response.c" />
+    <ClCompile Include="..\src\httpview\hv_store.c" />
     <ClCompile Include="..\lua\ext\lua_sys.c" />
     <ClCompile Include="..\lua\ext\lua_serial.c" />
     <ClCompile Include="..\lua\ext\lua_bytes.c" />
@@ -293,7 +305,7 @@
        加一行 Include，按目录自动归类；万一将来某个模块目录下出现同名文件，把
        它单独加一条 Update 指到别的子目录即可。 -->
   <ItemGroup>
-    <ClCompile Update="..\src\*.c;..\src\uartview\*.c">
+    <ClCompile Update="..\src\*.c;..\src\uartview\*.c;..\src\httpview\*.c">
       <ObjectFileName>$(IntDir)app\%(Filename).obj</ObjectFileName>
     </ClCompile>
     <ClCompile Update="..\cui\src\*.c;..\cui\src\platform\*.c;..\cui\src\render\*.c;..\cui\src\*.cpp">
@@ -360,6 +372,8 @@
     <ClInclude Include="..\src\lexer_settings.h" />
     <ClInclude Include="..\src\plugin_settings.h" />
     <ClInclude Include="..\src\uartview\uartview.h" />
+    <ClInclude Include="..\src\httpview\httpview.h" />
+    <ClInclude Include="..\src\httpview\httpview_internal.h" />
     <ClInclude Include="..\src\uartview\uartview_internal.h" />
     <ClInclude Include="..\pcre2\include\pcre2.h" />
     <ClInclude Include="..\pcre2\src\config.h" />

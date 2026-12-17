@@ -82,6 +82,7 @@
 #include "logview.h"
 #include "uartview/uartview.h"   /* 串口页：模块内部分文件，对外只有这一个头 */
 #include "term/term_page.h"      /* Lua 终端页：标签条 + 每页一个虚拟机 */
+#include "httpview/httpview.h"  /* HTTP 接口调试工作台：doc_tabs + 请求/响应查看 */
 #include "appconfig.h"   /* 主题/强调色、高亮规则、查找历史、波特率、最近串口都在这 */
 #include "lua_pack.h"    /* 内嵌的 script 资源包（api 说明 + examples 示例） */
 #include "lua_plugin.h"  /* 插件框架：后台扫描 script\plugins 并执行 annotate 插件 */
@@ -123,6 +124,8 @@ static const cui_sidenav_entry k_nav[] = {
     { .icon = CUI_ICON_FILE_TEXT, .label = "日志查看器", .compact_label = "日志" },
     /* 终端：折叠态瓦片只有 56 点宽，"lua终端"会被截断，所以短名用"终端" */
     { .icon = CUI_CODICON_TERMINAL, .label = "lua终端", .compact_label = "终端" },
+    /* HTTP 接口调试：短名 "HTTP"，长名 "HTTP接口调试" */
+    { .icon = CUI_ICON_GLOBE, .label = "HTTP接口调试", .compact_label = "HTTP" },
     /* 设置：动作型条目，钉在面板底部 */
     { .kind = CUI_SIDENAV_ACTION, .bottom = true,
       .icon = CUI_CODICON_SETTINGS_GEAR,
@@ -134,6 +137,7 @@ typedef enum {
     NAV_UARTVIEW = 0,       /* 与 PAGE_UARTVIEW 同值，共用一套下标 */
     NAV_LOGVIEW,
     NAV_TERM,
+    NAV_HTTP,
     NAV_SETTINGS,
     NAV_COUNT
 } nav_index;
@@ -143,6 +147,7 @@ typedef enum {
     PAGE_UARTVIEW = 0,
     PAGE_LOGVIEW,
     PAGE_TERM,
+    PAGE_HTTP,
     PAGE_COUNT
 } page_id;
 
@@ -157,6 +162,7 @@ typedef struct {
     lv_page *logview;                   /* 日志查看器页面（高亮规则也归它管） */
     uv_page *uartview;                  /* 串口调试器页面 */
     term_page *term;                    /* Lua 终端页面（多标签，每页一个执行环境） */
+    http_page *http;                    /* HTTP 接口调试工作台（首页 Explorer + 请求页） */
     lexer_panel *lexer;                 /* 词法规则抽屉：一份规则，两个页面共用 */
     bool lexer_open;                    /* 抽屉的开合意图（关闭动画期间仍为 true） */
     plugin_panel *plugin_settings;      /* 插件参数抽屉：持久参数保存到 plugins.json */
@@ -181,6 +187,9 @@ static void draw_page(app_state *s, cui_ctx *ui, int page) {
             break;
         case PAGE_TERM:
             term_page_draw(ui, s->term);
+            break;
+        case PAGE_HTTP:
+            httpview_page_draw(ui, s->http);
             break;
         case PAGE_UARTVIEW:
         default:
@@ -329,6 +338,10 @@ static void draw(app_state *s, cui_ctx *ui) {
      * 即使当前页面不画也要跑（后台页签里发起的翻译不能停在半路）。 */
     lua_plugin_tick();
 
+    /* HTTP 请求泵：把 httpx 完成队列搬回 UI 线程并推进响应状态；与当前页是否
+     * 可见无关，后台页签里的请求也要照常收结果。 */
+    httpview_page_tick(ui, s->http);
+
     /* ---- ② 主题：每帧最多切一次，且必须在任何绘制之前 ---- */
     bool page_light = logview_page_light(s->logview);
     if (page_light != s->light) {
@@ -337,6 +350,7 @@ static void draw(app_state *s, cui_ctx *ui) {
     }
     s->light_push = false;
     uartview_page_set_light(s->uartview, s->light);
+    httpview_page_set_light(s->http, s->light);
     if ((cui_get_theme_mode(ui) == CUI_THEME_LIGHT) != s->light)
         cui_set_theme(ui, s->light ? CUI_THEME_LIGHT : CUI_THEME_DARK);
     /* 这里也写一次：主题有两个写入口（设置菜单、日志页工具栏按钮），后者是页面
@@ -507,6 +521,15 @@ int main(void) {
         cui_app_destroy(s.app);
         return 7;
     }
+    s.http = httpview_page_create(ui);
+    if (!s.http) {
+        term_page_destroy(s.term);
+        uartview_page_destroy(s.uartview);
+        logview_page_destroy(s.logview);
+        cui_app_destroy(s.app);
+        return 8;
+    }
+    httpview_page_set_waker(s.http, app_wake, s.app);
     /* 收包线程要能把界面从"无限等待"里叫醒：否则界面闲着时没有帧，数据泵不跑，
      * 1 MB 接收缓冲满了就静默丢包（见 uartview_page_tick 的说明）。 */
     uartview_page_set_waker(s.uartview, app_wake, s.app);
@@ -519,6 +542,7 @@ int main(void) {
     uartview_page_watch_devices(s.uartview, s.app);
     s.lexer = lexer_panel_create();
     if (!s.lexer) {
+        httpview_page_destroy(s.http);
         term_page_destroy(s.term);
         uartview_page_destroy(s.uartview);
         logview_page_destroy(s.logview);
@@ -528,6 +552,7 @@ int main(void) {
     s.plugin_settings = plugin_panel_create();
     if (!s.plugin_settings) {
         lexer_panel_destroy(s.lexer);
+        httpview_page_destroy(s.http);
         term_page_destroy(s.term);
         uartview_page_destroy(s.uartview);
         logview_page_destroy(s.logview);
@@ -560,6 +585,7 @@ int main(void) {
     lexer_panel_destroy(s.lexer);
     plugin_panel_destroy(s.plugin_settings);
     term_page_destroy(s.term);
+    httpview_page_destroy(s.http);
     uartview_page_destroy(s.uartview);
     logview_page_destroy(s.logview);
     /* 页面与抽屉都拆完后再收插件：标注会话/设置抽屉不再持有注册表里的插件指针。 */
