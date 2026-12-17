@@ -164,15 +164,24 @@ static void check_done(httpx_client *c) {
 
     while ((msg = curl_multi_info_read(c->multi, &left)) != NULL) {
         httpx_req *r = NULL;
+        void *priv = NULL;
+        int kind = 0;
         if (msg->msg != CURLMSG_DONE) continue;
 
-        /* 通过 CURLOPT_PRIVATE 找回我们自己的请求对象 */
-        curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, (char **)&r);
-        if (!r) {                     /* 不该发生，兜一下底 */
+        /* 通过 CURLOPT_PRIVATE 找回请求或 WS 会话（两者首字段都是 kind） */
+        curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, &priv);
+        if (priv) memcpy(&kind, priv, sizeof kind);
+        if (kind == HTTPX_OBJ_WS) {
+            httpx_ws *w = (httpx_ws *)priv;
+            httpx_ws_handshake_done(c, w, (int)msg->data.result);
+            continue;
+        }
+        if (!priv) {                  /* 不该发生，兜一下底 */
             curl_multi_remove_handle(c->multi, msg->easy_handle);
             curl_easy_cleanup(msg->easy_handle);
             continue;
         }
+        r = (httpx_req *)priv;
         r->curl_rc = (int)msg->data.result;
         curl_easy_getinfo(msg->easy_handle, CURLINFO_RESPONSE_CODE, &r->http_status);
 
@@ -180,6 +189,10 @@ static void check_done(httpx_client *c) {
         httpx_multi_remove(c, r);
         finish_req(c, r);
     }
+}
+
+void httpx_multi_kick(httpx_client *c) {
+    if (c && c->multi) multi_action(c, CURL_SOCKET_TIMEOUT, 0);
 }
 
 static void multi_action(httpx_client *c, curl_socket_t s, int ev) {
@@ -278,6 +291,7 @@ void httpx_multi_teardown(httpx_client *c) {
         finish_req(c, r);
     }
 
+    httpx_ws_teardown(c);          /* WS 会话也要摘 easy / 关 poll，再清 multi */
     curl_multi_cleanup(c->multi);
     c->multi = NULL;
 }

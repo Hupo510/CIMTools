@@ -1,8 +1,9 @@
 /* ============================================================================
  *  hv_response.c —— 请求页下段：响应查看区
  * ----------------------------------------------------------------------------
- *  上沿左侧是 Body / Headers 页签，右侧固定显示状态、耗时与大小
- *  （cui_response_status；加载中显示 spinner，未发送显示「尚未发送」）。
+ *  上沿左侧是 Body / Headers / Content 页签（WebSocket 握手成功后追加
+ *  Frame 页签），右侧固定显示状态、耗时与大小（WebSocket 显示 Connected /
+ *  Messages / Duration；加载中显示 spinner，未发送显示「尚未发送」）。
  *
  *  Body 页按响应内容自动选查看器（可在右上角下拉里手动覆盖）：
  *      图片  → PNG/JPEG，cui_image（经 stb_image 解码成 RGBA 纹理）
@@ -789,19 +790,58 @@ void hv_draw_response(cui_ctx *ui, http_page *p, hv_request *req, int slot, floa
     if (!ui || !req) return;
     char tabsid[96];
     snprintf(tabsid, sizeof tabsid, "http.r%llu.resptabs", (unsigned long long)req->id);
-    static const char *const names[HV_RESP_COUNT] = { "Body", "Headers", "Content" };
+    static const char *const names[HV_RESP_COUNT] = { "Body", "Headers", "Content", "Frame" };
+    bool is_ws = req->spec.method == CUI_HTTP_WEBSOCKET;
+    bool show_chat = is_ws && req->ws_opened_once;
+    int tab_n = show_chat ? 4 : 3;
+    int tab_cur = req->resp_tab;
+    if (tab_cur < 0 || tab_cur >= HV_RESP_COUNT || (!show_chat && tab_cur == HV_RESP_FRAME))
+        tab_cur = HV_RESP_BODY;
 
     cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .clip = true) {
         cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
             cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .pad_x = 12, .pad_y = 4,
                     .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_BETWEEN) {
                 cui_row(ui, .width = CUI_FIT, .height = CUI_FIT, .align = CUI_ALIGN_CENTER) {
-                    if (req->resp_tab < 0 || req->resp_tab >= HV_RESP_COUNT) req->resp_tab = HV_RESP_BODY;
-                    cui_tabs(ui, tabsid, names, HV_RESP_COUNT, &req->resp_tab,
+                    cui_tabs(ui, tabsid, names, tab_n, &tab_cur,
                              .size = CUI_SIZE_SM, .no_rule = true);
+                    req->resp_tab = tab_cur;
                 }
                 cui_row(ui, .width = CUI_FIT, .height = CUI_FIT, .gap = 12, .align = CUI_ALIGN_CENTER) {
-                    if (req->loading) {
+                    if (is_ws) {
+                        if (req->ws_state == HV_WS_CONNECTING) {
+                            cui_spinner(ui, 14);
+                            cui_text(ui, "连接中…", .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
+                        } else if (req->ws_state == HV_WS_OPEN) {
+                            char dur[32], count[32];
+                            hv_fmt_duration((int)(GetTickCount64() - req->ws_opened_ms), dur, sizeof dur);
+                            snprintf(count, sizeof count, "%d", req->ws_msg_count);
+                            hv_status_pair(ui, "Status:", "Connected", CUI_COLOR_SUCCESS);
+                            hv_status_pair(ui, "Messages:", count, CUI_COLOR_SUCCESS);
+                            hv_status_pair(ui, "Duration:", dur, CUI_COLOR_SUCCESS);
+                        } else if (req->ws_state == HV_WS_CLOSING) {
+                            cui_spinner(ui, 14);
+                            cui_text(ui, "正在断开…", .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
+                        } else if (req->ws_state == HV_WS_CLOSED) {
+                            bool ok = req->resp_err[0] == 0;
+                            char st[64], count[32], dur[32];
+                            if (req->ws_close_code > 0)
+                                snprintf(st, sizeof st, "Closed (%d)", req->ws_close_code);
+                            else
+                                snprintf(st, sizeof st, "%s", ok ? "Closed" : "Failed");
+                            hv_fmt_duration(req->ws_duration_ms, dur, sizeof dur);
+                            snprintf(count, sizeof count, "%d", req->ws_msg_count);
+                            hv_status_pair(ui, "Status:", st, ok ? CUI_COLOR_WARNING : CUI_COLOR_DANGER);
+                            if (req->ws_opened_once) {
+                                hv_status_pair(ui, "Messages:", count, CUI_COLOR_SUCCESS);
+                                hv_status_pair(ui, "Duration:", dur, CUI_COLOR_SUCCESS);
+                            }
+                        } else if (req->resp_err[0]) {
+                            hv_status_pair(ui, "Status:", "Failed", CUI_COLOR_DANGER);
+                        } else {
+                            cui_text(ui, "尚未连接", .size = 12, .color = CUI_COLOR_TEXT_MUTED);
+                        }
+                    } else if (req->loading) {
                         cui_spinner(ui, 14);
                         cui_text(ui, "请求中…", .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
                     } else if (req->has_response) {
@@ -831,9 +871,22 @@ void hv_draw_response(cui_ctx *ui, http_page *p, hv_request *req, int slot, floa
             cui_separator(ui);
             cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .clip = true,
                     .pad_x = 12, .pad_y = 8) {
-                if (req->resp_tab == HV_RESP_HEADERS) hv_draw_resp_headers(ui, req);
-                else if (req->resp_tab == HV_RESP_CONTENT) hv_draw_resp_content(ui, p, req);
-                else hv_draw_resp_body(ui, p, req, mid_h);
+                if (is_ws) {
+                    if (req->resp_tab == HV_RESP_FRAME && show_chat)
+                        hv_draw_resp_chat(ui, p, req, mid_h);
+                    else if (req->resp_tab == HV_RESP_BODY)
+                        hv_draw_ws_body(ui, p, req, mid_h);
+                    else if (req->resp_tab == HV_RESP_HEADERS)
+                        hv_draw_resp_headers(ui, req);
+                    else
+                        hv_draw_resp_content(ui, p, req);
+                } else if (req->resp_tab == HV_RESP_HEADERS) {
+                    hv_draw_resp_headers(ui, req);
+                } else if (req->resp_tab == HV_RESP_CONTENT) {
+                    hv_draw_resp_content(ui, p, req);
+                } else {
+                    hv_draw_resp_body(ui, p, req, mid_h);
+                }
             }
         }
     }

@@ -4773,12 +4773,18 @@ CUI_API cui_stack_trace_result cui_stack_trace_ex(cui_ctx *ui, const char *id, c
  * `loading` 期间按钮变为取消。cui_response_status 在一行中显示响应的
  * 状态、时间和大小。cui_url_params 和 cui_url_set_params 在 URL 的查询与
  * 键值对之间双向转换，进行解码和编码，使参数表能与 URL 保持同步。 */
-typedef enum cui_http_method { CUI_HTTP_GET = 0, CUI_HTTP_POST, CUI_HTTP_PUT, CUI_HTTP_PATCH, CUI_HTTP_DELETE, CUI_HTTP_HEAD, CUI_HTTP_OPTIONS } cui_http_method;
+typedef enum cui_http_method { CUI_HTTP_GET = 0, CUI_HTTP_POST, CUI_HTTP_PUT, CUI_HTTP_PATCH, CUI_HTTP_DELETE, CUI_HTTP_HEAD, CUI_HTTP_OPTIONS, CUI_HTTP_WEBSOCKET } cui_http_method;
 typedef struct cui_request_bar_opts {
     int _;
     cui_size width;
     bool loading;              /* 请求进行中：按钮显示为 Cancel，Enter 不发送 */
+    bool busy;                 /* 激活态（如 WebSocket 已连接）：按钮显示 busy_label，Enter 不发送；与 loading 可叠加 */
+    bool read_only;            /* 锁定方法下拉与 URL 输入（连接中/已连接时仍可点按钮） */
     const char *placeholder;
+    const char *action_label;  /* 空闲态按钮文本，默认 "Send" */
+    const char *action_icon;   /* 空闲态按钮图标，默认 CUI_ICON_SEND */
+    const char *busy_label;    /* 进行/激活态按钮文本，默认 "Cancel" */
+    const char *busy_icon;     /* 进行/激活态按钮图标，默认 CUI_ICON_X */
 } cui_request_bar_opts;
 typedef struct cui_request_bar_result {
     bool send;                 /* 按下了 Send，或在 URL 中按了 Enter：开始请求 */

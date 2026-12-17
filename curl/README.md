@@ -67,7 +67,7 @@ cmake -S . -B build-curlcfg -G Ninja -DCMAKE_C_COMPILER=cl -DCMAKE_BUILD_TYPE=Re
   -DCURL_DISABLE_DICT=ON -DCURL_DISABLE_GOPHER=ON -DCURL_DISABLE_TELNET=ON \
   -DCURL_DISABLE_TFTP=ON -DCURL_DISABLE_IMAP=ON -DCURL_DISABLE_SMTP=ON \
   -DCURL_DISABLE_POP3=ON -DCURL_DISABLE_RTSP=ON -DCURL_DISABLE_MQTT=ON \
-  -DCURL_DISABLE_FILE=ON -DCURL_DISABLE_IPFS=ON -DCURL_DISABLE_WEBSOCKETS=ON \
+  -DCURL_DISABLE_FILE=ON -DCURL_DISABLE_IPFS=ON \
   -DCURL_DISABLE_SMB=ON -DBUILD_CURL_EXE=OFF -DBUILD_TESTING=OFF
 ```
 
@@ -75,7 +75,7 @@ cmake -S . -B build-curlcfg -G Ninja -DCMAKE_C_COMPILER=cl -DCMAKE_BUILD_TYPE=Re
 
 ```
 -- Protocols: http https
--- Features: alt-svc AsynchDNS HSTS HTTPS-proxy IPv6 Kerberos Largefile SPNEGO SSL SSPI threadsafe UnixSockets
+-- Features: alt-svc AsynchDNS HSTS HTTPS-proxy IPv6 Kerberos Largefile SPNEGO SSL SSPI threadsafe UnixSockets WebSockets
 -- Enabled SSL backends: Schannel
 ```
 
@@ -92,7 +92,7 @@ cmake -S . -B build-curlcfg -G Ninja -DCMAKE_C_COMPILER=cl -DCMAKE_BUILD_TYPE=Re
 | zlib / brotli / zstd | 同上。代价是服务端不会给我们压缩体，带 `Accept-Encoding` 也就没意义 |
 | libpsl | 少一个依赖。影响：cookie 的"公共后缀"判断退化成简单规则，我们本来也不用 cookie |
 | libssh2 | 不支持 scp/sftp |
-| WebSockets、IPFS 网关 | 不是这个组件的目标 |
+| IPFS 网关 | 不是这个组件的目标 |
 
 **刻意保留的**：
 
@@ -101,6 +101,7 @@ cmake -S . -B build-curlcfg -G Ninja -DCMAKE_C_COMPILER=cl -DCMAKE_BUILD_TYPE=Re
   uv 事件循环**。这是异步链路上最容易漏的一环：同步解析会让一次 DNS 查询把整条
   循环卡住几百毫秒；
 * `Kerberos / SPNEGO / SSPI` —— Windows 上这几个是系统 API，不额外引依赖，留着。
+* `WebSockets` —— HTTP 调试页的 WebSocket 模式（`ws://` / `wss://`）需要 libcurl 的 `curl_ws_send/recv` 与 `CURLOPT_CONNECT_ONLY=2`，因此配置中保留（`#undef CURL_DISABLE_WEBSOCKETS`）。
 
 ### 2.4 编译宏
 

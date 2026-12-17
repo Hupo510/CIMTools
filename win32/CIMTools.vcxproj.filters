@@ -99,6 +99,9 @@
     <ClCompile Include="..\cui\src\cui_files.c">
       <Filter>源文件\cui</Filter>
     </ClCompile>
+    <ClCompile Include="..\cui\src\cui_social.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
     <ClCompile Include="..\cui\src\cui_hex.c">
       <Filter>源文件\cui</Filter>
     </ClCompile>
@@ -289,6 +292,9 @@
       <Filter>源文件\src\httpview</Filter>
     </ClCompile>
     <ClCompile Include="..\src\httpview\hv_store.c">
+      <Filter>源文件\src\httpview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\httpview\hv_ws.c">
       <Filter>源文件\src\httpview</Filter>
     </ClCompile>
     <ClCompile Include="..\widget\cui_sidenav.c">

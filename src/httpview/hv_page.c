@@ -98,12 +98,14 @@ void httpview_page_tick(cui_ctx *ui, http_page *p) {
     if (!p) return;
     if (p->client) httpx_client_pump(p->client);
 
-    bool loading = false;
+    bool loading = false, ws_live = false;
     for (int i = 0; i < HV_MAX_TABS; i++) {
         hv_request *r = &p->slots[i];
         if (r->used && r->loading) loading = true;
+        if (r->used && r->ws && r->ws_state == HV_WS_OPEN) ws_live = true;
     }
     if (loading && ui) cui_request_wakeup(ui, 0.05f);
+    else if (ws_live && ui) cui_request_wakeup(ui, 1.0f);   /* 刷新 Connected 时长 */
 
     if (p->store_dirty && GetTickCount64() - p->dirty_at >= 300) {
         p->store_dirty = false;
@@ -191,6 +193,8 @@ int hv_page_new_request(http_page *p, const hv_spec *src, int fav_id) {
     r->req_tab = HV_RTAB_PARAMS;
     r->resp_tab = HV_RESP_BODY;
     r->body_view = HV_VIEW_AUTO;
+    r->ws_sel = -1;
+    r->ws_rx_idx = -1;
     if (!r->spec.timeout_text[0])
         snprintf(r->spec.timeout_text, sizeof r->spec.timeout_text, "%d",
                  r->spec.timeout_ms > 0 ? r->spec.timeout_ms : 30000);
@@ -202,8 +206,17 @@ int hv_page_new_request(http_page *p, const hv_spec *src, int fav_id) {
 void hv_page_close_slot(http_page *p, int slot) {
     if (!p || slot < 0 || slot >= HV_MAX_TABS || !p->slots[slot].used) return;
     hv_request *r = &p->slots[slot];
+    bool ws_active = r->ws != NULL;
     bool in_flight = r->pending && r->in_flight != NULL;
-    if (in_flight) {
+    if (ws_active) {
+        /* 关闭标签：让后台发 Close 帧；槽位保留 pending，等 CLOSED 回调再复用 */
+        if (r->ws_state != HV_WS_CLOSING) httpx_ws_close(r->ws, 1000, "页面关闭");
+        r->ws_state = HV_WS_CLOSING;
+        r->closing = true;
+        r->used = false;
+        r->pending = true;
+        r->loading = false;
+    } else if (in_flight) {
         httpx_cancel(r->in_flight);
         r->closing = true;
         r->used = false;
@@ -214,6 +227,7 @@ void hv_page_close_slot(http_page *p, int slot) {
         r->closing = false;
     }
     hv_spec_free(&r->spec);
+    hv_ws_clear(r);
     hv_resp_clear(p, r);
     r->fav_id = 0;
     hv_tab_sync(p);
@@ -236,6 +250,8 @@ void httpview_page_destroy(http_page *p) {
             cui_image_destroy(p->ui, r->img_tex);
             r->img_tex = 0;
         }
+        hv_ws_clear(r);
+        r->ws = NULL;
         free(r->resp_body);
         free(r->resp_heads);
         r->resp_body = NULL;

@@ -1,8 +1,9 @@
 /* ============================================================================
  *  curl/ext/httpx_internal.h —— httpx 的内部结构，外部不要 include
  * ----------------------------------------------------------------------------
- *  这一层只有三个 .c：httpx_client.c（线程与队列）、httpx_multi.c（socket /
- *  timer 回调与 uv_poll 生命周期）、httpx_request.c（建 easy handle、收数据）。
+ *  这一层有四个 .c：httpx_client.c（线程与队列）、httpx_multi.c（socket /
+ *  timer 回调与 uv_poll 生命周期）、httpx_request.c（一次性 HTTP：建 easy handle、
+ *  收数据）、httpx_ws.c（持久 WebSocket：connect-only 握手、uv_poll 驱动收发）。
  *  拆开是为了让"跨线程"和"同线程"两半各自看得清。
  * ==========================================================================*/
 #ifndef HTTPX_INTERNAL_H
@@ -23,6 +24,12 @@
 #define HTTPX_UA_DEF            "CIMTools/1.0"
 #define HTTPX_LOW_SPEED_BPS     1024L      /* 低于 1 KB/s 且持续 30 秒算超时 */
 #define HTTPX_LOW_SPEED_SEC     30L
+#define HTTPX_WS_TIMEOUT_MS     30000L     /* WS 握手总超时 */
+#define HTTPX_WS_CONNECT_MS     10000L     /* WS 连接超时 */
+#define HTTPX_WS_CLOSE_WAIT_MS  600        /* 发 Close 帧/等对端关闭的宽限时间 */
+
+/* 对象类型：挂在 easy handle 的 CURLOPT_PRIVATE 上，完成回调里区分请求/WS */
+enum { HTTPX_OBJ_REQ = 0x485251, HTTPX_OBJ_WS = 0x485257 };
 
 /* ---- 可增长缓冲（二进制安全） -------------------------------------------- */
 typedef struct hbuf {
@@ -39,13 +46,20 @@ void hbuf_free(hbuf *b);
 typedef enum {
     HTTPX_JOB_ADD = 1,     /* 建 easy handle 并挂到 multi */
     HTTPX_JOB_CANCEL = 2,  /* 从 multi 摘掉并清 easy */
-    HTTPX_JOB_STOP = 3     /* 停机：清干净所有在途请求后 uv_stop */
+    HTTPX_JOB_STOP = 3,    /* 停机：清干净所有在途请求后 uv_stop */
+    HTTPX_JOB_WS_OPEN = 4, /* 建立 WS easy 并开始握手 */
+    HTTPX_JOB_WS_SEND = 5, /* 入队一帧（data 为拷贝的负载，flags 为 CURLWS_*） */
+    HTTPX_JOB_WS_CLOSE = 6 /* 请求关闭（data 为 Close 负载：2 字节码 + 原因） */
 } httpx_job_kind;
 
 typedef struct httpx_job {
     struct httpx_job *next;
     int               kind;
     httpx_req        *req;
+    httpx_ws         *ws;
+    void             *data;    /* WS_SEND/WS_CLOSE 的负载拷贝（作业销毁时要 free） */
+    size_t            len;
+    int               flags;
 } httpx_job;
 
 /* ---- 后台线程交给前台的一条完成记录 -------------------------------------- */
@@ -66,8 +80,71 @@ typedef struct httpx_poll {
     int           closed;    /* uv_close 已经叫过，close_cb 之后整块 free */
 } httpx_poll;
 
+/* ---- WebSocket 会话 ------------------------------------------------------ */
+typedef struct httpx_ws_out {
+    struct httpx_ws_out *next;
+    char   *buf;
+    size_t  len;
+    size_t  off;             /* 已交给 curl 的字节数（CURLE_OK 后推进） */
+    unsigned int flags;      /* CURLWS_TEXT / BINARY / PING / CLOSE */
+} httpx_ws_out;
+
+typedef struct httpx_ws_evslot {
+    struct httpx_ws_evslot *next;
+    httpx_ws       *ws;
+    httpx_ws_event  ev;
+    char           *data;    /* 事件负载副本（OPEN 响应头 / 帧数据） */
+} httpx_ws_evslot;
+
+typedef enum {
+    HTTPX_WS_STATE_INIT = 0, /* 已创建、等后台处理 OPEN 作业 */
+    HTTPX_WS_STATE_HANDSHAKE,
+    HTTPX_WS_STATE_OPEN,
+    HTTPX_WS_STATE_CLOSING,
+    HTTPX_WS_STATE_CLOSED
+} httpx_ws_state;
+
+struct httpx_ws {
+    int           kind;      /* HTTPX_OBJ_WS（必须放首位，供 CURLOPT_PRIVATE 区分） */
+    httpx_client *client;    /* 只读 */
+    httpx_ws_event_fn cb;
+    void         *user;
+
+    /* 前台拷贝、后台只读 */
+    char   *url;
+    char   *ua;
+    char  **headers;
+    int     nheaders;
+    int     verify;
+    long    timeout_ms;
+    long    connect_timeout_ms;
+
+    /* 仅后台线程读写 */
+    CURL              *easy;
+    struct curl_slist *slist;
+    curl_socket_t      sock;
+    uv_poll_t          poll;
+    uv_timer_t         timer;
+    int                poll_init, poll_closing, poll_events;
+    int                timer_init, timer_closing;
+    int                state;         /* httpx_ws_state */
+    int                in_active;     /* 是否挂在 client->ws_active 上 */
+    httpx_ws_out      *out_head, *out_tail;
+    int                rx_open;       /* 正在收一条逻辑消息的后续分片 */
+    int                close_code;
+    char               close_reason[128];
+    int                handshake_status;
+    char               curl_err[CURL_ERROR_SIZE];
+    hbuf               head_buf;      /* 握手响应头 */
+    ULONGLONG          opened_ms;
+
+    httpx_ws          *active_next;   /* client->ws_active（后台线程） */
+    httpx_ws          *all_next;      /* client->ws_all（创建线程/销毁时） */
+};
+
 /* ---- 请求 ---------------------------------------------------------------- */
 struct httpx_req {
+    int           kind;      /* HTTPX_OBJ_REQ（必须放首位） */
     httpx_client *client;    /* 只读 */
     httpx_done_fn done;
     void         *user;
@@ -129,6 +206,12 @@ struct httpx_client {
     size_t           pending;
     int              want_stop;
     int              stop_done;    /* 后台线程已经退出 */
+
+    /* WebSocket：ws_active 仅后台线程维护；ws_all 仅创建线程（open/free）维护；
+     * ev_* 由 mu 保护（后台线程生产、pump 消费）。 */
+    httpx_ws        *ws_active;
+    httpx_ws        *ws_all;
+    httpx_ws_evslot *ev_head, *ev_tail;
 };
 
 /* ---- 三个 .c 之间的内部接口 ---------------------------------------------- */
@@ -138,6 +221,10 @@ void httpx_log(httpx_client *c, const char *fmt, ...);
 void httpx_push_done(httpx_client *c, httpx_req *req);   /* 后台线程调用 */
 int  httpx_submit(httpx_client *c, httpx_req *r);        /* 前台：入队 + 计数 + 唤醒 */
 int  httpx_submit_cancel(httpx_client *c, httpx_req *r); /* 前台：取消入队 */
+int  httpx_submit_ws(httpx_client *c, int kind, httpx_ws *ws,
+                     void *data, size_t len, int flags);  /* 前台：WS 作业入队 */
+void httpx_ws_push_event(httpx_client *c, httpx_ws *ws, const httpx_ws_event *ev,
+                         const void *data, size_t len);   /* 后台线程：事件入队 */
 int  httpx_global_init(void);
 void httpx_global_cleanup(void);
 
@@ -147,6 +234,16 @@ void httpx_multi_teardown(httpx_client *c);    /* 后台线程：摘光 easy + c
 void httpx_multi_add(httpx_client *c, httpx_req *r);      /* 后台线程 */
 void httpx_multi_remove(httpx_client *c, httpx_req *r);   /* 后台线程 */
 void httpx_poll_close_cb(uv_handle_t *h);      /* uv_poll 唯一的 free 点 */
+void httpx_multi_kick(httpx_client *c);        /* 后台：踢一脚 multi 推动新添加的 easy */
+
+/* httpx_ws.c */
+void httpx_ws_worker_open(httpx_client *c, httpx_ws *ws);
+void httpx_ws_worker_send(httpx_client *c, httpx_ws *ws, void *data, size_t len, int flags);
+void httpx_ws_worker_close(httpx_client *c, httpx_ws *ws, void *data, size_t len);
+void httpx_ws_handshake_done(httpx_client *c, httpx_ws *ws, int curl_rc);
+void httpx_ws_teardown(httpx_client *c);       /* 后台线程收尾：清所有 WS 会话 */
+void httpx_ws_free_all(httpx_client *c);       /* 前台销毁：释放 ws 对象与残留事件 */
+void httpx_ws_free_job_data(httpx_job *j);     /* 丢弃作业时释放 WS 负载 */
 
 /* httpx_request.c */
 int  httpx_req_build(httpx_client *c, httpx_req *r);  /* 后台线程：建 easy 并挂上 */

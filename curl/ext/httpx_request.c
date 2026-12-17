@@ -294,6 +294,7 @@ httpx_req *httpx_request(httpx_client *c, const httpx_opts *o,
     r = (httpx_req *)calloc(1, sizeof *r);
     if (!r) return NULL;
 
+    r->kind = HTTPX_OBJ_REQ;
     r->client = c;
     r->done   = done;
     r->user   = user;

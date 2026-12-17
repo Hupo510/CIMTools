@@ -205,7 +205,7 @@ void hv_request_label(const hv_request *req, char *out, size_t cap) {
     out[0] = 0;
     if (!req) return;
     int m = req->spec.method;
-    if (m < 0 || m > 6) m = 0;
+    if (m < 0 || m > CUI_HTTP_WEBSOCKET) m = 0;
     const char *method = cui_http_method_name(m);
     char host[128], path[192];
     hv_split_url(req->spec.url, host, sizeof host, path, sizeof path);
@@ -232,7 +232,7 @@ void hv_auto_name_tag(const hv_spec *spec, char *name, size_t name_cap,
     if (tag && tag_cap) tag[0] = 0;
     if (!spec) return;
     int m = spec->method;
-    if (m < 0 || m > 6) m = 0;
+    if (m < 0 || m > CUI_HTTP_WEBSOCKET) m = 0;
     const char *method = cui_http_method_name(m);
     char host[128], path[192];
     hv_split_url(spec->url, host, sizeof host, path, sizeof path);

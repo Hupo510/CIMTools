@@ -132,6 +132,52 @@ int httpx_submit_cancel(httpx_client *c, httpx_req *r) {
     return 1;
 }
 
+/* 前台：把 WebSocket 作业排进队；data 所有权转交后台（失败时调用方自己释放）。 */
+int httpx_submit_ws(httpx_client *c, int kind, httpx_ws *ws,
+                    void *data, size_t len, int flags) {
+    httpx_job *j;
+    if (!c || !ws) return 0;
+    j = (httpx_job *)calloc(1, sizeof *j);
+    if (!j) return 0;
+    j->kind = kind;
+    j->ws = ws;
+    j->data = data;
+    j->len = len;
+    j->flags = flags;
+    uv_mutex_lock(&c->mu);
+    if (c->job_tail) c->job_tail->next = j; else c->job_head = j;
+    c->job_tail = j;
+    uv_mutex_unlock(&c->mu);
+    uv_async_send(&c->async);
+    return 1;
+}
+
+/* 后台线程：把一条 WebSocket 事件放进队列并唤醒创建线程。 */
+void httpx_ws_push_event(httpx_client *c, httpx_ws *ws, const httpx_ws_event *ev,
+                         const void *data, size_t len) {
+    httpx_ws_evslot *s;
+    if (!c || !ws || !ev) return;
+    s = (httpx_ws_evslot *)calloc(1, sizeof *s);
+    if (!s) return;
+    s->ws = ws;
+    s->ev = *ev;
+    s->ev.data = NULL;
+    s->ev.data_len = 0;
+    if (data || len > 0) {
+        s->data = (char *)malloc(len + 1);
+        if (!s->data) { free(s); return; }
+        if (len > 0 && data) memcpy(s->data, data, len);
+        s->data[len] = 0;
+        s->ev.data = s->data;
+        s->ev.data_len = len;
+    }
+    uv_mutex_lock(&c->mu);
+    if (c->ev_tail) c->ev_tail->next = s; else c->ev_head = s;
+    c->ev_tail = s;
+    uv_mutex_unlock(&c->mu);
+    if (c->host.wake) c->host.wake(c->host.user);
+}
+
 /* 后台线程：直接判"中止"并交给前台。给还没建 easy 就被取消的请求用。 */
 static void abort_req(httpx_client *c, httpx_req *r) {
     if (!r || r->finished) return;
@@ -170,6 +216,21 @@ static int drain_jobs(httpx_client *c) {
         case HTTPX_JOB_STOP:
             stop = 1;
             break;
+        case HTTPX_JOB_WS_OPEN:
+            httpx_ws_worker_open(c, j->ws);
+            break;
+        case HTTPX_JOB_WS_SEND: {
+            void *data = j->data;
+            j->data = NULL;
+            httpx_ws_worker_send(c, j->ws, data, j->len, j->flags);
+            break;
+        }
+        case HTTPX_JOB_WS_CLOSE: {
+            void *data = j->data;
+            j->data = NULL;
+            httpx_ws_worker_close(c, j->ws, data, j->len);
+            break;
+        }
         default:
             break;
         }
@@ -349,10 +410,16 @@ void httpx_client_free(httpx_client *c) {
     uv_run(&c->loop, UV_RUN_DEFAULT);
     uv_loop_close(&c->loop);
 
-    /* 丢弃没来得及处理的作业（每个都带着一个还没建的请求） */
+    /* 丢弃没来得及处理的作业（每个都带着一个还没建的请求或 WS 负载） */
     {
         httpx_job *j = c->job_head;
-        while (j) { httpx_job *n = j->next; httpx_req_free(j->req); free(j); j = n; }
+        while (j) {
+            httpx_job *n = j->next;
+            if (j->req) httpx_req_free(j->req);
+            httpx_ws_free_job_data(j);
+            free(j);
+            j = n;
+        }
         c->job_head = c->job_tail = NULL;
     }
     /* 丢弃还没回调的完成记录。刻意不回调：客户端正在拆，这时候让用户代码
@@ -362,6 +429,18 @@ void httpx_client_free(httpx_client *c) {
         while (s) { httpx_done_slot *n = s->next; httpx_req_free(s->req); free(s); s = n; }
         c->done_head = c->done_tail = NULL;
     }
+    /* 丢弃还没回调的 WebSocket 事件与会话对象 */
+    {
+        httpx_ws_evslot *s = c->ev_head;
+        while (s) {
+            httpx_ws_evslot *n = s->next;
+            free(s->data);
+            free(s);
+            s = n;
+        }
+        c->ev_head = c->ev_tail = NULL;
+    }
+    httpx_ws_free_all(c);
 
     uv_cond_destroy(&c->cv);
     uv_mutex_destroy(&c->mu);
@@ -395,6 +474,23 @@ int httpx_client_pump(httpx_client *c) {
         }
         if (s->req->done) s->req->done(s->req->user, s->req, &s->res);
         httpx_req_free(s->req);
+        free(s);
+        n++;
+    }
+
+    /* WebSocket 事件：同样在创建线程上逐条回调，回调期间 ws / data 有效 */
+    for (;;) {
+        httpx_ws_evslot *s;
+        uv_mutex_lock(&c->mu);
+        s = c->ev_head;
+        if (s) {
+            c->ev_head = s->next;
+            if (!c->ev_head) c->ev_tail = NULL;
+        }
+        uv_mutex_unlock(&c->mu);
+        if (!s) break;
+        if (s->ws && s->ws->cb) s->ws->cb(s->ws->user, s->ws, &s->ev);
+        free(s->data);
         free(s);
         n++;
     }

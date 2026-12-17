@@ -80,7 +80,7 @@ static int hv_home_build_endpoints(http_page *p) {
         hv_favorite *f = &p->store.favs[i];
         hv_spec *s = &f->spec;
         int m = s->method;
-        if (m < 0 || m > 6) m = 0;
+        if (m < 0 || m > CUI_HTTP_WEBSOCKET) m = 0;
         hv_str_copy(p->home_ep_method[i], sizeof p->home_ep_method[i], cui_http_method_name(m));
 
         char host[160];

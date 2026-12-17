@@ -198,6 +198,66 @@ httpx_req *httpx_post(httpx_client *c, const char *url,
 void httpx_cancel(httpx_req *req);
 
 /* ----------------------------------------------------------------------------
+ * WebSocket 会话（RFC 6455，ws:// / wss://）
+ * ----------------------------------------------------------------------------
+ *  与一次性 HTTP 请求不同，WebSocket 是长连接：open 之后在后台线程完成握手，
+ *  之后通过事件回调持续交付 OPEN / TEXT / BINARY / CLOSED。事件回调在
+ *  httpx_client_pump()（创建线程）里执行，与 HTTP 完成回调同一线程，可以安全
+ *  操作 UI。每个分片（chunk）一次事件：message_start / message_done 标记逻辑
+ *  消息的首尾，more_fragments 表示后续还有分片。发送接口只入队，拷贝数据，
+ *  在后台线程按 libcurl 的 CURLE_AGAIN 约定重试；关闭时自动发 Close 帧。
+ *  会话对象由 client 持有，CLOSED 事件之后再引用它即可视为失效。
+ * --------------------------------------------------------------------------*/
+typedef enum httpx_ws_event_type {
+    HTTPX_WS_EV_OPEN = 1,     /* 握手成功；data = 响应头原文 */
+    HTTPX_WS_EV_TEXT,         /* 收到文本数据（可能是分片） */
+    HTTPX_WS_EV_BINARY,       /* 收到二进制数据（可能是分片） */
+    HTTPX_WS_EV_CLOSED        /* 会话结束（正常关闭或错误），之后不再有事件 */
+} httpx_ws_event_type;
+
+typedef struct httpx_ws_event {
+    int     type;             /* httpx_ws_event_type */
+    int     status;           /* OPEN: HTTPX_OK；CLOSED: HTTPX_OK 或 HTTPX_ERR_* */
+    long    http_status;      /* 握手响应码（成功为 101，失败如 403） */
+    int     close_code;       /* CLOSED：Close 帧状态码；未知为 0 */
+    const char *data;         /* OPEN: 响应头；TEXT/BINARY: 数据块；其余为空 */
+    size_t  data_len;
+    int     message_start;    /* TEXT/BINARY：逻辑消息第一块 */
+    int     message_done;     /* TEXT/BINARY：逻辑消息最后一块 */
+    int     more_fragments;   /* TEXT/BINARY：当前帧之后还有分片（CURLWS_CONT） */
+    char    close_reason[128];/* CLOSED：Close 帧附带的原因文本 */
+    char    err[256];         /* CLOSED 的错误说明（正常关闭为空） */
+} httpx_ws_event;
+
+typedef struct httpx_ws httpx_ws;
+typedef void (*httpx_ws_event_fn)(void *user, httpx_ws *ws, const httpx_ws_event *ev);
+
+typedef struct httpx_ws_opts {
+    const char *url;          /* 必填，ws:// 或 wss:// */
+    const char **headers;     /* 握手附加请求头（认证/子协议等） */
+    int         nheaders;
+    int         verify;       /* 校验 TLS 证书；用 httpx_ws_opts_default 初始化 */
+    long        timeout_ms;   /* 握手总超时（含 DNS/TLS/Upgrade），默认 30000 */
+    long        connect_timeout_ms; /* 连接超时，默认 10000 */
+    const char *user_agent;   /* NULL = "CIMTools/1.0" */
+} httpx_ws_opts;
+
+void httpx_ws_opts_default(httpx_ws_opts *o);
+
+/* 新建并开始异步握手；返回句柄用于 send/close，失败返回 NULL。 */
+httpx_ws *httpx_ws_open(httpx_client *c, const httpx_ws_opts *o,
+                        httpx_ws_event_fn cb, void *user);
+
+/* 入队一条消息；返回 1 已入队，0 失败（会话已关闭/内存不足）。 */
+int httpx_ws_send_text(httpx_ws *ws, const char *data, size_t len);
+int httpx_ws_send_binary(httpx_ws *ws, const void *data, size_t len);
+int httpx_ws_send_ping(httpx_ws *ws, const void *data, size_t len);
+
+/* 请求关闭：发送 Close 帧（code + reason），等待对端/超时后产生 CLOSED 事件。
+ * 握手尚未完成时直接取消并产生 CLOSED 事件。可重复调用。 */
+void httpx_ws_close(httpx_ws *ws, int code, const char *reason);
+
+/* ----------------------------------------------------------------------------
  * 版本信息
  * --------------------------------------------------------------------------*/
 const char *httpx_version(void);          /* "httpx/1.0 libcurl/8.24.0 libuv/1.53.0" */

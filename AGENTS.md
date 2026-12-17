@@ -35,8 +35,9 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 - 日志查看器：多文件标签页、日志搜索、词法高亮、状态栏。
 - 串口调试器：串口枚举、连接、实时参数、后台接收、日志显示和发送。
 - Lua 终端：多标签虚拟工作目录与脚本执行环境。
-- HTTP 接口调试：API Explorer 收藏管理、请求构建（Params/Authorization/Headers/Body/Options）
-  与响应多格式查看（JSON/Markdown/代码/HEX/图片/文本）。
+- HTTP 接口调试：API Explorer 收藏管理、请求构建（Params/Authorization/Headers/Body/Options/
+  Content）与响应多格式查看（JSON/Markdown/代码/HEX/图片/文本）；方法下拉含 **WEBSOCKET**，
+  Connect 握手后响应区 Frame 页签以对话气泡展示收发帧，点击帧在 Body 查看完整详情。
 
 工程使用 MSVC，C17，C++桥接 C++17，UTF-8 源码，Release x64 是主要构建目标。
 
@@ -52,7 +53,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `src/uartview/` | 串口调试器页面。**一个导航模块一个目录**：`uartview.c`（页面骨架与生命周期 + 对外 API）、`uartview.h`（对外头，外部只 include 它）、`uartview_internal.h`（内部头：常量、`uv_port`/`uv_page`、跨文件静态表与函数原型）。功能按页面分区拆成 `uv_setup.c`（主页与收藏）、`uv_logview.c`（接收日志页与右键菜单）、`uv_send.c` / `uv_send_multi.c`（两个发送页签）、`uv_event.c`（输出日志页签）、`uv_lua.c`（Lua 页签 + 脚本宿主）、`uv_status.c`（底部状态栏）、`uv_layout.c`（分栏与中段骨架）、`uv_tabs.c`（标签条）、`uv_port.c`（串口生命周期与收包）、`uv_device.c`（枚举与插拔）、`uv_params.c`（参数取值）、`uv_common.c`（消息/格式化等小工具） |
 | `src/lexer_settings.c/.h` | 设置菜单里的「词法渲染规则」抽屉：草稿列表、拖动排序、试编译后才落盘 |
 | `src/plugin_settings.c/.h` | 设置菜单里的「插件参数…」抽屉（720 宽）+ 持久参数存储：抽屉内左右分栏——左侧 `cui_nav_item`（`cui_scroll` id `ps.nav`，宽 190，同组 `ps.nav` 共享滑动高亮）列出"声明过 `@param` 的插件"，点击切换 `sel_plugin` 并把右侧 `cui_scroll`（id `ps.detail`）滚回顶部；右侧显示选中插件的名称/相对路径·版本/描述与普通参数控件（输入框/数字/开关/下拉，id `ps.<插件下标>.<参数下标>`），临时参数（`@param` 带 `temp`）只列灰字"（临时参数，首次调用时询问）"。修改只写草稿并去抖 250 ms 落盘，关闭抽屉立即补写，写到 `%LOCALAPPDATA%\CIMTools\plugins.json`（`{"version":1,"plugins":{"<@namespace|相对路径>":{"<参数>":<按类型存的值>}}}`，写临时文件再原子替换）；插件目录后台扫描完成后自动同步（扫描中显示 spinner 占位），无任何参数插件时显示空提示 |
-| `src/httpview/` | **HTTP 接口调试工作台**（导航第四项，短名「HTTP」）。`hv_page.c`（doc_tabs 骨架：固定首页 + 最多 12 个请求槽位、httpx 回调与槽位生命周期）、`hv_home.c`（首页 API Explorer：收藏列表、Try it 克隆请求、删除选中、新建请求）、`hv_request.c`（请求页上段 request_bar + 收藏星标、中段 Params/Authorization/Headers/Body/Options 页签、发送与取消）、`hv_response.c`（下段 Body/Headers 页签、状态/耗时/大小、自动响应格式检测与 JSON/Markdown/代码/HEX/图片/文本查看器）、`hv_store.c`（`hv_spec` 与 `%LOCALAPPDATA%\CIMTools\request.json` 收藏持久化）、`hv_common.c`（Base64/URL 编码/字节格式化/标签名推导）；底层请求用 `curl/ext/httpx.h`（libuv + libcurl multi 异步） |
+| `src/httpview/` | **HTTP 接口调试工作台**（导航第四项，短名「HTTP」）。`hv_page.c`（doc_tabs 骨架：固定首页 + 最多 12 个请求槽位、httpx 回调与槽位生命周期）、`hv_home.c`（首页 API Explorer：收藏列表、Try it 克隆请求、删除选中、新建请求）、`hv_request.c`（请求页上段 request_bar + 收藏星标、中段 Params/Authorization/Headers/Body/Options 页签、发送与取消）、`hv_response.c`（下段 Body/Headers/Content 页签 + WebSocket 成功后的 Frame 页签、状态/耗时/大小、自动响应格式检测与 JSON/Markdown/代码/HEX/图片/文本查看器）、`hv_ws.c`（WebSocket 前端：`hv_ws_prepare` 握手参数/认证、`hv_ws_connect/disconnect`、`hv_ws_on_event` 维护会话与消息聚合、Frame 对话气泡列表/发送条、Body 单帧详情文本/HEX）、`hv_store.c`（`hv_spec` 与 `%LOCALAPPDATA%\CIMTools\request.json` 收藏持久化）、`hv_common.c`（Base64/URL 编码/字节格式化/标签名推导）；底层请求用 `curl/ext/httpx.h`（libuv + libcurl multi 异步；`httpx_ws.c` 提供持久 WebSocket 会话） |
 | `src/term/` | **lua 终端页**（导航第三项，短名「终端」）。`term_page.c`（页面：doc_tabs 多标签 + `cui_terminal` 输出区 + 命令分派 + Tab 补全 + 状态栏）、`term_fs.c`（**虚拟工作目录**：`cd` 只改自己那份字符串，绝不调 `_chdir`/`SetCurrentDirectory`；路径归一化、列目录、读写、建/删/改/复制、补全、`rm` 护栏）、`term_vm.c`（一条标签一个 Lua 线程：作业队列 + 输出环形缓冲 + 中断）。三条约束写在各自文件头：① 命令只改虚拟机的执行环境，不改进程环境；② 虚拟机"谁建谁用"，界面线程只做 submit/interrupt/drain；③ Ctrl+C 有选区=复制、无选区=中断。**命令串行**：脚本没结束（`term_vm_alive`：正在跑、排队、还有没跑完的 `sys.task`）时输入行用 `cui_terminal` 的 `input_locked` 锁住，并以灰字显示正在跑的那条命令（`locked_text`）——不接受键入/Enter/Tab、不闪插入符，但仍可聚焦，Ctrl+C 照样能中断。**只挂 `sys.subscribe` 不锁输入**（脚本已结束，`term_vm_watching` 单独给状态栏显示"监听中"）。**输出实时刷新靠唤醒**：`term_page_set_waker` 把 `cui_app_wake` 挂到每条标签的 `term_vm` 上，终端线程每次写输出/推进协程/作业结束都投一条空消息叫醒帧循环——不挂的话界面静止时不出帧，`progress.lua` 这种 `sys.write` + `'\r'` 原地重画就只在光标闪烁（0.53 s）时跳一下，看着像"一秒才刷新一次"。投递是**合并**的（缓冲没被取空之前不重投），狂打印也灌不满消息队列。**每条命令结束补一个空行**：`term_exec` 返回"要不要补"，`term_page_tick` 在下一帧（脚本还要等 `term_vm_alive` 变假 + 输出搬干净）调 `term_gap`，让下一条命令的回显不会贴着上一条的输出 |
 | `widget/` | 可复用 CUI 组件；`cui_logview*` 是日志引擎，`cui_status_ext` 是状态栏紧凑控件，`cui_path_select` 是路径栏式的文件选择器（`cui_path_bar` 的皮 + `cui_tree_table` 的列表，支持多级目录与「大小/修改时间/类型」详情列） |
 | `serial/` | Windows SetupAPI 串口枚举、重叠 I/O 读写、设备通知 |
@@ -68,7 +69,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `lua/tests/` | **脚本侧自测**，一个模块一个文件（`bytes_test.lua` / `json_test.lua` / `regex_test.lua` / `sys_test.lua` / `serial_test.lua` / `http_test.lua`），各自打 `ALL OK` 或 `FAILS n`。**不进资源包**（只留在仓库）：要跑就手动拷到 `script\tests\` 在串口页选中，或按 `lua/tests/README.md` 里那几十行 `main` 拼一个控制台宿主（`lua_ext_open` → `lua_ext_run` → 循环 `lua_ext_pump`；`--harness` 是 GUI 注入版，不是这个用途）。改完 `lua/ext/` 里的实现就跑一遍对应文件；约定与统计见 `lua/tests/README.md` |
 | `lua/resource/` | **随 exe 打包的脚本文档资源**：`make_pack.py`（把 `lua/api` + `lua/examples` + `lua/plugins` 压成 raw DEFLATE，产出 **`assets/lua.pak`**；源文件摘要存 `lua/resource/.lua_pack.digest`，**没变就直接退出不重打**，该摘要文件不入库）、`lua_pack.c/.h`（用 **`FindResourceW(h, L"LUA_PACK", RT_RCDATA)`** 从 exe 资源段取包，**按文件增量**部署到 `%LOCALAPPDATA%\CIMTools\script\`，清单是 `script\.lua-pack.txt`；包里已移除的旧条目若盘上仍是上次部署版本且用户没改过，部署时自动删除旧副本并去掉记录，用户改过的保留，避免插件移动/改名后残留重名插件）。资源声明在 `assets/app.rc`。改了 `lua/api`、`lua/examples` 或 `lua/plugins` 不必手动做什么：`Makefile` 的 `pack` 目标与 `tools/build_app.sh` 都会跑 `make_pack.py`，没变就跳过 |
 | `curl/` | **libcurl 8.24.0 源码 + 异步 HTTP 客户端**。`lib/` 是 libcurl 本体（含**手工维护的 `curl_config.h`**，由 curl 自己的 CMake 在 MSVC 下生成，**构建时不跑 CMake**）；`src/` 是 curl 命令行工具源码，**不参与编译**；`ext/` 是本工程封装的 `httpx`（libuv 事件循环 + curl multi）；`examples/` / `tests/` 是能独立编成控制台 exe 的例子与自测；`README.md` 是编译条件与线程模型的完整说明 |
-| `curl/ext/` | **异步 HTTP 客户端**：`httpx.h`（公开 API）、`httpx_client.c`（线程 / 作业队列 / 完成队列 / 生命周期）、`httpx_multi.c`（socket / timer 回调、`uv_poll` 生命周期、完成收割）、`httpx_request.c`（setopt / 收数据 / 结果翻译）。铁律：**所有 libcurl 调用只在 uv 线程**，**用户回调只在创建线程**（`httpx_client_pump` 的调用线程） |
+| `curl/ext/` | **异步 HTTP 客户端**：`httpx.h`（公开 API）、`httpx_client.c`（线程 / 作业队列 / 完成队列 / 生命周期）、`httpx_multi.c`（socket / timer 回调、`uv_poll` 生命周期、完成收割）、`httpx_request.c`（一次性请求：setopt / 收数据 / 结果翻译）、`httpx_ws.c`（持久 WebSocket：`CURLOPT_CONNECT_ONLY=2` 握手、`uv_poll` 驱动 `curl_ws_recv/send`、事件队列；WS 握手 DONE 不摘 easy）。铁律：**所有 libcurl 调用只在 uv 线程**，**用户回调只在创建线程**（`httpx_client_pump` 的调用线程） |
 | `libuv/` | **libuv 1.53.0 源码**（只编 `src/*.c` + `src/win/*.c`，`src/unix/` 不参与）。`curl/ext` 的事件循环就是它 |
 | `tools/build_http.sh` | 把 `curl/tests`、`curl/examples` 下的单文件程序编成**控制台** exe（`build/http/*.exe`）。第三方库按目录分组缓存 `.obj`，改一行测试只重编那一个文件。`--run` 编完直接跑 |
 | `assets/app.rc` | **资源脚本，目前只有一条 `1 ICON "icons\\icon.ico"`**。ID 1 有两个身份：链接器把资源表里编号最小的图标写进 PE 的 `.rsrc`（= 资源管理器 / 快捷方式 / 文件属性里看到的**程序图标**），`cui_app_win32.c` 注册窗口类时又用 `LoadIconW(inst, MAKEINTRESOURCEW(1))` 取它当**窗口图标**。换图标只替换 `assets/icons/icon.ico`，`.rc` 不用动 |
@@ -854,8 +855,9 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   每帧无条件调 `httpview_page_tick(ui, s.http)`（驱动 httpx 完成队列，与页面是否可见无关）。
 - 文件按功能区拆：`hv_page.c`（页面骨架、`cui_doc_tabs` 标签、槽位生命周期、httpx 回调入口）、
   `hv_home.c`（首页 API Explorer + 收藏管理 + 空状态）、`hv_request.c`（上段请求栏/收藏星标 +
-  中段六个参数页签 + 发送/取消）、`hv_response.c`（下段响应 Body/Headers/Content、自动格式检测与
-  查看器、状态行）、`hv_store.c`（`hv_spec` 生命周期 + `request.json` 读写 + v1 迁移）、
+  中段六个参数页签 + 发送/取消）、`hv_response.c`（下段响应 Body/Headers/Content/Frame、自动格式
+  检测与查看器、状态行）、`hv_ws.c`（WebSocket 握手参数、事件回调、消息列表与 Frame/Body 绘制）、
+  `hv_store.c`（`hv_spec` 生命周期 + `request.json` 读写 + v1 迁移）、
   `hv_common.c`（Base64、查询参数追加、文件读取/大小查询、字节格式化、标签/收藏名推导）。
   对外只 `httpview.h`，内部共享
   `httpview_internal.h`（与 `uartview` 同一套拆分约定）。
@@ -891,6 +893,45 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   所有类型自动补的 Content-Type 在 Headers 已有同名头时以用户为准；生成的请求体由
   `hv_wire::body_alloc` 持有（`hv_wire_free` 释放）；Content 页预览 binary 最多读 64 KiB 并按
   `\xHH` 转义 + 尾注（`Content-Length` 仍显示完整文件长度）。
+  **WEBSOCKET 方法**：`CUI_HTTP_WEBSOCKET = 7`（`cui_http_method_name` 返回 `WEBSOCKET`）；
+  `cui_request_bar` 增加 `busy / read_only / action_label / action_icon / busy_label / busy_icon`，
+  WebSocket 时按钮空闲显示 `Connect`（Link 图标），连接中 `Cancel`，已连接 `Disconnect`，
+  断开中 `Closing…`；连接中/已连接锁定方法下拉与 URL（`read_only`，避免误改握手目标）；
+  `hv_req_send` 在 WEBSOCKET 分支走 `hv_ws_connect`，`hv_req_cancel` 走 `hv_ws_disconnect`。
+  请求页其它页签复用：Params/Authorization/Headers 经 `hv_ws_prepare` 组装握手 URL（支持
+  API Key Query）与请求头（Bearer/Basic/自定义头同名优先），Body 显示「WebSocket 模式不使用
+  HTTP 请求体」，Options 隐藏跟随重定向并把超时说明改为握手超时，Content 改为说明握手由
+  libcurl 生成；握手成功后 Headers 页签解析并展示 101 响应头。
+  **libcurl WebSocket**：`curl/lib/curl_config.h` 已 `#undef CURL_DISABLE_WEBSOCKETS`（原构建
+  裁剪项移除，`ws.c` 由 `curl/lib/*.c` 自动编入，`curl/README.md` 同步）；`httpx_ws_open` 在
+  后台线程建 `ws:// / wss://` easy（`CURLOPT_CONNECT_ONLY=2`、自定义头、TLS 校验、握手超时
+  `timeout_ms`/连接超时），`CURLMSG_DONE` 由 `httpx_multi.c` 按对象首字段 `kind == HTTPX_OBJ_WS`
+  分支交给 `httpx_ws_handshake_done`：**保留 easy 在 multi 上**（不调用 `httpx_multi_remove`，
+  否则 connect-only 连接会关闭）、清除总超时、`CURLINFO_ACTIVESOCKET` 建独立 `uv_poll`
+  （`UV_READABLE`，有待发帧时加 `UV_WRITABLE`）驱动 `curl_ws_recv/send`。收帧按
+  `CURLWS_TEXT/BINARY/CONT/CLOSE` 映射为事件（`message_start/message_done/more_fragments` 标记
+  逻辑消息边界；大帧分块聚合上限 256 KiB，超出截断；libcurl 默认模式自动掩码、自动回 Pong）；
+  发帧队列按 `curl_ws_send` 文档推进 `off`、`CURLE_AGAIN` 等可写重试；关闭先入队 Close 帧
+  （1000 + 原因），发完或 600 ms 宽限后清理并推 `CLOSED`；对端关闭回 Close 帧；事件经
+  `httpx_ws_push_event` 入队，由 `httpx_client_pump` 在创建线程回调 `hv_ws_on_event`
+  （OPEN/TEXT/BINARY/CLOSED）。会话对象挂 `client->ws_all` 直到 `httpx_client_free` 释放（避免
+  前台持悬垂指针）；客户端停机前 `httpx_ws_teardown` 摘 easy/关 poll/清队列。
+  **响应区 Frame 页签**：仅在握手成功后（`ws_opened_once`，`resp_tab` 自动切 `HV_RESP_FRAME`）
+  出现，排最后（`Body / Headers / Content / Frame`）；使用 `cui_chat_message` 气泡（对端左侧
+  `服务端`、本端右侧 `mine` + `已发送 HH:MM:SS`）展示每一帧的摘要（Text 截断 512 字节 UTF-8
+  安全；Binary 显示 `[HEX N B] 00 01 …`），底部分隔条显示关闭码/原因或断开中；点击任一消息行
+  选中该帧（`cui_get_rect` + 鼠标点击，选中/悬停行有强调/悬停底色）；列表保留最近 100 条
+  （超出丢最旧）。发送条：`Text / Binary (HEX)` 下拉 + `cui_input`（Enter 或「发送」）——
+  Text 按 UTF-8 发 TEXT 帧；Binary 解析 `48 65 6C` / `0x48` 十六进制字节发 BINARY 帧（上限
+  64 KiB）；未连接时显示禁用输入行与提示。选中帧后 `Body` 页签显示详情：方向/Text|Binary/
+  接收中/截断徽标、字节数、时间、分隔线，文本用只读 `cui_code_editor`（`{`/`[` 开头自动按 JSON
+  高亮），二进制用只读 `cui_hex_view`（偏移/十六进制/ASCII）。状态栏右侧：连接中 spinner、
+  已连接 `Status: Connected / Messages: N / Duration: mm:ss`（tick 每 1 s 唤醒刷新时长）、
+  断开中 spinner、已结束 `Status: Closed (1000)` 或 `Failed`（失败时 Body 显示 `cui_alert` 详细
+  错误，如连接被拒绝或 HTTP 非 101；`ws_duration_ms` 保留最后时长），未连接「尚未连接」。
+  关闭标签/页面销毁：标签关闭时先 `httpx_ws_close` 并把槽位 `pending=true/closing=true/used=false`
+  冻结到 CLOSED 事件，回调见 `closing/!used` 只清状态并释放消息；页面销毁先 `httpx_client_free`
+  （停机清理所有会话）再逐槽 `hv_ws_clear`。
   下 = `cui_tabs` `Body / Headers / Content`，页签行右侧固定显示三段带标签的状态：
   `Status: 200 OK`、`Duration: 180 ms`、`Size: 1.2 KB`（标题中字重前景色，结果按状态语义高亮：
   2xx `CUI_COLOR_SUCCESS`、3xx `CUI_COLOR_INFO`、4xx `CUI_COLOR_WARNING`、5xx/无响应
@@ -935,7 +976,8 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   "params":[...],"headers":[...],"auth":{"kind","a","b","in"},"body":{"kind","text","raw_lang",
   "fields":[{"key","value","enabled"}],"file","gql_vars"},"options":{"follow","verify",
   "timeout_ms"}}]}`（`kind`：0 none / 1 form-data / 2 urlencoded / 3 raw / 4 binary / 5 GraphQL；
-  `raw_lang`：0 Text / 1 JSON / 2 XML / 3 HTML / 4 JavaScript）。兼容读 `version:1` 旧文件：
+  `raw_lang`：0 Text / 1 JSON / 2 XML / 3 HTML / 4 JavaScript；WebSocket 收藏即 `method:7` +
+  `ws://`/`wss://` URL，无需额外字段）。兼容读 `version:1` 旧文件：
   旧 `body.kind` 1 JSON/2 Text/3 XML 映射为 raw + 对应 `raw_lang`，旧 4 Form 的 `text` 按 `&`/`=`
   拆分并百分号解码迁成 `fields`。写盘临时文件 + `MoveFileExW` 原子替换；
   读取失败保留空收藏并把原因放进 `store.err`（首页红字显示）。请求页星标：`fav_id` 指向的收藏
@@ -945,8 +987,9 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   「新建请求」创建空白 GET 页；首页选中项变化经 `store_dirty` 去抖 300 ms 落盘（销毁时补写）。
 - CUI 按需裁剪新增（`win32/CIMTools.vcxproj`）：`cui_devpanels.c`（request_bar / response_status /
   api_explorer / url_params）、`cui_devtools.c`（kv_editor）、`cui_files.c`（file_picker，binary
-  Body 用）、`cui_hex.c`、`cui_markdown.c`、`cui_pickers.c`、`cui_regex.c` 以及它们互引依赖
-  （缺一个就是链接期 LNK2019）。新增源文件记得三处同步：`vcxproj`、`vcxproj.filters`、本文件
+  Body 用）、`cui_social.c`（chat_message / chat_divider，Frame 页签用）、`cui_hex.c`、
+  `cui_markdown.c`、`cui_pickers.c`、`cui_regex.c` 以及它们互引依赖（缺一个就是链接期
+  LNK2019；`cui_ai.c` 的 chat_composer 依赖过多未引入，发送条由 `cui_input`+按钮自建）。新增源文件记得三处同步：`vcxproj`、`vcxproj.filters`、本文件
   目录职责表。
 - 两个界面修正：① 首页两个「新建请求」按钮（头部与空状态 `.action`）显示文本相同会得到同一个
   CUI id，点一次两条 `cui_button` 都命中、一次开出两个请求页；用 `"新建请求###http.home.new"` /
@@ -961,7 +1004,13 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   Body 六类型逐一实测：form-data multipart 报文、urlencoded 百分号编码、raw JSON/Text 的
   Content-Type、binary 原始 13 字节（hex 逐字节校验）、GraphQL 组包 JSON、none 的
   `Content-Length: 0`、v1 request.json 迁移、以及 GraphQL Variables 非法 / binary 文件不存在
-  的错误提示；截图在 `build/verify/hv_body_*.png`。
+  的错误提示；截图在 `build/verify/hv_body_*.png`。WebSocket 另用 `build/verify/ws_server.py`
+  最小 RFC6455 服务（握手、欢迎文本、服务端 Ping、文本/二进制回显、Close 记录 `ws_received.log`）
+  实测：WEBSOCKET 方法下拉/Connect、握手收到欢迎帧与服务端 Ping 自动回 Pong、Text 发送与回显、
+  Binary HEX（00 01 41 42 FF）校验、点击帧在 Body 查看 Text/HEX 详情、Headers 101 响应头、
+  Disconnect 发 Close(1000 用户断开) 并保留历史显示 Closed 分隔条、握手失败（连接被拒绝）显示
+  Failed + 详细错误、关闭在途标签发送 Close(1000 页面关闭) 并回首页、普通 HTTP 无回归；截图在
+  `build/verify/hv_ws_*.png`。
 
 ### 配置与 JSON 持久化
 
@@ -1567,10 +1616,12 @@ git -c user.name="DeepSeek-V4.1-Flash" \
   `request.json` 里的收藏接口，可展开看参数、点 Try it 克隆为新请求页、删除选中或新建
   空白请求）+ 最多 12 个请求页；请求页上段方法/URL/Send/收藏星标，中段 Params /
   Authorization / Headers / Body / Options / Content，下段 Body / Headers / Content 并右侧
-  显示带标签的 Status/Duration/Size；请求 Body 支持 none/form-data/x-www-form-urlencoded/raw/
+  显示带标签的 Status/Duration/Size；请求方法含 **WEBSOCKET**（ws/wss）：Connect 握手后响应区
+  追加 **Frame** 页签，`cui_chat_message` 对话气泡展示收发帧（点击帧在 Body 看详情/HEX），
+  底部发送条支持 Text 与 Binary HEX；请求 Body 支持 none/form-data/x-www-form-urlencoded/raw/
   binary/GraphQL 六种类型，响应体自动识别 JSON / Markdown / 代码 / 二进制 HEX / PNG·JPEG 图片 /
-  文本（支持视图下拉覆盖）。底层走 `curl/ext/httpx` 异步请求，收藏与选中项写
-  `%LOCALAPPDATA%\CIMTools\request.json`。
+  文本（支持视图下拉覆盖）。底层走 `curl/ext/httpx` 异步请求与持久 WebSocket 会话，收藏与
+  选中项写 `%LOCALAPPDATA%\CIMTools\request.json`。
 - 串口配置包含波特率、5/6/7/8 数据位、1/1.5/2 停止位、无/奇/偶/标记/空格校验。
 - 串口设备面板支持竖排和横排切换。
 - 串口接收日志与日志查看器共用词法规则。

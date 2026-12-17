@@ -12,7 +12,7 @@
  *            "id": 1,
  *            "name": "GET /v1/orders",
  *            "tag": "api.example.com",
- *            "method": 0,                      // CUI_HTTP_GET = 0 … OPTIONS = 6
+ *            "method": 0,                      // CUI_HTTP_GET = 0 … OPTIONS = 6, WEBSOCKET = 7
  *            "url": "https://api.example.com/v1/orders?status=open",
  *            "params": [ { "key": "status", "value": "open", "enabled": true } ],
  *            "headers": [ { "key": "Accept", "value": "application/json", "enabled": true } ],
@@ -79,7 +79,7 @@ bool hv_spec_copy(hv_spec *dst, const hv_spec *src, size_t body_cap) {
         memcpy(t.body, src->body, n);
         t.body_cap = n;
     }
-    if (t.method < 0 || t.method >= CUI_HTTP_OPTIONS + 1) t.method = CUI_HTTP_GET;
+    if (t.method < 0 || t.method > CUI_HTTP_WEBSOCKET) t.method = CUI_HTTP_GET;
     if (t.auth_kind < 0 || t.auth_kind >= HV_AUTH_COUNT) t.auth_kind = HV_AUTH_NONE;
     if (t.body_kind < 0 || t.body_kind >= HV_BODY_COUNT) t.body_kind = HV_BODY_NONE;
     if (t.raw_lang < 0 || t.raw_lang >= HV_RAW_COUNT) t.raw_lang = HV_RAW_TEXT;
@@ -221,7 +221,7 @@ static void hv_spec_from_json(hv_spec *s, json_t *o, int version) {
     hv_spec_init(s);
     if (!json_is_object(o)) return;
     int m = hv_ji(o, "method", CUI_HTTP_GET);
-    if (m < 0 || m > CUI_HTTP_OPTIONS) m = CUI_HTTP_GET;
+    if (m < 0 || m > CUI_HTTP_WEBSOCKET) m = CUI_HTTP_GET;
     s->method = m;
     hv_str_copy(s->url, sizeof s->url, hv_js(o, "url"));
     hv_load_pairs(json_object_get(o, "params"), s->params, &s->param_count, HV_MAX_PARAMS);

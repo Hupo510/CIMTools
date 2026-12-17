@@ -6,10 +6,14 @@
  *  接口的 Try it 或标签条右侧的 + 新建一个 HTTP 请求页。
  *
  *  请求页：上（方法 / URL / Send + 收藏）→ 中（Params / Authorization /
- *  Headers / Body / Options 页签）→ 下（响应 Body / Headers 页签，右侧显示
- *  状态码、耗时与大小）。响应体按 Content-Type 与内容自动选择查看方式：
- *  JSON、Markdown、代码（cui_code_editor）、纯文本、二进制（cui_hex_view）与
- *  图片（PNG/JPEG，cui_image）。
+ *  Headers / Body / Options / Content 页签）→ 下（响应 Body / Headers /
+ *  Content 页签，右侧显示状态码、耗时与大小）。响应体按 Content-Type 与内容
+ *  自动选择查看方式：JSON、Markdown、代码（cui_code_editor）、纯文本、
+ *  二进制（cui_hex_view）与图片（PNG/JPEG，cui_image）。
+ *
+ *  WebSocket 模式：方法下拉选择 WEBSOCKET；Connect 握手成功后响应区增加
+ *  Frame 页签，用 cui_chat_message 展示收发帧（左右气泡），点击某条消息可在
+ *  Body 页签查看完整内容/方向/大小/时间（二进制用 cui_hex_view）。
  *
  *  底层请求走 curl/ext/httpx（libuv 事件循环 + libcurl multi），在后台线程
  *  传输，每帧由 httpview_page_tick 泵回 UI 线程。收藏与页面状态保存在

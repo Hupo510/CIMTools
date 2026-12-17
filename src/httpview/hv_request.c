@@ -13,8 +13,8 @@
  *    │   （响应体按格式自动渲染 / 响应头列表 / 原始响应报文）           │
  *    └──────────────────────────────────────────────────────────────┘
  *
- *  上段用 CUI 的 cui_request_bar（方法下拉 + URL 输入框 + Send/Cancel），
- *  后面跟一个收藏星标按钮。中段用 cui_tabs；Params / Headers 用
+ *  上段用 CUI 的 cui_request_bar（方法下拉含 WEBSOCKET + URL 输入框 +
+ *  Send/Cancel；WebSocket 下变 Connect/Disconnect），后面跟一个收藏星标按钮。中段用 cui_tabs；Params / Headers 用
  *  cui_kv_editor；Body 用单选切换 none / form-data / x-www-form-urlencoded /
  *  raw（Text/JSON/XML/HTML/JavaScript）/ binary（文件选择）/ GraphQL（Query +
  *  Variables 双编辑器）；Options 用开关与输入框；Content 预览原始请求包。
@@ -77,8 +77,12 @@ static void hv_req_fail(http_page *p, hv_request *req, const char *msg) {
 /* ------------------------------------------------------------------------ */
 
 void hv_req_cancel(http_page *p, hv_request *req) {
-    (void)p;
-    if (!req || !req->loading) return;
+    if (!req) return;
+    if (req->spec.method == CUI_HTTP_WEBSOCKET) {
+        hv_ws_disconnect(p, req, "用户断开");
+        return;
+    }
+    if (!req->loading) return;
     if (req->in_flight) httpx_cancel(req->in_flight);
 }
 
@@ -338,8 +342,8 @@ static bool hv_req_build_wire(hv_request *req, hv_wire *w, bool preview) {
     }
 
     int m = sp->method;
-    if (m < 0 || m > 6) m = 0;
-    w->method = cui_http_method_name(m);
+    if (m < 0 || m > CUI_HTTP_WEBSOCKET) m = 0;
+    w->method = (m == CUI_HTTP_WEBSOCKET) ? "GET" : cui_http_method_name(m);
 
     /* Host 与 origin-form 请求目标（GET /path?query HTTP/1.1） */
     const char *auth = strstr(w->url, "://");
@@ -501,6 +505,10 @@ static bool hv_req_build_wire(hv_request *req, hv_wire *w, bool preview) {
 void hv_req_send(http_page *p, hv_request *req) {
     if (!p || !req || req->loading || !req->used) return;
     hv_spec *sp = &req->spec;
+    if (sp->method == CUI_HTTP_WEBSOCKET) {
+        hv_ws_connect(p, req);
+        return;
+    }
     hv_wire w;
     if (!hv_req_build_wire(req, &w, false)) {
         char msg[200];
@@ -614,6 +622,18 @@ static void hv_render_raw_wire(hv_request *req, const hv_wire *w, char *buf, siz
 static void hv_draw_content_tab(cui_ctx *ui, http_page *p, hv_request *req) {
     char ed[64];
     hv_rid(ed, sizeof ed, req, "content.ed");
+    if (req->spec.method == CUI_HTTP_WEBSOCKET) {
+        cui_column(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8) {
+            cui_text(ui, "WebSocket 握手请求", .font = CUI_FONT_MEDIUM, .size = 13,
+                     .color = CUI_COLOR_FOREGROUND);
+            cui_text(ui, "握手由 libcurl 发起：GET 目标地址并自动附带 Upgrade: websocket、Connection: Upgrade、Sec-WebSocket-Key / Version；认证与 Headers 页签中启用的请求头会一并发送。连接成功后可在 Headers 页签查看服务端的 101 响应头。",
+                     .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
+            if (req->spec.url[0])
+                cui_text(ui, req->spec.url, .size = 12, .color = CUI_COLOR_TEXT_MUTED,
+                         .font = CUI_FONT_MONO);
+        }
+        return;
+    }
     if (!req->spec.url[0]) {
         cui_text(ui, "填写 URL 后在这里查看将发送的原始 HTTP 请求包（请求行、请求头与请求体）。",
                  .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
@@ -729,6 +749,17 @@ static void hv_draw_headers_tab(cui_ctx *ui, hv_request *req) {
 static void hv_draw_body_tab(cui_ctx *ui, hv_request *req) {
     hv_spec *sp = &req->spec;
     char ed[80], rawsel[64], fileid[64], pickid[64], fieldid[64], scroll[64];
+    if (sp->method == CUI_HTTP_WEBSOCKET) {
+        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .justify = CUI_JUSTIFY_CENTER,
+                   .align = CUI_ALIGN_CENTER, .gap = 8) {
+            cui_icon(ui, CUI_ICON_LINK, 26, CUI_COLOR_TEXT_MUTED);
+            cui_text(ui, "WebSocket 模式不使用 HTTP 请求体", .size = 13,
+                     .color = CUI_COLOR_TEXT_SECONDARY);
+            cui_text(ui, "握手成功后，在响应区 Frame 页签发送文本或 HEX 二进制消息；请求头与认证仍可在对应页签配置。",
+                     .size = 12, .color = CUI_COLOR_TEXT_MUTED);
+        }
+        return;
+    }
     char qed[80], varsed[80];
     hv_rid(ed, sizeof ed, req, "body.editor");
     hv_rid(rawsel, sizeof rawsel, req, "body.rawlang");
@@ -865,14 +896,17 @@ static void hv_draw_options_tab(cui_ctx *ui, hv_request *req) {
     hv_rid(tid, sizeof tid, req, "options.timeout");
     cui_scroll(ui, .id = sid, .width = CUI_FILL, .height = CUI_FILL, .gap = 6) {
         cui_column(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 12) {
-            cui_switch(ui, "跟随重定向", &sp->follow,
-                       .description = "自动跟随 3xx 跳转（最多 5 次）");
+            if (sp->method != CUI_HTTP_WEBSOCKET)
+                cui_switch(ui, "跟随重定向", &sp->follow,
+                           .description = "自动跟随 3xx 跳转（最多 5 次）");
             cui_switch(ui, "校验 TLS 证书", &sp->verify,
                        .description = "关闭后接受自签名 / 过期证书，仅建议调试时使用");
             cui_input(ui, tid, sp->timeout_text, sizeof sp->timeout_text,
-                      .label = "总超时（毫秒，100–600000）", .placeholder = "30000",
-                      .width = CUI_PX(240), .digits_only = true,
-                      .hint = "默认 30000");
+                      .label = sp->method == CUI_HTTP_WEBSOCKET ? "握手超时（毫秒，100–600000）"
+                                                                  : "总超时（毫秒，100–600000）",
+                      .placeholder = "30000", .width = CUI_PX(240), .digits_only = true,
+                      .hint = sp->method == CUI_HTTP_WEBSOCKET
+                                  ? "仅限制握手阶段；连接建立后不受此超时限制" : "默认 30000");
         }
     }
 }
@@ -926,21 +960,45 @@ void hv_draw_request(cui_ctx *ui, http_page *p, int slot) {
 
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
         /* ---- 上：方法 / URL / 发送 + 收藏 ---- */
+        bool is_ws = sp->method == CUI_HTTP_WEBSOCKET;
+        bool ws_live = is_ws && (req->ws_state == HV_WS_CONNECTING ||
+                                 req->ws_state == HV_WS_OPEN ||
+                                 req->ws_state == HV_WS_CLOSING);
+        bool ws_open = is_ws && req->ws_state == HV_WS_OPEN;
+        bool ws_closing = is_ws && req->ws_state == HV_WS_CLOSING;
         cui_box(ui, .width = CUI_FILL, .height = CUI_FIT, .pad_x = 12, .pad_y = 10) {
             cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8, .align = CUI_ALIGN_CENTER) {
                 cui_box(ui, .width = CUI_GROW(1), .height = CUI_FIT) {
                     char prev_url[HV_URL_CAP];
+                    int prev_method = sp->method;
                     hv_str_copy(prev_url, sizeof prev_url, sp->url);
+                    const char *ws_busy_label = ws_open ? "Disconnect" : (ws_closing ? "Closing…" : "Cancel");
                     cui_request_bar_result rb = cui_request_bar(
                         ui, barid, &sp->method, sp->url, sizeof sp->url,
                         .loading = req->loading,
-                        .placeholder = "https://api.example.com/v1/items");
-                    if (rb.changed && strcmp(prev_url, sp->url) != 0) {
-                        /* 只在 URL 文本变时从查询串重建参数表；只切方法不该把
-                         * 用户禁用/暂存的参数行冲掉。 */
-                        int np = cui_url_params(sp->url, sp->params, HV_MAX_PARAMS);
-                        if (np < 0) np = 0;
-                        sp->param_count = np;
+                        .busy = ws_open || ws_closing,
+                        .read_only = ws_live,
+                        .placeholder = is_ws ? "ws://127.0.0.1:8080/ws"
+                                             : "https://api.example.com/v1/items",
+                        .action_label = is_ws ? "Connect" : "Send",
+                        .action_icon = is_ws ? CUI_ICON_LINK : CUI_ICON_SEND,
+                        .busy_label = is_ws ? ws_busy_label : "Cancel",
+                        .busy_icon = CUI_ICON_X);
+                    if (!ws_live && rb.changed) {
+                        if (strcmp(prev_url, sp->url) != 0) {
+                            /* 只在 URL 文本变时从查询串重建参数表；只切方法不该把
+                             * 用户禁用/暂存的参数行冲掉。 */
+                            int np = cui_url_params(sp->url, sp->params, HV_MAX_PARAMS);
+                            if (np < 0) np = 0;
+                            sp->param_count = np;
+                        }
+                        if (prev_method == CUI_HTTP_WEBSOCKET && sp->method != CUI_HTTP_WEBSOCKET) {
+                            hv_ws_clear(req);
+                            req->ws_state = HV_WS_IDLE;
+                            req->ws_opened_once = false;
+                            req->ws_sel = -1;
+                            req->resp_tab = HV_RESP_BODY;
+                        }
                     }
                     if (rb.send) hv_req_send(p, req);
                     else if (rb.cancel) hv_req_cancel(p, req);

@@ -45,6 +45,11 @@
 #define HV_EP_PARAMS       10            /* API Explorer 展开一个接口最多列几条参数 */
 #define HV_JSON_VIEW_MAX   (512 * 1024)  /* 超过就改用代码编辑器，避免每帧解析大树 */
 #define HV_MD_VIEW_MAX     (256 * 1024)
+#define HV_WS_MAX_MSGS     100           /* WebSocket Frame 保留的消息条数（超出丢最旧） */
+#define HV_WS_MSG_MAX      (256 * 1024)  /* 单条 WS 消息最大聚合字节数（超出截断） */
+#define HV_WS_PREVIEW      512           /* 聊天气泡预览文本缓冲 */
+#define HV_WS_INPUT_CAP    8192          /* Frame 发送输入缓冲 */
+#define HV_WS_BODY_MAX     (64 * 1024)   /* 单条发送消息上限（文本/十六进制解析） */
 
 /* 请求体类型（顺序即 Body 页签的单选顺序，对齐 Postman） */
 enum {
@@ -62,8 +67,31 @@ enum { HV_RAW_TEXT = 0, HV_RAW_JSON, HV_RAW_XML, HV_RAW_HTML, HV_RAW_JAVASCRIPT,
 enum { HV_AUTH_NONE = 0, HV_AUTH_BEARER, HV_AUTH_BASIC, HV_AUTH_APIKEY, HV_AUTH_COUNT };
 /* 请求页中段页签 */
 enum { HV_RTAB_PARAMS = 0, HV_RTAB_AUTH, HV_RTAB_HEADERS, HV_RTAB_BODY, HV_RTAB_OPTIONS, HV_RTAB_CONTENT, HV_RTAB_COUNT };
-/* 响应页签 */
-enum { HV_RESP_BODY = 0, HV_RESP_HEADERS, HV_RESP_CONTENT, HV_RESP_COUNT };
+/* 响应页签（Frame 仅在 WebSocket 握手成功后显示，固定排最后） */
+enum { HV_RESP_BODY = 0, HV_RESP_HEADERS, HV_RESP_CONTENT, HV_RESP_FRAME, HV_RESP_COUNT };
+
+/* WebSocket 页面状态 */
+enum {
+    HV_WS_IDLE = 0,       /* 未连接（含刚打开页面/上次连接已结束） */
+    HV_WS_CONNECTING,     /* 握手中（req->loading = true） */
+    HV_WS_OPEN,           /* 已连接，可收发 */
+    HV_WS_CLOSING,        /* 正在断开（发 Close / 等回调） */
+    HV_WS_CLOSED          /* 已结束，保留历史与关闭原因 */
+};
+
+/* 一条 WebSocket 对话消息（Frame 列表与 Body 详情共用） */
+typedef struct hv_ws_msg {
+    bool outgoing;                    /* true = 本端发送（mine），false = 对端接收 */
+    bool binary;                      /* 二进制帧（Frame 显示 HEX 摘要，Body 用 HEX 视图） */
+    bool done;                        /* 分片消息是否已收完 */
+    bool truncated;                   /* 超过 HV_WS_MSG_MAX 被截断 */
+    ULONGLONG tick_ms;                /* 消息创建时刻（GetTickCount64） */
+    char time[16];                    /* 本地时间 HH:MM:SS */
+    char *data;                       /* 聚合负载（NUL 结尾，binary 可含 0） */
+    size_t len;
+    size_t cap;
+    char preview[HV_WS_PREVIEW];      /* Frame 气泡显示文本（UTF-8，稳定指针） */
+} hv_ws_msg;
 
 /* 响应体查看方式（0 = 自动检测，其余是手动覆盖） */
 typedef enum hv_view_mode {
@@ -131,6 +159,24 @@ typedef struct hv_request {
 
     int fav_id;                             /* 来自/已收藏的收藏 id，0 = 未收藏 */
     bool body_file_dlg;                     /* binary 的选文件对话框是否打开 */
+
+    /* ---- WebSocket 会话与 Frame ---- */
+    httpx_ws *ws;                           /* 后台会话句柄；NULL = 无活动会话 */
+    int ws_state;                           /* HV_WS_* */
+    bool ws_opened_once;                    /* 曾经握手成功 → 显示 Frame 页签 */
+    ULONGLONG ws_opened_ms;                 /* 最近一次握手成功时刻 */
+    ULONGLONG ws_closed_ms;                 /* 最近一次关闭时刻 */
+    int ws_duration_ms;                     /* 关闭后保留的会话时长 */
+    int ws_close_code;                      /* 最近一次关闭码（0 = 未知/错误） */
+    char ws_close_reason[128];              /* 关闭原因（对端 Close 帧原因文本） */
+    hv_ws_msg ws_msgs[HV_WS_MAX_MSGS];
+    int ws_msg_count;
+    int ws_rx_idx;                          /* 正在接收的分片消息下标；-1 无 */
+    int ws_sel;                             /* Body 详情选中的消息下标；-1 无 */
+    bool ws_scroll_bottom;                  /* 下帧把聊天列表滚到底部 */
+    int ws_input_kind;                      /* Frame 发送条：0 = 文本，1 = Binary HEX */
+    char ws_input[HV_WS_INPUT_CAP];         /* Frame 发送输入缓冲 */
+
     int req_tab;                            /* HV_RTAB_* */
     int resp_tab;                           /* HV_RESP_* */
     int body_view;                          /* hv_view_mode；HV_VIEW_AUTO = 自动 */
@@ -249,6 +295,17 @@ void hv_page_on_done(void *user, httpx_req *hreq, const httpx_result *res);
 
 /* ---- hv_home.c ---------------------------------------------------------- */
 void hv_draw_home(cui_ctx *ui, http_page *p);
+
+/* ---- hv_ws.c ------------------------------------------------------------ */
+bool hv_ws_url_scheme(const char *url);
+void hv_ws_clear(hv_request *req);          /* 释放消息、清空会话展示状态（不关后台） */
+void hv_ws_disconnect(http_page *p, hv_request *req, const char *reason);
+void hv_ws_connect(http_page *p, hv_request *req);
+void hv_ws_on_event(void *user, httpx_ws *ws, const httpx_ws_event *ev);
+void hv_draw_resp_chat(cui_ctx *ui, http_page *p, hv_request *req, float mid_h);
+void hv_draw_ws_body(cui_ctx *ui, http_page *p, hv_request *req, float mid_h);
+void hv_ws_append_out(hv_request *req, bool binary, const void *data, size_t len);
+void hv_fmt_duration(int ms, char *out, size_t cap);
 
 /* ---- hv_request.c ------------------------------------------------------- */
 void hv_draw_request(cui_ctx *ui, http_page *p, int slot);

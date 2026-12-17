@@ -148,8 +148,8 @@
 /* disables SMTP */
 #define CURL_DISABLE_SMTP 1
 
-/* disabled WebSocket */
-#define CURL_DISABLE_WEBSOCKETS 1
+/* WebSocket support enabled (HTTP request page WebSocket mode) */
+/* #undef CURL_DISABLE_WEBSOCKETS */
 
 /* disables use of socketpair for curl_multi_poll() */
 /* #undef CURL_DISABLE_SOCKETPAIR */

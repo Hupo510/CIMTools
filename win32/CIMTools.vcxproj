@@ -92,6 +92,7 @@
     <ClCompile Include="..\cui\src\cui_devpanels.c" />
     <ClCompile Include="..\cui\src\cui_devtools.c" />
     <ClCompile Include="..\cui\src\cui_files.c" />
+    <ClCompile Include="..\cui\src\cui_social.c" />
     <ClCompile Include="..\cui\src\cui_hex.c" />
     <ClCompile Include="..\cui\src\cui_markdown.c" />
     <ClCompile Include="..\cui\src\cui_pickers.c" />
@@ -158,6 +159,7 @@
     <ClCompile Include="..\src\httpview\hv_request.c" />
     <ClCompile Include="..\src\httpview\hv_response.c" />
     <ClCompile Include="..\src\httpview\hv_store.c" />
+    <ClCompile Include="..\src\httpview\hv_ws.c" />
     <ClCompile Include="..\lua\ext\lua_sys.c" />
     <ClCompile Include="..\lua\ext\lua_serial.c" />
     <ClCompile Include="..\lua\ext\lua_bytes.c" />

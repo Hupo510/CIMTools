@@ -424,9 +424,9 @@ cui_stack_trace_result cui_stack_trace_ex(cui_ctx *ui, const char *id_str, const
 /* HTTP request bar                                                         */
 /* ======================================================================== */
 
-static const char *const cui__http_methods[7] = { "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS" };
+static const char *const cui__http_methods[8] = { "GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "WEBSOCKET" };
 
-const char *cui_http_method_name(int method) { return method >= 0 && method < 7 ? cui__http_methods[method] : ""; }
+const char *cui_http_method_name(int method) { return method >= 0 && method < 8 ? cui__http_methods[method] : ""; }
 
 const char *cui_http_reason(int status) {
     static const struct { short code; const char *text; } reasons[] = {
@@ -450,7 +450,7 @@ cui_request_bar_result cui_request_bar_ex(cui_ctx *ui, const char *id_str, int *
     if (!url || cap == 0) return res;
     int own = 0;
     if (!method) method = &own;
-    if (*method < 0 || *method > 6) *method = 0;
+    if (*method < 0 || *method > 7) *method = 0;
     cui_id id = cui_make_id(ui, id_str);
     cui_rect pr = cui__prev_rect(ui, id);
     bool narrow = pr.w > 0 && pr.w < 420;
@@ -462,23 +462,30 @@ cui_request_bar_result cui_request_bar_ex(cui_ctx *ui, const char *id_str, int *
     cui_push_id(ui, id_str);
     cui_select_opts so;
     memset(&so, 0, sizeof so);
-    so.width = CUI_PX(narrow ? 96 : 112);
-    if (cui_select_ex(ui, "method", cui__http_methods, 7, method, &so)) res.changed = true;
+    so.width = CUI_PX(narrow ? 108 : 126);
+    so.disabled = o->read_only;
+    if (cui_select_ex(ui, "method", cui__http_methods, 8, method, &so)) res.changed = true;
     cui_input_opts io;
     memset(&io, 0, sizeof io);
     io.width = CUI_FILL;
+    io.disabled = o->read_only;
     io.placeholder = o->placeholder ? o->placeholder : "https://api.example.com/v1/items";
     int r = cui_input_ex(ui, "url", url, cap, &io);
     ui->nodes[ui->last_node].direction = CUI_DIRECTION_LTR;   /* a URL reads left to right */
     if (r & CUI_CHANGED) res.changed = true;
-    if ((r & CUI_SUBMITTED) && !o->loading && url[0]) res.send = true;
+    bool busy = o->loading || o->busy;
+    if ((r & CUI_SUBMITTED) && !busy && url[0]) res.send = true;
     cui_button_opts bo;
     memset(&bo, 0, sizeof bo);
-    bo.variant = o->loading ? CUI_BUTTON_OUTLINE : CUI_BUTTON_PRIMARY;
-    bo.icon = o->loading ? CUI_ICON_X : CUI_ICON_SEND;
-    bo.disabled = !o->loading && !url[0];
-    bool pressed = narrow ? cui_icon_button_ex(ui, bo.icon, &bo) : cui_button_ex(ui, o->loading ? "Cancel" : "Send", &bo);
-    if (pressed) { if (o->loading) res.cancel = true; else res.send = true; }
+    const char *icon = busy ? (o->busy_icon ? o->busy_icon : CUI_ICON_X)
+                            : (o->action_icon ? o->action_icon : CUI_ICON_SEND);
+    const char *label = busy ? (o->busy_label ? o->busy_label : "Cancel")
+                             : (o->action_label ? o->action_label : "Send");
+    bo.variant = busy ? CUI_BUTTON_OUTLINE : CUI_BUTTON_PRIMARY;
+    bo.icon = icon;
+    bo.disabled = !busy && !url[0];
+    bool pressed = narrow ? cui_icon_button_ex(ui, icon, &bo) : cui_button_ex(ui, label, &bo);
+    if (pressed) { if (busy) res.cancel = true; else res.send = true; }
     cui_pop_id(ui);
     cui__close(ui);
     ui->last_id = id;
