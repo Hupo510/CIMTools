@@ -47,8 +47,11 @@ static bool cui__kv_row(cui_ctx *ui, const cui_kv_editor_opts *o, cui_kv_pair *p
         memset(&co, 0, sizeof co);
         co.disabled = fresh || o->read_only;
         bool on = fresh ? false : p->enabled;
+        int cb_row = ui->node_count;           /* checkbox 外层行（toggle_row 先建行再建控件叶） */
         if (cui_checkbox_ex(ui, "##on", &on, &co) && !fresh) { p->enabled = on; changed = true; }
-        ui->nodes[ui->last_node].pad[0] = 6;   /* level with the middle of the fields */
+        /* 顶内边距加在外层行上才能把 18 点的勾选框压到 30 点输入框的垂直中线；
+         * 以前加在 last_node（控件叶）上，叶子按矩形填绘，等于没加、勾选框偏上。 */
+        if (cb_row >= 0 && cb_row < ui->node_count) ui->nodes[cb_row].pad[0] = 6.f;
     }
     int fields = row;
     if (narrow) {

@@ -46,9 +46,9 @@ enum { HV_BODY_NONE = 0, HV_BODY_JSON, HV_BODY_TEXT, HV_BODY_XML, HV_BODY_FORM, 
 /* 认证方式 */
 enum { HV_AUTH_NONE = 0, HV_AUTH_BEARER, HV_AUTH_BASIC, HV_AUTH_APIKEY, HV_AUTH_COUNT };
 /* 请求页中段页签 */
-enum { HV_RTAB_PARAMS = 0, HV_RTAB_AUTH, HV_RTAB_HEADERS, HV_RTAB_BODY, HV_RTAB_OPTIONS, HV_RTAB_COUNT };
+enum { HV_RTAB_PARAMS = 0, HV_RTAB_AUTH, HV_RTAB_HEADERS, HV_RTAB_BODY, HV_RTAB_OPTIONS, HV_RTAB_CONTENT, HV_RTAB_COUNT };
 /* 响应页签 */
-enum { HV_RESP_BODY = 0, HV_RESP_HEADERS, HV_RESP_COUNT };
+enum { HV_RESP_BODY = 0, HV_RESP_HEADERS, HV_RESP_CONTENT, HV_RESP_COUNT };
 
 /* 响应体查看方式（0 = 自动检测，其余是手动覆盖） */
 typedef enum hv_view_mode {
@@ -176,6 +176,10 @@ struct http_page {
 
     bool store_dirty;                       /* 选中项变了，攒到 tick 写盘 */
     ULONGLONG dirty_at;
+
+    /* Content 页签的原始报文缓冲（请求/响应页签共用，按需扩容） */
+    char *raw_buf;
+    size_t raw_cap;
 };
 
 /* ---- hv_store.c：规格与 request.json ------------------------------------ */
@@ -208,6 +212,7 @@ void hv_request_label(const hv_request *req, char *out, size_t cap);
 void hv_auto_name_tag(const hv_spec *spec, char *name, size_t name_cap,
                       char *tag, size_t tag_cap);
 int hv_parse_timeout(const hv_spec *spec);
+char *hv_raw_buf(http_page *p, size_t need, size_t *cap_out);
 
 /* ---- hv_page.c ---------------------------------------------------------- */
 int hv_page_new_request(http_page *p, const hv_spec *src, int fav_id);

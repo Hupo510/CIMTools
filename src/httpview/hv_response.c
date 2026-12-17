@@ -661,15 +661,135 @@ static void hv_draw_resp_headers(cui_ctx *ui, hv_request *req) {
 }
 
 /* ------------------------------------------------------------------------ */
+/* Content 页：原始 HTTP 响应包（状态行 + 响应头 + 空行 + 响应体）             */
+/* ------------------------------------------------------------------------ */
+
+#define HV_RAW_RESP_MAX (2u * 1024u * 1024u)
+
+static void hv_resp_put(char *buf, size_t cap, size_t *at, const char *s, size_t n) {
+    if (!buf || cap == 0 || !at) return;
+    if (*at + 1 >= cap) return;
+    if (n > cap - 1 - *at) n = cap - 1 - *at;
+    memcpy(buf + *at, s, n);
+    *at += n;
+    buf[*at] = 0;
+}
+
+static void hv_draw_resp_content(cui_ctx *ui, http_page *p, hv_request *req) {
+    if (req->loading) {
+        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL,
+                   .justify = CUI_JUSTIFY_CENTER, .align = CUI_ALIGN_CENTER, .gap = 10) {
+            cui_spinner(ui, 24);
+            cui_text(ui, "正在等待服务器响应…", .size = 13, .color = CUI_COLOR_TEXT_SECONDARY);
+        }
+        return;
+    }
+    if (!req->has_response) {
+        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL,
+                   .justify = CUI_JUSTIFY_CENTER, .align = CUI_ALIGN_CENTER, .gap = 8) {
+            cui_text(ui, "还没有响应", .font = CUI_FONT_MEDIUM, .size = 14,
+                     .color = CUI_COLOR_TEXT_SECONDARY);
+            cui_text(ui, "发送请求后在这里查看原始 HTTP 响应包（状态行、响应头与响应体）。",
+                     .size = 12, .color = CUI_COLOR_TEXT_MUTED);
+        }
+        return;
+    }
+    const char *heads = req->resp_heads ? req->resp_heads : "";
+    size_t hlen = req->resp_heads_len;
+    const char *body = req->resp_body ? req->resp_body : "";
+    size_t blen = req->resp_body_len;
+    if (hlen == 0 && blen == 0) {
+        if (req->resp_err[0]) {
+            cui_alert(ui, "请求失败", .description = req->resp_err,
+                      .tone = CUI_TONE_DANGER, .icon = CUI_ICON_CIRCLE_ALERT);
+        } else {
+            cui_text(ui, "（没有响应数据）", .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
+        }
+        return;
+    }
+
+    bool binary = hv_looks_binary(req, body, blen);
+    size_t need = hlen + HV_RAW_RESP_MAX + 512;
+    size_t cap = 0;
+    char *buf = hv_raw_buf(p, need, &cap);
+    if (!buf) {
+        cui_text(ui, "原始响应包缓冲不可用（内存不足）", .size = 12, .color = CUI_COLOR_DANGER);
+        return;
+    }
+    size_t o = 0;
+    buf[0] = 0;
+    if (hlen) hv_resp_put(buf, cap, &o, heads, hlen);
+    bool head_end = hlen >= 4 && memcmp(heads + hlen - 4, "\r\n\r\n", 4) == 0;
+    if (!head_end) hv_resp_put(buf, cap, &o, "\r\n", 2);
+
+    bool trunc = false;
+    if (blen > 0) {
+        if (!binary) {
+            size_t take = blen;
+            if (take > HV_RAW_RESP_MAX) { take = HV_RAW_RESP_MAX; trunc = true; }
+            if (take > cap - 1 - o) { take = cap - 1 - o; trunc = true; }
+            hv_resp_put(buf, cap, &o, body, take);
+        } else {
+            static const char hex[] = "0123456789ABCDEF";
+            size_t used = 0;
+            for (size_t i = 0; i < blen; i++) {
+                unsigned char c = (unsigned char)body[i];
+                bool pr = c >= 0x20 && c <= 0x7E;
+                size_t add = pr ? 1 : 4;
+                if (used + add > HV_RAW_RESP_MAX || o + 1 + add >= cap) { trunc = true; break; }
+                if (pr) {
+                    buf[o++] = (char)c;
+                } else {
+                    buf[o++] = '\\';
+                    buf[o++] = 'x';
+                    buf[o++] = hex[c >> 4];
+                    buf[o++] = hex[c & 15];
+                }
+                used += add;
+            }
+            buf[o] = 0;
+        }
+    }
+    if (trunc) {
+        const char *note = "\r\n\r\n…（内容过长，Content 仅显示前 2 MiB；完整内容请在 Body 页签查看）";
+        if (o + strlen(note) + 1 < cap) hv_resp_put(buf, cap, &o, note, strlen(note));
+    }
+
+    char ed[96];
+    snprintf(ed, sizeof ed, "http.r%llu.g%u.contented", (unsigned long long)req->id, req->resp_gen);
+    cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .clip = true) {
+        cui_code_editor(ui, ed, buf, cap, .lang = "text", .height = -1, .size = 12,
+                        .read_only = true, .no_line_numbers = true);
+    }
+}
+
+/* ------------------------------------------------------------------------ */
 /* 下段整体：页签行 + 状态 + 内容                                            */
 /* ------------------------------------------------------------------------ */
+
+static void hv_status_pair(cui_ctx *ui, const char *label, const char *value, cui_color vc) {
+    cui_row(ui, .width = CUI_FIT, .height = CUI_FIT, .gap = 4, .align = CUI_ALIGN_CENTER) {
+        cui_text(ui, label, .size = 12, .font = CUI_FONT_MEDIUM,
+                 .color = CUI_COLOR_FOREGROUND, .nowrap = true);
+        cui_text(ui, value, .size = 12, .font = CUI_FONT_MEDIUM,
+                 .color = vc, .nowrap = true);
+    }
+}
+
+static cui_color hv_resp_status_color(int status) {
+    if (status <= 0) return CUI_COLOR_DANGER;
+    if (status < 300) return CUI_COLOR_SUCCESS;
+    if (status < 400) return CUI_COLOR_INFO;
+    if (status < 500) return CUI_COLOR_WARNING;
+    return CUI_COLOR_DANGER;
+}
 
 void hv_draw_response(cui_ctx *ui, http_page *p, hv_request *req, int slot, float mid_h) {
     (void)slot;
     if (!ui || !req) return;
     char tabsid[96];
     snprintf(tabsid, sizeof tabsid, "http.r%llu.resptabs", (unsigned long long)req->id);
-    static const char *const names[HV_RESP_COUNT] = { "Body", "Headers" };
+    static const char *const names[HV_RESP_COUNT] = { "Body", "Headers", "Content" };
 
     cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .clip = true) {
         cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
@@ -680,13 +800,29 @@ void hv_draw_response(cui_ctx *ui, http_page *p, hv_request *req, int slot, floa
                     cui_tabs(ui, tabsid, names, HV_RESP_COUNT, &req->resp_tab,
                              .size = CUI_SIZE_SM, .no_rule = true);
                 }
-                cui_row(ui, .width = CUI_FIT, .height = CUI_FIT, .gap = 8, .align = CUI_ALIGN_CENTER) {
+                cui_row(ui, .width = CUI_FIT, .height = CUI_FIT, .gap = 12, .align = CUI_ALIGN_CENTER) {
                     if (req->loading) {
                         cui_spinner(ui, 14);
                         cui_text(ui, "请求中…", .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
                     } else if (req->has_response) {
-                        double bytes = req->resp_err[0] ? -1.0 : (double)req->resp_bytes;
-                        cui_response_status(ui, req->resp_status, req->resp_seconds, bytes);
+                        char status_txt[64], dur_txt[32], size_txt[32];
+                        if (req->resp_status > 0) {
+                            const char *reason = cui_http_reason(req->resp_status);
+                            if (reason && reason[0])
+                                snprintf(status_txt, sizeof status_txt, "%d %s", req->resp_status, reason);
+                            else
+                                snprintf(status_txt, sizeof status_txt, "%d", req->resp_status);
+                        } else {
+                            hv_str_copy(status_txt, sizeof status_txt, "No response");
+                        }
+                        if (req->resp_seconds < 1.0)
+                            snprintf(dur_txt, sizeof dur_txt, "%.0f ms", req->resp_seconds * 1000.0);
+                        else
+                            snprintf(dur_txt, sizeof dur_txt, "%.2f s", req->resp_seconds);
+                        hv_fmt_bytes(req->resp_bytes, size_txt, sizeof size_txt);
+                        hv_status_pair(ui, "Status:", status_txt, hv_resp_status_color(req->resp_status));
+                        hv_status_pair(ui, "Duration:", dur_txt, CUI_COLOR_SUCCESS);
+                        hv_status_pair(ui, "Size:", size_txt, CUI_COLOR_SUCCESS);
                     } else {
                         cui_text(ui, "尚未发送", .size = 12, .color = CUI_COLOR_TEXT_MUTED);
                     }
@@ -696,6 +832,7 @@ void hv_draw_response(cui_ctx *ui, http_page *p, hv_request *req, int slot, floa
             cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .clip = true,
                     .pad_x = 12, .pad_y = 8) {
                 if (req->resp_tab == HV_RESP_HEADERS) hv_draw_resp_headers(ui, req);
+                else if (req->resp_tab == HV_RESP_CONTENT) hv_draw_resp_content(ui, p, req);
                 else hv_draw_resp_body(ui, p, req, mid_h);
             }
         }

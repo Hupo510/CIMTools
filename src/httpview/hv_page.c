@@ -64,6 +64,26 @@ http_page *httpview_page_create(cui_ctx *ui) {
     return p;
 }
 
+/* 取 Content 页签用的原始报文缓冲（请求包/响应包共用）。按需倍增；返回的
+ * 指针在下次扩容前有效，调用方拿到后立刻填写成 NUL 结尾文本。 */
+char *hv_raw_buf(http_page *p, size_t need, size_t *cap_out) {
+    if (!p) return NULL;
+    if (need < 1) need = 1;
+    if (need > p->raw_cap) {
+        size_t nc = p->raw_cap ? p->raw_cap : 16384;
+        while (nc < need) {
+            if (nc > (size_t)-1 / 2) { nc = need; break; }
+            nc *= 2;
+        }
+        char *nb = (char *)realloc(p->raw_buf, nc);
+        if (!nb) return NULL;
+        p->raw_buf = nb;
+        p->raw_cap = nc;
+    }
+    if (cap_out) *cap_out = p->raw_cap;
+    return p->raw_buf;
+}
+
 void httpview_page_set_waker(http_page *p, void (*wake)(void *user), void *user) {
     if (!p) return;
     p->wake = wake;
@@ -224,6 +244,9 @@ void httpview_page_destroy(http_page *p) {
         r->spec.body = NULL;
     }
     for (int i = 0; i < p->store.fav_count; i++) hv_spec_free(&p->store.favs[i].spec);
+    free(p->raw_buf);
+    p->raw_buf = NULL;
+    p->raw_cap = 0;
     free(p);
 }
 

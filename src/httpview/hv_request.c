@@ -21,6 +21,8 @@
 
 #include "httpview_internal.h"
 
+#include <stdarg.h>
+
 /* ------------------------------------------------------------------------ */
 /* 小工具                                                                    */
 /* ------------------------------------------------------------------------ */
@@ -77,37 +79,85 @@ void hv_req_cancel(http_page *p, hv_request *req) {
     if (req->in_flight) httpx_cancel(req->in_flight);
 }
 
-void hv_req_send(http_page *p, hv_request *req) {
-    if (!p || !req || req->loading || !req->used) return;
-    hv_spec *sp = &req->spec;
-
+/* 一次请求的线格式拆解：URL / 方法 / 头列表 / 体 / 超时，以及原始报文预览
+ * 需要的 Host 与请求目标。发送与 Content 页签共用 build_wire，保证预览与真正
+ * 发出的请求一致（不含 libcurl 内部可能添加的 Connection 等头）。 */
+typedef struct hv_wire {
     char url[HV_URL_CAP + 512];
-    hv_str_copy(url, sizeof url, sp->url);
-    char *u = url;
-    while (*u == ' ' || *u == '\t') u++;
-    size_t ul = strlen(u);
-    while (ul > 0 && (u[ul - 1] == ' ' || u[ul - 1] == '\t')) u[--ul] = 0;
-    if (u != url) memmove(url, u, ul + 1);
-    if (!url[0]) {
-        hv_req_fail(p, req, "请先填写请求 URL");
-        return;
+    const char *method;
+    const char *hdrs[HV_MAX_HEADERS + 6];
+    int nhdrs;
+    char hdr_store[HV_MAX_HEADERS][320];
+    char auth_hdr[1600];
+    char ct_line[96];
+    const char *body;                       /* NULL = 不发送体；"" = 显式空体 */
+    size_t body_len;
+    int timeout;
+    char host[200];
+    char target[HV_URL_CAP + 64];
+    char err[160];
+} hv_wire;
+
+static bool hv_req_build_wire(hv_request *req, hv_wire *w) {
+    hv_spec *sp = &req->spec;
+    memset(w, 0, sizeof *w);
+    w->method = "GET";
+    w->err[0] = 0;
+
+    /* 去首尾空白 + 协议校验 */
+    const char *src = sp->url;
+    while (*src == ' ' || *src == '\t') src++;
+    size_t ul = strlen(src);
+    while (ul > 0 && (src[ul - 1] == ' ' || src[ul - 1] == '\t')) ul--;
+    if (ul == 0) {
+        snprintf(w->err, sizeof w->err, "请先填写请求 URL");
+        return false;
     }
-    if (!hv_str_istarts(url, "http://") && !hv_str_istarts(url, "https://")) {
-        hv_req_fail(p, req, "URL 必须以 http:// 或 https:// 开头");
-        return;
+    if (ul >= sizeof w->url) ul = sizeof w->url - 1;
+    memcpy(w->url, src, ul);
+    w->url[ul] = 0;
+    if (!hv_str_istarts(w->url, "http://") && !hv_str_istarts(w->url, "https://")) {
+        snprintf(w->err, sizeof w->err, "URL 必须以 http:// 或 https:// 开头");
+        return false;
     }
-    if (strcmp(url, sp->url) != 0) hv_str_copy(sp->url, sizeof sp->url, url);
 
     int m = sp->method;
     if (m < 0 || m > 6) m = 0;
-    const char *method = cui_http_method_name(m);
+    w->method = cui_http_method_name(m);
+
+    /* Host 与 origin-form 请求目标（GET /path?query HTTP/1.1） */
+    const char *auth = strstr(w->url, "://");
+    auth = auth ? auth + 3 : w->url;
+    const char *p = auth;
+    while (*p && *p != '/' && *p != '?' && *p != '#') p++;
+    size_t hn = (size_t)(p - auth);
+    if (hn >= sizeof w->host) hn = sizeof w->host - 1;
+    memcpy(w->host, auth, hn);
+    w->host[hn] = 0;
+    if (*p == '/') {
+        const char *e = p;
+        while (*e && *e != '#') e++;
+        size_t tn = (size_t)(e - p);
+        if (tn >= sizeof w->target - 1) tn = sizeof w->target - 2;
+        memcpy(w->target, p, tn);
+        w->target[tn] = 0;
+    } else if (*p == '?') {
+        const char *e = p;
+        while (*e && *e != '#') e++;
+        size_t tn = (size_t)(e - p);
+        if (tn + 1 >= sizeof w->target) tn = sizeof w->target - 2;
+        w->target[0] = '/';
+        memcpy(w->target + 1, p, tn);
+        w->target[tn + 1] = 0;
+    } else {
+        hv_str_copy(w->target, sizeof w->target, "/");
+    }
 
     /* ---- 认证：Authorization 头或 API Key（头 / 查询参数） ---- */
-    char auth_hdr[1600];
-    auth_hdr[0] = 0;
+    w->auth_hdr[0] = 0;
     const char *api_hdr_name = NULL;
     if (sp->auth_kind == HV_AUTH_BEARER && sp->auth_a[0]) {
-        snprintf(auth_hdr, sizeof auth_hdr, "Authorization: Bearer %s", sp->auth_a);
+        snprintf(w->auth_hdr, sizeof w->auth_hdr, "Authorization: Bearer %s", sp->auth_a);
     } else if (sp->auth_kind == HV_AUTH_BASIC && (sp->auth_a[0] || sp->auth_b[0])) {
         char cred[1200];
         snprintf(cred, sizeof cred, "%s:%s", sp->auth_a, sp->auth_b);
@@ -115,34 +165,32 @@ void hv_req_send(http_page *p, hv_request *req) {
         size_t n = strlen(cred);
         if (n > 768) n = 768;
         hv_b64_encode((const unsigned char *)cred, n, b64, sizeof b64);
-        snprintf(auth_hdr, sizeof auth_hdr, "Authorization: Basic %s", b64);
+        snprintf(w->auth_hdr, sizeof w->auth_hdr, "Authorization: Basic %s", b64);
     } else if (sp->auth_kind == HV_AUTH_APIKEY && sp->auth_a[0]) {
         if (hv_str_ieq(hv_auth_in_str(sp), "query")) {
-            if (sp->auth_b[0] && !hv_url_append_query(url, sizeof url, sp->auth_a, sp->auth_b)) {
-                hv_req_fail(p, req, "URL 过长，无法追加 API Key 查询参数");
-                return;
+            if (sp->auth_b[0] && !hv_url_append_query(w->url, sizeof w->url, sp->auth_a, sp->auth_b)) {
+                snprintf(w->err, sizeof w->err, "URL 过长，无法追加 API Key 查询参数");
+                return false;
             }
         } else if (sp->auth_b[0]) {
-            snprintf(auth_hdr, sizeof auth_hdr, "%s: %s", sp->auth_a, sp->auth_b);
+            snprintf(w->auth_hdr, sizeof w->auth_hdr, "%s: %s", sp->auth_a, sp->auth_b);
             api_hdr_name = sp->auth_a;
         }
     }
 
     /* ---- 请求头：用户启用的 + 自动认证头 + 自动 Content-Type ---- */
-    const char *hdrs[HV_MAX_HEADERS + 4];
-    char hdr_store[HV_MAX_HEADERS][320];
     int nh = 0;
     for (int i = 0; i < sp->header_count && i < HV_MAX_HEADERS && nh < HV_MAX_HEADERS; i++) {
         cui_kv_pair *kv = &sp->headers[i];
         if (!kv->enabled || !kv->key[0]) continue;
-        char *line = hdr_store[nh];
+        char *line = w->hdr_store[nh];
         if (kv->value[0]) snprintf(line, 320, "%s: %s", kv->key, kv->value);
         else snprintf(line, 320, "%s:", kv->key);
-        hdrs[nh++] = line;
+        w->hdrs[nh++] = line;
     }
-    if (auth_hdr[0]) {
+    if (w->auth_hdr[0]) {
         const char *check = api_hdr_name ? api_hdr_name : "Authorization";
-        if (!hv_spec_has_header(sp, check)) hdrs[nh++] = auth_hdr;
+        if (!hv_spec_has_header(sp, check)) w->hdrs[nh++] = w->auth_hdr;
     }
     const char *ct = NULL;
     switch (sp->body_kind) {
@@ -152,10 +200,9 @@ void hv_req_send(http_page *p, hv_request *req) {
     case HV_BODY_FORM: ct = "application/x-www-form-urlencoded"; break;
     default: break;
     }
-    char ct_line[96];
     if (ct && sp->body && !hv_spec_has_header(sp, "Content-Type")) {
-        snprintf(ct_line, sizeof ct_line, "Content-Type: %s", ct);
-        hdrs[nh++] = ct_line;
+        snprintf(w->ct_line, sizeof w->ct_line, "Content-Type: %s", ct);
+        w->hdrs[nh++] = w->ct_line;
     }
 
     const char *body = NULL;
@@ -169,13 +216,27 @@ void hv_req_send(http_page *p, hv_request *req) {
          * 服务端把空 POST 当成表单；顺带压掉 Expect: 100-continue 的等待。 */
         body = "";
         body_len = 0;
-        if (!hv_spec_has_header(sp, "Content-Type")) hdrs[nh++] = "Content-Type:";
-        if (!hv_spec_has_header(sp, "Expect")) hdrs[nh++] = "Expect:";
+        if (!hv_spec_has_header(sp, "Content-Type")) w->hdrs[nh++] = "Content-Type:";
+        if (!hv_spec_has_header(sp, "Expect")) w->hdrs[nh++] = "Expect:";
     }
+    w->body = body;
+    w->body_len = body_len;
+    w->nhdrs = nh;
+    w->timeout = hv_parse_timeout(sp);
+    return true;
+}
 
-    int timeout = hv_parse_timeout(sp);
-    sp->timeout_ms = timeout;
-    snprintf(sp->timeout_text, sizeof sp->timeout_text, "%d", timeout);
+void hv_req_send(http_page *p, hv_request *req) {
+    if (!p || !req || req->loading || !req->used) return;
+    hv_spec *sp = &req->spec;
+    hv_wire w;
+    if (!hv_req_build_wire(req, &w)) {
+        hv_req_fail(p, req, w.err[0] ? w.err : "请求参数无效");
+        return;
+    }
+    if (strcmp(w.url, sp->url) != 0) hv_str_copy(sp->url, sizeof sp->url, w.url);
+    sp->timeout_ms = w.timeout;
+    snprintf(sp->timeout_text, sizeof sp->timeout_text, "%d", w.timeout);
 
     if (!p->client) {
         hv_req_fail(p, req, "HTTP 客户端未初始化（httpx_client_new 失败）");
@@ -184,13 +245,13 @@ void hv_req_send(http_page *p, hv_request *req) {
 
     httpx_opts o;
     httpx_opts_default(&o);
-    o.url = url;
-    o.method = method;
-    o.body = body;
-    o.body_len = body_len;
-    o.headers = nh > 0 ? hdrs : NULL;
-    o.nheaders = nh;
-    o.timeout_ms = timeout;
+    o.url = w.url;
+    o.method = w.method;
+    o.body = w.body;
+    o.body_len = w.body_len;
+    o.headers = w.nhdrs > 0 ? w.hdrs : NULL;
+    o.nheaders = w.nhdrs;
+    o.timeout_ms = w.timeout;
     o.follow = sp->follow ? 1 : 0;
     o.verify = sp->verify ? 1 : 0;
 
@@ -203,6 +264,82 @@ void hv_req_send(http_page *p, hv_request *req) {
     req->pending = true;
     req->loading = true;
     req->started_ms = GetTickCount64();
+}
+
+/* ---- 原始 HTTP 请求包预览（Content 页签） -------------------------------- */
+
+static void hv_raw_put(char *out, size_t cap, size_t *at, const char *s, size_t n) {
+    if (!out || cap == 0 || !at) return;
+    if (*at + 1 >= cap) return;
+    if (n > cap - 1 - *at) n = cap - 1 - *at;
+    memcpy(out + *at, s, n);
+    *at += n;
+    out[*at] = 0;
+}
+
+static void hv_raw_putf(char *out, size_t cap, size_t *at, const char *fmt, ...) {
+    char tmp[1024];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(tmp, sizeof tmp, fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    if ((size_t)n >= sizeof tmp) n = (int)sizeof tmp - 1;
+    hv_raw_put(out, cap, at, tmp, (size_t)n);
+}
+
+/* 把请求拼成可直接阅读的 HTTP/1.1 报文（请求行 + Host/User-Agent/Accept +
+ * 全部请求头 + Content-Length + 空行 + 请求体）。失败时 buf 写入错误原因。 */
+static bool hv_render_raw_request(hv_request *req, char *buf, size_t cap) {
+    hv_wire w;
+    if (buf && cap) buf[0] = 0;
+    if (!hv_req_build_wire(req, &w)) {
+        if (buf && cap) snprintf(buf, cap, "%s", w.err[0] ? w.err : "无法生成请求包");
+        return false;
+    }
+    size_t o = 0;
+    hv_raw_putf(buf, cap, &o, "%s %s HTTP/1.1\r\n", w.method, w.target);
+    if (w.host[0] && !hv_spec_has_header(&req->spec, "Host"))
+        hv_raw_putf(buf, cap, &o, "Host: %s\r\n", w.host);
+    if (!hv_spec_has_header(&req->spec, "User-Agent"))
+        hv_raw_putf(buf, cap, &o, "User-Agent: CIMTools/1.0\r\n");
+    if (!hv_spec_has_header(&req->spec, "Accept"))
+        hv_raw_putf(buf, cap, &o, "Accept: */*\r\n");
+    for (int i = 0; i < w.nhdrs; i++)
+        hv_raw_putf(buf, cap, &o, "%s\r\n", w.hdrs[i]);
+    if (w.body && !hv_spec_has_header(&req->spec, "Content-Length"))
+        hv_raw_putf(buf, cap, &o, "Content-Length: %zu\r\n", w.body_len);
+    hv_raw_put(buf, cap, &o, "\r\n", 2);
+    if (w.body && w.body_len) {
+        size_t room = cap > 1 + o ? cap - 1 - o : 0;
+        size_t bn = w.body_len < room ? w.body_len : room;
+        if (bn) hv_raw_put(buf, cap, &o, w.body, bn);
+    }
+    return true;
+}
+
+static void hv_draw_content_tab(cui_ctx *ui, http_page *p, hv_request *req) {
+    char ed[64];
+    hv_rid(ed, sizeof ed, req, "content.ed");
+    if (!req->spec.url[0]) {
+        cui_text(ui, "填写 URL 后在这里查看将发送的原始 HTTP 请求包（请求行、请求头与请求体）。",
+                 .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
+        return;
+    }
+    size_t cap = 0;
+    char *buf = hv_raw_buf(p, HV_BODY_CAP + 65536, &cap);
+    if (!buf) {
+        cui_text(ui, "原始请求包缓冲不可用（内存不足）", .size = 12, .color = CUI_COLOR_DANGER);
+        return;
+    }
+    if (!hv_render_raw_request(req, buf, cap)) {
+        cui_text(ui, buf, .size = 12, .color = CUI_COLOR_DANGER);
+        return;
+    }
+    cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .clip = true) {
+        cui_code_editor(ui, ed, buf, cap, .lang = "text", .height = -1, .size = 12,
+                        .read_only = true, .no_line_numbers = true);
+    }
 }
 
 /* ------------------------------------------------------------------------ */
@@ -383,7 +520,7 @@ void hv_draw_request(cui_ctx *ui, http_page *p, int slot) {
     hv_rid(tabsid, sizeof tabsid, req, "rtabs");
     hv_rid(scrollid, sizeof scrollid, req, "rtabscroll");
     static const char *const rtab_names[HV_RTAB_COUNT] = {
-        "Params", "Authorization", "Headers", "Body", "Options"
+        "Params", "Authorization", "Headers", "Body", "Options", "Content"
     };
 
     cui_vec2 vp = cui_viewport_size(ui);
@@ -439,6 +576,7 @@ void hv_draw_request(cui_ctx *ui, http_page *p, int slot) {
                     case HV_RTAB_HEADERS: hv_draw_headers_tab(ui, req); break;
                     case HV_RTAB_BODY: hv_draw_body_tab(ui, req); break;
                     case HV_RTAB_OPTIONS: hv_draw_options_tab(ui, req); break;
+                    case HV_RTAB_CONTENT: hv_draw_content_tab(ui, p, req); break;
                     case HV_RTAB_PARAMS:
                     default: hv_draw_params_tab(ui, req); break;
                     }

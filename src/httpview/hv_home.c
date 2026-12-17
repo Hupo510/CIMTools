@@ -168,8 +168,8 @@ void hv_draw_home(cui_ctx *ui, http_page *p) {
                         cui_toast(ui, msg, .tone = CUI_TONE_SUCCESS, .description = "request.json 已更新");
                     }
                 }
-                if (cui_button(ui, "新建请求", .size = CUI_SIZE_SM, .variant = CUI_BUTTON_PRIMARY,
-                               .icon = CUI_ICON_PLUS)) {
+                if (cui_button(ui, "新建请求###http.home.new", .size = CUI_SIZE_SM,
+                               .variant = CUI_BUTTON_PRIMARY, .icon = CUI_ICON_PLUS)) {
                     int ns = hv_page_new_request(p, NULL, 0);
                     if (ns >= 0) p->active_slot = ns;
                     else cui_toast(ui, "最多同时打开 12 个请求页", .tone = CUI_TONE_WARNING);
@@ -191,7 +191,7 @@ void hv_draw_home(cui_ctx *ui, http_page *p) {
                            .align = CUI_ALIGN_CENTER, .gap = 6) {
                     if (cui_empty_state(ui, "还没有收藏的接口", .icon = CUI_ICON_BOOKMARK,
                                         .description = "在请求页点击右上角收藏按钮把当前接口加入这里；也可以先新建一个请求。",
-                                        .action = "新建请求")) {
+                                        .action = "新建请求###http.home.empty")) {
                         int ns = hv_page_new_request(p, NULL, 0);
                         if (ns >= 0) p->active_slot = ns;
                         else cui_toast(ui, "最多同时打开 12 个请求页", .tone = CUI_TONE_WARNING);

@@ -865,11 +865,19 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   页面销毁时先 `httpx_client_free`（未回调请求被静默丢弃）再释放所有槽位/纹理。
 - 请求页三段：上 = `cui_request_bar`（loading 时变 Cancel，URL 输入框 Enter 也触发发送）+ 收藏
   星标按钮（`CUI_ICON_BOOKMARK`，已有 `fav_id` 时高亮并更新对应收藏）；中 = `cui_tabs`
-  `Params / Authorization / Headers / Body / Options`（固定 40% 页高、内部滚动；Params/Headers 用
-  `cui_kv_editor`，Body 类型下拉 + `cui_code_editor`，Authorization 按类型切换 Bearer Token /
-  Basic 用户名密码 / API Key 键值+位置，Options 开关跟随重定向/校验 TLS + 总超时输入）；
-  下 = `cui_tabs` `Body / Headers`，页签行右侧固定显示 `cui_response_status`（加载中 spinner +
-  「请求中…」，未发送「尚未发送」，完成显示状态码/耗时/大小；错误传 bytes=-1 隐藏大小）。
+  `Params / Authorization / Headers / Body / Options / Content`（固定 40% 页高、内部滚动；
+  Params/Headers 用 `cui_kv_editor`，Body 类型下拉 + `cui_code_editor`，Authorization 按类型切换
+  Bearer Token / Basic 用户名密码 / API Key 键值+位置，Options 开关跟随重定向/校验 TLS + 总超时
+  输入，Content 用只读代码编辑器显示原始 HTTP/1.1 请求包：请求行 + Host/User-Agent/Accept +
+  用户头/认证/自动 Content-Type/Content-Length + 空行 + 请求体，由 `hv_req_build_wire` 与发送共用
+  同一份线格式拆解，用户已写 Host/User-Agent/Accept/Content-Length 时不再重复列默认值）；
+  下 = `cui_tabs` `Body / Headers / Content`，页签行右侧固定显示三段带标签的状态：
+  `Status: 200 OK`、`Duration: 180 ms`、`Size: 1.2 KB`（标题中字重前景色，结果按状态语义高亮：
+  2xx `CUI_COLOR_SUCCESS`、3xx `CUI_COLOR_INFO`、4xx `CUI_COLOR_WARNING`、5xx/无响应
+  `CUI_COLOR_DANGER`；耗时与大小用 `CUI_COLOR_SUCCESS` 高亮；加载中 spinner + 「请求中…」，
+  未发送「尚未发送」）。Content 页显示原始 HTTP 响应包：`resp_heads`（状态行 + 响应头 +
+  空行）+ 响应体（文本原样、二进制按可打印 ASCII + `\xHH` 转义，最多 2 MiB 并附截断提示），
+  均放进共用按需扩容的 `http_page::raw_buf`（`hv_raw_buf`）。
 - Params 与 URL 双向同步：URL 文本真的变化（`strcmp(prev_url, sp->url)`）才 `cui_url_params`
   重建参数表（只切方法不冲掉禁用/暂存行）；参数表 `cui_kv_editor` 返回 true 时
   `cui_url_set_params` 写回 URL；失败（URL 过长）`cui_toast` 警告。
@@ -881,12 +889,16 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   时显式传空串（`Content-Length: 0`），并在没有用户头时加 `Content-Type:`/`Expect:` 抑制 libcurl
   默认的表单 Content-Type 与 100-continue；`httpx_request` 会拷贝 URL/方法/体/头，栈上临时缓冲
   调用后即可释放。成功后记 `pending/loading/started_ms`，取消走 `httpx_cancel` 等回调
-  `HTTPX_ERR_ABORTED` 回来统一走错误路径。
+  `HTTPX_ERR_ABORTED` 回来统一走错误路径。发送与 Content 预览共用 `hv_req_build_wire`，
+  避免两处请求行/认证/头/体拼装分叉。
 - 响应 `hv_resp_apply`（由 `httpview_page_tick` 里的 `httpx_client_pump` 在 UI 线程执行）：
   先 `hv_resp_clear` 释放旧 body/heads/图片纹理（`cui_image_destroy`）并 `resp_gen++`，再复制
   body/heads 为 NUL 结尾副本、解析状态行 + 响应头（最多 64 条、续行折叠、提取 Content-Type）；
   耗时用 `GetTickCount64() - started_ms`；httpx 非 OK 写 `resp_err`，Body 用 `cui_alert` 显示、右
-  侧显示 No response/耗时。Headers 页用只读 `cui_kv_editor`（状态行单列一行）展示。
+  侧显示 Status/Duration/Size（错误时 Status 为危险色的 No response）。Headers 页用只读
+  `cui_kv_editor`（状态行单列一行）展示；Content 页使用响应清理后保留的
+  `resp_heads`/`resp_body` 副本拼原始响应报文，更换响应时 `resp_gen` 变，Content 页编辑器 id
+  随之更换以重置滚动与选区（同时销毁旧响应留下的图片纹理）。
 - 自动格式检测（`hv_detect_cache`，每个响应只算一次缓存在 `view_gen`）：PNG/JPEG 魔数或
   `image/png|jpeg` → **图片**（`cui__png_decode` 解 RGBA → `cui_image_create`，按可用宽高自适应
   缩放并显示 `宽 × 高 · 大小`，解码失败提示仅支持 PNG/JPEG）；jansson 验证合法且 Content-Type
@@ -911,6 +923,13 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   api_explorer / url_params）、`cui_devtools.c`（kv_editor）、`cui_hex.c`、`cui_markdown.c`、
   `cui_pickers.c`、`cui_regex.c` 以及它们互引依赖（缺一个就是链接期 LNK2019）。新增源文件记得三处
   同步：`vcxproj`、`vcxproj.filters`、本文件目录职责表。
+- 两个界面修正：① 首页两个「新建请求」按钮（头部与空状态 `.action`）显示文本相同会得到同一个
+  CUI id，点一次两条 `cui_button` 都命中、一次开出两个请求页；用 `"新建请求###http.home.new"` /
+  `"新建请求###http.home.empty"` 的 `###` 键分开身份（`##` 前仍显示「新建请求」）。②
+  `cui_kv_editor` 的勾选框垂直居中：`cui__toggle_row` 建完控件叶后 `ui->last_node` 是控件叶，
+  旧代码把 `pad[0]=6` 加在叶子上无效（叶子按矩形填绘）导致勾选框贴顶；改为在调用前记下
+  `ui->node_count`（= checkbox 外层行下标），给该行的 `pad[0]` 设 6，使 18 点勾选框与 30 点输入框
+  共用同一中线。
 - 测试：`tools/build_app.sh --harness` + 本地 Python HTTP 服务 + `CIM_SCRIPT` 注入点击；已验证
   JSON/Markdown/JS/XML/文本/二进制/PNG/响应头/404/重定向/慢请求与取消/关闭在途标签/URL 非法/
   连接失败/三种认证/表单与 JSON 请求体/POST echo/Params↔URL 双向同步/收藏新增/更新/删除与
