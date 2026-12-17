@@ -823,7 +823,7 @@ static void cui__ax_params(cui_ctx *ui, const cui_api_endpoint *ep, int i, bool 
     int box = cui__node_new(ui, 0);
     cui_node *bn = &ui->nodes[box];
     bn->gap = 8; bn->w = CUI_FILL;
-    bn->pad[0] = 4; bn->pad[2] = 12; bn->pad[1] = 12; bn->pad[3] = narrow ? 12 : 82;
+    bn->pad[0] = 4.f; bn->pad[2] = 12.f; bn->pad[1] = 12.f; bn->pad[3] = narrow ? 12.f : 82.f;
     cui__open(ui, box);
     float fs = cui__fs(ui, ui->theme.text_sm), fx = cui__fs(ui, ui->theme.text_xs);
     if (ep->param_count <= 0 || !ep->params)

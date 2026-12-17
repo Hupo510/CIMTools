@@ -111,7 +111,7 @@ bool cui_kv_editor_ex(cui_ctx *ui, const char *id_str, cui_kv_pair *pairs, int *
     }
     int col = cui__node_new(ui, id);
     cui_node *cn = &ui->nodes[col];
-    cn->gap = narrow ? 12 : 6;
+    cn->gap = narrow ? 12.f : 6.f;
     cn->w = o->width.kind ? o->width : CUI_FILL;
     cui__open(ui, col);
     bool changed = false;
@@ -618,7 +618,7 @@ cui_pipeline_result cui_pipeline_ex(cui_ctx *ui, const char *id_str, const char 
         cui_node *cn = &ui->nodes[col];
         cn->gap = 6;
         cn->w = vertical ? CUI_FILL : CUI_GROW(1);
-        cn->min_w = vertical ? 0 : 120;
+        cn->min_w = vertical ? 0.f : 120.f;
         cui__open(ui, col);
         int head = cui__node_new(ui, 0);
         cui_node *hn = &ui->nodes[head];
