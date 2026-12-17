@@ -60,6 +60,7 @@ enum {
     LEX_TASK_WAIT_TOPIC,   /* sys.request 等这个主题的发布 */
     LEX_TASK_WAIT_HTTP,    /* http.* 等请求完成（回调里转 READY，没有到期时刻） */
     LEX_TASK_WAIT_WS,      /* http.websocket 握手 / ws:recv 等帧（lua_http.c 投递结果） */
+    LEX_TASK_WAIT_MQTT,    /* mqtt.connect / publish / subscribe / recv 等事件（lua_mqtt.c） */
     LEX_TASK_RUNNING       /* 正在 resume，出这个状态说明协程自己 yield 了 */
 };
 
@@ -74,6 +75,8 @@ typedef struct lex_task {
     char topic[LEX_TOPIC_CAP];   /* WAIT_TOPIC 等的主题，可含通配符 */
     void *wait_ws;               /* WAIT_WS：等的 WebSocket 句柄（lua_http.c 的 lex_ws） */
     int wait_ws_kind;            /* WAIT_WS：0 = 等握手，1 = 等下一帧 */
+    void *wait_mq;               /* WAIT_MQTT：等的 MQTT 连接（lua_mqtt.c 的 lex_mq_conn） */
+    int wait_mq_kind;            /* WAIT_MQTT：MQOP_* 操作类型 */
     struct lex_task *next;
 } lex_task;
 
@@ -81,6 +84,8 @@ typedef struct lex_task {
  * （先 free 客户端再放这张表 —— 客户端拆的时候不会回调，见 lex_http_shutdown）。 */
 typedef struct lex_http_job lex_http_job;
 typedef struct lex_ws lex_ws;
+typedef struct lex_mq_conn lex_mq_conn;
+struct mqttx_client;
 
 struct lua_ext_vm {
     lua_State *L;
@@ -102,6 +107,9 @@ struct lua_ext_vm {
     lex_http_job *http_jobs;
     int http_busy;               /* 在途请求数（http.pending 用，也是 job 表长度） */
     lex_ws *ws_all;              /* WebSocket 用户数据链表（lua_http.c 维护） */
+    struct mqttx_client *mqtt;   /* MQTT 异步客户端（懒建，lua_mqtt.c 维护） */
+    lex_mq_conn *mq_conns;       /* Lua MQTT 连接链表（userdata 指针，关闭时摘链） */
+    int mq_busy;                 /* 已连接 MQTT 会话数（lua_ext_alive 用） */
 
     /* 中断守卫：每 guard_count 条指令问一次 guard(guard_user)，false 就抛错。
      * 钩子本身常驻（只装一次），回调为空时立刻返回。 */
@@ -157,6 +165,12 @@ void lex_regex_register(lua_ext_vm *vm);
 
 /* ---- crypto 模块（lua_crypto.c，包装 mbedtls 的 md5/sha/aes/base64 + 自带 CRC） ---- */
 void lex_crypto_register(lua_ext_vm *vm);
+
+/* ---- mqtt 模块（lua_mqtt.c，包装 mosquitto/ext/mqttx） ---- */
+void lex_mqtt_register(lua_ext_vm *vm);
+void lex_mqtt_pump(lua_ext_vm *vm);
+void lex_mqtt_stop_all(lua_ext_vm *vm);
+void lex_mqtt_shutdown(lua_ext_vm *vm);
 
 /* ---- http 模块（lua_http.c，包装 curl/ext/httpx，含 WebSocket） ---- */
 void lex_http_register(lua_ext_vm *vm);

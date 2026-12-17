@@ -7,7 +7,7 @@
 约定：
 
 * 一个 C 模块一个文件，文件名就是模块名（`sys.lua`、`serial.lua`、`bytes.lua`、
-  `json.lua`、`regex.lua`、`http.lua`、`crypto.lua`），模块由 `lua/ext/` 提供；
+  `json.lua`、`regex.lua`、`http.lua`、`mqtt.lua`、`crypto.lua`），模块由 `lua/ext/` 提供；
   日志标注插件统一走 `lua/Plugin.md` 描述的插件框架，不再有单独的 `annot` 模块；
 * 全局函数放 `globals.lua`（目前是 `print`）；
 * 只写"脚本看得见"的东西，内部结构、C 函数名、线程模型写在注释里给维护者看；

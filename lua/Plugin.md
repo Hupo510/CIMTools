@@ -154,7 +154,7 @@ CIMTools 的插件是一组放在固定目录下的 `.lua` 脚本。程序启动
 ## 二、运行环境与入口函数
 
 - 插件运行在**独立的 Lua 虚拟机**里（不与串口脚本共用状态），包含标准库以及
-  `sys`、`bytes`、`json`、`regex`、`crypto`、`http` 模块；没有绑定串口（`serial`
+  `sys`、`bytes`、`json`、`regex`、`crypto`、`http`、`mqtt` 模块；没有绑定串口（`serial`
   调用不可用）。指令数有守卫上限，死循环会被中止并报错，不会卡住界面。
 - 插件 VM 的 `package.path` 已包含部署目录的 `script\plugins\?.lua` 与
   `script\plugins\?\init.lua`（终端脚本 VM 还包含 `script\?.lua`），同目录或
@@ -169,7 +169,8 @@ CIMTools 的插件是一组放在固定目录下的 `.lua` 脚本。程序启动
   阻塞；等待期间界面显示"正在处理选中的文本…"对话框，可点取消放弃本次调用。
   HTTP 模块同时提供 `http.websocket(url, opts)` 与 `ws:send/send_binary/recv/close`
   持久 WebSocket 会话（见 `lua/api/http.lua`、示例 `lua/examples/http-websocket.lua`），
-  适合插件连接云端 / 设备的 WebSocket 接口。
+  适合插件连接云端 / 设备的 WebSocket 接口；MQTT 客户端用 `mqtt.connect`（见
+  `lua/api/mqtt.lua`、示例 `lua/examples/mqtt-basic.lua` / `mqtt-tls.lua`）。
 - 入口函数签名：
 
   ```lua

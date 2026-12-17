@@ -70,7 +70,23 @@ include 的是 `httpx.h`）。宿主里 `host.wake` 留空也能跑——结果�
 | `serial_test.lua` | `serial.info()` 的字段与 `is_open`、`ports()` 枚举（排序、`time` 是整数、能过 JSON 往返）、每个函数在**串口未打开**时都返回 `nil,原因`、**已打开**时的读写往返（参数写回当前值、状态线类型、`error`）、参数越界被拒、主题通道与函数接口一致；真实写数据 / 改参数 / 翻控制线要手动把 `TEST_IO` 改 `true`（DTR 翻转会让部分开发板复位） | 45 / 60 |
 | `crypto_test.lua` | MD5 / SHA-1 / SHA-256 / SHA-512 的官方向量（含 1e6 字节长输入）、Base64（标准 / URL-safe / 无补位 / 换行 / 脏字符 / 长度落单）、AES（FIPS-197 与 NIST SP 800-38A 已知答案、五种模式 × 三种密钥长度的往返、PKCS7 满块补齐、密钥长度 / IV / 对齐 / 错密钥的错误路径） | 119 |
 | `http_test.lua` | 顶层调用被拦下、空 URL / 头超 32 条 / 参数类型写错的报错、200 与 404 的区别、二进制请求体回显、默认 `Content-Type`、头的数组与映射写法、跟随与不跟随 302、chunked、`PUT`、`max_body` 超限、超时、连不上、**慢请求挂起时其它协程照跑**、`pending()` 计数 | 28 |
+| `mqtt_test.lua` | 顶层调用 / 非表参数被拦、`connect` 全参数校验（host/port/keepalive/protocol/clean_start/cert_file/tls_version/will）、明文连接与 `state`/`tostring`、订阅 QoS 0/1/2 返回值与参数校验、发布 QoS 0/1/2、二进制负载（含 NUL/0xFF）、通配符 `+` 单段匹配、退订、64 KiB 大负载、retain 投递与清除、`recv(0)`/超时、**`recv` 挂起时其它协程照跑**、断开后 publish/subscribe/unsubscribe/disconnect 全部被拒、MQTT 5（带 will/账号）与 MQTT 3.1、连接超时、TLS 证书链 + 主机名校验（`localhost`）、未提供 CA 拒绝、`verify=false`、`insecure`、TLS 1.2 / 1.3 | 81 |
 | `ws_test.lua` | `http.websocket` 顶层被拦、URL 校验、握手 101 响应头、欢迎文本帧、Text 回显、Binary 回显（含 NUL）、JSON 文本帧、`recv` 超时 / 非阻塞、175 KB 文本帧与 100 KiB 二进制帧完整聚合、Ping / 负载上限、HTTP 403 握手失败、连不上、Close 后 `recv`/`send`/`state` | 32 |
+
+`mqtt_test.lua` 需要本地 MQTT 测试 broker（`build/verify/mqtt_server.py`，标准库实现的最小 MQTT 3.1.1 / 5.0 服务端，支持 QoS 0/1/2、retain、通配符、TLS）：
+
+```sh
+python build/verify/mqtt_server.py 18883
+python build/verify/mqtt_server.py 18884 --tls \
+    --cert build/verify/mqtt_cert.pem --key build/verify/mqtt_key.pem
+./build/tests/lua_http_host.exe lua/tests/mqtt_test.lua
+```
+
+端口 / 证书可用 `LUA_MQTT_PORT` / `LUA_MQTT_TLS_PORT` / `LUA_MQTT_CA` 覆盖（默认
+18883 / 18884 / `build/verify/mqtt_cert.pem`）。自签证书需 SAN 包含 `localhost` 与
+`127.0.0.1`。控制台宿主链接 MQTT 测试还要带上 `mosquitto/lib + libcommon + ext`、
+完整的 `mbedtls/src`、`libuv` 与 `ws2_32 bcrypt crypt32 secur32 advapi32`，并定义
+`LIBMOSQUITTO_STATIC`（`build/verify/build_lua_http.sh` 就是按这个清单编的）。
 
 `ws_test.lua` 需要一个 RFC6455 WebSocket 测试服务：`python build/verify/ws_server.py 18082`
 （握手、欢迎帧、服务端 Ping、文本/二进制回显、`json`/`big`/`bigbin`/`huge` 指令、

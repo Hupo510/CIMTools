@@ -210,8 +210,9 @@ static void lex_task_remove(lua_ext_vm *vm, lex_task *target) {
 bool lua_ext_stop_all(lua_ext_vm *vm) {
     if (!vm || !vm->L) return false;
     bool had = vm->task_count > 0 || vm->sub_count > 0;
-    /* 先把在途 HTTP / WebSocket 松开：任务马上要删，别让完成回调再碰它们。 */
+    /* 先松开在途 HTTP / WebSocket / MQTT：任务马上要删，别让完成回调再碰它们。 */
     lex_http_stop_all(vm);
+    lex_mqtt_stop_all(vm);
     while (vm->tasks) lex_task_remove(vm, vm->tasks);
     for (int i = 0; i < vm->sub_count; i++) {
         if (vm->subs[i].fn_ref != LUA_NOREF)
@@ -272,6 +273,9 @@ static void lex_task_refresh(lua_ext_vm *vm, uint64_t now_ms) {
         } else if (t->state == LEX_TASK_WAIT_WS && t->due) {
             /* 到期转换在 lua_http.c 的 ws_expire_timeouts（需要投递 nil, "超时"），
              * 这里只把它算进下一次该醒的时刻。 */
+            if (!vm->deadline || t->due < vm->deadline) vm->deadline = t->due;
+        } else if (t->state == LEX_TASK_WAIT_MQTT && t->due) {
+            /* 同理，MQTT 超时在 lua_mqtt.c 的 lex_mqtt_pump 里转 READY。 */
             if (!vm->deadline || t->due < vm->deadline) vm->deadline = t->due;
         }
     }
@@ -712,6 +716,7 @@ lua_ext_vm *lua_ext_open(const lua_ext_host *host) {
     lex_regex_register(vm);
     lex_crypto_register(vm);
     lex_http_register(vm);
+    lex_mqtt_register(vm);
     return vm;
 }
 
@@ -741,6 +746,7 @@ void lua_ext_close(lua_ext_vm *vm) {
         /* HTTP 必须先拆：客户端在途的请求里挂着指向任务的作业记录，free 的语义
          * 是"丢弃、不回调"，所以之后的 lex_task_remove 不会踩到已释放的堆。
          * 顺序反了就是 use-after-free（回调去写已经 free 掉的 lex_task）。 */
+        lex_mqtt_shutdown(vm);
         lex_http_shutdown(vm);
         /* 再解掉任务与订阅（它们持有 registry 引用），最后关状态机 */
         while (vm->tasks) lex_task_remove(vm, vm->tasks);
@@ -795,6 +801,7 @@ int lua_ext_pump(lua_ext_vm *vm, uint64_t now_ms) {
      * 下面同一个 pump 里就能接着把它跑起来，结果不用多等一帧。
      * 放在 refresh 之前是因为 refresh 只认时间，与网络无关。 */
     lex_http_pump(vm);
+    lex_mqtt_pump(vm);
 
     /* 到期的 sys.wait / sys.request 超时转成就绪；顺便算出下一个到期时刻 */
     lex_task_refresh(vm, now_ms);
@@ -829,7 +836,7 @@ bool lua_ext_alive(const lua_ext_vm *vm) {
      * 订阅只是留了个回调，把它算成"运行中"会让终端永远解锁不了输入
      * （见 lua_ext_subscribed：那是另一条信息，不能混进来）。 */
     if (!vm) return false;
-    return vm->in_run || vm->task_count > 0 || vm->http_busy > 0;
+    return vm->in_run || vm->task_count > 0 || vm->http_busy > 0 || vm->mq_busy > 0;
 }
 
 bool lua_ext_subscribed(const lua_ext_vm *vm) {

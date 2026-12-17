@@ -1,9 +1,9 @@
-# lua/ext —— 脚本里的 `sys`、`serial`、`http`、`crypto` 与数据格式
+# lua/ext —— 脚本里的 `sys`、`serial`、`http`、`mqtt`、`crypto` 与数据格式
 
 这一层把「串口页 · Lua 脚本」接上真正的执行能力：消息总线（照 MQTT 的主题订阅/发布）、
 一个把 `serial/win_serial.h` 包了一圈的 `serial` 模块、一个基于 curl/ext/httpx 的
-`http` 模块、以及 bytes / json / regex 三个数据格式模块。**每个串口各有一个独立的
-Lua 虚拟机**：COM3 上跑的脚本收不到 COM5 的字节，两路的主题、协程、订阅互不相干。
+`http` 模块、一个基于 mosquitto/ext/mqttx 的 `mqtt` 模块、以及 bytes / json / regex
+三个数据格式模块。**每个串口各有一个独立的 Lua 虚拟机**：COM3 上跑的脚本收不到 COM5 的字节，两路的主题、协程、订阅互不相干。
 
 ```
 lua/ext/
@@ -15,6 +15,7 @@ lua/ext/
     lua_json.c           json 模块：jansson 包装（编码 / 解码 / 校验）
     lua_regex.c          regex 模块：pcre2 包装（编译一次、反复匹配）
     lua_http.c           http 模块：curl/ext/httpx 包装（同步风格请求 + 持久 WebSocket）
+    lua_mqtt.c           mqtt 模块：mosquitto/ext/mqttx 包装（协程同步写法的 MQTT 客户端）
 ```
 
 脚本文件在 `%LOCALAPPDATA%\CIMTools\script\`（含子目录）。在串口页的「Lua脚本」
@@ -24,8 +25,8 @@ lua/ext/
 
 ```
 lua/api/        接口说明（LuaLS 的 ---@meta 存根，给编辑器补全/跳定义）
-lua/examples/   入门示例脚本（echo / 总线 / 超时 / RTS-DTR / 发帧 / JSON / 正则 / HTTP / WebSocket）
-lua/tests/      自测脚本（bytes / json / regex / sys / serial / http / ws，跑完打 ALL OK）
+lua/examples/   入门示例脚本（echo / 总线 / 超时 / RTS-DTR / 发帧 / JSON / 正则 / HTTP / WebSocket / MQTT）
+lua/tests/      自测脚本（bytes / json / regex / sys / serial / http / ws / mqtt，跑完打 ALL OK）
 lua/resource/   内嵌资源包：make_pack.py 打成 assets/lua.pak，lua_pack.c 启动时
                 用 FindResource 取出、按文件增量更新
 ```
@@ -709,7 +710,83 @@ end)
 
 ---
 
-## 九、脚本输出与日志视图
+## 九、`mqtt` 模块
+
+MQTT 3.1 / 3.1.1 / 5.0 客户端，底层是 `mosquitto/`（Mosquitto 2.1.4 客户端 + mbedTLS
+TLS）与 `mosquitto/ext/mqttx`（libuv 后台线程封装）。写法和 `http` 一样：协程里同步写、
+后台异步跑，等网络期间当前协程让出，界面和其它协程照跑。**只能在 `sys.task` 创建的任务
+或订阅回调里调用**（顶层调用会报错）。
+
+```lua
+sys.task(function()
+    local conn, err = mqtt.connect({ host = "127.0.0.1", port = 1883 })
+    if not conn then print("连接失败：" .. err); return end
+    conn:subscribe("dev/+/temp", 1)
+    conn:publish("dev/a/temp", "25.3", { qos = 1 })
+    local msg, merr = conn:recv(3000)     -- {topic=, payload=, qos=, retain=, mid=}
+    if msg then print(msg.topic, msg.payload) end
+    conn:disconnect()
+end)
+```
+
+逐参数的完整说明见 `script\api\mqtt.lua`，示例 `examples/mqtt-basic.lua`、
+`examples/mqtt-tls.lua`，自测 `tests/mqtt_test.lua`（本地 broker 用
+`build/verify/mqtt_server.py`，说明见 `lua/tests/README.md`）。
+
+### `mqtt.connect(opts)`
+
+| 字段 | 默认 | 说明 |
+| --- | --- | --- |
+| `host` | **必填** | broker 域名或 IP |
+| `port` | 1883 | 1..65535 |
+| `client_id` | 自动生成 | `clean_start = false` 时必须给非空值 |
+| `username` / `password` | 无 | 连接账号 |
+| `keepalive` | 60 | 心跳秒数 0..65535；`0` 关闭心跳 |
+| `clean_start` | `true` | 是否清理旧会话 |
+| `protocol` | `"3.1.1"` | `"3.1"` / `"3.1.1"` / `"5"`，也认数字 `3` / `4` / `5` |
+| `timeout` | 10000 | 连接 + TLS 握手 + 等 CONNACK 的总超时毫秒 |
+| `tls` | `false` | 启用 MQTT over TLS（mbedTLS） |
+| `ca_file` / `ca_path` | 无 | CA PEM 文件 / 目录；`tls=true` 且都为空时用 Windows 系统证书库 |
+| `cert_file` / `key_file` | 无 | 客户端证书 / 私钥 PEM，必须成对给（私有才认） |
+| `verify` | `true` | 校验证书链与主机名；`false` 跳过全部证书校验 |
+| `insecure` | `false` | 只跳过主机名校验，仍校验证书链 |
+| `tls_version` | 无 | `"tlsv1.2"` / `"tlsv1.3"`；省略允许 1.2 / 1.3 |
+| `will` | 无 | 遗嘱消息 `{ topic=, payload=, qos=, retain= }`（`topic` 必填） |
+
+成功返回 `conn`，失败返回 `nil, err`（网络 / TLS / CONNACK 失败以 `"连接失败："` 开头，
+参数不对则直接是中文说明）。连接对象内嵌在 Lua userdata 里，`tostring(conn)` 为
+`mqtt.conn(host:port)`；握手成功后以 registry 锚点保活，断开 / 失败 / 停止脚本时释放。
+
+### `conn` 方法
+
+| 方法 | 返回 | 说明 |
+| --- | --- | --- |
+| `conn:publish(topic, payload[, opts])` | `true` 或 `nil, err` | `opts = { qos=0, retain=false, timeout=30000 }`，也可直接写 QoS 数字作第 3 参数；`payload` 二进制安全，单条 ≤ 16 MiB；QoS1 等 PUBACK、QoS2 等 PUBCOMP、QoS0 等写出回调 |
+| `conn:subscribe(topic[, qos\|opts])` | 授权 QoS 或 `nil, err` | `opts = { qos=0, timeout=30000 }`；支持 `+` / `#` 通配符；等 SUBACK，被拒返回 `nil, err` |
+| `conn:unsubscribe(topic[, opts])` | `true` 或 `nil, err` | `opts = { timeout=30000 }`；等 UNSUBACK |
+| `conn:recv([timeout_ms])` | `msg` 或 `nil, err` | `msg = { topic, payload, qos, retain, mid }`；省略/负数永久等，`0` 不等待（有排队消息就取，否则立刻 `nil, "超时"`），`>0` 最多等这么多毫秒；队列空且连接已断开时返回 `nil, 关闭原因`（通常 `"连接已关闭"`） |
+| `conn:disconnect()` | `true` 或 `nil, err` | 发送 DISCONNECT 并异步关闭；立即返回 `true`，关闭完成前 `recv` 仍可取队列中已到达的消息 |
+| `conn:state()` | 字符串 | `"connecting"` / `"connected"` / `"disconnected"` |
+
+行为要点：
+
+* **每个连接上 `publish` / `subscribe` / `unsubscribe` 同一时刻只能有一个在等确认**，
+  再提交会返回 `nil, "连接上已有未完成的操作"`；`recv` 不受此限制，只消费消息队列；
+* 每个连接一个接收队列，最多缓存 **512 条 / 32 MiB**，超出丢最旧；`recv` 的
+  `payload` 二进制安全（可含 `\0`），`topic` 可能包含多段 `/`；
+* `recv` 超时返回 `nil, "超时"`，连接关闭后队列取空返回关闭原因；`disconnect()` 之后
+  再 `publish` / `subscribe` / `unsubscribe` / `disconnect` 返回 `nil, err`；
+* **TLS 说明**：`ca_file` 省略时用 Windows 系统证书库；自签调试给 `ca_file`，且要求
+  主机名与证书 SAN / CN 匹配（`localhost` / `127.0.0.1`）。`insecure = true` 仍校验证书链、
+  只跳过主机名匹配（mbedTLS 里显式 `set_hostname(NULL)`）；`verify = false` 才完全跳过
+  证书校验（仅调试用）。`tls_version` 只接受 `"tlsv1.2"` / `"tlsv1.3"`；
+* **协议**：`protocol = "5"` 支持基本 CONNECT / SUBSCRIBE / PUBLISH / 断开；不暴露
+  MQTT 5 property、共享订阅等高级参数。`protocol = "3.1"` / `"3.1.1"` 走标准 3.x 流程；
+* **不自动重连**：断线后连接对象进入 `"disconnected"`，要重连就重新 `mqtt.connect`。
+
+---
+
+## 十、脚本输出与日志视图
 
 * 脚本运行期间，这一路串口收到的数据**不显示**在日志视图里（数据只走
   `serial/rx`）。屏幕上看到的只有脚本自己的 `print`；
@@ -722,7 +799,7 @@ end)
 
 ---
 
-## 十、生命周期与线程
+## 十一、生命周期与线程
 
 * **每路串口一个虚拟机**：`uv_port::lua_vm`。切到别的串口页，这一路的脚本照常在
   跑（后台串口的数据仍然投给它的 `serial/rx`）。
@@ -745,6 +822,11 @@ end)
   在途请求静默丢弃。**WebSocket 复用同一条线程**（`httpx_ws_*`）：握手、`curl_ws_send`
   与帧接收都在后台线程跑，事件经完成队列回到 `lex_http_pump`；`stop_all` 会发出
   Close 并清掉在途任务，虚拟机销毁时不会回调已释放的协程。
+* **MQTT 同理有后台线程**：`mosquitto/ext/mqttx` 为一个 `mqttx_client` 启动一条 libuv
+  线程（懒建，脚本不连 MQTT 就不起）。线程里跑 mosquitto 非阻塞 socket + mbedTLS 握手，
+  事件回队后由 `lex_mqtt_pump` 在界面线程分发给 `LEX_TASK_WAIT_MQTT` 的协程；
+  `lex_mqtt_stop_all` 销毁所有连接、`lex_mqtt_shutdown` 释放客户端线程，
+  `lua_ext_alive` 把 `mq_busy`（已连接会话数）算作仍在运行。
 
 ### 宿主侧接口：中断、存活、停止
 
@@ -792,7 +874,7 @@ end)
 
 ---
 
-## 十一、上限与已知限制
+## 十二、上限与已知限制
 
 | 项目 | 上限 | 超出时 |
 | --- | --- | --- |
@@ -806,10 +888,15 @@ end)
 | JSON 嵌套深度 | 100 层 | 编码/解码报错（`depth` 可调） |
 | 请求头条数 | 32 | `http.*` 报错（提交前，不会发半个请求出去） |
 | 响应体 | 8 MiB（`max_body` 可调） | 按"响应过大"失败，半截数据不会当成功返回 |
+| MQTT 单条负载 | 16 MiB | `publish` 返回 `nil, "消息过大（最大 16 MiB）"` |
+| MQTT 接收队列 | 512 条 / 32 MiB（每连接） | 丢最旧的消息 |
+| MQTT 在等确认的操作 | 每连接同时 1 个 `publish` / `subscribe` / `unsubscribe` | 再提交返回 `nil, "连接上已有未完成的操作"` |
 
 其它已知限制：
 
 * 没有取消订阅的接口（停止脚本即全部失效）；
+* MQTT 不支持自动重连、离线消息存储、WebSocket / SOCKS5 / SRV 代理与 TLS 客户端私钥口令；
+  单条发布/订阅失败不会自动重试，由脚本按 `nil, err` 自行处理。
 * `sys.request` 的超时精度取决于帧循环：到期后要等下一帧 `pump` 才唤醒（界面静止
   时会用 `lua_ext_next_due` 排醒，所以也不会迟到很久），不是硬实时定时器；
 * 标准库是 `luaL_openlibs` 全开（含 `io`、`os`），脚本是用户自己写的本地文件，

@@ -126,10 +126,11 @@ if [ "$SYMBOLS" = "1" ]; then
 fi
 
 WARN="/W4 /wd4100 /wd4201 /wd4204 /wd4221 /wd4244 /wd4267 /wd4305 /wd4996"
-DEFS="/DWIN32 /D_WINDOWS /D_CRT_SECURE_NO_WARNINGS /DCUI_WIN_TEXT /DCUI_WIN_TEXT_AUTO_CENTER=1 /DCUI_WIN_TEXT_GL_LCD=1 /DPCRE2_CODE_UNIT_WIDTH=8 /DPCRE2_STATIC /DHAVE_CONFIG_H /DCURL_STATICLIB"
+DEFS="/DWIN32 /D_WINDOWS /D_CRT_SECURE_NO_WARNINGS /DLIBMOSQUITTO_STATIC /DCUI_WIN_TEXT /DCUI_WIN_TEXT_AUTO_CENTER=1 /DCUI_WIN_TEXT_GL_LCD=1 /DPCRE2_CODE_UNIT_WIDTH=8 /DPCRE2_STATIC /DHAVE_CONFIG_H /DCURL_STATICLIB"
 LIBS="dwrite.lib user32.lib gdi32.lib opengl32.lib shell32.lib imm32.lib dwmapi.lib comdlg32.lib ole32.lib advapi32.lib setupapi.lib ws2_32.lib iphlpapi.lib userenv.lib psapi.lib dbghelp.lib bcrypt.lib crypt32.lib secur32.lib synchronization.lib"
 
-INCS="-I$(win cui/include) -I$(win cui/src) -I$(win cui/src/platform) \
+INCS="-I$(win mosquitto) -I$(win mosquitto/include) -I$(win mosquitto/lib) -I$(win mosquitto/libcommon) -I$(win mosquitto/ext) \
+-I$(win cui/include) -I$(win cui/src) -I$(win cui/src/platform) \
 -I$(win pcre2/include) -I$(win pcre2/src) -I$(win jansson/include) -I$(win jansson/src) \
 -I$(win lua/src) -I$(win lua/ext) -I$(win lua/resource) \
 -I$(win mbedtls/include) -I$(win mbedtls/src) \
@@ -175,12 +176,17 @@ expand_src() {
 }
 
 C_SRCS=""; CPP_SRCS=""
+# 关掉通配符展开：vcxproj 里 `..\foo\*.c` 要以 win32/ 为基准再展开；直接
+# `for s in $SRCS` 时 bash 会把它按仓库根目录展开——当仓库旁边恰好有一个同名
+# 目录（例如本工程与 ../mosquitto 上游源码并排存放）就会误把上游文件当成清单。
+set -f
 for s in $SRCS; do
     case "$s" in
         *.cpp) expand_src "win32/$s" cpp ;;
         *)     expand_src "win32/$s" c ;;
     esac
 done
+set +f
 
 if [ -n "$MAIN_OVERRIDE" ]; then
     C_SRCS=$(echo "$C_SRCS" | sed "s#$(win src/main.c)#$(win "$MAIN_OVERRIDE")#")
@@ -264,7 +270,7 @@ run_step() {
 # jansson/src/version.c 都叫 version.obj，扔在一起后编的会把先编的覆盖掉 ——
 # 症状是"源文件明明编过了，链接时却一片符号找不到"（error.c / winapi.c /
 # snprintf.c 同理）。分子目录是最省事又不会再犯的做法。
-GRP_LUA=""; GRP_UV=""; GRP_CURL=""; GRP_JSN=""; GRP_MB=""; REST_C=""
+GRP_LUA=""; GRP_UV=""; GRP_CURL=""; GRP_JSN=""; GRP_MB=""; GRP_MQ=""; GRP_MQC=""; REST_C=""
 for s in $C_SRCS; do
     case "$s" in
         *lua/src/*)      GRP_LUA="$GRP_LUA $s" ;;
@@ -272,6 +278,8 @@ for s in $C_SRCS; do
         *curl/lib/*)     GRP_CURL="$GRP_CURL $s" ;;
         *jansson/src/*)  GRP_JSN="$GRP_JSN $s" ;;
         *mbedtls/src/*)  GRP_MB="$GRP_MB $s" ;;
+        *mosquitto/lib/*)      GRP_MQ="$GRP_MQ $s" ;;
+        *mosquitto/libcommon/*) GRP_MQC="$GRP_MQC $s" ;;
         *)               REST_C="$REST_C $s" ;;
     esac
 done
@@ -296,6 +304,8 @@ build_batch "1b/4 C(uv)"   "_uv"   "/W0"  "$VDEFS" $GRP_UV
 build_batch "1c/4 C(curl)" "_curl" "/W0"  "$VDEFS" $GRP_CURL
 build_batch "1d/4 C(jsn)"  "_jsn"  "/W0"  "$DEFS"  $GRP_JSN
 build_batch "1f/4 C(mbedtls)" "_mbedtls" "/W0" "$DEFS" $GRP_MB
+build_batch "1g/4 C(mosq)" "_mosq" "/W0" "$DEFS" $GRP_MQ
+build_batch "1h/4 C(mosqcommon)" "_mosqcommon" "/W0" "$DEFS" $GRP_MQC
 build_batch "1e/4 C(lua)"  "_lua"  "/W0"  "$DEFS"  $GRP_LUA
 
 if [ -n "${CPP_SRCS// /}" ]; then
@@ -331,8 +341,15 @@ mkdir -p "$(dirname "$OUT")"
 rm -f "$OUT"
 # obj 分散在根与 _uv / _curl / _jsn / _lua 几个子目录里，递归收一遍
 OBJS=$(find "$OBJW" -name '*.obj' | while read -r o; do printf '%s ' "$o"; done)
+# 源文件多（完整 mbedtls + mosquitto 后 300+ obj）时命令行会超 Windows 32K 限制，
+# 用响应文件把 obj / 资源 / 库清单交给 link；每个路径都过 cygpath（rsp 里不做 MSYS 转换）。
+LINK_RSP="$OBJDIR/link.rsp"
+: > "$LINK_RSP"
+for o in $OBJS; do printf '"%s"\n' "$(win "$o")" >> "$LINK_RSP"; done
+[ -n "$RES" ] && printf '"%s"\n' "$RES" >> "$LINK_RSP"
+for l in $LIBS; do printf '"%s"\n' "$l" >> "$LINK_RSP"; done
 run_step "3/4 link" link /nologo /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup /OPT:REF /OPT:ICF $LINKDBG \
-    "/OUT:$(win "$OUT")" $OBJS $RES $LIBS
+    "/OUT:$(win "$OUT")" "@$(win "$LINK_RSP")"
 
 SIZE=$(stat -c %s "$OUT" 2>/dev/null || echo "?")
 echo "[ok] $OUT  ($SIZE 字节)  警告 $WARN_N  错误 $ERR_N"
