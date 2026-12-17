@@ -210,6 +210,8 @@ static void lex_task_remove(lua_ext_vm *vm, lex_task *target) {
 bool lua_ext_stop_all(lua_ext_vm *vm) {
     if (!vm || !vm->L) return false;
     bool had = vm->task_count > 0 || vm->sub_count > 0;
+    /* 先把在途 HTTP / WebSocket 松开：任务马上要删，别让完成回调再碰它们。 */
+    lex_http_stop_all(vm);
     while (vm->tasks) lex_task_remove(vm, vm->tasks);
     for (int i = 0; i < vm->sub_count; i++) {
         if (vm->subs[i].fn_ref != LUA_NOREF)
@@ -267,6 +269,10 @@ static void lex_task_refresh(lua_ext_vm *vm, uint64_t now_ms) {
         } else if (t->state == LEX_TASK_WAIT_TOPIC && t->due) {
             if (t->due <= now_ms) { t->due = 0; t->state = LEX_TASK_READY; }
             else if (!vm->deadline || t->due < vm->deadline) vm->deadline = t->due;
+        } else if (t->state == LEX_TASK_WAIT_WS && t->due) {
+            /* 到期转换在 lua_http.c 的 ws_expire_timeouts（需要投递 nil, "超时"），
+             * 这里只把它算进下一次该醒的时刻。 */
+            if (!vm->deadline || t->due < vm->deadline) vm->deadline = t->due;
         }
     }
 }

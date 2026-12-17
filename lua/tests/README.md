@@ -70,6 +70,13 @@ include 的是 `httpx.h`）。宿主里 `host.wake` 留空也能跑——结果�
 | `serial_test.lua` | `serial.info()` 的字段与 `is_open`、`ports()` 枚举（排序、`time` 是整数、能过 JSON 往返）、每个函数在**串口未打开**时都返回 `nil,原因`、**已打开**时的读写往返（参数写回当前值、状态线类型、`error`）、参数越界被拒、主题通道与函数接口一致；真实写数据 / 改参数 / 翻控制线要手动把 `TEST_IO` 改 `true`（DTR 翻转会让部分开发板复位） | 45 / 60 |
 | `crypto_test.lua` | MD5 / SHA-1 / SHA-256 / SHA-512 的官方向量（含 1e6 字节长输入）、Base64（标准 / URL-safe / 无补位 / 换行 / 脏字符 / 长度落单）、AES（FIPS-197 与 NIST SP 800-38A 已知答案、五种模式 × 三种密钥长度的往返、PKCS7 满块补齐、密钥长度 / IV / 对齐 / 错密钥的错误路径） | 119 |
 | `http_test.lua` | 顶层调用被拦下、空 URL / 头超 32 条 / 参数类型写错的报错、200 与 404 的区别、二进制请求体回显、默认 `Content-Type`、头的数组与映射写法、跟随与不跟随 302、chunked、`PUT`、`max_body` 超限、超时、连不上、**慢请求挂起时其它协程照跑**、`pending()` 计数 | 28 |
+| `ws_test.lua` | `http.websocket` 顶层被拦、URL 校验、握手 101 响应头、欢迎文本帧、Text 回显、Binary 回显（含 NUL）、JSON 文本帧、`recv` 超时 / 非阻塞、175 KB 文本帧与 100 KiB 二进制帧完整聚合、Ping / 负载上限、HTTP 403 握手失败、连不上、Close 后 `recv`/`send`/`state` | 32 |
+
+`ws_test.lua` 需要一个 RFC6455 WebSocket 测试服务：`python build/verify/ws_server.py 18082`
+（握手、欢迎帧、服务端 Ping、文本/二进制回显、`json`/`big`/`bigbin`/`huge` 指令、
+`/reject` 回 403），设 `LUA_WS_URL` 或默认连 `ws://127.0.0.1:18082/echo` 后用同一个
+`lua_http_host.exe` 运行。**注意** `build/obj/http/curl_lib` 缓存要包含启用 WebSockets
+的 `curl_config.h`（改了配置删掉该组的 `.stamp` 重编一次）。
 
 `http_test.lua` 的本地套件需要一个测试服务器：设 `LUA_HTTP_BASE`（例如
 `http://127.0.0.1:18080`）后运行，它会打 `/hello`、`/404`、`/echo`、`/hdr`、

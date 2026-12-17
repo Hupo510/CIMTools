@@ -14,7 +14,7 @@ lua/ext/
     lua_bytes.c          bytes 模块：可写字节缓冲 + 二进制打包/解包 + hex / base64
     lua_json.c           json 模块：jansson 包装（编码 / 解码 / 校验）
     lua_regex.c          regex 模块：pcre2 包装（编译一次、反复匹配）
-    lua_http.c           http 模块：curl/ext/httpx 包装（协程里同步写、后台异步跑）
+    lua_http.c           http 模块：curl/ext/httpx 包装（同步风格请求 + 持久 WebSocket）
 ```
 
 脚本文件在 `%LOCALAPPDATA%\CIMTools\script\`（含子目录）。在串口页的「Lua脚本」
@@ -24,8 +24,8 @@ lua/ext/
 
 ```
 lua/api/        接口说明（LuaLS 的 ---@meta 存根，给编辑器补全/跳定义）
-lua/examples/   入门示例脚本（echo / 总线 / 超时 / RTS-DTR / 发帧 / JSON / 正则 / HTTP）
-lua/tests/      自测脚本（bytes / json / regex / sys / serial / http，跑完打 ALL OK）
+lua/examples/   入门示例脚本（echo / 总线 / 超时 / RTS-DTR / 发帧 / JSON / 正则 / HTTP / WebSocket）
+lua/tests/      自测脚本（bytes / json / regex / sys / serial / http / ws，跑完打 ALL OK）
 lua/resource/   内嵌资源包：make_pack.py 打成 assets/lua.pak，lua_pack.c 启动时
                 用 FindResource 取出、按文件增量更新
 ```
@@ -642,6 +642,53 @@ HTTP 404 **不是**失败：它照样有响应头和响应体，`res.ok = false`
 * `http.pending()` 是在途请求数——排查"脚本好像卡住了"很有用：大于 0 说明在等
   网络，等于 0 说明是别的地方堵了。
 
+### `http.websocket(url[, opts])` —— 持久 WebSocket
+
+```lua
+sys.task(function()
+    local ws, err = http.websocket("ws://127.0.0.1:18082/echo", {
+        timeout = 8000,                              -- 握手总超时（默认 30000）
+        headers = { ["X-Device"] = serial.name },    -- 握手附加头，写法同 http.opts
+    })
+    if not ws then print("连接失败：" .. err); return end
+    print(ws:state(), ws:headers())                  -- "open" 与 101 响应头原文
+
+    ws:send("hello")                                 -- Text 帧
+    ws:send_binary("\0\1\2ABC")                    -- Binary 帧（二进制安全）
+    local data, kind = ws:recv(3000)                 -- "text" / "binary"
+    if data then print(kind, #data) else print(kind) end  -- kind 可能是 "超时" / "已关闭：…"
+
+    ws:ping("ping")                                  -- 可选 Ping（负载 ≤ 125 字节）
+    ws:close(1000, "bye")                            -- 发送 Close 帧
+    data, kind = ws:recv(3000)                       -- 等 CLOSED：(nil, "已关闭：1000 …")
+end)
+```
+
+* **入口规则与 `http.get` 相同**：`http.websocket` 握手要等网络，只能在 `sys.task`
+  任务或订阅回调里调用；握手期间当前协程挂起、其它协程照跑，界面不卡。后台复用
+  同一个 `httpx` 客户端线程（懒建），事件经 `lua_ext_pump` 的 `lex_http_pump`
+  回到界面线程。
+* `ws:recv([timeout_ms])`：省略 / 负数 = 永久等；`0` = 不等待（有排队消息就取，
+  否则立刻 `nil, "超时"`，顶层也能调）；`> 0` = 超时毫秒（到期由
+  `lua_ext_next_due` 排醒，返回 `nil, "超时"`）。等待中的协程挂
+  `LEX_TASK_WAIT_WS`，收到完整消息（分片在 C 侧按 `message_start / message_done`
+  聚合）或 CLOSED 时被唤醒；关闭后 `recv` 始终返回 `nil, "已关闭：…"`。
+* `ws:send(text)` / `ws:send_binary(data)` / `ws:ping(data)` 只入队并立即返回
+  `true`；连接已关闭/内存不足返回 `nil, err`；单条发送/接收上限 16 MiB；
+  Ping 负载 ≤ 125 字节。接收队列最多缓存 256 条 / 16 MiB（超出丢最旧），
+  单条接收消息超过 16 MiB 会以 Close 1009 关闭连接。
+* `ws:close([code[, reason]])`：默认 `1000`，原因 ≤ 123 字节；之后用 `recv` 等
+  服务端 Close / 宽限结束拿 `nil, "已关闭：…"`；`ws:state()` 为
+  `"connecting" / "open" / "closing" / "closed"`。
+* 握手失败返回 `nil, err`：`URL 不合法`（非 `ws://` / `wss://`）、`连接失败`、
+  `超时`、`握手失败：HTTP 403`（非 101）、`请求失败`。`wss://` 走 Schannel，
+  `opts.verify = false` 可跳过自签证书校验。
+* **生命周期**：连接从建立到 CLOSED 期间由 registry 锚点保活（回调的 user 指针
+  指向用户数据）；CLOSED 后解锚点交给 `__gc`。`sys.exit` / 停止脚本 /
+  `lua_ext_stop_all` 会调 `lex_http_stop_all`：取消在途 HTTP 请求、给所有 WS 发
+  Close(1000) 并清空接收队列；关闭虚拟机时先 `httpx_client_free` 再摘掉所有 WS
+  用户数据，回调不会在任务删除后触发。
+
 ### 没做的接口（刻意）
 
 | 接口 | 为什么不做 |
@@ -695,7 +742,9 @@ HTTP 404 **不是**失败：它照样有响应头和响应体，`res.ok = false`
 * **HTTP 有一条例外线程**：`http` 客户端（libuv 事件循环 + curl multi）跑在自己的
   后台线程上，Lua 侧仍然只有界面线程一个执行者——结果经 `lua_ext_pump` 搬进协程。
   客户端是懒建的，脚本不发请求就不会有这条线程；关脚本时 join 之后再释放虚拟机，
-  在途请求静默丢弃。
+  在途请求静默丢弃。**WebSocket 复用同一条线程**（`httpx_ws_*`）：握手、`curl_ws_send`
+  与帧接收都在后台线程跑，事件经完成队列回到 `lex_http_pump`；`stop_all` 会发出
+  Close 并清掉在途任务，虚拟机销毁时不会回调已释放的协程。
 
 ### 宿主侧接口：中断、存活、停止
 

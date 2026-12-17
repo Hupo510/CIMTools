@@ -167,6 +167,9 @@ CIMTools 的插件是一组放在固定目录下的 `.lua` 脚本。程序启动
 - 调用入口函数时，宿主会把它放进 `sys.task` 协程里执行，因此入口函数里可以像
   普通串口脚本一样直接写同步风格的 `http.request(...)` / `sys.wait(...)`，界面不会
   阻塞；等待期间界面显示"正在处理选中的文本…"对话框，可点取消放弃本次调用。
+  HTTP 模块同时提供 `http.websocket(url, opts)` 与 `ws:send/send_binary/recv/close`
+  持久 WebSocket 会话（见 `lua/api/http.lua`、示例 `lua/examples/http-websocket.lua`），
+  适合插件连接云端 / 设备的 WebSocket 接口。
 - 入口函数签名：
 
   ```lua

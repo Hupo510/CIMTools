@@ -63,7 +63,7 @@
 http = {}
 
 ---
----模块版本号，目前是 `"1.0"`。只读。
+---模块版本号，目前是 `"1.1"`。只读。
 ---@type string
 http.version = ""
 
@@ -143,12 +143,122 @@ function http.post(url, body, opts) end
 function http.request(opts) end
 
 ---
----还没回来的请求数（含已提交、正在连的）。
+---还没回来的请求数（含已提交、正在连的）。不含已建立的 WebSocket 连接。
 ---
 ---排查"脚本好像卡住了"时很有用：大于 0 说明在等网络，等于 0 说明别处堵了。
 ---注意它数的是**这个虚拟机**的请求，别的串口页上的脚本不算在内。
 ---
 ---@return integer
 function http.pending() end
+
+---
+---WebSocket 握手参数。全部可选。
+---@class http.ws.opts
+---@field headers? table 握手附加请求头，写法同 `http.opts.headers`（数组或映射，最多 32 条）
+---@field timeout? integer 握手总超时毫秒（DNS + 连接 + TLS + Upgrade），默认 30000
+---@field connect_timeout? integer 连接阶段超时毫秒，默认 10000
+---@field verify? boolean 是否校验 TLS 证书与主机名，默认 `true`
+---@field user_agent? string 默认 `"CIMTools/1.0"`
+
+---
+---WebSocket 连接。方法见下；关闭后继续调用 `send` 会返回 `nil, "连接已关闭"`。
+---
+---```lua
+---sys.task(function()
+---  local ws, err = http.websocket("ws://127.0.0.1:18082/echo")
+---  if not ws then print("连接失败：" .. err); return end
+---  ws:send("hello")
+---  local data, kind = ws:recv(3000)      -- kind = "text" | "binary" | "超时" | "已关闭…"
+---  if data then print(kind, #data) end
+---  ws:close()
+---end)
+---```
+---
+---@class http.ws
+http.ws = {}
+
+---
+---发起 WebSocket 握手并等待完成（`ws://` 或 `wss://`）。
+---
+---**只能在 `sys.task` 创建的任务或订阅回调里调用**：握手中当前协程会挂起，
+---同一帧里的其它协程、`sys.wait`、订阅回调照常跑。握手走后台 `httpx` 客户端，
+---握手成功后返回连接对象，之后 `ws:recv` 持续收帧，直到关闭。
+---
+---失败返回 `nil, err`，前缀：
+---  - `URL 不合法`（不是 `ws://` / `wss://`）
+---  - `连接失败`（DNS、拒绝连接、TLS 失败）
+---  - `超时`
+---  - `握手失败：HTTP 403`（服务端拒绝 Upgrade）
+---  - `请求失败`
+---
+---@param url string WebSocket 地址，必须以 `ws://` 或 `wss://` 开头
+---@param opts? http.ws.opts
+---@return http.ws|nil ws
+---@return string|nil err
+function http.websocket(url, opts) end
+
+---
+---发送一条 Text 帧（UTF-8 文本）。只入队，不等待对端确认；单条最多 16 MiB。
+---
+---@param text string
+---@return boolean|nil ok 入队成功为 `true`
+---@return string|nil err 连接已关闭 / 内存不足 / 消息过长
+function http.ws:send(text) end
+
+---
+---发送一条 Binary 帧，`data` 二进制安全（可含 `\0`）；单条最多 16 MiB。
+---
+---@param data string
+---@return boolean|nil ok
+---@return string|nil err
+function http.ws:send_binary(data) end
+
+---
+---发送 Ping 帧，负载最长 125 字节（可省略）。
+---
+---@param data? string
+---@return boolean|nil ok
+---@return string|nil err
+function http.ws:ping(data) end
+
+---
+---等待下一条完整消息（分片按逻辑消息聚合，单条超过 16 MiB 会以 1009 关闭）。
+---
+---返回值：
+---| 情况 | 返回 |
+---| --- | --- |
+---| 收到消息 | `data, "text"` 或 `data, "binary"`（`data` 二进制安全） |
+---| 超时 | `nil, "超时"` |
+---| 连接关闭 | `nil, "已关闭：…"`（含关闭码 / 原因或断线错误） |
+---
+---`timeout_ms`：省略或负数 = 永久等；`0` = 不等待，有排队消息就取，没有立刻
+---返回 `nil, "超时"`；`> 0` = 最多等这么多毫秒。需要挂起等待时只能在
+---`sys.task` 的任务或订阅回调里调用；`0` 与已有排队消息在顶层也能调。
+---
+---@param timeout_ms? integer
+---@return string|nil data
+---@return string kind 成功时为 `"text"` / `"binary"`，失败时为原因
+function http.ws:recv(timeout_ms) end
+
+---
+---请求关闭连接（发送 Close 帧，异步完成）。再次 `recv` 会拿到 `nil, "已关闭：…"`。
+---
+---@param code? integer 关闭码，默认 1000（合法 1..65535）
+---@param reason? string 关闭原因，最多 123 字节
+---@return boolean|nil ok
+---@return string|nil err
+function http.ws:close(code, reason) end
+
+---
+---当前连接状态。
+---
+---@return "connecting"|"open"|"closing"|"closed"
+function http.ws:state() end
+
+---
+---握手 101 响应头原文（与 `http.response.headers` 同样的原始文本）；还没握手成功时为 `nil`。
+---
+---@return string|nil
+function http.ws:headers() end
 
 return http

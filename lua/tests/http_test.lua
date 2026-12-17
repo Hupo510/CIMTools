@@ -37,7 +37,7 @@ end
 -- 而不是让 Lua 抛 "attempt to yield from outside a coroutine"。
 fail_of(function() http.get("http://127.0.0.1:1/") end, "顶层调用 http.get 报错")
 
-chk(http.version == "1.0", "http.version")
+chk(http.version == "1.1", "http.version")
 chk(type(http.pending()) == "number", "http.pending 返回数字")
 
 local base = os.getenv("LUA_HTTP_BASE")

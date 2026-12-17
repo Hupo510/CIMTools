@@ -7,6 +7,11 @@
  *      local res, err = http.post(url, body, { headers = { … } })
  *      local res, err = http.request({ url = …, method = "PUT", body = … })
  *
+ *      local ws, err = http.websocket("ws://host/path", { headers = { … } })
+ *      ws:send("hello") / ws:send_binary(bin) / ws:ping()
+ *      local data, kind = ws:recv(1000)
+ *      ws:close(1000, "bye")
+ *
  *  调用点写起来是阻塞的：函数返回时结果已经在手上。但**它不会把界面卡住**——
  *  真正干活的是 curl/ext/httpx 那条线程（libuv 事件循环 + curl multi），本模块
  *  只做三件事：
@@ -50,6 +55,13 @@
 #define LEX_HTTP_HDR_MAX   32      /* 一次请求最多带多少条头 */
 #define LEX_HTTP_CT_DEF    "application/x-www-form-urlencoded"
 
+/* WebSocket */
+#define LEX_WS_MT          "cimtools.http.websocket"
+#define LEX_WS_QUEUE_MAX   256                          /* 接收队列最多缓存多少条消息 */
+#define LEX_WS_QUEUE_BYTES (16u * 1024u * 1024u)       /* 接收队列总字节上限 */
+#define LEX_WS_MSG_MAX     (16u * 1024u * 1024u)       /* 单条接收消息上限，超过会以 1009 关闭 */
+#define LEX_WS_SEND_MAX    (16u * 1024u * 1024u)       /* 单条发送消息上限 */
+
 /* 一个在途请求。task 指向等它的协程；协程不会在等待期间死掉（只有关闭虚拟机
  * 才会整表拆掉，而那条路径先拆客户端、不会回调），所以这里不需要失效标记。 */
 struct lex_http_job {
@@ -57,6 +69,45 @@ struct lex_http_job {
     httpx_req *req;
     lex_task *task;
     struct lex_http_job *next;
+};
+
+/* 一条排队等 ws:recv 取走的消息 / 关闭通知。 */
+typedef struct lex_ws_ev {
+    struct lex_ws_ev *next;
+    int kind;                   /* 1 = text，2 = binary，3 = closed */
+    char *data;
+    size_t len;
+    char text[400];             /* closed：已格式化的原因 */
+} lex_ws_ev;
+
+/* WebSocket 用户数据（内嵌在 Lua userdata 里）。
+ *
+ * 生命周期：
+ *   · 建好就挂到 vm->ws_all，并拿一个 registry 锚点（anchor_ref）——后台回调的
+ *     user 指针指向这块 userdata，所以从连接到 CLOSED 之间不能让它被 GC 收走；
+ *   · 收到 CLOSED（或 stop_all/关闭虚拟机）后解掉锚点，之后由 __gc 摘链并释放；
+ *   · 关闭虚拟机时先 httpx_client_free 再摘链，回调不会再来。 */
+struct lex_ws {
+    struct lex_ws *next;        /* vm->ws_all */
+    lua_ext_vm *vm;             /* 虚拟机关闭后为 NULL */
+    httpx_ws *ws;               /* 底层会话；CLOSED 后为 NULL */
+    int anchor_ref;             /* registry 里的保活引用，LUA_NOREF = 无 */
+    int opened;
+    int closed;
+    int closing;
+    int stopped;                /* stop_all 关闭中，只等收尾不回调脚本 */
+    char *url;
+    char *hs_headers;           /* 101 响应头原文（ws:headers()） */
+    size_t hs_len;
+    lex_ws_ev *q_head, *q_tail;
+    int q_count;
+    size_t q_bytes;
+    int rx_active;              /* 正在聚合分片消息 */
+    int rx_binary;
+    int rx_overflow;            /* 当前消息超 LEX_WS_MSG_MAX，已请求 1009 关闭 */
+    char *rx_buf;
+    size_t rx_len, rx_cap;
+    char close_text[400];       /* 已关闭时的说明（recv 返回） */
 };
 
 typedef struct lex_hdrs {
@@ -272,6 +323,20 @@ static void read_opts(lua_State *L, int idx, httpx_opts *o, lex_hdrs *h) {
     read_headers(L, idx, h);
 }
 
+/* WebSocket 握手只认这几个字段：timeout 是握手总超时、connect_timeout 是连接超时、
+ * verify 是否校验 TLS、headers 附加握手头、user_agent 默认 "CIMTools/1.0"。 */
+static void read_ws_opts(lua_State *L, int idx, httpx_ws_opts *o, lex_hdrs *h) {
+    lua_Integer n;
+    const char *ua = opt_str(L, idx, "user_agent");
+    if (ua) o->user_agent = ua;
+    n = opt_int(L, idx, "timeout", 0);
+    if (n > 0) o->timeout_ms = (long)n;
+    n = opt_int(L, idx, "connect_timeout", 0);
+    if (n > 0) o->connect_timeout_ms = (long)n;
+    o->verify = opt_bool(L, idx, "verify", 1);
+    read_headers(L, idx, h);
+}
+
 /* ==========================================================================*/
 /*  三、提交 + 挂起                                                            */
 /* ==========================================================================*/
@@ -407,6 +472,546 @@ static void on_http_wake(void *user) {
 }
 
 /* ==========================================================================*/
+/*  四·二、WebSocket（http.websocket / ws:recv / ws:send …）                    */
+/* ==========================================================================*/
+/*
+ *  模型与 http.* 相同：脚本在协程里同步写，后台线程跑 libcurl。
+ *    http.websocket(url, opts)  -> 发起握手，当前协程挂 LEX_TASK_WAIT_WS(kind=0)，
+ *                                  等 OPEN 回调把 ws 用户数据交回；失败交 nil, err。
+ *    ws:recv([timeout])         -> 有排队消息立刻返回；否则挂 WAIT_WS(kind=1)，
+ *                                  等收到完整逻辑消息（分片在 C 侧聚合）被唤醒；
+ *                                  超时由 lex_http_pump 里的 ws_expire_timeouts 唤醒。
+ *    ws:send / send_binary      -> 只入队（httpx_ws_send_* 拷贝数据），不等待。
+ *  事件回调 ws_on_event 在 lex_http_pump（界面线程）里跑，和任务表同线程，
+ *  所以可以直接改任务引用 / 压 registry，与 on_http_done 同一套约定。
+ */
+
+static void ws_events_clear(lex_ws *w) {
+    lex_ws_ev *e;
+    if (!w) return;
+    e = w->q_head;
+    while (e) {
+        lex_ws_ev *n = e->next;
+        free(e->data);
+        free(e);
+        e = n;
+    }
+    w->q_head = w->q_tail = NULL;
+    w->q_count = 0;
+    w->q_bytes = 0;
+}
+
+static void ws_rx_reset(lex_ws *w) {
+    if (!w) return;
+    free(w->rx_buf);
+    w->rx_buf = NULL;
+    w->rx_len = w->rx_cap = 0;
+    w->rx_active = 0;
+    w->rx_binary = 0;
+    w->rx_overflow = 0;
+}
+
+static void ws_ev_free(lex_ws_ev *e) {
+    if (!e) return;
+    free(e->data);
+    free(e);
+}
+
+static lex_ws_ev *ws_event_pop(lex_ws *w) {
+    lex_ws_ev *e = w->q_head;
+    if (!e) return NULL;
+    w->q_head = e->next;
+    if (!w->q_head) w->q_tail = NULL;
+    w->q_count--;
+    w->q_bytes -= e->len;
+    e->next = NULL;
+    return e;
+}
+
+static int ws_event_enqueue(lex_ws *w, int kind, char *data, size_t len, const char *text) {
+    lex_ws_ev *e;
+    if (!w || w->stopped) { free(data); return 0; }
+    if (len > LEX_WS_QUEUE_BYTES) { free(data); return 0; }
+    while (w->q_head && (w->q_count >= LEX_WS_QUEUE_MAX ||
+                         w->q_bytes + len > LEX_WS_QUEUE_BYTES)) {
+        lex_ws_ev *old = ws_event_pop(w);
+        ws_ev_free(old);
+    }
+    e = (lex_ws_ev *)calloc(1, sizeof *e);
+    if (!e) { free(data); return 0; }
+    e->kind = kind;
+    e->data = data;
+    e->len = len;
+    if (text) snprintf(e->text, sizeof e->text, "%s", text);
+    if (w->q_tail) w->q_tail->next = e; else w->q_head = e;
+    w->q_tail = e;
+    w->q_count++;
+    w->q_bytes += len;
+    return 1;
+}
+
+static lex_task *ws_find_waiter(lex_ws *w, int kind) {
+    lex_task *t;
+    if (!w || !w->vm) return NULL;
+    for (t = w->vm->tasks; t; t = t->next) {
+        if (t->state == LEX_TASK_WAIT_WS && t->wait_ws == w && t->wait_ws_kind == kind)
+            return t;
+    }
+    return NULL;
+}
+
+static void ws_clear_task_refs(lua_State *L, lex_task *t) {
+    if (t->value_ref != LUA_NOREF && t->value_ref != LUA_REFNIL)
+        luaL_unref(L, LUA_REGISTRYINDEX, t->value_ref);
+    if (t->value2_ref != LUA_NOREF)
+        luaL_unref(L, LUA_REGISTRYINDEX, t->value2_ref);
+    t->value_ref = LUA_NOREF;
+    t->value2_ref = LUA_NOREF;
+}
+
+/* 投递两个字符串返回值：
+ *   first_nil = 1 → nil, s2（超时 / 关闭）
+ *   first_nil = 0 → s1, s2（s1 是二进制安全的 Lua 字符串）
+ * 字符串长度为 0 且指针为 NULL 也压成 ""（空帧）。 */
+static void ws_give_two(lua_ext_vm *vm, lex_task *t, int first_nil,
+                        const char *s1, size_t l1, const char *s2) {
+    lua_State *L = vm->L;
+    ws_clear_task_refs(L, t);
+    if (first_nil) {
+        t->value_ref = LUA_REFNIL;
+    } else {
+        lua_pushlstring(L, s1 ? s1 : "", l1);
+        t->value_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    }
+    if (s2) {
+        lua_pushstring(L, s2);
+        t->value2_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    } else {
+        t->value2_ref = LUA_NOREF;
+    }
+    t->due = 0;
+    t->wait_ws = NULL;
+    t->wait_ws_kind = 0;
+    t->state = LEX_TASK_READY;
+}
+
+/* 握手成功：把 ws 用户数据本身作为返回值投给等着的协程（value_ref 指向它）。 */
+static void ws_give_handle(lex_ws *w, lex_task *t) {
+    lua_ext_vm *vm = w->vm;
+    lua_State *L = vm->L;
+    ws_clear_task_refs(L, t);
+    if (w->anchor_ref != LUA_NOREF) {
+        lua_rawgeti(L, LUA_REGISTRYINDEX, w->anchor_ref);
+        t->value_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    } else {
+        t->value_ref = LUA_REFNIL;
+    }
+    t->value2_ref = LUA_NOREF;
+    t->due = 0;
+    t->wait_ws = NULL;
+    t->wait_ws_kind = 0;
+    t->state = LEX_TASK_READY;
+}
+
+/* 把队列里的消息逐条交给等着 ws:recv 的协程（没有等待者就留在队列里）。 */
+static void ws_dispatch(lex_ws *w) {
+    if (!w || !w->vm) return;
+    while (w->q_head) {
+        lex_task *t = ws_find_waiter(w, 1);
+        lex_ws_ev *e;
+        if (!t) break;
+        e = ws_event_pop(w);
+        if (e->kind == 3) {
+            ws_give_two(w->vm, t, 1, NULL, 0, e->text[0] ? e->text : "已关闭");
+        } else {
+            ws_give_two(w->vm, t, 0, e->data, e->len,
+                        e->kind == 2 ? "binary" : "text");
+        }
+        ws_ev_free(e);
+    }
+}
+
+static void ws_compose_close(lex_ws *w, const httpx_ws_event *ev) {
+    if (!w->opened) {
+        if (ev->http_status > 0 && ev->http_status != 101)
+            snprintf(w->close_text, sizeof w->close_text,
+                     "握手失败：HTTP %ld", ev->http_status);
+        else if (ev->status != HTTPX_OK)
+            snprintf(w->close_text, sizeof w->close_text, "%s：%s",
+                     status_prefix(ev->status),
+                     ev->err[0] ? ev->err : "WebSocket 连接失败");
+        else
+            snprintf(w->close_text, sizeof w->close_text, "握手已取消");
+    } else if (ev->status != HTTPX_OK || ev->err[0]) {
+        snprintf(w->close_text, sizeof w->close_text, "已关闭：%s：%s",
+                 status_prefix(ev->status),
+                 ev->err[0] ? ev->err : "连接已断开");
+    } else if (ev->close_code > 0 && ev->close_reason[0]) {
+        snprintf(w->close_text, sizeof w->close_text, "已关闭：%d %s",
+                 ev->close_code, ev->close_reason);
+    } else if (ev->close_code > 0) {
+        snprintf(w->close_text, sizeof w->close_text, "已关闭：%d", ev->close_code);
+    } else {
+        snprintf(w->close_text, sizeof w->close_text, "已关闭");
+    }
+}
+
+static void ws_rx_append(lex_ws *w, const char *data, size_t n) {
+    if (n == 0) return;
+    if (n > LEX_WS_MSG_MAX || w->rx_len > LEX_WS_MSG_MAX - n) {
+        ws_rx_reset(w);
+        w->rx_overflow = 1;
+        w->closing = 1;
+        if (w->ws) httpx_ws_close(w->ws, 1009, "message too big");
+        return;
+    }
+    if (w->rx_len + n > w->rx_cap) {
+        size_t nc = w->rx_cap ? w->rx_cap : 256;
+        char *nb;
+        while (nc < w->rx_len + n) {
+            if (nc > LEX_WS_MSG_MAX / 2) { nc = LEX_WS_MSG_MAX; break; }
+            nc *= 2;
+        }
+        nb = (char *)realloc(w->rx_buf, nc);
+        if (!nb) {
+            ws_rx_reset(w);
+            w->rx_overflow = 1;
+            return;
+        }
+        w->rx_buf = nb;
+        w->rx_cap = nc;
+    }
+    memcpy(w->rx_buf + w->rx_len, data, n);
+    w->rx_len += n;
+}
+
+/* 底层事件回调（界面线程，由 httpx_client_pump → lex_http_pump 调）。 */
+static void ws_on_event(void *user, httpx_ws *hws, const httpx_ws_event *ev) {
+    lex_ws *w = (lex_ws *)user;
+    if (!w || !ev) return;
+
+    if (ev->type == HTTPX_WS_EV_OPEN) {
+        if (w->closed) return;
+        if (w->stopped) {
+            if (hws) httpx_ws_close(hws, 1000, "");
+            return;
+        }
+        w->opened = 1;
+        free(w->hs_headers);
+        w->hs_headers = NULL;
+        w->hs_len = 0;
+        if (ev->data && ev->data_len) {
+            w->hs_headers = (char *)malloc(ev->data_len + 1);
+            if (w->hs_headers) {
+                memcpy(w->hs_headers, ev->data, ev->data_len);
+                w->hs_headers[ev->data_len] = '\0';
+                w->hs_len = ev->data_len;
+            }
+        }
+        {
+            lex_task *t = ws_find_waiter(w, 0);
+            if (t) {
+                ws_give_handle(w, t);
+            } else {
+                /* 没人等握手（任务被 stop_all 删了）——直接关掉 */
+                w->stopped = 1;
+                if (hws) httpx_ws_close(hws, 1000, "");
+            }
+        }
+        return;
+    }
+
+    if (ev->type == HTTPX_WS_EV_TEXT || ev->type == HTTPX_WS_EV_BINARY) {
+        int binary = ev->type == HTTPX_WS_EV_BINARY;
+        if (w->stopped || w->closed) return;
+        if (w->rx_overflow) {
+            if (ev->message_done) {
+                w->rx_overflow = 0;
+                w->rx_active = 0;
+            }
+            return;
+        }
+        if (ev->message_start || !w->rx_active) {
+            ws_rx_reset(w);
+            w->rx_active = 1;
+            w->rx_binary = binary;
+        }
+        ws_rx_append(w, ev->data, ev->data_len);
+        if (ev->message_done) {
+            if (!w->rx_overflow) {
+                char *data = w->rx_buf;
+                size_t len = w->rx_len;
+                int kind = w->rx_binary ? 2 : 1;
+                w->rx_buf = NULL;
+                w->rx_len = w->rx_cap = 0;
+                w->rx_active = 0;
+                w->rx_binary = 0;
+                if (ws_event_enqueue(w, kind, data, len, NULL))
+                    ws_dispatch(w);
+                else
+                    free(data);
+            }
+        }
+        return;
+    }
+
+    if (ev->type == HTTPX_WS_EV_CLOSED) {
+        if (w->closed) return;
+        w->closed = 1;
+        w->closing = 0;
+        w->ws = NULL;
+        ws_rx_reset(w);
+        ws_compose_close(w, ev);
+        if (!w->opened) {
+            if (!w->stopped) {
+                lex_task *t = ws_find_waiter(w, 0);
+                if (t) ws_give_two(w->vm, t, 1, NULL, 0, w->close_text);
+            }
+        } else if (!w->stopped) {
+            if (ws_event_enqueue(w, 3, NULL, 0, w->close_text))
+                ws_dispatch(w);
+        }
+        if (w->stopped) ws_events_clear(w);
+        /* 连接没了：解掉保活引用，用户数据之后可由 __gc 释放。任务返回值/
+         * 脚本变量仍各自持有引用时自然继续活着。 */
+        if (w->anchor_ref != LUA_NOREF && w->vm && w->vm->L) {
+            luaL_unref(w->vm->L, LUA_REGISTRYINDEX, w->anchor_ref);
+            w->anchor_ref = LUA_NOREF;
+        }
+        return;
+    }
+}
+
+/* 把到期的 ws:recv 超时唤醒成 (nil, "超时")。在 lex_http_pump 里调用（vm->now
+ * 已由 lua_ext_pump 更新）。 */
+static void ws_expire_timeouts(lua_ext_vm *vm) {
+    lex_task *t;
+    if (!vm || !vm->L) return;
+    for (t = vm->tasks; t; t = t->next) {
+        if (t->state != LEX_TASK_WAIT_WS || t->wait_ws_kind != 1 || !t->due) continue;
+        if (t->due > vm->now) continue;
+        ws_give_two(vm, t, 1, NULL, 0, "超时");
+    }
+}
+
+static lex_ws *ws_new(lua_State *L, lua_ext_vm *vm, const char *url) {
+    lex_ws *w = (lex_ws *)lua_newuserdatauv(L, sizeof *w, 0);
+    memset(w, 0, sizeof *w);
+    w->vm = vm;
+    w->anchor_ref = LUA_NOREF;
+    w->url = hdup(url, strlen(url));
+    if (!w->url) {
+        w->vm = NULL;
+        luaL_error(L, "http：内存不足（WebSocket 地址）");
+    }
+    luaL_setmetatable(L, LEX_WS_MT);
+    w->anchor_ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    w->next = vm->ws_all;
+    vm->ws_all = w;
+    return w;
+}
+
+static lex_ws *ws_check(lua_State *L, int idx) {
+    return (lex_ws *)luaL_checkudata(L, idx, LEX_WS_MT);
+}
+
+static int lex_l_ws_gc(lua_State *L) {
+    lex_ws *w = (lex_ws *)luaL_checkudata(L, 1, LEX_WS_MT);
+    if (w->ws && w->vm) {
+        w->stopped = 1;
+        httpx_ws_close(w->ws, 1000, "");
+        w->ws = NULL;
+    }
+    ws_events_clear(w);
+    ws_rx_reset(w);
+    free(w->url);
+    w->url = NULL;
+    free(w->hs_headers);
+    w->hs_headers = NULL;
+    w->hs_len = 0;
+    if (w->anchor_ref != LUA_NOREF && w->vm && w->vm->L) {
+        luaL_unref(w->vm->L, LUA_REGISTRYINDEX, w->anchor_ref);
+        w->anchor_ref = LUA_NOREF;
+    }
+    if (w->vm) {
+        lex_ws **pp = &w->vm->ws_all;
+        while (*pp) {
+            if (*pp == w) { *pp = w->next; break; }
+            pp = &(*pp)->next;
+        }
+        w->vm = NULL;
+    }
+    w->next = NULL;
+    return 0;
+}
+
+static int lex_l_ws_tostring(lua_State *L) {
+    lex_ws *w = ws_check(L, 1);
+    lua_pushfstring(L, "http.websocket(%s)", w->url ? w->url : "");
+    return 1;
+}
+
+/* http.websocket(url [, opts]) -> ws | nil, err */
+static int lex_l_http_websocket(lua_State *L) {
+    lua_ext_vm *vm = http_vm(L);
+    const char *url = luaL_checkstring(L, 1);
+    lex_hdrs h;
+    httpx_ws_opts o;
+    httpx_client *c;
+    lex_ws *w;
+
+    memset(&h, 0, sizeof h);
+    if (!vm->running) {
+        hdr_free(&h);
+        return luaL_error(L, "http.websocket 只能在 sys.task 创建的任务或订阅回调里调用");
+    }
+    if (!url[0]) {
+        hdr_free(&h);
+        return push_local_err(L, "URL 不能为空");
+    }
+    if (_strnicmp(url, "ws://", 5) != 0 && _strnicmp(url, "wss://", 6) != 0) {
+        hdr_free(&h);
+        return push_local_err(L, "URL 不合法：WebSocket 地址必须以 ws:// 或 wss:// 开头");
+    }
+    httpx_ws_opts_default(&o);
+    if (!lua_isnoneornil(L, 2)) {
+        luaL_checktype(L, 2, LUA_TTABLE);
+        read_ws_opts(L, 2, &o, &h);
+    }
+    c = http_client(vm);
+    if (!c) {
+        hdr_free(&h);
+        return push_local_err(L, "WebSocket 客户端起不来（线程或内存不足）");
+    }
+    w = ws_new(L, vm, url);
+    o.url = url;
+    o.headers = (const char **)h.v;
+    o.nheaders = h.n;
+    w->ws = httpx_ws_open(c, &o, ws_on_event, w);
+    hdr_free(&h);
+    if (!w->ws) {
+        if (w->anchor_ref != LUA_NOREF) {
+            luaL_unref(L, LUA_REGISTRYINDEX, w->anchor_ref);
+            w->anchor_ref = LUA_NOREF;
+        }
+        w->closed = 1;
+        return push_local_err(L, "提交失败（WebSocket 客户端未就绪或内存不足）");
+    }
+
+    vm->running->state = LEX_TASK_WAIT_WS;
+    vm->running->wait_ws = w;
+    vm->running->wait_ws_kind = 0;
+    vm->running->due = 0;
+    return lua_yield(L, 0);
+}
+
+/* ws:recv([timeout_ms]) -> data, "text"|"binary" | nil, "超时" | nil, "已关闭…" */
+static int lex_l_ws_recv(lua_State *L) {
+    lex_ws *w = ws_check(L, 1);
+    lua_Integer to = luaL_optinteger(L, 2, -1);
+    lex_ws_ev *e = ws_event_pop(w);
+
+    if (e) {
+        if (e->kind == 3) {
+            lua_pushnil(L);
+            lua_pushstring(L, e->text[0] ? e->text : "已关闭");
+        } else {
+            lua_pushlstring(L, e->data ? e->data : "", e->len);
+            lua_pushstring(L, e->kind == 2 ? "binary" : "text");
+        }
+        ws_ev_free(e);
+        return 2;
+    }
+    if (w->closed)
+        return push_local_err(L, w->close_text[0] ? w->close_text : "已关闭");
+    if (to == 0)
+        return push_local_err(L, "超时");
+
+    if (!w->vm || !w->vm->running)
+        return luaL_error(L, "ws:recv 等待消息只能在 sys.task 创建的任务或订阅回调里调用");
+    w->vm->running->state = LEX_TASK_WAIT_WS;
+    w->vm->running->wait_ws = w;
+    w->vm->running->wait_ws_kind = 1;
+    w->vm->running->due = to > 0 ? w->vm->now + (uint64_t)to : 0;
+    return lua_yield(L, 0);
+}
+
+static int ws_send_common(lua_State *L, int binary, int ping) {
+    lex_ws *w = ws_check(L, 1);
+    size_t len = 0;
+    const char *data = ping ? luaL_optlstring(L, 2, "", &len)
+                            : luaL_checklstring(L, 2, &len);
+    if (!w->ws || w->closed || w->closing || !w->opened)
+        return push_local_err(L, "连接已关闭");
+    if (ping) {
+        if (len > 125) return push_local_err(L, "Ping 负载最多 125 字节");
+        if (!httpx_ws_send_ping(w->ws, data, len))
+            return push_local_err(L, "发送失败（连接已关闭或内存不足）");
+    } else {
+        int ok;
+        if (len > LEX_WS_SEND_MAX)
+            return push_local_err(L, "消息过长（单条最多 16 MiB）");
+        ok = binary ? httpx_ws_send_binary(w->ws, data, len)
+                    : httpx_ws_send_text(w->ws, data, len);
+        if (!ok) return push_local_err(L, "发送失败（连接已关闭或内存不足）");
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+static int lex_l_ws_send(lua_State *L) { return ws_send_common(L, 0, 0); }
+static int lex_l_ws_send_binary(lua_State *L) { return ws_send_common(L, 1, 0); }
+static int lex_l_ws_ping(lua_State *L) { return ws_send_common(L, 0, 1); }
+
+/* ws:close([code[, reason]]) —— 发送 Close 帧；之后 recv 会拿到「已关闭」。 */
+static int lex_l_ws_close(lua_State *L) {
+    lex_ws *w = ws_check(L, 1);
+    lua_Integer code = luaL_optinteger(L, 2, 1000);
+    const char *reason = luaL_optstring(L, 3, "");
+    size_t rlen = strlen(reason);
+    if (code <= 0 || code > 65535)
+        return luaL_error(L, "ws:close：关闭码必须在 1..65535 之间");
+    if (rlen > 123)
+        return push_local_err(L, "关闭原因最多 123 字节");
+    if (!w->ws || w->closed)
+        return push_local_err(L, "连接已关闭");
+    httpx_ws_close(w->ws, (int)code, reason);
+    w->closing = 1;
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+static int lex_l_ws_state(lua_State *L) {
+    lex_ws *w = ws_check(L, 1);
+    const char *st = "closed";
+    if (w->closed) st = "closed";
+    else if (w->closing) st = "closing";
+    else if (w->opened) st = "open";
+    else st = "connecting";
+    lua_pushstring(L, st);
+    return 1;
+}
+
+/* 握手 101 响应头原文（OPEN 事件带回来的）；还没握手成功时是 nil。 */
+static int lex_l_ws_headers(lua_State *L) {
+    lex_ws *w = ws_check(L, 1);
+    if (!w->hs_headers) lua_pushnil(L);
+    else lua_pushlstring(L, w->hs_headers, w->hs_len);
+    return 1;
+}
+
+static const luaL_Reg lex_ws_methods[] = {
+    { "send",        lex_l_ws_send },
+    { "send_binary", lex_l_ws_send_binary },
+    { "ping",        lex_l_ws_ping },
+    { "recv",        lex_l_ws_recv },
+    { "close",       lex_l_ws_close },
+    { "state",       lex_l_ws_state },
+    { "headers",     lex_l_ws_headers },
+    { NULL, NULL }
+};
+
+/* ==========================================================================*/
 /*  五、Lua 侧的 http 表                                                       */
 /* ==========================================================================*/
 
@@ -481,10 +1086,11 @@ static int lex_l_http_pending(lua_State *L) {
 }
 
 static const luaL_Reg lex_http_funcs[] = {
-    { "request", lex_l_http_request },
-    { "get",     lex_l_http_get },
-    { "post",    lex_l_http_post },
-    { "pending", lex_l_http_pending },
+    { "request",   lex_l_http_request },
+    { "get",       lex_l_http_get },
+    { "post",      lex_l_http_post },
+    { "pending",   lex_l_http_pending },
+    { "websocket", lex_l_http_websocket },
     { NULL, NULL }
 };
 
@@ -497,22 +1103,58 @@ void lex_http_register(lua_ext_vm *vm) {
     if (!vm || !vm->L) return;
     L = vm->L;
 
+    /* WebSocket 用户数据的元表：方法分离成 __index 表，避免 __gc/__tostring
+     * 被当成普通方法暴露给脚本。 */
+    luaL_newmetatable(L, LEX_WS_MT);
+    lua_pushcfunction(L, lex_l_ws_gc);
+    lua_setfield(L, -2, "__gc");
+    lua_pushcfunction(L, lex_l_ws_tostring);
+    lua_setfield(L, -2, "__tostring");
+    lua_newtable(L);
+    luaL_setfuncs(L, lex_ws_methods, 0);
+    lua_setfield(L, -2, "__index");
+    lua_pop(L, 1);
+
     lua_newtable(L);
     lua_pushlightuserdata(L, vm);
     luaL_setfuncs(L, lex_http_funcs, 1);
-    lua_pushliteral(L, "1.0");
+    lua_pushliteral(L, "1.1");
     lua_setfield(L, -2, "version");
     lua_setglobal(L, "http");
 }
 
 void lex_http_pump(lua_ext_vm *vm) {
-    if (vm && vm->http) httpx_client_pump(vm->http);
+    if (!vm) return;
+    if (vm->http) httpx_client_pump(vm->http);
+    ws_expire_timeouts(vm);
+}
+
+/* lua_ext_stop_all 调用：任务即将整表删除，取消在途 HTTP 请求并关闭所有
+ * WebSocket 连接。HTTP 作业把 task 置空，回调来了只销账；WS 标记 stopped
+ * 发 Close，等 CLOSED 回调到达时解锚点（保活引用不能提前解，否则后台回调的
+ * user 会指向已回收的 userdata）。 */
+void lex_http_stop_all(lua_ext_vm *vm) {
+    lex_http_job *j;
+    lex_ws *w;
+    if (!vm) return;
+    for (j = vm->http_jobs; j; j = j->next) {
+        if (j->req) httpx_cancel(j->req);
+        j->task = NULL;
+    }
+    for (w = vm->ws_all; w; w = w->next) {
+        w->stopped = 1;
+        w->closing = 1;
+        if (w->ws) httpx_ws_close(w->ws, 1000, "脚本停止");
+        ws_rx_reset(w);
+        ws_events_clear(w);
+    }
 }
 
 void lex_http_shutdown(lua_ext_vm *vm) {
+    lex_ws *w;
     if (!vm) return;
-    /* 先 free 客户端：它会 join 后台线程，在途请求按"丢弃、不回调"处理。
-     * 之后作业表就只是些没人认领的记录，直接 free 即可。 */
+    /* 先 free 客户端：它会 join 后台线程，在途请求与 WebSocket 事件按"丢弃、
+     * 不回调"处理。之后作业表就只是些没人认领的记录，直接 free 即可。 */
     if (vm->http) {
         httpx_client_free(vm->http);
         vm->http = NULL;
@@ -523,4 +1165,28 @@ void lex_http_shutdown(lua_ext_vm *vm) {
         free(j);
     }
     vm->http_busy = 0;
+
+    /* 客户端已停、不会再回调：把所有 ws 用户数据与底层会话摘开。结构体本身
+     * 归 Lua 所有，lua_close 时由 __gc 收尾；这里只释放 C 侧资源与锚点。 */
+    w = vm->ws_all;
+    vm->ws_all = NULL;
+    while (w) {
+        lex_ws *next = w->next;
+        w->vm = NULL;
+        w->ws = NULL;
+        w->closed = 1;
+        ws_rx_reset(w);
+        ws_events_clear(w);
+        free(w->url);
+        w->url = NULL;
+        free(w->hs_headers);
+        w->hs_headers = NULL;
+        w->hs_len = 0;
+        if (w->anchor_ref != LUA_NOREF && vm->L) {
+            luaL_unref(vm->L, LUA_REGISTRYINDEX, w->anchor_ref);
+            w->anchor_ref = LUA_NOREF;
+        }
+        w->next = NULL;
+        w = next;
+    }
 }
