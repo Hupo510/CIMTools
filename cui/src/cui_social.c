@@ -25,7 +25,7 @@ void cui_chat_message_ex(cui_ctx *ui, const char *text, const cui_chat_opts *o) 
     rn->dir = CUI_ROW; rn->gap = 8; rn->align = CUI_ALIGN_END;
     rn->w = CUI_FILL; rn->self_align = CUI_ALIGN_STRETCH;
     rn->justify = o->mine ? CUI_JUSTIFY_END : CUI_JUSTIFY_START;
-    rn->pad[0] = o->grouped ? 2 : 10;
+    rn->pad[0] = o->grouped ? 2.f : 10.f;
     rn->opacity = CUI_MAX(0.001f, in[0]);
     rn->ty = (1.0f - in[0]) * 8;
     cui__open(ui, row);
@@ -182,7 +182,7 @@ int cui_comment_ex(cui_ctx *ui, const char *id_str, const char *author, const ch
     if (!o) o = &d;
     int result = 0;
     float indent = 44.0f * (float)CUI_MAX(0, o->depth);
-    float av = o->depth > 0 ? 28 : 34;
+    float av = o->depth > 0 ? 28.f : 34.f;
     cui_push_id(ui, id_str);
     int row = cui__node_new(ui, 0);
     cui_node *rn = &ui->nodes[row];
@@ -192,7 +192,7 @@ int cui_comment_ex(cui_ctx *ui, const char *id_str, const char *author, const ch
     tp->c = CUI_C(ui, BORDER);
     tp->depth = CUI_MAX(0, o->depth);
     tp->indent = indent; tp->av = av;
-    tp->parent_indent = CUI_MAX(0.0f, indent - 44); tp->parent_av = o->depth > 1 ? 28 : 34;
+    tp->parent_indent = CUI_MAX(0.0f, indent - 44); tp->parent_av = o->depth > 1 ? 28.f : 34.f;
     tp->rail = cui_state(ui, (cui_id)0x7EAD5EEDu, sizeof(cui__thread_rail));
     rn->paint = cui__paint_thread;
     rn->paint_data = tp;

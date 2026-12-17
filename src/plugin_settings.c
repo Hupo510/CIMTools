@@ -476,7 +476,7 @@ bool plugin_panel_draw(cui_ctx *ui, plugin_panel *p, bool *open) {
 
     bool touched = false;
     cui_sheet(ui, PS_TITLE, open, .side = CUI_SIDE_RIGHT, .size = PS_WIDTH,
-              .description = "这里设置插件的持久参数，修改后自动保存到 plugins.json；"
+              .description = "这里设置插件的持久参数，修改后自动保存到 plugins.json；\n"
                              "标记 temp 的临时参数不在此处设置，首次调用插件时会弹框询问。") {
         if (!ready) {
             cui_row(ui, .gap = 10, .align = CUI_ALIGN_CENTER) {
