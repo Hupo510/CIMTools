@@ -1769,6 +1769,9 @@ bool cui_mouse_down(cui_ctx *ui, cui_mouse_button b) { return (int)b >= 0 && (in
  * @return 本帧刚按下为 true；越界或未按下为 false
  */
 bool cui_mouse_clicked(cui_ctx *ui, cui_mouse_button b) { return (int)b >= 0 && (int)b < 3 && ui->mpressed[b]; }
+bool cui_mouse_double_clicked(cui_ctx *ui, cui_mouse_button b) {
+    return (int)b >= 0 && (int)b < 3 && ui->mpressed[b] && ui->click_count >= 2;
+}
 
 /**
  * @brief 取走路由到某画布的滚轮增量。

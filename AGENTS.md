@@ -37,7 +37,9 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 - Lua 终端：多标签虚拟工作目录与脚本执行环境。
 - HTTP 接口调试：API Explorer 收藏管理、请求构建（Params/Authorization/Headers/Body/Options/
   Content）与响应多格式查看（JSON/Markdown/代码/HEX/图片/文本）；方法下拉含 **WEBSOCKET**，
-  Connect 握手后响应区 Frame 页签以对话气泡展示收发帧，点击帧在 Body 查看完整详情。
+  Connect 握手后响应区页签为 `Frame / Body / Headers / Content`，Frame 页签以对话气泡展示收发帧
+  （气泡预览超过 200 字节文本 / 32 字节 HEX 截断并标注大小），点击选中帧、双击气泡直接跳到 Body
+  查看完整详情（超 256 KiB 的帧只保留前 256 KiB 并显示「已截断」）。
 
 工程使用 MSVC，C17，C++桥接 C++17，UTF-8 源码，Release x64 是主要构建目标。
 
@@ -916,12 +918,17 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   `httpx_ws_push_event` 入队，由 `httpx_client_pump` 在创建线程回调 `hv_ws_on_event`
   （OPEN/TEXT/BINARY/CLOSED）。会话对象挂 `client->ws_all` 直到 `httpx_client_free` 释放（避免
   前台持悬垂指针）；客户端停机前 `httpx_ws_teardown` 摘 easy/关 poll/清队列。
-  **响应区 Frame 页签**：仅在握手成功后（`ws_opened_once`，`resp_tab` 自动切 `HV_RESP_FRAME`）
-  出现，排最后（`Body / Headers / Content / Frame`）；使用 `cui_chat_message` 气泡（对端左侧
-  `服务端`、本端右侧 `mine` + `已发送 HH:MM:SS`）展示每一帧的摘要（Text 截断 512 字节 UTF-8
-  安全；Binary 显示 `[HEX N B] 00 01 …`），底部分隔条显示关闭码/原因或断开中；点击任一消息行
-  选中该帧（`cui_get_rect` + 鼠标点击，选中/悬停行有强调/悬停底色）；列表保留最近 100 条
-  （超出丢最旧）。发送条：`Text / Binary (HEX)` 下拉 + `cui_input`（Enter 或「发送」）——
+  **响应区 Frame 页签**：WebSocket 握手成功后（`ws_opened_once`，`resp_tab` 自动切 `HV_RESP_FRAME`）
+  页签排列为 **`Frame / Body / Headers / Content`**（Frame 排第一；普通 HTTP 仍为 `Body / Headers /
+  Content`，`hv_draw_response` 用 `names_ws/names_http` + `ws_order` 映射 `HV_RESP_*`）；使用
+  `cui_chat_message` 气泡（对端左侧 `服务端`、本端右侧 `mine` + `已发送 HH:MM:SS`）展示每一帧的
+  截断预览：Text 压成单行（换行/制表折成空格）最多展示 200 字节（UTF-8 安全截断），超出追加
+  `…（共 X，双击查看全文）`；接收中追加 `…（接收中，已收 X）`；超过 256 KiB 追加
+  `…（超过 256 KiB，仅保留前 X）`。Binary 显示 `[HEX N B]` + 最多前 32 字节十六进制，超出追加
+  `…`。底部分隔条显示关闭码/原因或断开中；点击任一消息行选中该帧，双击气泡（`cui_mouse_double_clicked`
+  = 本帧左键按下且 `click_count >= 2`）选中并自动切到 `Body` 页签查看完整内容（选中/悬停行有
+  强调/悬停底色）；列表保留最近 100 条（超出丢最旧）。新消息到达把 `ws_scroll_bottom` 置真并
+  连续两帧 `cui_scroll_to(…, 1e9f)`（`ws_scroll_settle`），等内容高度刷新后再停在真正底部。发送条：`Text / Binary (HEX)` 下拉 + `cui_input`（Enter 或「发送」）——
   Text 按 UTF-8 发 TEXT 帧；Binary 解析 `48 65 6C` / `0x48` 十六进制字节发 BINARY 帧（上限
   64 KiB）；未连接时显示禁用输入行与提示。选中帧后 `Body` 页签显示详情：方向/Text|Binary/
   接收中/截断徽标、字节数、时间、分隔线，文本用只读 `cui_code_editor`（`{`/`[` 开头自动按 JSON
@@ -1615,10 +1622,11 @@ git -c user.name="DeepSeek-V4.1-Flash" \
 - HTTP 接口调试（导航短名「HTTP」）：`cui_doc_tabs` 固定首页（API Explorer 列出
   `request.json` 里的收藏接口，可展开看参数、点 Try it 克隆为新请求页、删除选中或新建
   空白请求）+ 最多 12 个请求页；请求页上段方法/URL/Send/收藏星标，中段 Params /
-  Authorization / Headers / Body / Options / Content，下段 Body / Headers / Content 并右侧
-  显示带标签的 Status/Duration/Size；请求方法含 **WEBSOCKET**（ws/wss）：Connect 握手后响应区
-  追加 **Frame** 页签，`cui_chat_message` 对话气泡展示收发帧（点击帧在 Body 看详情/HEX），
-  底部发送条支持 Text 与 Binary HEX；请求 Body 支持 none/form-data/x-www-form-urlencoded/raw/
+  Authorization / Headers / Body / Options / Content，下段普通请求为 Body / Headers / Content；
+  请求方法含 **WEBSOCKET**（ws/wss）：Connect 握手后下段页签排列为 **Frame / Body / Headers /
+  Content**，`cui_chat_message` 对话气泡展示收发帧（预览超过 200 字节文本 / 32 字节 HEX 截断并
+  标注大小），点击选中、双击气泡自动跳到 Body 看完整详情（文本编辑器 / HEX 视图），底部发送条
+  支持 Text 与 Binary HEX；请求 Body 支持 none/form-data/x-www-form-urlencoded/raw/
   binary/GraphQL 六种类型，响应体自动识别 JSON / Markdown / 代码 / 二进制 HEX / PNG·JPEG 图片 /
   文本（支持视图下拉覆盖）。底层走 `curl/ext/httpx` 异步请求与持久 WebSocket 会话，收藏与
   选中项写 `%LOCALAPPDATA%\CIMTools\request.json`。

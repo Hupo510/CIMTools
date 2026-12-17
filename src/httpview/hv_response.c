@@ -790,22 +790,37 @@ void hv_draw_response(cui_ctx *ui, http_page *p, hv_request *req, int slot, floa
     if (!ui || !req) return;
     char tabsid[96];
     snprintf(tabsid, sizeof tabsid, "http.r%llu.resptabs", (unsigned long long)req->id);
-    static const char *const names[HV_RESP_COUNT] = { "Body", "Headers", "Content", "Frame" };
+    /* 普通 HTTP 页签顺序 Body / Headers / Content；WebSocket 握手成功后为
+     * Frame / Body / Headers / Content（Frame 排第一并默认选中）。 */
+    static const char *const names_http[3] = { "Body", "Headers", "Content" };
+    static const char *const names_ws[4] = { "Frame", "Body", "Headers", "Content" };
+    static const int ws_order[4] = { HV_RESP_FRAME, HV_RESP_BODY, HV_RESP_HEADERS, HV_RESP_CONTENT };
     bool is_ws = req->spec.method == CUI_HTTP_WEBSOCKET;
     bool show_chat = is_ws && req->ws_opened_once;
     int tab_n = show_chat ? 4 : 3;
     int tab_cur = req->resp_tab;
     if (tab_cur < 0 || tab_cur >= HV_RESP_COUNT || (!show_chat && tab_cur == HV_RESP_FRAME))
-        tab_cur = HV_RESP_BODY;
+        tab_cur = show_chat ? HV_RESP_FRAME : HV_RESP_BODY;
+    int tab_ui = 0;
+    if (show_chat) {
+        tab_ui = 0;
+        for (int i = 0; i < 4; i++) if (ws_order[i] == tab_cur) { tab_ui = i; break; }
+    } else {
+        tab_ui = tab_cur == HV_RESP_HEADERS ? 1 : (tab_cur == HV_RESP_CONTENT ? 2 : 0);
+    }
 
     cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .clip = true) {
         cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
             cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .pad_x = 12, .pad_y = 4,
                     .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_BETWEEN) {
                 cui_row(ui, .width = CUI_FIT, .height = CUI_FIT, .align = CUI_ALIGN_CENTER) {
-                    cui_tabs(ui, tabsid, names, tab_n, &tab_cur,
-                             .size = CUI_SIZE_SM, .no_rule = true);
-                    req->resp_tab = tab_cur;
+                    if (cui_tabs(ui, tabsid, show_chat ? names_ws : names_http, tab_n, &tab_ui,
+                                 .size = CUI_SIZE_SM, .no_rule = true)) {
+                        tab_cur = show_chat ? ws_order[tab_ui]
+                                            : (tab_ui == 1 ? HV_RESP_HEADERS
+                                                           : (tab_ui == 2 ? HV_RESP_CONTENT : HV_RESP_BODY));
+                        req->resp_tab = tab_cur;
+                    }
                 }
                 cui_row(ui, .width = CUI_FIT, .height = CUI_FIT, .gap = 12, .align = CUI_ALIGN_CENTER) {
                     if (is_ws) {

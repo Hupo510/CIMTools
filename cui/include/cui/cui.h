@@ -359,6 +359,8 @@ CUI_API int cui_key_mods(cui_ctx *ui);
 CUI_API cui_vec2 cui_mouse_pos(cui_ctx *ui);
 CUI_API bool cui_mouse_down(cui_ctx *ui, cui_mouse_button b);
 CUI_API bool cui_mouse_clicked(cui_ctx *ui, cui_mouse_button b);
+/* 本帧是否按下了双击（同一帧处于第二次按下、与上次点击在 0.4 秒/5 像素内）。 */
+CUI_API bool cui_mouse_double_clicked(cui_ctx *ui, cui_mouse_button b);
 /* 文本字段拥有键盘聚焦时为真（此时应用不应把键入当作快捷键）。 */
 CUI_API bool cui_wants_keyboard(cui_ctx *ui);
 CUI_API bool cui_wants_mouse(cui_ctx *ui);

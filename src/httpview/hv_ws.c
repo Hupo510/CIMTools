@@ -96,13 +96,16 @@ static void hv_ws_update_preview(hv_ws_msg *m) {
     if (!m) return;
     m->preview[0] = 0;
     if (m->binary) {
+        const size_t show_max = 32;      /* 气泡最多展示 32 字节十六进制 */
         size_t o = 0;
-        o += (size_t)snprintf(m->preview, cap, "[HEX %zu B] ", m->len);
-        for (size_t i = 0; i < m->len && o + 4 < cap; i++) {
-            o += (size_t)snprintf(m->preview + o, cap - o, "%02X ", (unsigned char)m->data[i]);
+        if (m->len == 0) {
+            snprintf(m->preview, cap, m->done ? "[HEX 0 B]（空消息）" : "[HEX 0 B] …");
+            return;
         }
-        if (m->len == 0) snprintf(m->preview, cap, "[HEX 0 B]");
-        else if (m->len > 40) {
+        o += (size_t)snprintf(m->preview, cap, "[HEX %zu B] ", m->len);
+        for (size_t i = 0; i < m->len && i < show_max && o + 4 < cap; i++)
+            o += (size_t)snprintf(m->preview + o, cap - o, "%02X ", (unsigned char)m->data[i]);
+        if (m->len > show_max || !m->done || m->truncated) {
             size_t l = strlen(m->preview);
             if (l + 4 < cap) snprintf(m->preview + l, cap - l, "…");
         }
@@ -113,19 +116,27 @@ static void hv_ws_update_preview(hv_ws_msg *m) {
         return;
     }
     {
-        size_t take = m->len < cap - 12 ? m->len : cap - 12;
+        const size_t show_max = 200;     /* 气泡最多展示 200 字节文本（UTF-8 安全截断） */
+        size_t take = m->len < show_max ? m->len : show_max;
         size_t n = 0;
         take = hv_ws_utf8_floor(m->data, take);
         for (size_t i = 0; i < take && n + 2 < cap; i++) {
             unsigned char c = (unsigned char)m->data[i];
             if (c == '\r') continue;
-            if (c == '\n' || c == '\t' || c >= 0x20) m->preview[n++] = (char)c;
+            /* 气泡预览压成单行：换行/制表折成空格，避免大数据量撑成巨幅气泡 */
+            if (c == '\n' || c == '\t') m->preview[n++] = ' ';
+            else if (c >= 0x20) m->preview[n++] = (char)c;
             else m->preview[n++] = ' ';
         }
         m->preview[n] = 0;
         if (m->len > take || !m->done || m->truncated) {
+            char sz[32], tail[96];
+            hv_fmt_bytes(m->len, sz, sizeof sz);
+            if (!m->done) snprintf(tail, sizeof tail, " …（接收中，已收 %s）", sz);
+            else if (m->truncated) snprintf(tail, sizeof tail, " …（超过 256 KiB，仅保留前 %s）", sz);
+            else snprintf(tail, sizeof tail, " …（共 %s，双击查看全文）", sz);
             size_t l = strlen(m->preview);
-            if (l + 4 < cap) snprintf(m->preview + l, cap - l, "…");
+            if (l + strlen(tail) + 1 < cap) snprintf(m->preview + l, cap - l, "%s", tail);
         }
     }
 }
@@ -197,6 +208,7 @@ void hv_ws_clear(hv_request *req) {
     req->ws_rx_idx = -1;
     req->ws_sel = -1;
     req->ws_scroll_bottom = false;
+    req->ws_scroll_settle = false;
     req->ws_input[0] = 0;
     req->ws_input_kind = 0;
 }
@@ -325,6 +337,7 @@ void hv_ws_connect(http_page *p, hv_request *req) {
     req->ws_sel = -1;
     req->ws_rx_idx = -1;
     req->ws_scroll_bottom = false;
+    req->ws_scroll_settle = false;
     req->resp_err[0] = 0;
     req->resp_tab = HV_RESP_BODY;
     req->started_ms = GetTickCount64();
@@ -540,6 +553,8 @@ void hv_draw_resp_chat(cui_ctx *ui, http_page *p, hv_request *req, float mid_h) 
 
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 6) {
         /* 消息滚动区 */
+        /* 新消息到达当帧内容高度尚未刷新，scroll_to 只能按旧高度夹取；
+         * 连续对齐两帧，等布局稳定后停在真正的底部。 */
         if (req->ws_scroll_bottom) cui_scroll_to(ui, scrollid, 1e9f);
         cui_scroll(ui, .id = scrollid, .width = CUI_FILL, .height = CUI_FILL, .gap = 2) {
             if (req->ws_msg_count == 0) {
@@ -549,7 +564,7 @@ void hv_draw_resp_chat(cui_ctx *ui, http_page *p, hv_request *req, float mid_h) 
                     cui_text(ui, req->ws_state == HV_WS_OPEN ? "已连接，等待消息…" : "暂无消息",
                              .size = 13, .color = CUI_COLOR_TEXT_SECONDARY);
                     if (req->ws_state == HV_WS_OPEN)
-                        cui_text(ui, "在下方输入消息发送；对端消息会显示在左侧，本端消息显示在右侧。",
+                        cui_text(ui, "在下方输入消息发送；左侧为服务端、右侧为本端；双击气泡在 Body 查看完整内容。",
                                  .size = 12, .color = CUI_COLOR_TEXT_MUTED);
                 }
             } else {
@@ -557,6 +572,7 @@ void hv_draw_resp_chat(cui_ctx *ui, http_page *p, hv_request *req, float mid_h) 
                 cui_rect vr = cui_get_rect(ui, sid);
                 cui_vec2 mp = cui_mouse_pos(ui);
                 bool down_click = cui_mouse_clicked(ui, CUI_MOUSE_LEFT);
+                bool dbl_click = cui_mouse_double_clicked(ui, CUI_MOUSE_LEFT);
                 for (int i = 0; i < req->ws_msg_count; i++) {
                     hv_ws_msg *m = &req->ws_msgs[i];
                     char mid[96];
@@ -572,6 +588,7 @@ void hv_draw_resp_chat(cui_ctx *ui, http_page *p, hv_request *req, float mid_h) 
                     if (down_click && hover) {
                         req->ws_sel = i;
                         selected = true;
+                        if (dbl_click) req->resp_tab = HV_RESP_BODY;   /* 双击气泡跳到 Body 详情 */
                     }
                     cui_color row_bg;
                     memset(&row_bg, 0, sizeof row_bg);
@@ -606,7 +623,10 @@ void hv_draw_resp_chat(cui_ctx *ui, http_page *p, hv_request *req, float mid_h) 
                 cui_chat_divider(ui, lab);
             }
         }
-        req->ws_scroll_bottom = false;
+        if (req->ws_scroll_bottom) {
+            if (req->ws_scroll_settle) req->ws_scroll_bottom = req->ws_scroll_settle = false;
+            else req->ws_scroll_settle = true;
+        }
 
         /* 发送条 */
         if (req->ws_state == HV_WS_OPEN) {
@@ -705,7 +725,7 @@ void hv_draw_ws_body(cui_ctx *ui, http_page *p, hv_request *req, float mid_h) {
                    .align = CUI_ALIGN_CENTER, .gap = 8) {
             cui_icon(ui, CUI_ICON_MESSAGE_SQUARE, 28, CUI_COLOR_TEXT_MUTED);
             cui_text(ui, "未选中消息", .size = 13, .color = CUI_COLOR_TEXT_SECONDARY);
-            cui_text(ui, "在 Frame 页签点击任意一条消息，这里显示完整内容、方向、大小与时间。",
+            cui_text(ui, "在 Frame 页签点击或双击任意一条消息，这里显示完整内容、方向、大小与时间。",
                      .size = 12, .color = CUI_COLOR_TEXT_MUTED);
         }
         return;

@@ -173,7 +173,8 @@ typedef struct hv_request {
     int ws_msg_count;
     int ws_rx_idx;                          /* 正在接收的分片消息下标；-1 无 */
     int ws_sel;                             /* Body 详情选中的消息下标；-1 无 */
-    bool ws_scroll_bottom;                  /* 下帧把聊天列表滚到底部 */
+    bool ws_scroll_bottom;                  /* 把聊天列表滚到底部（保留到内容高度刷新后再清） */
+    bool ws_scroll_settle;                  /* 滚动已执行一帧，下一帧再对齐一次后清除 */
     int ws_input_kind;                      /* Frame 发送条：0 = 文本，1 = Binary HEX */
     char ws_input[HV_WS_INPUT_CAP];         /* Frame 发送输入缓冲 */
 
