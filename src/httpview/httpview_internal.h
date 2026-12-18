@@ -158,6 +158,9 @@ typedef struct hv_request {
     hv_spec spec;
 
     int fav_id;                             /* 来自/已收藏的收藏 id，0 = 未收藏 */
+    char fav_name[128];                     /* 收藏命名弹层：名称输入框 */
+    unsigned fav_dlg_gen;                   /* 命名弹层每次打开 +1，换新输入框 id 以重新 autofocus */
+    bool fav_focus;                         /* 弹层刚打开那帧让输入框抢焦点 */
     bool body_file_dlg;                     /* binary 的选文件对话框是否打开 */
 
     /* ---- WebSocket 会话与 Frame ---- */
@@ -236,6 +239,7 @@ struct http_page {
     char home_ep_tag[HV_MAX_FAVORITES][64];
     char home_ep_path[HV_MAX_FAVORITES][256];
     char home_ep_summary[HV_MAX_FAVORITES][192];
+    char home_ep_name[HV_MAX_FAVORITES][128]; /* 行尾右对齐的收藏名称 */
     char home_ep_method[HV_MAX_FAVORITES][12];
     char home_ep_pname[HV_MAX_FAVORITES][HV_EP_PARAMS][48];
     char home_ep_ptype[HV_MAX_FAVORITES][HV_EP_PARAMS][24];

@@ -873,12 +873,16 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   对外只 `httpview.h`，内部共享
   `httpview_internal.h`（与 `uartview` 同一套拆分约定）。
 - 标签页：`cui_doc_tabs` 固定首页（`no_close`，标题带 `##http.home`）+ 每个请求页一个槽位
-  （`HV_MAX_TABS = 12`，标题 `方法 host/path##r<id>`，tooltip 为完整 URL），末尾 `+` 新建空白
+  （`HV_MAX_TABS = 12`，标题：已收藏命名时显示收藏名称、否则 `方法 host/path`，后接 `##r<id>`，tooltip 为完整 URL），末尾 `+` 新建空白
   请求页。关闭标签时若请求在途：`httpx_cancel` 后把槽位标记 `used=false; closing=true; pending=true`，
   **不复用**直到 httpx 回调到达（回调里见 `closing/!used` 只清标记），否则回调的 `user` 会悬垂；
   页面销毁时先 `httpx_client_free`（未回调请求被静默丢弃）再释放所有槽位/纹理。
 - 请求页三段：上 = `cui_request_bar`（loading 时变 Cancel，URL 输入框 Enter 也触发发送）+ 收藏
-  星标按钮（`CUI_ICON_BOOKMARK`，已有 `fav_id` 时高亮并更新对应收藏）；中 = `cui_tabs`
+  星标按钮（`CUI_ICON_BOOKMARK`，已有 `fav_id` 时高亮；点击与串口页收藏一致弹出命名气泡
+  `cui_popover`：已有收藏预填当前名、新收藏留空，`cui_input` 自动聚焦，回车/「保存」保存、
+  「取消」或点外部关闭；保存后以用户输入为 `name`、host 为 tag 写入收藏并立即更新 `fav_id`，
+  doc_tabs 标题随之显示收藏名称；输入框 id 带打开代数 `fav_dlg_gen`——CUI 的 `autofocus`
+  只在控件首次建立状态时生效，每次重开弹层换新 id 才能再次自动聚焦）；中 = `cui_tabs`
   `Params / Authorization / Headers / Body / Options / Content`（固定 40% 页高、内部滚动；
   Params/Headers 用 `cui_kv_editor`，Authorization 按类型切换 Bearer Token / Basic 用户名密码 /
   API Key 键值+位置，Options 开关跟随重定向/校验 TLS + 总超时输入，Content 用只读代码编辑器显示
@@ -996,9 +1000,12 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   `ws://`/`wss://` URL，无需额外字段）。兼容读 `version:1` 旧文件：
   旧 `body.kind` 1 JSON/2 Text/3 XML 映射为 raw + 对应 `raw_lang`，旧 4 Form 的 `text` 按 `&`/`=`
   拆分并百分号解码迁成 `fields`。写盘临时文件 + `MoveFileExW` 原子替换；
-  读取失败保留空收藏并把原因放进 `store.err`（首页红字显示）。请求页星标：`fav_id` 指向的收藏
-  还在则更新（按自动名/主机更新 name/tag），否则新增（最多 64 个），立即写盘并 toast；首页
+  读取失败保留空收藏并把原因放进 `store.err`（首页红字显示）。请求页星标：点击弹出命名
+  弹层（`hv_fav_dialog`，返回 0/1 保存/2 取消，`cui_popover_close` 在弹层作用域外调用），
+  保存时名称取用户输入（去首尾空白，空名称禁用保存），tag 仍按 host 自动推导；`fav_id`
+  指向的收藏还在则更新（含 name），否则新增（最多 64 个），立即写盘并 toast；首页
   API Explorer 由收藏构造端点（path 高亮参数、query 参数值/请求头名作为参数说明、tag 默认 host，
+  收藏名称写入 `cui_api_endpoint::note` 在条目右侧右对齐显示，过滤也搜索 note；
   分组折叠由组件负责），`Try it` 克隆完整规格到新请求页并切过去，「删除选中」移除当前选中收藏，
   「新建请求」创建空白 GET 页；首页选中项变化经 `store_dirty` 去抖 300 ms 落盘（销毁时补写）。
 - CUI 按需裁剪新增（`win32/CIMTools.vcxproj`）：`cui_devpanels.c`（request_bar / response_status /
@@ -1045,8 +1052,14 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   停止重连、收藏星标，与左侧齿轮图标、右侧展开箭头同一行；不再单独画一条顶部连接栏，也不
   再画 title/description/badge）。点击齿轮、箭头或标题栏空白处展开/收起参数页签；栏内的
   下拉/输入框/按钮优先获得点击（CUI 命中按后绘制者优先，父行不会抢走子控件点击）。连接成功
-  （CONNACK 0）自动收起卡片、自动保存会话（`mv_store_upsert` 按「协议 + 地址 + Client ID」
-  归并，反复连同一 Broker 不会堆重复收藏）并 toast 提示；连接活动期间参数与协议/地址只读。
+  （CONNACK 0）自动收起卡片、自动保存会话（`mv_store_upsert(..., NULL)` 按「协议 + 地址 + Client ID」
+  归并，反复连同一 Broker 不会堆重复收藏，且**不覆盖已有收藏名称**）并 toast 提示；连接活动期间
+  参数与协议/地址只读。收藏星标点击弹出命名弹层（`mv_fav_dialog`，`fav_id` 已有收藏预填当前
+  `fav_name`，新收藏留空，输入框自动聚焦，回车/保存/取消；`cui_popover_close` 在弹层作用域外
+  调用）；保存用 `mv_store_upsert(..., fav_name)` 写入自定义名称并写盘，`doc_tabs` 会话页标题
+  显示该收藏名称（无收藏名时回退「协议+地址」；名称含 `#`/控制字符显示为空格），首页卡片
+  右侧居右显示收藏名称，地址不再 `CUI_GROW(1)`，版本/TLS 徽标紧随地址之后；命名输入框 id
+  同样带 `fav_dlg_gen` 以便重开时重新聚焦。
 - `cui_expandable_card_opts` 新增 `.header(ui, user)` / `.header_user`：在图标之后、徽标/箭头
   之前占满整行中间（行布局）绘制自定义标题栏内容，提供后不再绘制 `title`/`description`
   文本（标题仍作控件 ID）；无自定义头时保持「标题 + 说明」同一行（标题 `CUI_FIT`、说明

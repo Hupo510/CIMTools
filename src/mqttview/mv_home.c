@@ -118,8 +118,7 @@ void mv_draw_home(cui_ctx *ui, mqtt_page *p) {
                                               .tone = mv_scheme_is_tls(f->cfg.scheme) ? CUI_TONE_SUCCESS : CUI_TONE_INFO,
                                               .size = CUI_SIZE_SM, .dot = true);
                                     cui_text(ui, f->cfg.address[0] ? f->cfg.address : "（未填写地址）",
-                                             .font = CUI_FONT_MONO, .size = 13, .nowrap = true,
-                                             .width = CUI_GROW(1));
+                                             .font = CUI_FONT_MONO, .size = 13, .nowrap = true);
                                     char ver[32];
                                     snprintf(ver, sizeof ver, "MQTT %s", mv_version_name(f->cfg.mqtt_version));
                                     cui_badge(ui, ver, .tone = CUI_TONE_NEUTRAL, .size = CUI_SIZE_SM);
@@ -146,6 +145,14 @@ void mv_draw_home(cui_ctx *ui, mqtt_page *p) {
                                         snprintf(t, sizeof t, "保存于 %s", f->saved_at);
                                         cui_text(ui, t, .size = 12, .color = CUI_COLOR_TEXT_MUTED);
                                     }
+                                }
+                            }
+                            /* 收藏名称：条目右侧居右显示 */
+                            if (f->name[0]) {
+                                cui_box(ui, .width = CUI_PX(180), .height = CUI_FIT) {
+                                    cui_text(ui, f->name, .width = CUI_FILL, .size = 12,
+                                             .color = CUI_COLOR_TEXT_SECONDARY,
+                                             .align = CUI_TEXT_RIGHT, .nowrap = true);
                                 }
                             }
                             cui_icon(ui, CUI_ICON_CHEVRON_RIGHT, 16, CUI_COLOR_TEXT_MUTED);

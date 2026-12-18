@@ -270,6 +270,29 @@ void httpview_page_destroy(http_page *p) {
 /* 标签条                                                                    */
 /* ------------------------------------------------------------------------ */
 
+/* 标签标题：已收藏且命名过的请求页显示收藏名称，否则按方法 + 主机/路径生成。
+ * 名称里的 '#' 换成空格，避免破坏 doc_tabs 的 "##r<id>" 键分隔。 */
+static void hv_tab_title(const http_page *p, const hv_request *r, char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = 0;
+    int fi = r ? hv_store_find_id(&p->store, r->fav_id) : -1;
+    if (fi >= 0 && p->store.favs[fi].name[0]) {
+        snprintf(out, cap, "%s", p->store.favs[fi].name);
+        for (char *s = out; *s; s++) {
+            if (*s == '#' || *s == '\r' || *s == '\n' || *s == '\t') *s = ' ';
+        }
+        size_t n = strlen(out);
+        if (n > 48) {
+            size_t cut = 48;
+            while (cut > 0 && ((unsigned char)out[cut] & 0xC0) == 0x80) cut--;
+            out[cut] = 0;
+            strncat(out, "…", cap - strlen(out) - 1);
+        }
+    } else if (r) {
+        hv_request_label(r, out, cap);
+    }
+}
+
 static void hv_draw_doc_tabs(cui_ctx *ui, http_page *p) {
     hv_tab_sync(p);
     if (p->tab_count <= 0) {
@@ -289,7 +312,7 @@ static void hv_draw_doc_tabs(cui_ctx *ui, http_page *p) {
             tabs[n].no_close = true;
         } else if (s < HV_MAX_TABS && p->slots[s].used) {
             hv_request *r = &p->slots[s];
-            hv_request_label(r, titles[n], sizeof titles[n]);
+            hv_tab_title(p, r, titles[n], sizeof titles[n]);
             size_t l = strlen(titles[n]);
             snprintf(titles[n] + l, sizeof titles[n] - l, "##r%llu", (unsigned long long)r->id);
             tabs[n].title = titles[n];

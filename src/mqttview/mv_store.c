@@ -11,7 +11,7 @@
  *        "next_id": 3,
  *        "selected": 0,
  *        "sessions": [
- *          { "id": 1, "name": "mqtt://127.0.0.1:1883",
+ *          { "id": 1, "name": "生产 Broker",
  *            "saved_at": "2026-12-17 18:40:00",
  *            "config": { "scheme": 0, "address": "127.0.0.1:1883", ... } }
  *        ]
@@ -368,7 +368,25 @@ static void mv_fmt_saved_at(char *out, size_t cap) {
              st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
 }
 
-int mv_store_upsert(mv_store *st, int *fav_id, const mv_cfg *cfg) {
+static void mv_fav_auto_name(const mv_cfg *cfg, char *out, size_t cap) {
+    snprintf(out, cap, "%s%s", mv_scheme_name(cfg->scheme), cfg->address);
+}
+
+/* 去掉收藏名称首尾空白（ASCII 空白）；全空白视为未命名。 */
+static void mv_fav_clean_name(const char *src, char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = 0;
+    if (!src) return;
+    while (*src == ' ' || *src == '\t' || *src == '\r' || *src == '\n') src++;
+    size_t n = strlen(src);
+    while (n && (src[n - 1] == ' ' || src[n - 1] == '\t' ||
+                 src[n - 1] == '\r' || src[n - 1] == '\n')) n--;
+    if (n >= cap) n = cap - 1;
+    memcpy(out, src, n);
+    out[n] = 0;
+}
+
+int mv_store_upsert(mv_store *st, int *fav_id, const mv_cfg *cfg, const char *name) {
     if (!st || !cfg) return -1;
     int idx = (fav_id && *fav_id > 0) ? mv_store_find_id(st, *fav_id) : -1;
     if (idx < 0) {
@@ -384,7 +402,8 @@ int mv_store_upsert(mv_store *st, int *fav_id, const mv_cfg *cfg) {
             }
         }
     }
-    if (idx < 0) {
+    bool is_new = idx < 0;
+    if (is_new) {
         if (st->fav_count >= MV_MAX_FAVS) return -1;
         idx = st->fav_count++;
         mv_fav *f = &st->favs[idx];
@@ -396,7 +415,14 @@ int mv_store_upsert(mv_store *st, int *fav_id, const mv_cfg *cfg) {
     mv_fav *f = &st->favs[idx];
     f->cfg = *cfg;
     mv_cfg_apply_defaults(&f->cfg);
-    snprintf(f->name, sizeof f->name, "%s%s", mv_scheme_name(f->cfg.scheme), f->cfg.address);
+    char clean[MV_NAME_CAP];
+    mv_fav_clean_name(name, clean, sizeof clean);
+    if (clean[0]) {
+        snprintf(f->name, sizeof f->name, "%s", clean);
+    } else if (is_new || !f->name[0]) {
+        /* 自动保存（连接成功）或旧记录没有名称：用「协议+地址」兜底，不覆盖已有命名 */
+        mv_fav_auto_name(&f->cfg, f->name, sizeof f->name);
+    }
     mv_fmt_saved_at(f->saved_at, sizeof f->saved_at);
     st->selected = idx;
     return idx;

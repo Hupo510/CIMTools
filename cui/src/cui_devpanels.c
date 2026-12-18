@@ -899,7 +899,7 @@ cui_api_explorer_result cui_api_explorer_ex(cui_ctx *ui, const char *id_str, con
         for (int j = i; j < count; j++) {
             if (done[j] || strcmp(cui__ax_tag(&eps[j]), tag)) continue;
             done[j] = true;
-            if (s->query[0] && !cui__contains_ci(eps[j].path ? eps[j].path : "", s->query) && !cui__contains_ci(eps[j].summary ? eps[j].summary : "", s->query)) continue;
+            if (s->query[0] && !cui__contains_ci(eps[j].path ? eps[j].path : "", s->query) && !cui__contains_ci(eps[j].summary ? eps[j].summary : "", s->query) && !cui__contains_ci(eps[j].note ? eps[j].note : "", s->query)) continue;
             order[no++] = j;
         }
     }
@@ -1004,6 +1004,12 @@ cui_api_explorer_result cui_api_explorer_ex(cui_ctx *ui, const char *id_str, con
             memset(&bo, 0, sizeof bo);
             bo.tone = CUI_TONE_WARNING; bo.size = CUI_SIZE_SM;
             cui_badge_ex(ui, "Deprecated", &bo);
+        }
+        if (ep->note && ep->note[0]) {
+            /* 行尾附注：摘要占满剩余宽度，附注贴右缘 */
+            int nt = cui__text_node(ui, ep->note, -1, CUI_FONT_BODY, fx, CUI_C(ui, TEXT_SECONDARY), false);
+            ui->nodes[nt].flags |= CUI_NF_CLIP;
+            ui->nodes[nt].max_w = 220.0f;
         }
         cui__close(ui);
         if (is_sel && s->scroll_to_sel) { if (scrolls) cui__scroll_reveal(ui, scroll_id, rid); s->scroll_to_sel = false; }

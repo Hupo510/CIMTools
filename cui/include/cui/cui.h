@@ -4911,7 +4911,7 @@ CUI_API cui_feature_flags_result cui_feature_flags_ex(cui_ctx *ui, const char *i
 /* ---- API 浏览器 ---- */
 
 /* 按标签分组的端点，各带其方法、路径（参数被标记）和摘要；已弃用的加删除线。
- * 点击可展开端点的参数和一个 Try it 按钮。一个字段按路径或摘要过滤。
+ * 点击可展开端点的参数和一个 Try it 按钮。一个字段按路径、摘要或附注过滤。
  * Up 和 Down 移动，Enter 打开。 */
 typedef struct cui_api_param {
     const char *name;          /* 参数的名称，使用代码字体 */
@@ -4928,6 +4928,7 @@ typedef struct cui_api_endpoint {
     bool deprecated;                 /* 加删除线并弱化，附 "Deprecated" 徽标 */
     const cui_api_param *params;     /* 端点展开时列出的参数；可为 `NULL` */
     int param_count;                 /* `params` 的数量 */
+    const char *note;                /* 行尾右对齐的附注（例如收藏名称）；可为 `NULL` */
 } cui_api_endpoint;
 typedef struct cui_api_explorer_opts {
     int _;

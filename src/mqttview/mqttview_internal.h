@@ -147,6 +147,9 @@ typedef struct mv_session {
     mv_cfg cfg;
 
     int fav_id;                          /* 0 = 尚未收藏 */
+    char fav_name[MV_NAME_CAP];          /* 收藏命名弹层：名称输入框 */
+    unsigned fav_dlg_gen;                /* 命名弹层每次打开 +1，换新输入框 id 以重新 autofocus */
+    bool fav_focus;                      /* 弹层刚打开那帧让输入框抢焦点 */
     bool cfg_dirty;                      /* 收藏后改过配置，提示可更新 */
 
     bool params_open;                    /* MQTT 参数卡片展开状态 */
@@ -254,7 +257,9 @@ void mv_store_init(mv_store *st);
 bool mv_store_load(mv_store *st);
 bool mv_store_save(mv_store *st);
 int mv_store_find_id(const mv_store *st, int id);
-int mv_store_upsert(mv_store *st, int *fav_id, const mv_cfg *cfg);
+/* name 非空时作为收藏名称写入（去首尾空白）；为 NULL 时更新已有收藏保留原名，
+ * 新增收藏则使用默认名「协议+地址」。 */
+int mv_store_upsert(mv_store *st, int *fav_id, const mv_cfg *cfg, const char *name);
 void mv_store_remove(mv_store *st, int idx);
 void mv_cfg_apply_defaults(mv_cfg *c);
 

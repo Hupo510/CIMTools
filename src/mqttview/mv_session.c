@@ -342,7 +342,7 @@ void mv_session_on_event(void *user, mqttx_conn *conn, const mqttx_event *ev) {
                 s->params_open = false;          /* 连接成功后自动收起参数卡片 */
                 {
                     bool was_new = (s->fav_id == 0 || mv_store_find_id(&p->store, s->fav_id) < 0);
-                    int idx = mv_store_upsert(&p->store, &s->fav_id, &s->cfg);
+                    int idx = mv_store_upsert(&p->store, &s->fav_id, &s->cfg, NULL);
                     if (idx >= 0) {
                         s->cfg_dirty = false;
                         mv_store_save(&p->store);
@@ -1180,6 +1180,8 @@ static void mv_draw_msgs_panel(cui_ctx *ui, mqtt_page *p, mv_session *s) {
 /* 标题栏连接行（嵌在 MQTT 参数卡片标题栏里，与齿轮/箭头同一行）                 */
 /* ------------------------------------------------------------------------ */
 
+static int mv_fav_dialog(cui_ctx *ui, mqtt_page *p, mv_session *s);
+
 void mv_conn_header(cui_ctx *ui, void *user) {
     mv_session *s = (mv_session *)user;
     if (!ui || !s || !s->page) return;
@@ -1230,29 +1232,97 @@ void mv_conn_header(cui_ctx *ui, void *user) {
     }
     if (cui_icon_button(ui, CUI_ICON_BOOKMARK,
                         .tooltip = s->fav_id > 0
-                                       ? (s->cfg_dirty ? "更新收藏会话" : "已收藏（点击更新）")
+                                       ? (s->cfg_dirty ? "重命名/更新收藏会话" : "已收藏（点击重命名/更新）")
                                        : "收藏当前会话",
                         .selected = s->fav_id > 0,
                         .variant = CUI_BUTTON_OUTLINE)) {
         if (!c->address[0]) {
             cui_toast(ui, "请先填写服务器地址再收藏", .tone = CUI_TONE_WARNING);
         } else {
-            int old = s->fav_id;
-            int idx = mv_store_upsert(&p->store, &s->fav_id, c);
-            if (idx >= 0) {
-                s->cfg_dirty = false;
-                mv_store_save(&p->store);
-                cui_toast(ui, old > 0 ? "已更新收藏会话" : "已收藏当前会话",
-                          .tone = CUI_TONE_SUCCESS,
-                          .description = s->fav_id > 0 && p->store.fav_count > 0
-                                             ? p->store.favs[idx].name : NULL);
-            } else {
-                s->fav_id = old;
-                cui_toast(ui, "收藏失败：最多保存 64 个会话",
-                          .tone = CUI_TONE_DANGER);
+            char dlg_id[96];
+            mv_pid(s, "favdlg", dlg_id, sizeof dlg_id);
+            if (!cui_popover_is_open(ui, dlg_id)) {
+                /* 新收藏留空让用户命名；更新已有收藏时带出当前名称 */
+                int fi = mv_store_find_id(&p->store, s->fav_id);
+                if (fi >= 0) mv_str_copy(s->fav_name, sizeof s->fav_name, p->store.favs[fi].name);
+                else s->fav_name[0] = 0;
+                s->fav_dlg_gen++;
+                s->fav_focus = true;
+            }
+            cui_popover_toggle(ui, dlg_id);
+        }
+    }
+    {
+        /* 紧跟星标：弹层锚点就是它。关闭与保存写在弹层作用域之外 */
+        char dlg_id[96];
+        mv_pid(s, "favdlg", dlg_id, sizeof dlg_id);
+        int fav_act = mv_fav_dialog(ui, p, s);
+        if (fav_act) {
+            cui_popover_close(ui, dlg_id);
+            if (fav_act == 1) {
+                int old = s->fav_id;
+                int idx = mv_store_upsert(&p->store, &s->fav_id, c, s->fav_name);
+                if (idx >= 0) {
+                    s->cfg_dirty = false;
+                    mv_str_copy(s->fav_name, sizeof s->fav_name, p->store.favs[idx].name);
+                    mv_store_save(&p->store);
+                    cui_toast(ui, old > 0 ? "已更新收藏会话" : "已收藏当前会话",
+                              .tone = CUI_TONE_SUCCESS,
+                              .description = p->store.favs[idx].name);
+                } else {
+                    s->fav_id = old;
+                    cui_toast(ui, "收藏失败：最多保存 64 个会话",
+                              .tone = CUI_TONE_DANGER);
+                }
             }
         }
     }
+}
+
+static bool mv_has_word(const char *s) {
+    for (; s && *s; s++) {
+        if (*s != ' ' && *s != '\t' && *s != '\r' && *s != '\n') return true;
+    }
+    return false;
+}
+
+/* 收藏会话命名弹层（对照串口页收藏）：星标打开，输入名称后保存。
+ * 返回 0 = 未操作，1 = 保存，2 = 取消；关闭弹层留给调用方（弹层作用域内
+ * cui_popover_close 用同一字符串算出的 id 不同，关不掉）。 */
+static int mv_fav_dialog(cui_ctx *ui, mqtt_page *p, mv_session *s) {
+    int act = 0;
+    char dlg_id[96], in_id[112], line[340];
+    mv_pid(s, "favdlg", dlg_id, sizeof dlg_id);
+    /* 输入框 id 带打开代数：CUI 的 autofocus 只在控件首次建立状态时生效，
+     * 每次重新打开用新 id 才能再次自动聚焦。 */
+    snprintf(in_id, sizeof in_id, "%s.name.%u", dlg_id, s->fav_dlg_gen);
+    bool updating = mv_store_find_id(&p->store, s->fav_id) >= 0;
+    snprintf(line, sizeof line, "%s%s", mv_scheme_name(s->cfg.scheme), s->cfg.address);
+    cui_popover(ui, dlg_id, .placement = CUI_PLACE_BOTTOM_END, .width = 340) {
+        cui_column(ui, .width = CUI_FILL, .gap = 10) {
+            cui_column(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 2) {
+                cui_text(ui, updating ? "更新收藏名称" : "收藏当前会话",
+                         .size = 13, .color = CUI_COLOR_FOREGROUND);
+                cui_text(ui, line, .size = 11, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
+            }
+            int r = cui_input(ui, in_id, s->fav_name, sizeof s->fav_name,
+                              .placeholder = "给收藏会话起个名称，如「生产 Broker」",
+                              .autofocus = s->fav_focus, .clearable = true);
+            s->fav_focus = false;       /* 只在打开那一帧抢焦点 */
+            bool ok = mv_has_word(s->fav_name);
+            cui_row(ui, .width = CUI_FILL, .height = CUI_FIT,
+                    .justify = CUI_JUSTIFY_END, .gap = 8, .align = CUI_ALIGN_CENTER) {
+                if (cui_button(ui, "取消", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM))
+                    act = 2;
+                if (cui_button(ui, "保存", .variant = CUI_BUTTON_PRIMARY, .size = CUI_SIZE_SM,
+                               .disabled = !ok) ||
+                    ((r & CUI_SUBMITTED) && ok)) {
+                    act = 1;
+                }
+            }
+        }
+    }
+    return act;
 }
 
 /* ------------------------------------------------------------------------ */

@@ -168,9 +168,17 @@ void mqttview_page_destroy(mqtt_page *p) {
 /* 标签条                                                                    */
 /* ------------------------------------------------------------------------ */
 
-static void mv_tab_label(const mv_session *s, char *out, size_t cap) {
+/* 标签标题：已收藏且命名过的会话显示收藏名称，否则用「协议+地址」。
+ * 名称里的 '#' 换成空格，避免破坏 doc_tabs 的 "##s<id>" 键分隔。 */
+static void mv_tab_label(const mqtt_page *p, const mv_session *s, char *out, size_t cap) {
     if (!s || !out || cap == 0) return;
-    if (s->cfg.address[0]) {
+    int fi = p ? mv_store_find_id(&p->store, s->fav_id) : -1;
+    if (fi >= 0 && p->store.favs[fi].name[0]) {
+        snprintf(out, cap, "%s", p->store.favs[fi].name);
+        for (char *c = out; *c; c++) {
+            if (*c == '#' || *c == '\r' || *c == '\n' || *c == '\t') *c = ' ';
+        }
+    } else if (s->cfg.address[0]) {
         snprintf(out, cap, "%s%s", mv_scheme_name(s->cfg.scheme), s->cfg.address);
     } else {
         snprintf(out, cap, "新会话");
@@ -205,7 +213,7 @@ static void mv_draw_doc_tabs(cui_ctx *ui, mqtt_page *p) {
             tabs[n].no_close = true;
         } else if (s < MV_MAX_TABS && p->slots[s].used) {
             mv_session *sess = &p->slots[s];
-            mv_tab_label(sess, titles[n], sizeof titles[n]);
+            mv_tab_label(p, sess, titles[n], sizeof titles[n]);
             size_t l = strlen(titles[n]);
             snprintf(titles[n] + l, sizeof titles[n] - l, "##s%llu", (unsigned long long)sess->id);
             snprintf(tips[n], sizeof tips[n], "%s%s（%s · MQTT %s）",

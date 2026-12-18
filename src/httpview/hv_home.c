@@ -96,6 +96,8 @@ static int hv_home_build_endpoints(http_page *p) {
         }
         const char *tag = f->tag[0] ? f->tag : (host[0] ? host : "通用");
         hv_str_copy(p->home_ep_tag[i], sizeof p->home_ep_tag[i], tag);
+        /* 收藏名称：条目行尾右对齐显示（用户可命名，见请求页星标弹层） */
+        hv_str_copy(p->home_ep_name[i], sizeof p->home_ep_name[i], f->name);
 
         int pc = 0;
         /* 路径参数：/users/{id} 里的 {id} */
@@ -137,6 +139,7 @@ static int hv_home_build_endpoints(http_page *p) {
         ep->deprecated = false;
         ep->params = p->home_ep_params[i];
         ep->param_count = pc;
+        ep->note = p->home_ep_name[i][0] ? p->home_ep_name[i] : NULL;
     }
     return n;
 }

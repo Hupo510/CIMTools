@@ -915,15 +915,70 @@ static void hv_draw_options_tab(cui_ctx *ui, hv_request *req) {
 /* 收藏                                                                      */
 /* ------------------------------------------------------------------------ */
 
+static bool hv_has_word(const char *s) {
+    for (; s && *s; s++) {
+        if (*s != ' ' && *s != '\t' && *s != '\r' && *s != '\n') return true;
+    }
+    return false;
+}
+
+/* 收藏名称输入弹层。与串口页收藏一致：星标打开弹层，输入名称后保存。
+ * 返回 0 = 未操作，1 = 保存，2 = 取消；关闭弹层留给调用方（弹层作用域内
+ * cui_popover_close 用同一字符串算出的 id 不同，关不掉）。 */
+static int hv_fav_dialog(cui_ctx *ui, http_page *p, hv_request *req) {
+    int act = 0;
+    char dlg_id[96], in_id[112], line[192];
+    hv_rid(dlg_id, sizeof dlg_id, req, "favdlg");
+    /* 输入框 id 带打开代数：CUI 的 autofocus 只在控件首次建立状态时生效，
+     * 每次重新打开用新 id 才能再次自动聚焦。 */
+    snprintf(in_id, sizeof in_id, "%s.name.%u", dlg_id, req->fav_dlg_gen);
+    bool updating = hv_store_find_id(&p->store, req->fav_id) >= 0;
+    hv_request_label(req, line, sizeof line);
+    cui_popover(ui, dlg_id, .placement = CUI_PLACE_BOTTOM_END, .width = 340) {
+        cui_column(ui, .width = CUI_FILL, .gap = 10) {
+            cui_column(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 2) {
+                cui_text(ui, updating ? "更新收藏名称" : "收藏当前接口",
+                         .size = 13, .color = CUI_COLOR_FOREGROUND);
+                cui_text(ui, line, .size = 11, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
+            }
+            int r = cui_input(ui, in_id, req->fav_name, sizeof req->fav_name,
+                              .placeholder = "给收藏起个名称，如「获取订单列表」",
+                              .autofocus = req->fav_focus, .clearable = true);
+            req->fav_focus = false;       /* 只在打开那一帧抢焦点 */
+            bool ok = hv_has_word(req->fav_name);
+            cui_row(ui, .width = CUI_FILL, .height = CUI_FIT,
+                    .justify = CUI_JUSTIFY_END, .gap = 8, .align = CUI_ALIGN_CENTER) {
+                if (cui_button(ui, "取消", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM))
+                    act = 2;
+                if (cui_button(ui, "保存", .variant = CUI_BUTTON_PRIMARY, .size = CUI_SIZE_SM,
+                               .disabled = !ok) ||
+                    ((r & CUI_SUBMITTED) && ok)) {
+                    act = 1;
+                }
+            }
+        }
+    }
+    return act;
+}
+
 static void hv_bookmark_request(cui_ctx *ui, http_page *p, hv_request *req) {
     if (!req->spec.url[0]) {
         cui_toast(ui, "请先填写请求 URL 再收藏", .tone = CUI_TONE_WARNING);
         return;
     }
+    char name[128];
+    snprintf(name, sizeof name, "%s", req->fav_name);
+    char *s = name;
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+    size_t len = strlen(s);
+    while (len && (s[len - 1] == ' ' || s[len - 1] == '\t' ||
+                   s[len - 1] == '\r' || s[len - 1] == '\n')) s[--len] = 0;
+    if (!len) return;
+    snprintf(req->fav_name, sizeof req->fav_name, "%s", s);   /* 提示与回显用去空白后的名称 */
     bool updating = hv_store_find_id(&p->store, req->fav_id) >= 0;
-    char name[128], tag[64];
-    hv_auto_name_tag(&req->spec, name, sizeof name, tag, sizeof tag);
-    int idx = hv_store_update_or_add(&p->store, &req->fav_id, &req->spec, name, tag);
+    char auto_name[128], tag[64];
+    hv_auto_name_tag(&req->spec, auto_name, sizeof auto_name, tag, sizeof tag);
+    int idx = hv_store_update_or_add(&p->store, &req->fav_id, &req->spec, s, tag);
     if (idx < 0) {
         cui_toast(ui, "收藏失败：request.json 最多保存 64 个收藏", .tone = CUI_TONE_DANGER);
         return;
@@ -932,7 +987,7 @@ static void hv_bookmark_request(cui_ctx *ui, http_page *p, hv_request *req) {
     p->store_dirty = false;
     cui_toast(ui, updating ? "已更新收藏" : "已收藏当前接口",
               .tone = CUI_TONE_SUCCESS,
-              .description = p->store.err[0] ? p->store.err : "已保存到 request.json");
+              .description = p->store.err[0] ? p->store.err : s);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1004,10 +1059,36 @@ void hv_draw_request(cui_ctx *ui, http_page *p, int slot) {
                     else if (rb.cancel) hv_req_cancel(p, req);
                 }
                 if (cui_icon_button(ui, CUI_ICON_BOOKMARK,
-                                    .tooltip = req->fav_id > 0 ? "更新收藏" : "收藏当前接口",
+                                    .tooltip = req->fav_id > 0 ? "重命名/更新收藏" : "收藏当前接口",
                                     .selected = req->fav_id > 0,
                                     .variant = CUI_BUTTON_OUTLINE)) {
-                    hv_bookmark_request(ui, p, req);
+                    if (!req->spec.url[0]) {
+                        cui_toast(ui, "请先填写请求 URL 再收藏", .tone = CUI_TONE_WARNING);
+                    } else {
+                        char dlg_id[96];
+                        hv_rid(dlg_id, sizeof dlg_id, req, "favdlg");
+                        if (!cui_popover_is_open(ui, dlg_id)) {
+                            /* 新收藏留空让用户命名；更新已有收藏时带出当前名称 */
+                            int fi = hv_store_find_id(&p->store, req->fav_id);
+                            if (fi >= 0)
+                                hv_str_copy(req->fav_name, sizeof req->fav_name, p->store.favs[fi].name);
+                            else
+                                req->fav_name[0] = 0;
+                            req->fav_dlg_gen++;
+                            req->fav_focus = true;
+                        }
+                        cui_popover_toggle(ui, dlg_id);
+                    }
+                }
+                {
+                    /* 紧跟星标：弹层锚点就是它。关闭与保存写在弹层作用域之外 */
+                    char dlg_id[96];
+                    hv_rid(dlg_id, sizeof dlg_id, req, "favdlg");
+                    int fav_act = hv_fav_dialog(ui, p, req);
+                    if (fav_act) {
+                        cui_popover_close(ui, dlg_id);
+                        if (fav_act == 1) hv_bookmark_request(ui, p, req);
+                    }
                 }
             }
         }
