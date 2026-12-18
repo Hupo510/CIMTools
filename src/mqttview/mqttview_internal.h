@@ -41,7 +41,7 @@
 #define MV_USER_CAP         128
 #define MV_PASS_CAP         128
 #define MV_ALPN_CAP         128
-#define MV_FILE_CAP         520
+#define MV_FILE_CAP         1024
 #define MV_TOPIC_CAP        256
 #define MV_WILL_CAP         8192
 #define MV_SEND_CAP         (64 * 1024)
@@ -173,8 +173,6 @@ typedef struct mv_session {
     int send_qos;
     bool send_retain;
 
-    /* 文件选择器 */
-    bool pick_ca, pick_cert, pick_key;
 } mv_session;
 
 static inline bool mv_session_is_active(const mv_session *s) {

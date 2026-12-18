@@ -2,7 +2,9 @@
  *  mv_params.c —— MQTT 会话参数卡片（cui_expandable_card + 四个参数页签）
  * ----------------------------------------------------------------------------
  *  基础：Client ID / 用户名 / 密码 / SSL/TLS / SSL 安全 / ALPN / 证书类型
- *        （自签名证书时附 CA 证书、客户端证书、客户端私钥文件选择）
+ *        （自签名证书时附 CA 证书、客户端证书、客户端私钥；点文件夹按钮直接调
+ *         cui_app_file_dialog → Windows 原生 GetOpenFileNameW 选择 PEM 文件，
+ *         不用 CUI 内置 cui_file_picker）
  *  高级：MQTT 版本 / 连接超时时长 / Keep Alive / 自动重连 / 重连周期 /
  *        Clean Start / 会话过期时间 / 接收最大值 / 最大数据包大小 /
  *        主题别名最大值 / 请求响应信息 / 请求失败信息
@@ -17,6 +19,7 @@
  * ==========================================================================*/
 #include "mqttview_internal.h"
 
+#include <cui/cui_app.h>
 #include <math.h>
 
 static void mv_pid(const mv_session *s, const char *name, char *out, size_t cap) {
@@ -123,9 +126,14 @@ static void mv_row_textarea(cui_ctx *ui, float lw, const char *id, const char *l
     }
 }
 
+/* 证书文件行：文件夹按钮直接弹 Windows 系统文件对话框（GetOpenFileNameW）。
+ * CUI 内置 cui_file_picker 是页面内浏览面板，在本页滚动/模态场景下不能正常
+ * 选文件，因此不用它。filter 是 cui_app_file_dialog 约定的分号分隔扩展名
+ * （如 "pem;crt;cer"），平台层会补上「所有文件 *.*」。 */
 static void mv_row_file(cui_ctx *ui, float lw, const char *id, const char *label,
                         const char *placeholder, char *buf, size_t cap, bool disabled,
-                        bool *pick_open, const char *dlg_title, const char *filter) {
+                        const char *dlg_title, const char *filter) {
+    bool picked = false;
     cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = MV_LBL_GAP, .align = CUI_ALIGN_CENTER) {
         mv_label(ui, lw, label);
         cui_box(ui, .width = CUI_GROW(1), .height = CUI_FIT) {
@@ -133,18 +141,25 @@ static void mv_row_file(cui_ctx *ui, float lw, const char *id, const char *label
                       .width = CUI_FILL);
         }
         /* 图标按钮的 ID 由 tooltip/图标推导：三行文件选择器会撞同一 ID，
-         * 用各自输入框的 id 压一层作用域，保证点哪行开的是哪行的选择器。 */
+         * 用各自输入框的 id 压一层作用域，保证点哪行开的是哪行的对话框。 */
         cui_push_id(ui, id);
-        bool picked = cui_icon_button(ui, CUI_ICON_FOLDER_OPEN, .tooltip = "选择文件",
-                                      .disabled = disabled, .variant = CUI_BUTTON_OUTLINE);
+        picked = cui_icon_button(ui, CUI_ICON_FOLDER_OPEN, .tooltip = "选择文件",
+                                 .disabled = disabled, .variant = CUI_BUTTON_OUTLINE);
         cui_pop_id(ui);
-        if (picked) {
-            if (pick_open) *pick_open = true;
-        }
     }
-    if (pick_open && cui_file_picker(ui, id, pick_open, buf, cap,
-                                     .title = dlg_title, .filter = filter)) {
-        /* 选择完成，buf 已由组件写入 */
+    if (picked && !disabled) {
+        cui_file_dialog_opts o;
+        memset(&o, 0, sizeof o);
+        o.kind = CUI_FILE_OPEN;
+        o.title = dlg_title;
+        o.filter_name = "证书文件";
+        o.filter = filter;
+        char out[MV_FILE_CAP];
+        out[0] = 0;
+        /* app 传 NULL：平台层取当前应用并释放对话框期间过期的输入状态 */
+        if (cui_app_file_dialog(NULL, &o, out, (int)sizeof out) && out[0]) {
+            mv_str_copy(buf, cap, out);
+        }
     }
 }
 
@@ -216,16 +231,16 @@ static void mv_tab_basic(cui_ctx *ui, mv_session *s) {
                 .min_column_width = 240, .gap = 12, .align = CUI_ALIGN_STRETCH) {
             mv_pid(s, "b.ca", id, sizeof id);
             mv_row_file(ui, lw, id, "CA 证书", "CA 证书 PEM 路径，如 C:\\certs\\ca.pem",
-                        c->ca_file, sizeof c->ca_file, dis, &s->pick_ca,
-                        "选择 CA 证书", "*.pem;*.crt;*.cer;*.der");
+                        c->ca_file, sizeof c->ca_file, dis,
+                        "选择 CA 证书", "pem;crt;cer;der");
             mv_pid(s, "b.cert", id, sizeof id);
             mv_row_file(ui, lw, id, "客户端证书", "客户端证书 PEM 路径（可选）",
-                        c->cert_file, sizeof c->cert_file, dis, &s->pick_cert,
-                        "选择客户端证书", "*.pem;*.crt;*.cer");
+                        c->cert_file, sizeof c->cert_file, dis,
+                        "选择客户端证书", "pem;crt;cer");
             mv_pid(s, "b.key", id, sizeof id);
             mv_row_file(ui, lw, id, "客户端私钥", "客户端私钥 PEM 路径（可选）",
-                        c->key_file, sizeof c->key_file, dis, &s->pick_key,
-                        "选择客户端私钥", "*.pem;*.key");
+                        c->key_file, sizeof c->key_file, dis,
+                        "选择客户端私钥", "pem;key");
         }
     }
 }

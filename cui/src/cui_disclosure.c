@@ -197,8 +197,8 @@ bool cui_expandable_card_begin(cui_ctx *ui, const char *title, bool *open, const
     cui__open(ui, wrap);
     int head = cui__node_new(ui, id);
     cui_node *hn = &ui->nodes[head];
-    hn->dir = CUI_ROW; hn->align = CUI_ALIGN_CENTER; hn->gap = o->header ? 8 : 6;
-    hn->pad[0] = hn->pad[2] = o->header ? 4 : 6; hn->pad[1] = hn->pad[3] = 12;
+    hn->dir = CUI_ROW; hn->align = CUI_ALIGN_CENTER; hn->gap = o->header ? 8.f : 6.f;
+    hn->pad[0] = hn->pad[2] = o->header ? 4.f : 6.f; hn->pad[1] = hn->pad[3] = 12;
     hn->w = CUI_FILL;
     hn->bg = cui_alpha(CUI_C(ui, HOVER), st->hover * 0.6f);
     cui__mark_interactive(ui, head, CUI_IF_FOCUSABLE);
@@ -217,7 +217,7 @@ bool cui_expandable_card_begin(cui_ctx *ui, const char *title, bool *open, const
      * 这样标题栏始终只有一行文字高，不会因说明变长被撑高。 */
     int col = cui__node_new(ui, 0);
     ui->nodes[col].dir = CUI_ROW; ui->nodes[col].align = CUI_ALIGN_CENTER;
-    ui->nodes[col].w = CUI_FILL; ui->nodes[col].gap = o->header ? 8 : 6;
+    ui->nodes[col].w = CUI_FILL; ui->nodes[col].gap = o->header ? 8.f : 6.f;
     cui__open(ui, col);
     if (o->header) {
         o->header(ui, o->header_user);

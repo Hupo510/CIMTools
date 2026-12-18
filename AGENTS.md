@@ -1065,8 +1065,12 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   内容少时不留大块空白、超出上限才内部滚动）：
   * 基础：Client ID / 用户名 / 密码 / ALPN（非 TLS 禁用）/ SSL/TLS 开关（与协议联动：
     勾选后 `scheme ^= 1`，mqtt↔mqtts、ws↔wss）/ SSL 安全（`verify`）/ 证书类型（服务器证书 ·
-    自签名证书）；自签名时追加 CA 证书、客户端证书、客户端私钥三个文件框，右侧
-    `cui_file_picker` 选择，证书与私钥必须成对否则连接前校验报错。
+    自签名证书）；自签名时追加 CA 证书、客户端证书、客户端私钥三个文件框，右侧文件夹
+    图标按钮直接调 `cui_app_file_dialog(NULL, {kind=CUI_FILE_OPEN, title, filter_name="证书文件",
+    filter="pem;crt;cer;der" 等})` → Windows 原生 `GetOpenFileNameW`（不用页面内
+    `cui_file_picker`，它在滚动/模态参数卡片里不能正常选文件）；返回的 UTF-8 路径写入
+    `ca_file/cert_file/key_file`（`MV_FILE_CAP` 1024），取消保持原值；证书与私钥必须成对
+    否则连接前校验报错。
   * 高级：MQTT 版本（3.1 / 3.1.1 / 5.0）、连接超时时长（秒）、Keep Alive、自动重连、重连
     周期（ms）、Clean Start、会话过期时间、接收最大值、最大数据包大小、主题别名最大值、
     请求响应信息、请求失败信息；MQTT 5.0 专属项在 3.x 下禁用并给提示。
