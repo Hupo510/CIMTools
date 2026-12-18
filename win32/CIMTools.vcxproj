@@ -161,6 +161,7 @@
     <ClCompile Include="..\src\httpview\hv_response.c" />
     <ClCompile Include="..\src\httpview\hv_store.c" />
     <ClCompile Include="..\src\httpview\hv_ws.c" />
+    <ClCompile Include="..\src\mqttview\mv_codec.c" />
     <ClCompile Include="..\src\mqttview\mv_common.c" />
     <ClCompile Include="..\src\mqttview\mv_home.c" />
     <ClCompile Include="..\src\mqttview\mv_page.c" />
@@ -230,6 +231,7 @@
     <ClCompile Include="..\widget\cui_sidenav.c" />
     <ClCompile Include="..\widget\cui_status_ext.c" />
     <ClCompile Include="..\widget\cui_path_select.c" />
+    <ClCompile Include="..\widget\cui_history_input.c" />
     <ClCompile Include="..\widget\cui_logview_store.c" />
     <ClCompile Include="..\widget\cui_logview_scan.c" />
     <ClCompile Include="..\widget\cui_logview_layout.c" />
@@ -386,6 +388,7 @@
     <ClInclude Include="..\widget\cui_sidenav.h" />
     <ClInclude Include="..\widget\cui_status_ext.h" />
     <ClInclude Include="..\widget\cui_path_select.h" />
+    <ClInclude Include="..\widget\cui_history_input.h" />
     <ClInclude Include="..\widget\cui_logview.h" />
     <ClInclude Include="..\widget\cui_logview_internal.h" />
     <ClInclude Include="..\src\logview.h" />

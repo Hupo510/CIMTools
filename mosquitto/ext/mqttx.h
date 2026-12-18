@@ -72,6 +72,22 @@ typedef struct mqttx_opts {
     int         user_prop_count;
 } mqttx_opts;
 
+/* MQTT 5.0 PUBLISH 属性（对应 MQTTX 的发布 Meta）。所有字符串/数组在调用时深拷贝；
+ * 数值留空约定：payload_format_indicator = -1、message_expiry_interval = 0、
+ * topic_alias = 0、subscription_identifier = 0 表示不发送该属性。 */
+typedef struct mqttx_pub_props {
+    const mqttx_prop *user_props;
+    int         user_prop_count;
+    const char *content_type;              /* UTF-8 字符串，NULL/空 = 不发送 */
+    const char *response_topic;            /* 响应主题，NULL/空 = 不发送 */
+    const char *correlation_data;          /* 关联数据（按 UTF-8 字节写入），NULL/空 = 不发送 */
+    int         payload_format_indicator;  /* -1 = 不发送；0/1 发送字节属性 */
+    uint32_t    message_expiry_interval;   /* 0 = 不发送；其余为秒 */
+    int         topic_alias;               /* 0 = 不发送；1..65535 */
+    uint32_t    subscription_identifier;   /* 0 = 不发送；1..268435455 */
+} mqttx_pub_props;
+
+
 enum mqttx_event_type {
     MQTX_EV_CONNECTED = 1,      /* status = CONNACK 返回码（0 成功） */
     MQTX_EV_DISCONNECTED,       /* status = 0（用户断开）或错误码；err 说明 */
@@ -110,6 +126,9 @@ void mqttx_client_free(mqttx_client *c);
 /* 新建连接（立即投递 CONNECT 作业，事件异步回来）。失败返回 NULL。 */
 mqttx_conn *mqttx_connect(mqttx_client *c, const mqttx_opts *opts,
                           mqttx_event_fn cb, void *user);
+/* MQTT 5.0 发布（可带 PUBLISH 属性）。topic 允许为空串但此时必须给 topic_alias。 */
+bool mqttx_publish_v5(mqttx_conn *conn, const char *topic, const void *payload,
+                      size_t len, int qos, bool retain, const mqttx_pub_props *props);
 bool mqttx_publish(mqttx_conn *conn, const char *topic, const void *payload,
                    size_t len, int qos, bool retain);
 bool mqttx_subscribe(mqttx_conn *conn, const char *topic, int qos);

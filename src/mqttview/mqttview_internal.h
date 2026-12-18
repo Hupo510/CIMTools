@@ -45,6 +45,8 @@
 #define MV_TOPIC_CAP        256
 #define MV_WILL_CAP         8192
 #define MV_SEND_CAP         (64 * 1024)
+#define MV_MAX_SEND_HIST    20            /* 每会话发布负载历史条数（对照 MQTTX） */
+#define MV_MAX_TOPIC_HIST   12            /* 每会话发布主题历史条数 */
 #define MV_MSG_DATA_MAX     (256 * 1024)
 #define MV_PREVIEW_CAP      640
 #define MV_ERR_CAP          320
@@ -55,6 +57,11 @@
 enum { MV_SCHEME_MQTT = 0, MV_SCHEME_MQTTS, MV_SCHEME_WS, MV_SCHEME_WSS, MV_SCHEME_COUNT };
 /* 证书类型 */
 enum { MV_CERT_SERVER = 0, MV_CERT_SELF = 1, MV_CERT_COUNT };
+/* 发送负载格式（顺序与 MQTTX payloadTypeOptions 一致） */
+enum {
+    MV_FMT_PLAINTEXT = 0, MV_FMT_JSON, MV_FMT_BASE64, MV_FMT_HEX,
+    MV_FMT_CBOR, MV_FMT_MSGPACK, MV_FMT_COUNT
+};
 /* 参数页签 */
 enum { MV_PTAB_BASIC = 0, MV_PTAB_ADVANCED, MV_PTAB_PROPS, MV_PTAB_WILL, MV_PTAB_COUNT };
 /* 会话连接状态 */
@@ -172,6 +179,31 @@ typedef struct mv_session {
     char send_payload[MV_SEND_CAP];
     int send_qos;
     bool send_retain;
+    int send_format;                     /* MV_FMT_* */
+
+    /* 发布 MQTT 5 属性（Meta 悬浮窗，对照 MQTTX MsgPublish） */
+    cui_kv_pair send_props[MV_MAX_USER_PROPS];
+    int send_prop_count;
+    char send_content_type[MV_ID_CAP];
+    bool send_pfi;                       /* 载荷格式指示器（开 = 发送 1） */
+    uint32_t send_expiry;                /* 消息过期时间（秒），0 = 不发送 */
+    int send_topic_alias;                /* 主题别名 0 = 不发送，1..65535 */
+    char send_response_topic[MV_TOPIC_CAP];
+    char send_corr_data[MV_ID_CAP];
+    uint32_t send_sub_id;                /* 订阅标识符 0 = 不发送 */
+
+    /* 发布负载历史（后退 / 前进） */
+    char *send_hist[MV_MAX_SEND_HIST];
+    int send_hist_fmt[MV_MAX_SEND_HIST];
+    int send_hist_count;
+    int send_hist_idx;                   /* 0..count-1；-1 = 无 */
+
+    /* 发布主题历史（主题输入框右侧下拉选择） */
+    char send_topic_hist[MV_MAX_TOPIC_HIST][MV_TOPIC_CAP];
+    int send_topic_hist_count;
+
+    /* 接收消息显示格式（MV_FMT_*；仅影响接收气泡的预览解码） */
+    int recv_format;
 
 } mv_session;
 
@@ -239,6 +271,31 @@ void mv_draw_home(cui_ctx *ui, mqtt_page *p);
 
 /* ---- mv_params.c -------------------------------------------------------- */
 void mv_draw_params_card(cui_ctx *ui, mqtt_page *p, mv_session *s, float win_h);
+/* 参数卡片 / 发送 Meta 共用的紧凑表单行（左标题固定列宽 + 右控件） */
+float mv_labels_max_w(cui_ctx *ui, const char *const *labels, int count);
+void mv_label(cui_ctx *ui, float lw, const char *text);
+bool mv_row_input(cui_ctx *ui, float lw, const char *id, const char *label, char *buf,
+                  size_t cap, const char *placeholder, bool disabled, bool password,
+                  bool clearable);
+bool mv_row_select(cui_ctx *ui, float lw, const char *id, const char *label,
+                   const char *const *items, int count, int *sel, bool disabled);
+bool mv_row_number(cui_ctx *ui, float lw, const char *id, const char *label, double *v,
+                   double min, double max, const char *suffix, int decimals, double step,
+                   bool disabled);
+bool mv_row_switch(cui_ctx *ui, float lw, const char *id, const char *label, bool *value,
+                   bool disabled);
+
+/* ---- mv_codec.c --------------------------------------------------------- */
+const char *mv_payload_format_name(int fmt);
+const char *mv_payload_placeholder(int fmt);
+bool mv_payload_convert(int from, int to, const char *in, char *out, size_t out_cap,
+                        char *err, size_t err_cap);
+bool mv_payload_encode(int fmt, const char *text, unsigned char **out, size_t *out_len,
+                       char *err, size_t err_cap);
+/* 接收显示：按 fmt 解码字节为可读文本（JSON/CBOR/MsgPack 美化 JSON，Base64/Hex 编码回文本）。
+ * 成功返回 malloc 字符串（调用方 free），失败返回 NULL 并在 err 说明。 */
+char *mv_payload_decode_display(int fmt, const unsigned char *data, size_t len,
+                                char *err, size_t err_cap);
 
 /* ---- mv_session.c ------------------------------------------------------- */
 void mv_draw_session(cui_ctx *ui, mqtt_page *p, int slot);

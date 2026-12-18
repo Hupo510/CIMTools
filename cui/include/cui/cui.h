@@ -4401,6 +4401,7 @@ typedef struct cui_kv_editor_opts {
     bool no_toggles;                 /* 不显示复选框：所有键值对均启用 */
     bool no_secrets;                 /* 不显示眼睛按钮 */
     bool read_only;
+    bool no_auto_add;                /* 不自动追加尾部空行：由调用方用「追加」按钮显式增减行 */
     cui_size width;                  /* 默认填充 */
 } cui_kv_editor_opts;
 CUI_API bool cui_kv_editor_ex(cui_ctx *ui, const char *id, cui_kv_pair *pairs, int *count, int capacity, const cui_kv_editor_opts *opts);

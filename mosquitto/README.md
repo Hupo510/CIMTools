@@ -98,6 +98,14 @@ property_mosq / alias_mosq / libmosquitto 等）、`libcommon/` 里客户端需�
   `maximum_packet_size`、`topic_alias_maximum`、`request_response_information` /
   `request_problem_information`（`-1` = 不发送）、`user_props[32]`（User Property 键值对）。
   `protocol == 5` 时走 `mosquitto_connect_bind_async_v5`，否则 `mosquitto_connect_async`。
+* **MQTT 5 发布属性**：`mqttx_publish_v5(conn, topic, payload, len, qos, retain, props)`
+  接收 `mqttx_pub_props`（user_props、content_type、response_topic、correlation_data、
+  payload_format_indicator、message_expiry_interval、topic_alias、subscription_identifier；
+  0 / -1 表示不发送），后台 `MJ_PUBLISH` 深拷贝后在协议 5.0 下用
+  `mosquitto_property_add_*` 组装 `mosquitto_property` 并调 `mosquitto_publish_v5`；
+  非 5.0 携带属性时报错「发布属性需要 MQTT 5.0 协议」；`topic` 允许空串但必须给
+  `topic_alias`（mosquitto 对空 topic + Topic Alias 合法）。原 `mqttx_publish` 保留为无属性
+  版本；`MQTTX_EV_PUBLISHED` 仍回报成功/失败（失败带 `mx_strerror`）。
   mqttx 自己为每个订阅/退订保存 `mid → topic` 映射（各 16 条），`SUBSCRIBED` /
   `UNSUBSCRIBED` 事件带回主题，前端无需按顺序猜。
 

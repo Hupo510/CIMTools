@@ -33,7 +33,7 @@ static void mv_pid(const mv_session *s, const char *name, char *out, size_t cap)
 #define MV_LBL_FONT_SIZE 12.0f
 #define MV_LBL_GAP 8.0f          /* 标题列右缘到控件左缘的间距 */
 
-static float mv_labels_max_w(cui_ctx *ui, const char *const *labels, int count) {
+float mv_labels_max_w(cui_ctx *ui, const char *const *labels, int count) {
     float w = 0.0f;
     for (int i = 0; i < count; i++) {
         if (!labels[i]) continue;
@@ -49,7 +49,7 @@ static float mv_labels_max_w(cui_ctx *ui, const char *const *labels, int count) 
 /* 左标题 + 右控件 的紧凑行                                                    */
 /* ------------------------------------------------------------------------ */
 
-static void mv_label(cui_ctx *ui, float lw, const char *text) {
+void mv_label(cui_ctx *ui, float lw, const char *text) {
     cui_text(ui, text, .size = MV_LBL_FONT_SIZE, .color = CUI_COLOR_TEXT_SECONDARY,
              .width = CUI_PX(lw), .nowrap = true, .line_height = 1.3f);
 }
@@ -62,7 +62,7 @@ static void mv_label_top(cui_ctx *ui, float lw, const char *text) {
     }
 }
 
-static bool mv_row_input(cui_ctx *ui, float lw, const char *id, const char *label, char *buf,
+bool mv_row_input(cui_ctx *ui, float lw, const char *id, const char *label, char *buf,
                          size_t cap, const char *placeholder, bool disabled, bool password,
                          bool clearable) {
     bool changed = false;
@@ -76,7 +76,7 @@ static bool mv_row_input(cui_ctx *ui, float lw, const char *id, const char *labe
     return changed;
 }
 
-static bool mv_row_select(cui_ctx *ui, float lw, const char *id, const char *label,
+bool mv_row_select(cui_ctx *ui, float lw, const char *id, const char *label,
                           const char *const *items, int count, int *sel, bool disabled) {
     bool changed = false;
     cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = MV_LBL_GAP, .align = CUI_ALIGN_CENTER) {
@@ -88,7 +88,7 @@ static bool mv_row_select(cui_ctx *ui, float lw, const char *id, const char *lab
     return changed;
 }
 
-static bool mv_row_number(cui_ctx *ui, float lw, const char *id, const char *label, double *v,
+bool mv_row_number(cui_ctx *ui, float lw, const char *id, const char *label, double *v,
                           double min, double max, const char *suffix, int decimals, double step,
                           bool disabled) {
     bool changed = false;
@@ -103,7 +103,7 @@ static bool mv_row_number(cui_ctx *ui, float lw, const char *id, const char *lab
 }
 
 /* 开关：label 同时是控件 ID，必须用 "###id" 隐藏标签保证唯一。 */
-static bool mv_row_switch(cui_ctx *ui, float lw, const char *id, const char *label, bool *value,
+bool mv_row_switch(cui_ctx *ui, float lw, const char *id, const char *label, bool *value,
                           bool disabled) {
     bool changed = false;
     char sid[128];

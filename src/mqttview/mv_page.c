@@ -129,6 +129,8 @@ int mv_page_new_session(mqtt_page *p, const mv_cfg *src, int fav_id) {
     s->state = MV_ST_DISCONNECTED;
     s->new_sub_qos = 0;
     s->send_qos = 0;
+    s->send_format = MV_FMT_PLAINTEXT;
+    s->send_hist_idx = -1;
     s->msg_scroll_bottom = true;
     /* 发送窗口主题默认沿用第一个订阅或空 */
     mv_tab_sync(p);

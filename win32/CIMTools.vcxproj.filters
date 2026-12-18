@@ -306,6 +306,9 @@
     <ClCompile Include="..\src\httpview\hv_ws.c">
       <Filter>源文件\src\httpview</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\mqttview\mv_codec.c">
+      <Filter>源文件\src\mqttview</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\mqttview\mv_common.c">
       <Filter>源文件\src\mqttview</Filter>
     </ClCompile>
@@ -328,6 +331,9 @@
       <Filter>源文件\widget</Filter>
     </ClCompile>
     <ClCompile Include="..\widget\cui_path_select.c">
+      <Filter>源文件\widget</Filter>
+    </ClCompile>
+    <ClCompile Include="..\widget\cui_history_input.c">
       <Filter>源文件\widget</Filter>
     </ClCompile>
     <ClCompile Include="..\widget\cui_logview_store.c">
@@ -660,6 +666,9 @@
       <Filter>头文件\widget</Filter>
     </ClInclude>
     <ClInclude Include="..\widget\cui_path_select.h">
+      <Filter>头文件\widget</Filter>
+    </ClInclude>
+    <ClInclude Include="..\widget\cui_history_input.h">
       <Filter>头文件\widget</Filter>
     </ClInclude>
     <ClInclude Include="..\widget\cui_logview.h">

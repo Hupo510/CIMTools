@@ -70,6 +70,17 @@ typedef struct mqttx_job {
     size_t payload_len;
     int qos;
     int retain;
+    /* MJ_PUBLISH 的 MQTT 5.0 属性（has_pprops=1 时有效） */
+    int has_pprops;
+    char *pp_content_type;
+    char *pp_response_topic;
+    char *pp_corr_data;
+    mqttx_prop *pp_props;
+    int pp_count;
+    int pp_pfi;
+    uint32_t pp_expiry;
+    int pp_alias;
+    uint32_t pp_subid;
 } mqttx_job;
 
 typedef struct mqttx_ev_slot {
@@ -102,6 +113,7 @@ typedef struct mqttx_sess {
     uint64_t connect_deadline;
     uint64_t force_close_at;
     int timeout_ms;
+    int protocol;           /* 3/4/5：发布属性仅 5 支持 */
     struct { int mid; char topic[256]; } psub[16];
     int psub_n;
     struct { int mid; char topic[256]; } punsub[16];
@@ -193,6 +205,14 @@ static void mx_job_free(mqttx_job *j)
             free((void *)j->up_props[i].value);
         }
         free(j->up_props);
+    }
+    free(j->pp_content_type); free(j->pp_response_topic); free(j->pp_corr_data);
+    if(j->pp_props){
+        for(int i = 0; i < j->pp_count; i++){
+            free((void *)j->pp_props[i].key);
+            free((void *)j->pp_props[i].value);
+        }
+        free(j->pp_props);
     }
     free(j->topic); free(j->payload);
     free(j);
@@ -467,6 +487,7 @@ static void mx_process_job(mqttx_client *c, mqttx_job *j)
         s->client = c;
         s->id = j->id;
         s->timeout_ms = timeout_ms;
+        s->protocol = o->protocol;
         s->state = SESS_CONNECTING;
 
         mosq = mosquitto_new((o->client_id && o->client_id[0]) ? o->client_id : NULL,
@@ -637,8 +658,52 @@ fail_client:
         }
         {
             int mid = 0;
-            int rc = mosquitto_publish(s->mosq, &mid, j->topic, (int)j->payload_len,
+            int rc = MOSQ_ERR_SUCCESS;
+            mosquitto_property *props = NULL;
+            if(j->has_pprops){
+                if(s->protocol != 5){
+                    mx_push_simple(c, j->id, MQTX_EV_PUBLISHED, MOSQ_ERR_NOT_SUPPORTED, 0, 0,
+                                   "发布属性需要 MQTT 5.0 协议");
+                    return;
+                }
+                if(j->pp_pfi >= 0)
+                    rc = mosquitto_property_add_byte(&props, MQTT_PROP_PAYLOAD_FORMAT_INDICATOR,
+                                                     (uint8_t)(j->pp_pfi ? 1 : 0));
+                if(rc == MOSQ_ERR_SUCCESS && j->pp_expiry > 0)
+                    rc = mosquitto_property_add_int32(&props, MQTT_PROP_MESSAGE_EXPIRY_INTERVAL,
+                                                      j->pp_expiry);
+                if(rc == MOSQ_ERR_SUCCESS && j->pp_alias > 0)
+                    rc = mosquitto_property_add_int16(&props, MQTT_PROP_TOPIC_ALIAS,
+                                                      (uint16_t)j->pp_alias);
+                if(rc == MOSQ_ERR_SUCCESS && j->pp_response_topic && j->pp_response_topic[0])
+                    rc = mosquitto_property_add_string(&props, MQTT_PROP_RESPONSE_TOPIC,
+                                                       j->pp_response_topic);
+                if(rc == MOSQ_ERR_SUCCESS && j->pp_corr_data && j->pp_corr_data[0]){
+                    size_t cl = strlen(j->pp_corr_data);
+                    if(cl > 65535u) cl = 65535u;
+                    rc = mosquitto_property_add_binary(&props, MQTT_PROP_CORRELATION_DATA,
+                                                       j->pp_corr_data, (uint16_t)cl);
+                }
+                if(rc == MOSQ_ERR_SUCCESS && j->pp_content_type && j->pp_content_type[0])
+                    rc = mosquitto_property_add_string(&props, MQTT_PROP_CONTENT_TYPE,
+                                                       j->pp_content_type);
+                if(rc == MOSQ_ERR_SUCCESS && j->pp_subid > 0)
+                    rc = mosquitto_property_add_varint(&props, MQTT_PROP_SUBSCRIPTION_IDENTIFIER,
+                                                       j->pp_subid);
+                for(int i = 0; rc == MOSQ_ERR_SUCCESS && i < j->pp_count; i++){
+                    if(!j->pp_props[i].key || !j->pp_props[i].key[0]) continue;
+                    rc = mosquitto_property_add_string_pair(&props, MQTT_PROP_USER_PROPERTY,
+                                                            j->pp_props[i].key,
+                                                            j->pp_props[i].value ? j->pp_props[i].value : "");
+                }
+                if(rc == MOSQ_ERR_SUCCESS)
+                    rc = mosquitto_publish_v5(s->mosq, &mid, j->topic, (int)j->payload_len,
+                                              j->payload, j->qos, j->retain ? true : false, props);
+                mosquitto_property_free_all(&props);
+            }else{
+                rc = mosquitto_publish(s->mosq, &mid, j->topic, (int)j->payload_len,
                                        j->payload, j->qos, j->retain ? true : false);
+            }
             if(rc != MOSQ_ERR_SUCCESS){
                 mx_push_simple(c, j->id, MQTX_EV_PUBLISHED, rc, mid, 0, mx_strerror(rc));
             }
@@ -1033,6 +1098,61 @@ bool mqttx_publish(mqttx_conn *conn, const char *topic, const void *payload,
     j->payload_len = len;
     j->qos = qos < 0 || qos > 2 ? 0 : qos;
     j->retain = retain ? 1 : 0;
+    if(!mx_push_job(conn->c, j)){
+        mx_job_free(j);
+        return false;
+    }
+    return true;
+}
+
+bool mqttx_publish_v5(mqttx_conn *conn, const char *topic, const void *payload,
+                      size_t len, int qos, bool retain, const mqttx_pub_props *props)
+{
+    mqttx_job *j;
+    if(!conn || !conn->c || !topic) return false;
+    if(!topic[0]){
+        if(!props || props->topic_alias <= 0) return false;
+    }
+    j = mx_make_job(conn, MJ_PUBLISH);
+    if(!j) return false;
+    j->topic = mx_strdup(topic);
+    j->payload = (payload && len > 0) ? mx_memdup(payload, len) : NULL;
+    if(!j->topic || (len > 0 && !j->payload)){
+        mx_job_free(j);
+        return false;
+    }
+    j->payload_len = len;
+    j->qos = qos < 0 || qos > 2 ? 0 : qos;
+    j->retain = retain ? 1 : 0;
+    if(props){
+        j->has_pprops = 1;
+        j->pp_pfi = props->payload_format_indicator;
+        j->pp_expiry = props->message_expiry_interval;
+        j->pp_alias = props->topic_alias;
+        j->pp_subid = props->subscription_identifier;
+        j->pp_content_type = mx_strdup(props->content_type);
+        j->pp_response_topic = mx_strdup(props->response_topic);
+        j->pp_corr_data = mx_strdup(props->correlation_data);
+        if(props->content_type && !j->pp_content_type){ mx_job_free(j); return false; }
+        if(props->response_topic && !j->pp_response_topic){ mx_job_free(j); return false; }
+        if(props->correlation_data && !j->pp_corr_data){ mx_job_free(j); return false; }
+        if(props->user_props && props->user_prop_count > 0){
+            int n = props->user_prop_count;
+            if(n > MQTTX_MAX_USER_PROPS) n = MQTTX_MAX_USER_PROPS;
+            j->pp_props = (mqttx_prop *)calloc((size_t)n, sizeof *j->pp_props);
+            if(!j->pp_props){ mx_job_free(j); return false; }
+            for(int i = 0; i < n; i++){
+                if(!props->user_props[i].key || !props->user_props[i].key[0]) continue;
+                j->pp_props[j->pp_count].key = mx_strdup(props->user_props[i].key);
+                j->pp_props[j->pp_count].value = mx_strdup(props->user_props[i].value ? props->user_props[i].value : "");
+                if(!j->pp_props[j->pp_count].key || !j->pp_props[j->pp_count].value){
+                    mx_job_free(j);
+                    return false;
+                }
+                j->pp_count++;
+            }
+        }
+    }
     if(!mx_push_job(conn->c, j)){
         mx_job_free(j);
         return false;

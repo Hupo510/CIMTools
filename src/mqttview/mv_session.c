@@ -13,6 +13,10 @@
  *  订阅列表里已有的全部主题。
  * ==========================================================================*/
 #include "mqttview_internal.h"
+#include "cui_history_input.h"
+
+static void mv_send_hist_free(mv_session *s);
+
 
 /* ------------------------------------------------------------------------ */
 /* 小工具                                                                    */
@@ -57,6 +61,45 @@ static bool mv_sub_add(mv_session *s, const char *topic, int qos) {
     return true;
 }
 
+/* 接收显示：把解码结果写入预览缓冲（UTF-8 安全截断并补省略号） */
+static void mv_preview_set_trunc(mv_msg *m, const char *text) {
+    if (!m) return;
+    size_t cap = sizeof m->preview;
+    size_t n = strlen(text);
+    if (n + 1 <= cap) {
+        memcpy(m->preview, text, n + 1);
+        return;
+    }
+    size_t cut = cap - 4;
+    while (cut > 0 && ((unsigned char)text[cut] & 0xC0) == 0x80) cut--;
+    memcpy(m->preview, text, cut);
+    memcpy(m->preview + cut, "…", 4);
+}
+
+/* 按当前接收显示格式重算一条接收消息的预览；失败时回退通用预览（JSON 非法回退
+ * 原文，CBOR/MsgPack 等加错误前缀）。 */
+static void mv_msg_apply_recv_fmt(mv_msg *m, int fmt) {
+    if (!m) return;
+    if (fmt <= MV_FMT_PLAINTEXT || fmt >= MV_FMT_COUNT) {
+        mv_msg_build_preview(m);
+        return;
+    }
+    char err[160];
+    err[0] = 0;
+    char *s = mv_payload_decode_display(fmt, (const unsigned char *)(m->data ? m->data : ""),
+                                        m->len, err, sizeof err);
+    if (s) {
+        mv_preview_set_trunc(m, s);
+        free(s);
+        return;
+    }
+    mv_msg_build_preview(m);
+    if (fmt == MV_FMT_JSON) return;     /* 与 MQTTX 一致：非法 JSON 回退原文显示 */
+    char fallback[MV_PREVIEW_CAP];
+    snprintf(fallback, sizeof fallback, "%s · %s", err[0] ? err : "解码失败", m->preview);
+    mv_preview_set_trunc(m, fallback);
+}
+
 void mv_session_add_msg(mv_session *s, bool outgoing, const char *topic,
                         const void *data, size_t len, int qos, bool retained) {
     if (!s) return;
@@ -84,6 +127,8 @@ void mv_session_add_msg(mv_session *s, bool outgoing, const char *topic,
     }
     mv_fmt_time_now(m->time, sizeof m->time);
     mv_msg_build_preview(m);
+    if (!outgoing && s->recv_format > MV_FMT_PLAINTEXT)
+        mv_msg_apply_recv_fmt(m, s->recv_format);
     s->msg_count++;
     s->msg_scroll_bottom = true;
     s->msg_scroll_settle = false;
@@ -268,6 +313,7 @@ void mv_session_destroy(mqtt_page *p, mv_session *s) {
         s->msgs[i].data = NULL;
     }
     s->msg_count = 0;
+    mv_send_hist_free(s);
     s->state = MV_ST_DISCONNECTED;
     s->page = NULL;
     (void)p;
@@ -668,30 +714,162 @@ static void mv_draw_subs_panel(cui_ctx *ui, mqtt_page *p, mv_session *s) {
 /* 右侧消息列表 + 发送窗口                                                    */
 /* ------------------------------------------------------------------------ */
 
+/* 把刚发送成功的负载文本追加到本会话历史（最多 20 条，丢弃最旧） */
+static void mv_send_hist_push(mv_session *s) {
+    if (!s) return;
+    if (s->send_hist_count >= MV_MAX_SEND_HIST) {
+        free(s->send_hist[0]);
+        for (int i = 0; i + 1 < s->send_hist_count; i++) {
+            s->send_hist[i] = s->send_hist[i + 1];
+            s->send_hist_fmt[i] = s->send_hist_fmt[i + 1];
+        }
+        s->send_hist_count--;
+    }
+    size_t len = strlen(s->send_payload);
+    char *copy = (char *)malloc(len + 1);
+    if (!copy) return;
+    memcpy(copy, s->send_payload, len + 1);
+    int idx = s->send_hist_count++;
+    s->send_hist[idx] = copy;
+    s->send_hist_fmt[idx] = s->send_format;
+    s->send_hist_idx = idx;
+}
+
+static void mv_send_hist_load(mv_session *s, int idx) {
+    if (!s || idx < 0 || idx >= s->send_hist_count) return;
+    s->send_hist_idx = idx;
+    mv_str_copy(s->send_payload, sizeof s->send_payload, s->send_hist[idx]);
+    int f = s->send_hist_fmt[idx];
+    if (f < 0 || f >= MV_FMT_COUNT) f = MV_FMT_PLAINTEXT;
+    s->send_format = f;
+}
+
+static void mv_send_hist_free(mv_session *s) {
+    if (!s) return;
+    for (int i = 0; i < s->send_hist_count; i++) {
+        free(s->send_hist[i]);
+        s->send_hist[i] = NULL;
+    }
+    s->send_hist_count = 0;
+    s->send_hist_idx = -1;
+}
+
+/* 发布成功后的主题历史：去重后追加到末尾，最多 MV_MAX_TOPIC_HIST 条 */
+static void mv_topic_hist_push(mv_session *s, const char *topic) {
+    if (!s || !topic || !topic[0]) return;
+    int found = -1;
+    for (int i = 0; i < s->send_topic_hist_count; i++) {
+        if (strcmp(s->send_topic_hist[i], topic) == 0) { found = i; break; }
+    }
+    if (found >= 0) {
+        for (int i = found; i + 1 < s->send_topic_hist_count; i++)
+            mv_str_copy(s->send_topic_hist[i], sizeof s->send_topic_hist[i],
+                        s->send_topic_hist[i + 1]);
+        s->send_topic_hist_count--;
+    }
+    if (s->send_topic_hist_count >= MV_MAX_TOPIC_HIST) {
+        for (int i = 0; i + 1 < s->send_topic_hist_count; i++)
+            mv_str_copy(s->send_topic_hist[i], sizeof s->send_topic_hist[i],
+                        s->send_topic_hist[i + 1]);
+        s->send_topic_hist_count--;
+    }
+    int idx = s->send_topic_hist_count++;
+    mv_str_copy(s->send_topic_hist[idx], sizeof s->send_topic_hist[idx], topic);
+}
+
+/* 发送当前发布窗口内容：校验主题 / 编码负载（Plaintext/JSON/Base64/Hex/CBOR/
+ * MsgPack）/ 组装 MQTT 5.0 PUBLISH 属性（用户属性、内容类型、载荷格式指示器、
+ * 消息过期时间、主题别名、响应主题、关联数据、订阅标识符）→ mqttx_publish_v5。 */
 static void mv_do_send(cui_ctx *ui, mv_session *s) {
     if (!s) return;
     if (s->state != MV_ST_CONNECTED || !s->conn) {
         if (ui) cui_toast(ui, "请先连接 MQTT Broker", .tone = CUI_TONE_WARNING);
         return;
     }
-    if (!mv_valid_topic(s->send_topic) || !s->send_topic[0]) {
-        if (ui) cui_toast(ui, "请输入发布主题", .tone = CUI_TONE_WARNING);
+    bool v5 = (s->cfg.mqtt_version == 5);
+    char topic[MV_TOPIC_CAP];
+    {
+        const char *t = s->send_topic;
+        while (*t == ' ' || *t == '\t') t++;
+        size_t tl = strlen(t);
+        while (tl > 0 && (t[tl - 1] == ' ' || t[tl - 1] == '\t')) tl--;
+        if (tl >= sizeof topic) tl = sizeof topic - 1;
+        memcpy(topic, t, tl);
+        topic[tl] = 0;
+    }
+    bool has_alias = v5 && s->send_topic_alias >= 1 && s->send_topic_alias <= 65535;
+    if (!topic[0] && !has_alias) {
+        if (ui) cui_toast(ui, v5 ? "请输入发布主题（MQTT 5 可留空并设置主题别名）" : "请输入发布主题",
+                          .tone = CUI_TONE_WARNING);
         return;
     }
-    size_t len = strlen(s->send_payload);
-    if (!mqttx_publish(s->conn, s->send_topic, s->send_payload, len,
-                       s->send_qos, s->send_retain)) {
+    if (topic[0] && (strchr(topic, '+') || strchr(topic, '#'))) {
+        if (ui) cui_toast(ui, "发布主题不能包含通配符 + 或 #", .tone = CUI_TONE_WARNING);
+        return;
+    }
+    if (v5) {
+        if (s->send_topic_alias < 0 || s->send_topic_alias > 65535) {
+            if (ui) cui_toast(ui, "主题别名必须在 1..65535 之间", .tone = CUI_TONE_WARNING);
+            return;
+        }
+        if (s->send_sub_id > 268435455u) {
+            if (ui) cui_toast(ui, "订阅标识符必须在 1..268435455 之间", .tone = CUI_TONE_WARNING);
+            return;
+        }
+    }
+    int fmt = s->send_format;
+    if (fmt < 0 || fmt >= MV_FMT_COUNT) fmt = MV_FMT_PLAINTEXT;
+    unsigned char *bytes = NULL;
+    size_t blen = 0;
+    char cerr[256];
+    if (!mv_payload_encode(fmt, s->send_payload, &bytes, &blen, cerr, sizeof cerr)) {
+        if (ui) cui_toast(ui, cerr[0] ? cerr : "负载编码失败", .tone = CUI_TONE_DANGER);
+        return;
+    }
+    mqttx_pub_props pp;
+    memset(&pp, 0, sizeof pp);
+    pp.payload_format_indicator = -1;
+    mqttx_prop props[MV_MAX_USER_PROPS];
+    int np = 0;
+    if (v5) {
+        for (int i = 0; i < s->send_prop_count && i < MV_MAX_USER_PROPS &&
+                        np < MQTTX_MAX_USER_PROPS; i++) {
+            const cui_kv_pair *kv = &s->send_props[i];
+            if (!kv->enabled || !kv->key[0]) continue;
+            props[np].key = kv->key;
+            props[np].value = kv->value;
+            np++;
+        }
+        pp.user_props = np > 0 ? props : NULL;
+        pp.user_prop_count = np;
+        pp.content_type = s->send_content_type[0] ? s->send_content_type : NULL;
+        pp.response_topic = s->send_response_topic[0] ? s->send_response_topic : NULL;
+        pp.correlation_data = s->send_corr_data[0] ? s->send_corr_data : NULL;
+        pp.payload_format_indicator = s->send_pfi ? 1 : -1;
+        pp.message_expiry_interval = s->send_expiry;
+        pp.topic_alias = s->send_topic_alias > 0 ? s->send_topic_alias : 0;
+        pp.subscription_identifier = s->send_sub_id;
+    }
+    if (!mqttx_publish_v5(s->conn, topic, bytes, blen, s->send_qos, s->send_retain,
+                          v5 ? &pp : NULL)) {
+        free(bytes);
         if (ui) cui_toast(ui, "发送失败：连接已关闭或内存不足", .tone = CUI_TONE_DANGER);
         return;
     }
-    mv_session_add_msg(s, true, s->send_topic, s->send_payload, len,
-                       s->send_qos, s->send_retain);
+    {
+        char shown_topic[MV_TOPIC_CAP];
+        if (topic[0]) mv_str_copy(shown_topic, sizeof shown_topic, topic);
+        else snprintf(shown_topic, sizeof shown_topic, "（主题别名 %d）", s->send_topic_alias);
+        mv_session_add_msg(s, true, shown_topic, bytes, blen, s->send_qos, s->send_retain);
+    }
+    free(bytes);
+    mv_send_hist_push(s);
+    mv_topic_hist_push(s, topic);
 }
 
 static void mv_draw_msgs_panel(cui_ctx *ui, mqtt_page *p, mv_session *s) {
-    char scroll_id[96], topic_id[96], qos_id[96], payload_id[96], status_id[96];
+    char scroll_id[96], qos_id[96], payload_id[96], status_id[96];
     mv_pid(s, "msgscroll", scroll_id, sizeof scroll_id);
-    mv_pid(s, "send.topic", topic_id, sizeof topic_id);
     mv_pid(s, "send.qos", qos_id, sizeof qos_id);
     mv_pid(s, "send.payload", payload_id, sizeof payload_id);
     mv_pid(s, "status", status_id, sizeof status_id);
@@ -715,6 +893,23 @@ static void mv_draw_msgs_panel(cui_ctx *ui, mqtt_page *p, mv_session *s) {
                     snprintf(meta, sizeof meta, "消息 %d 条 · 订阅 %d 个", s->msg_count, s->sub_count);
                 cui_text(ui, meta, .size = 12, .color = CUI_COLOR_TEXT_MUTED,
                          .nowrap = true, .width = CUI_GROW(1));
+            }
+            /* 接收消息显示格式（对应 MQTTX 的 received payload decoded by） */
+            char recv_id[96];
+            mv_pid(s, "recv.fmt", recv_id, sizeof recv_id);
+            static const char *const recv_items[MV_FMT_COUNT] = {
+                "Plaintext", "JSON", "Base64", "Hex", "CBOR", "MsgPack"
+            };
+            int rf = s->recv_format;
+            if (rf < 0 || rf >= MV_FMT_COUNT) rf = MV_FMT_PLAINTEXT;
+            cui_text(ui, "接收显示", .size = 12, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
+            if (cui_select(ui, recv_id, recv_items, MV_FMT_COUNT, &rf, .width = CUI_PX(108))) {
+                if (rf != s->recv_format && rf >= 0 && rf < MV_FMT_COUNT) {
+                    s->recv_format = rf;
+                    for (int i = 0; i < s->msg_count; i++) {
+                        if (!s->msgs[i].outgoing) mv_msg_apply_recv_fmt(&s->msgs[i], rf);
+                    }
+                }
             }
         }
         (void)status_id;
@@ -784,17 +979,41 @@ static void mv_draw_msgs_panel(cui_ctx *ui, mqtt_page *p, mv_session *s) {
             }
         }
 
-        /* 发送窗口 */
-        bool can_send = connected && s->send_topic[0];
+        /* 发送窗口（对照 MQTTX MsgPublish：主题/发送、负载格式、QoS、Retain、
+         * Meta（MQTT 5 发布属性面板）、负载历史后退/前进、多行编辑区） */
+        bool v_send5 = (s->cfg.mqtt_version == 5);
+        int send_fmt = s->send_format;
+        if (send_fmt < 0 || send_fmt >= MV_FMT_COUNT) send_fmt = MV_FMT_PLAINTEXT;
+        bool can_send = connected && (s->send_topic[0] || (v_send5 && s->send_topic_alias > 0));
+        char fmt_id[96], coll_id[96];
+        mv_pid(s, "send.format", fmt_id, sizeof fmt_id);
         cui_box(ui, .width = CUI_FILL, .height = CUI_FIT, .bg = CUI_COLOR_SURFACE,
                 .border = 1, .border_color = CUI_COLOR_BORDER, .radius = 10,
                 .pad_x = 12, .pad_y = 8, .gap = 6) {
+            /* 格式 / QoS / Retain / Meta / 负载历史 */
             cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8,
                     .align = CUI_ALIGN_CENTER) {
-                cui_text(ui, "发布", .font = CUI_FONT_MEDIUM, .size = 13);
-                cui_input(ui, topic_id, s->send_topic, sizeof s->send_topic,
-                          .placeholder = "发布主题，如 demo/echo", .width = CUI_GROW(1),
-                          .quiet = false);
+                static const char *const fmt_items[MV_FMT_COUNT] = {
+                    "Plaintext", "JSON", "Base64", "Hex", "CBOR", "MsgPack"
+                };
+                int fv = send_fmt;
+                if (cui_select(ui, fmt_id, fmt_items, MV_FMT_COUNT, &fv, .width = CUI_PX(118))) {
+                    if (fv != s->send_format && fv >= 0 && fv < MV_FMT_COUNT) {
+                        char *tmp = (char *)malloc(MV_SEND_CAP);
+                        if (tmp) {
+                            char cv_err[192];
+                            if (mv_payload_convert(s->send_format, fv, s->send_payload, tmp,
+                                                   MV_SEND_CAP, cv_err, sizeof cv_err)) {
+                                mv_str_copy(s->send_payload, sizeof s->send_payload, tmp);
+                                s->send_format = fv;
+                            } else {
+                                cui_toast(ui, cv_err[0] ? cv_err : "负载格式转换失败",
+                                          .tone = CUI_TONE_DANGER);
+                            }
+                            free(tmp);
+                        }
+                    }
+                }
                 static const char *const qos_items[3] = { "QoS 0", "QoS 1", "QoS 2" };
                 int qv = s->send_qos;
                 if (qv < 0 || qv > 2) qv = 0;
@@ -802,16 +1021,150 @@ static void mv_draw_msgs_panel(cui_ctx *ui, mqtt_page *p, mv_session *s) {
                     s->send_qos = qv;
                 }
                 cui_checkbox(ui, "Retain", &s->send_retain, .gap = 4);
+                char meta_pop[96];
+                mv_pid(s, "send.meta", meta_pop, sizeof meta_pop);
+                bool meta_pop_open = cui_popover_is_open(ui, meta_pop);
+                if (cui_button(ui, "Meta", .size = CUI_SIZE_SM,
+                               .variant = meta_pop_open ? CUI_BUTTON_PRIMARY : CUI_BUTTON_OUTLINE,
+                               .icon = CUI_ICON_SETTINGS, .disabled = !v_send5,
+                               .tooltip = v_send5 ? "MQTT 5.0 发布属性（点击弹出设置浮层）"
+                                                  : "MQTT 5.0 专用属性；选择 MQTT 5.0 后可用")) {
+                    cui_popover_toggle(ui, meta_pop);
+                }
+                /* Meta 设置浮层：紧贴 Meta 按钮上方弹出，不占用发送区高度 */
+                bool meta_done = false;
+                cui_popover(ui, meta_pop, .placement = CUI_PLACE_TOP_START, .width = 620,
+                            .pad = 12, .gap = 8) {
+                    char kv_id[96];
+                    mv_pid(s, "send.metakv", kv_id, sizeof kv_id);
+                    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8,
+                            .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_BETWEEN) {
+                        cui_text(ui, "发布属性（MQTT 5.0 PUBLISH Properties）",
+                                 .font = CUI_FONT_MEDIUM, .size = 13);
+                        if (cui_button(ui, "完成", .size = CUI_SIZE_SM,
+                                       .variant = CUI_BUTTON_OUTLINE)) {
+                            meta_done = true;
+                        }
+                    }
+                    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8,
+                            .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_BETWEEN) {
+                        cui_text(ui, "用户属性（User Property）", .size = 12,
+                                 .color = CUI_COLOR_TEXT_SECONDARY);
+                        if (cui_icon_button(ui, CUI_ICON_PLUS, .tooltip = "追加用户属性",
+                                            .variant = CUI_BUTTON_OUTLINE, .size = CUI_SIZE_SM,
+                                            .height = 26.0f, .icon_size = 14.0f,
+                                            .disabled = s->send_prop_count >= MV_MAX_USER_PROPS)) {
+                            if (s->send_prop_count < MV_MAX_USER_PROPS) {
+                                cui_kv_pair *np = &s->send_props[s->send_prop_count++];
+                                memset(np, 0, sizeof *np);
+                                np->enabled = true;
+                            }
+                        }
+                    }
+                    cui_kv_editor(ui, kv_id, s->send_props, &s->send_prop_count,
+                                  MV_MAX_USER_PROPS, .key_placeholder = "属性名",
+                                  .value_placeholder = "属性值", .no_toggles = false,
+                                  .no_auto_add = true, .width = CUI_FILL);
+                    static const char *const meta_labels[] = {
+                        "内容类型", "消息过期时间", "载荷格式指示器", "主题别名",
+                        "订阅标识符", "响应主题", "关联数据"
+                    };
+                    float mlw = mv_labels_max_w(ui, meta_labels,
+                                    (int)(sizeof meta_labels / sizeof meta_labels[0]));
+                    char mid[96];
+                    cui_box(ui, .width = CUI_FILL, .height = CUI_FIT, .dir = CUI_GRID,
+                            .columns = 2, .min_column_width = 220, .gap = 10,
+                            .align = CUI_ALIGN_STRETCH) {
+                        mv_pid(s, "send.ctype", mid, sizeof mid);
+                        (void)mv_row_input(ui, mlw, mid, "内容类型", s->send_content_type,
+                                           sizeof s->send_content_type, "如 application/json",
+                                           false, false, true);
+                        mv_pid(s, "send.expiry", mid, sizeof mid);
+                        {
+                            double v = (double)s->send_expiry;
+                            if (mv_row_number(ui, mlw, mid, "消息过期时间", &v, 0,
+                                              4294967295.0, "秒", 0, 60, false)) {
+                                s->send_expiry = (uint32_t)(v < 0 ? 0 : v);
+                            }
+                        }
+                        mv_pid(s, "send.pfi", mid, sizeof mid);
+                        (void)mv_row_switch(ui, mlw, mid, "载荷格式指示器", &s->send_pfi, false);
+                        mv_pid(s, "send.alias", mid, sizeof mid);
+                        {
+                            double v = (double)s->send_topic_alias;
+                            if (mv_row_number(ui, mlw, mid, "主题别名", &v, 0, 65535, "", 0, 1,
+                                              false)) {
+                                s->send_topic_alias = (int)(v + 0.5);
+                            }
+                        }
+                        mv_pid(s, "send.subid", mid, sizeof mid);
+                        {
+                            double v = (double)s->send_sub_id;
+                            if (mv_row_number(ui, mlw, mid, "订阅标识符", &v, 0, 268435455.0, "",
+                                              0, 1, false)) {
+                                s->send_sub_id = (uint32_t)(v + 0.5);
+                            }
+                        }
+                        mv_pid(s, "send.rtopic", mid, sizeof mid);
+                        (void)mv_row_input(ui, mlw, mid, "响应主题", s->send_response_topic,
+                                           sizeof s->send_response_topic, "如 reply/topic",
+                                           false, false, true);
+                        mv_pid(s, "send.corr", mid, sizeof mid);
+                        (void)mv_row_input(ui, mlw, mid, "关联数据", s->send_corr_data,
+                                           sizeof s->send_corr_data, "请求/响应关联数据（文本）",
+                                           false, false, true);
+                    }
+                    cui_text(ui, "留空或 0 表示不发送；主题别名可与留空主题配合。",
+                             .size = 11, .color = CUI_COLOR_TEXT_MUTED);
+                }
+                if (meta_done) cui_popover_close(ui, meta_pop);
+                bool can_prev = s->send_hist_count > 0 && s->send_hist_idx > 0;
+                bool can_next = s->send_hist_count > 0 && s->send_hist_idx >= 0 &&
+                                s->send_hist_idx + 1 < s->send_hist_count;
+                mv_pid(s, "send.prev", coll_id, sizeof coll_id);
+                if (cui_icon_button(ui, CUI_ICON_CHEVRON_LEFT, .tooltip = "上一条负载",
+                                    .disabled = !can_prev)) {
+                    if (s->send_hist_idx > 0) mv_send_hist_load(s, s->send_hist_idx - 1);
+                }
+                char hcnt[32];
+                if (s->send_hist_count > 0 && s->send_hist_idx >= 0)
+                    snprintf(hcnt, sizeof hcnt, "%d/%d", s->send_hist_idx + 1, s->send_hist_count);
+                else
+                    snprintf(hcnt, sizeof hcnt, "0/%d", s->send_hist_count);
+                cui_text(ui, hcnt, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
+                mv_pid(s, "send.next", coll_id, sizeof coll_id);
+                if (cui_icon_button(ui, CUI_ICON_CHEVRON_RIGHT, .tooltip = "下一条负载",
+                                    .disabled = !can_next)) {
+                    mv_send_hist_load(s, s->send_hist_idx + 1);
+                }
+            }
+            int pres = cui_textarea(ui, payload_id, s->send_payload, sizeof s->send_payload,
+                                    .placeholder = mv_payload_placeholder(send_fmt),
+                                    .height = 64.0f, .min_height = 48.0f, .width = CUI_FILL,
+                                    .font = CUI_FONT_MONO);
+            if ((pres & CUI_SUBMITTED) && can_send) mv_do_send(ui, s);
+            /* 最底一行：主题输入（右侧展开发布主题历史）+ 发送按钮 */
+            cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8,
+                    .align = CUI_ALIGN_CENTER) {
+                /* 可输入 + 历史下拉输入框（widget/cui_history_input）：箭头内嵌在框内右侧 */
+                const char *thist[MV_MAX_TOPIC_HIST];
+                for (int i = 0; i < s->send_topic_hist_count; i++)
+                    thist[i] = s->send_topic_hist[i];
+                char tinput_id[96], tph[128];
+                mv_pid(s, "send.topichist", tinput_id, sizeof tinput_id);
+                snprintf(tph, sizeof tph, v_send5 ? "发布主题，如 demo/echo（留空时配合主题别名）"
+                                                   : "发布主题，如 demo/echo");
+                (void)cui_history_input(ui, tinput_id, thist, s->send_topic_hist_count,
+                                        s->send_topic, sizeof s->send_topic,
+                                        .width = CUI_GROW(1), .placeholder = tph,
+                                        .list_title = "发布主题历史",
+                                        .empty_text = "还没有发送过消息；发布成功后会在这里记录主题",
+                                        .button_tooltip = "发布主题历史");
                 if (cui_button(ui, "发送", .size = CUI_SIZE_SM, .variant = CUI_BUTTON_PRIMARY,
                                .icon = CUI_ICON_SEND, .disabled = !can_send)) {
                     mv_do_send(ui, s);
                 }
             }
-            int pres = cui_textarea(ui, payload_id, s->send_payload, sizeof s->send_payload,
-                                    .placeholder = "消息内容（UTF-8 文本，支持多行）",
-                                    .height = 64.0f, .min_height = 48.0f, .width = CUI_FILL,
-                                    .font = CUI_FONT_MONO);
-            if ((pres & CUI_SUBMITTED) && can_send) mv_do_send(ui, s);
         }
     }
     (void)p;

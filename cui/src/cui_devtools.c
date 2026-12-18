@@ -105,7 +105,7 @@ bool cui_kv_editor_ex(cui_ctx *ui, const char *id_str, cui_kv_pair *pairs, int *
     bool narrow = pr.w > 0 && pr.w < CUI__KV_NARROW;
     cui_push_id(ui, id_str);
     /* the empty row at the end starts clean unless it is being typed in */
-    bool fresh_row = !o->read_only && n < capacity;
+    bool fresh_row = !o->read_only && !o->no_auto_add && n < capacity;
     if (fresh_row) {
         cui_push_id_int(ui, n);
         cui_id k = cui_make_id(ui, "key"), v = cui_make_id(ui, "value");

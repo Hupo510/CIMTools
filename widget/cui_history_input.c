@@ -1,0 +1,141 @@
+/*
+ * cui_history_input 的实现：一行输入框 + 右端内嵌箭头按钮 + 历史弹出列表。
+ *
+ * 外框为什么自己画
+ * ----------------
+ * CUI 的 cui_input 只画整块圆角框，不支持在框内尾部塞一个按钮；而 cui_select 的
+ * 触发器虽有内嵌箭头却不能自由编辑文本。这里照输入框的尺寸与配色画一层外框，
+ * 里面放 `borderless` 的 cui_input（只负责文本与光标）和幽灵图标按钮（只负责展开
+ * 历史）。外框按圆角半径留出左右内边距，避免直角矩形底色的输入框盖住圆角描边；
+ * 边框色默认用与普通输入框相同的 CONTROL_EDGE（BORDER_STRONG），聚焦时换成
+ * 强调色，暗色/浅色与中性强调色主题都跟随。
+ *
+ * ID 约定
+ * -------
+ * 输入框与弹出层的 id 串由调用方 id 派生（"<id>.in" / "<id>.history"）；箭头按钮
+ * 用 cui_push_id(ui, id) 压一层作用域，这样同一页里多个实例的图标按钮不会因为
+ * tooltip 相同而共用一个 ID。每项历史的按钮以 "###<id>.hist.<i>" 区分身份，可见
+ * 文本只显示截断后的主题/历史串。
+ */
+#include "cui_history_input.h"
+
+#include <cui/cui_icons.h>
+
+#include <stdio.h>
+#include <string.h>
+
+/* UTF-8 安全截断到 cap-1 字节，放不下时补省略号。 */
+static void hi_short(char *out, size_t cap, const char *src) {
+    if (!out || cap == 0) return;
+    if (!src) { out[0] = 0; return; }
+    size_t n = strlen(src);
+    if (n + 1 <= cap) {
+        memcpy(out, src, n + 1);
+        return;
+    }
+    size_t cut = cap > 4 ? cap - 4 : 0;
+    while (cut > 0 && ((unsigned char)src[cut] & 0xC0) == 0x80) cut--;
+    memcpy(out, src, cut);
+    out[cut] = 0;
+    if (cap >= cut + 4) {
+        memcpy(out + cut, "…", 4);
+    }
+}
+
+cui_history_input_result cui_history_input_ex(cui_ctx *ui, const char *id,
+                                              const char *const *history, int history_count,
+                                              char *buf, size_t cap,
+                                              const cui_history_input_opts *opts) {
+    cui_history_input_result res;
+    memset(&res, 0, sizeof res);
+    res.picked = -1;
+    if (!ui || !id || !buf || cap == 0) return res;
+
+    cui_history_input_opts d;
+    memset(&d, 0, sizeof d);
+    if (!opts) opts = &d;
+    if (history_count < 0) history_count = 0;
+    if (!history) history_count = 0;
+
+    float bh = opts->height > 0.0f ? opts->height : 36.0f;
+    if (bh < 24.0f) bh = 24.0f;
+    float rad = opts->radius > 0.0f ? opts->radius : 10.0f;
+    if (rad > bh * 0.5f) rad = bh * 0.5f;
+    float side = rad;                      /* 左右内边距至少等于圆角，保护四角描边 */
+    float btn = bh - 8.0f;
+    if (btn < 18.0f) btn = 18.0f;
+    float ih = bh - 2.0f;
+
+    char in_id[192], pop_id[192];
+    snprintf(in_id, sizeof in_id, "%s.in", id);
+    snprintf(pop_id, sizeof pop_id, "%s.history", id);
+
+    /* 边框：与普通输入框一致（默认 CONTROL_EDGE = BORDER_STRONG，聚焦转强调色） */
+    cui_color border = cui_color_of(ui, CUI_COLOR_BORDER_STRONG);
+    if (cui_focused_id(ui) == cui_make_id(ui, in_id)) {
+        border = cui_color_of(ui, cui_get_accent(ui) == CUI_ACCENT_NEUTRAL
+                                      ? CUI_COLOR_TEXT_SECONDARY
+                                      : CUI_COLOR_ACCENT);
+    }
+    if (opts->disabled) border = cui_alpha(border, 0.6f);
+
+    cui_size w = opts->width.kind ? opts->width : CUI_FILL;
+    cui_box(ui, .width = w, .height = CUI_PX(bh), .bg = CUI_COLOR_SURFACE,
+            .border = 1, .border_color = border, .radius = rad,
+            .pad_left = side, .pad_right = side, .pad_top = 1.0f, .pad_bottom = 1.0f) {
+        cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 0,
+                .align = CUI_ALIGN_CENTER) {
+            int ir = cui_input(ui, in_id, buf, cap,
+                               .placeholder = opts->placeholder,
+                               .disabled = opts->disabled,
+                               .clearable = opts->clearable,
+                               .width = CUI_GROW(1), .borderless = true, .height = ih);
+            if (ir & CUI_CHANGED) res.changed = true;
+            if (ir & CUI_SUBMITTED) res.submitted = true;
+
+            /* 箭头按钮：压 id 作用域避免多实例同 tooltip 撞 ID */
+            cui_push_id(ui, id);
+            bool toggle = cui_icon_button(ui, CUI_ICON_CHEVRON_DOWN,
+                                          .tooltip = opts->button_tooltip ? opts->button_tooltip
+                                                                          : "历史记录",
+                                          .variant = CUI_BUTTON_GHOST,
+                                          .size = CUI_SIZE_SM,
+                                          .width = CUI_PX(btn), .height = btn,
+                                          .icon_size = 14.0f,
+                                          .disabled = opts->disabled);
+            cui_pop_id(ui);
+            if (toggle) cui_popover_toggle(ui, pop_id);
+
+            cui_placement pl = opts->placement != 0 ? opts->placement : CUI_PLACE_TOP_END;
+            float lw = opts->list_width > 0.0f ? opts->list_width : 380.0f;
+            bool picked_now = false;
+            cui_popover(ui, pop_id, .placement = pl, .width = lw, .pad = 8, .gap = 4) {
+                cui_text(ui, opts->list_title ? opts->list_title : "历史记录",
+                         .font = CUI_FONT_MEDIUM, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
+                bool any = false;
+                for (int i = history_count - 1; i >= 0; i--) {
+                    if (!history[i] || !history[i][0]) continue;
+                    any = true;
+                    char vis[56], lbl[260];
+                    hi_short(vis, sizeof vis, history[i]);
+                    snprintf(lbl, sizeof lbl, "%s###%s.hist.%d", vis, id, i);
+                    if (cui_button(ui, lbl, .size = CUI_SIZE_SM, .variant = CUI_BUTTON_GHOST,
+                                   .full_width = true)) {
+                        snprintf(buf, cap, "%s", history[i]);
+                        res.changed = true;
+                        res.picked = i;
+                        picked_now = true;
+                    }
+                }
+                if (!any) {
+                    cui_text(ui, opts->empty_text ? opts->empty_text : "暂无历史记录",
+                             .size = 12, .color = CUI_COLOR_TEXT_MUTED);
+                }
+            }
+            /* 必须在 popover 作用域外关闭：popover_begin 压入了自己的 id 作用域，
+             * 在内容里用同一字符串调 close 会算出不同的 pid，关不掉（原样保留说明）。 */
+            if (picked_now) cui_popover_close(ui, pop_id);
+        }
+    }
+    return res;
+}
