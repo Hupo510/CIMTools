@@ -62,7 +62,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `src/lexer_settings.c/.h` | 设置菜单里的「词法渲染规则」抽屉：草稿列表、拖动排序、试编译后才落盘 |
 | `src/plugin_settings.c/.h` | 设置菜单里的「插件参数…」抽屉（720 宽）+ 持久参数存储：抽屉内左右分栏——左侧 `cui_nav_item`（`cui_scroll` id `ps.nav`，宽 190，同组 `ps.nav` 共享滑动高亮）列出"声明过 `@param` 的插件"，点击切换 `sel_plugin` 并把右侧 `cui_scroll`（id `ps.detail`）滚回顶部；右侧显示选中插件的名称/相对路径·版本/描述与普通参数控件（输入框/数字/开关/下拉，id `ps.<插件下标>.<参数下标>`），临时参数（`@param` 带 `temp`）只列灰字"（临时参数，首次调用时询问）"。修改只写草稿并去抖 250 ms 落盘，关闭抽屉立即补写，写到 `%LOCALAPPDATA%\CIMTools\plugins.json`（`{"version":1,"plugins":{"<@namespace|相对路径>":{"<参数>":<按类型存的值>}}}`，写临时文件再原子替换）；插件目录后台扫描完成后自动同步（扫描中显示 spinner 占位），无任何参数插件时显示空提示 |
 | `src/httpview/` | **HTTP 接口调试工作台**（导航第四项，短名「HTTP」）。`hv_page.c`（doc_tabs 骨架：固定首页 + 最多 12 个请求槽位、httpx 回调与槽位生命周期）、`hv_home.c`（首页 API Explorer：收藏列表、Try it 克隆请求、删除选中、新建请求）、`hv_request.c`（请求页上段 request_bar + 收藏星标、中段 Params/Authorization/Headers/Body/Options 页签、发送与取消）、`hv_response.c`（下段 Body/Headers/Content 页签 + WebSocket 成功后的 Frame 页签、状态/耗时/大小、自动响应格式检测与 JSON/Markdown/代码/HEX/图片/文本查看器）、`hv_ws.c`（WebSocket 前端：`hv_ws_prepare` 握手参数/认证、`hv_ws_connect/disconnect`、`hv_ws_on_event` 维护会话与消息聚合、Frame 对话气泡列表/发送条、Body 单帧详情文本/HEX）、`hv_store.c`（`hv_spec` 与 `%LOCALAPPDATA%\CIMTools\request.json` 收藏持久化）、`hv_common.c`（Base64/URL 编码/字节格式化/标签名推导）；底层请求用 `curl/ext/httpx.h`（libuv + libcurl multi 异步；`httpx_ws.c` 提供持久 WebSocket 会话） |
-| `src/mqttview/` | **MQTT 客户端调试工作台**（导航第五项，短名「MQTT」）。`mqttview.h` / `mqttview_internal.h`（对外头与内部共享：`mv_cfg` / `mv_session` / `mqtt_page` 结构、枚举与上限）、`mv_page.c`（doc_tabs 外壳：固定首页 + 最多 12 个会话页、事件泵、自动重连调度）、`mv_home.c`（首页收藏列表：单击选中、双击打开、删除、新建）、`mv_session.c`（会话页连接行、订阅面板自绘标签与悬停卡片/红叉退订/计数、`cui_chat_message` 消息列表、发送窗口、mqttx 事件处理与重连状态机）、`mv_params.c`（`cui_expandable_card` 四页签参数卡片：基础/高级/用户属性/遗嘱消息，最大半窗内部滚动）、`mv_store.c`（`%LOCALAPPDATA%\CIMTools\mqtt_sessions.json` 读写与按协议+地址+Client ID 去重）、`mv_common.c`（地址解析/主题通配符/预览/状态文案）；底层用 `mosquitto/ext/mqttx.h`（MQTT 3.1/3.1.1/5.0、TLS/ALPN/客户端证书、内置 WebSocket ws/wss、CONNECT 属性与用户属性、遗嘱） |
+| `src/mqttview/` | **MQTT 客户端调试工作台**（导航第五项，短名「MQTT」）。`mqttview.h` / `mqttview_internal.h`（对外头与内部共享：`mv_cfg` / `mv_session` / `mqtt_page` 结构、枚举与上限）、`mv_page.c`（doc_tabs 外壳：固定首页 + 最多 12 个会话页、事件泵、自动重连调度）、`mv_home.c`（首页收藏列表：单击选中、双击打开、删除、新建）、`mv_session.c`（会话页连接行、订阅面板自绘标签与悬停卡片/红叉退订/计数、`cui_chat_message` 消息列表、发送窗口、mqttx 事件处理与重连状态机）、`mv_params.c`（`cui_expandable_card` 四页签参数卡片：基础/高级/用户属性/遗嘱消息；左标题（固定宽 104）+ 右控件的紧凑行、按内容自适应高度（上限半窗、超出滚动），标题栏说明显示当前基础连接摘要）、`mv_store.c`（`%LOCALAPPDATA%\CIMTools\mqtt_sessions.json` 读写与按协议+地址+Client ID 去重）、`mv_common.c`（地址解析/主题通配符/预览/状态文案）；底层用 `mosquitto/ext/mqttx.h`（MQTT 3.1/3.1.1/5.0、TLS/ALPN/客户端证书、内置 WebSocket ws/wss、CONNECT 属性与用户属性、遗嘱） |
 | `src/term/` | **lua 终端页**（导航第三项，短名「终端」）。`term_page.c`（页面：doc_tabs 多标签 + `cui_terminal` 输出区 + 命令分派 + Tab 补全 + 状态栏）、`term_fs.c`（**虚拟工作目录**：`cd` 只改自己那份字符串，绝不调 `_chdir`/`SetCurrentDirectory`；路径归一化、列目录、读写、建/删/改/复制、补全、`rm` 护栏）、`term_vm.c`（一条标签一个 Lua 线程：作业队列 + 输出环形缓冲 + 中断）。三条约束写在各自文件头：① 命令只改虚拟机的执行环境，不改进程环境；② 虚拟机"谁建谁用"，界面线程只做 submit/interrupt/drain；③ Ctrl+C 有选区=复制、无选区=中断。**命令串行**：脚本没结束（`term_vm_alive`：正在跑、排队、还有没跑完的 `sys.task`）时输入行用 `cui_terminal` 的 `input_locked` 锁住，并以灰字显示正在跑的那条命令（`locked_text`）——不接受键入/Enter/Tab、不闪插入符，但仍可聚焦，Ctrl+C 照样能中断。**只挂 `sys.subscribe` 不锁输入**（脚本已结束，`term_vm_watching` 单独给状态栏显示"监听中"）。**输出实时刷新靠唤醒**：`term_page_set_waker` 把 `cui_app_wake` 挂到每条标签的 `term_vm` 上，终端线程每次写输出/推进协程/作业结束都投一条空消息叫醒帧循环——不挂的话界面静止时不出帧，`progress.lua` 这种 `sys.write` + `'\r'` 原地重画就只在光标闪烁（0.53 s）时跳一下，看着像"一秒才刷新一次"。投递是**合并**的（缓冲没被取空之前不重投），狂打印也灌不满消息队列。**每条命令结束补一个空行**：`term_exec` 返回"要不要补"，`term_page_tick` 在下一帧（脚本还要等 `term_vm_alive` 变假 + 输出搬干净）调 `term_gap`，让下一条命令的回显不会贴着上一条的输出 |
 | `widget/` | 可复用 CUI 组件；`cui_logview*` 是日志引擎，`cui_status_ext` 是状态栏紧凑控件，`cui_path_select` 是路径栏式的文件选择器（`cui_path_bar` 的皮 + `cui_tree_table` 的列表，支持多级目录与「大小/修改时间/类型」详情列） |
 | `serial/` | Windows SetupAPI 串口枚举、重叠 I/O 读写、设备通知 |
@@ -1003,7 +1003,7 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   「新建请求」创建空白 GET 页；首页选中项变化经 `store_dirty` 去抖 300 ms 落盘（销毁时补写）。
 - CUI 按需裁剪新增（`win32/CIMTools.vcxproj`）：`cui_devpanels.c`（request_bar / response_status /
   api_explorer / url_params）、`cui_devtools.c`（kv_editor）、`cui_files.c`（file_picker，binary
-  Body 用）、`cui_social.c`（chat_message / chat_divider，Frame 页签用）、`cui_hex.c`、
+  Body 用）、`cui_social.c`（chat_message / chat_divider，Frame 页签与 MQTT 消息列表用；`cui_chat_opts::no_avatar` 隐藏头像列，HTTP WebSocket Frame 与 MQTT 接收气泡均传 `no_avatar=true`）、`cui_hex.c`、
   `cui_markdown.c`、`cui_pickers.c`、`cui_regex.c` 以及它们互引依赖（缺一个就是链接期
   LNK2019；`cui_ai.c` 的 chat_composer 依赖过多未引入，发送条由 `cui_input`+按钮自建）。新增源文件记得三处同步：`vcxproj`、`vcxproj.filters`、本文件
   目录职责表。
@@ -1044,8 +1044,18 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   连接/断开/取消连接/停止重连、收藏星标）+ `cui_expandable_card`「MQTT 参数」。连接成功
   （CONNACK 0）自动收起卡片、自动保存会话（`mv_store_upsert` 按「协议 + 地址 + Client ID」
   归并，反复连同一 Broker 不会堆重复收藏）并 toast 提示；连接活动期间参数与协议/地址只读。
-- 参数卡片四个页签（`cui_tabs` + 内容区 `cui_scroll`，内容区高度 = 窗口一半 − 固定行/卡片头，
-  超出滚动）：
+- 紧凑布局：所有字段统一为「左标题（`cui_text` 宽 104 点、12 号次要色，无 `label` 的
+  `cui_input` / `cui_select` / `cui_number` 走 `CUI_GROW(1)`）+ 右控件」的行（`mv_row_*`，
+  `.gap=8`、垂直居中；多行框标题顶部留 6 点对齐首行）；两列 `CUI_GRID`（`gap=12`）。
+  `cui_expandable_card` 标题栏压缩：`pad` 上下 8 / 左右 12、图标 16、箭头 14、内部间距 1~2，
+  内容区 `pad` 10/12；`description` 改为单行省略（`wrap=false` + `w=CUI_FILL`），不因文案
+  变长撑高。标题栏说明在展开/收起两种状态下都显示当前配置摘要 `mv_cfg_summary`：
+  `协议+地址 · MQTT 版本 · Client ID · 明文/TLS 校验/TLS 跳过校验 · KeepAlive Ns`
+  以及非空时的 `· 用户 xxx` / `· 遗嘱 topic`（地址/Client ID 等过长按 UTF-8 安全截断加…）。
+- 参数卡片四个页签（`cui_tabs` + `cui_scroll`；滚动区高度按上一帧实测的当前页签内容高度
+  自适应——用带 `.id` 的包裹 `cui_box` 测 `cui_get_rect`，存 `mv_session::param_h[tab]`，
+  显示高度 = 实测+3，钳制在 [48, 半窗]；首次进入未测到的页签先用上限，下一帧即收敛，
+  内容少时不留大块空白、超出上限才内部滚动）：
   * 基础：Client ID / 用户名 / 密码 / ALPN（非 TLS 禁用）/ SSL/TLS 开关（与协议联动：
     勾选后 `scheme ^= 1`，mqtt↔mqtts、ws↔wss）/ SSL 安全（`verify`）/ 证书类型（服务器证书 ·
     自签名证书）；自签名时追加 CA 证书、客户端证书、客户端私钥三个文件框，右侧
@@ -1055,9 +1065,9 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
     请求响应信息、请求失败信息；MQTT 5.0 专属项在 3.x 下禁用并给提示。
   * 用户属性：`cui_kv_editor`，键值对作为 MQTT 5 CONNECT User Property 发送；非 5.0 给黄色
     提示。注意该编辑器「刚输入内容的新行自动置 enabled」，不要再手动去点勾选框（会关掉）。
-  * 遗嘱消息：遗嘱主题、QoS 0/1/2、Retain 开关、内容多行框；主题留空则不发送遗嘱。
+  * 遗嘱消息：遗嘱主题、遗嘱 QoS（0/1/2）、保留标志开关、遗嘱内容多行框；主题留空则不发送遗嘱。
 - **控件 ID 坑**：`cui_switch` / `cui_checkbox` 的 label 就是控件 ID；本页所有开关经
-  `mv_cell_switch` 统一传 `###<id>` 隐藏标签（`cui_make_id` 只看 `###` 之后），否则空 label
+  `mv_row_switch` 统一传 `###<id>` 隐藏标签（`cui_make_id` 只看 `###` 之后），否则空 label
   会全部共用同一 ID，点一个开关把别的开关/协议状态一起翻了（实测点「SSL 安全」把 SSL/TLS
   开关的本地副本也翻掉，协议从 mqtts 掉回 mqtt，连接因此失败）。标签文字另用 `cui_text` 画。
 - 会话页下段（左右结构）：左订阅面板宽 286：标题 + 计数徽标 + 「添加订阅」按钮，
@@ -1069,7 +1079,8 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   显示「完整主题」与等宽字体原文（`cui_tooltip` 在此场景不展开，改用 hover card）。
 - 右侧上下结构：状态行（`cui_badge` 状态 + 地址/版本，或红色/黄色错误文本）→ 消息列表
   `cui_scroll`：空态提示；接收消息 `cui_chat_message`（作者 `Topic: …`，时间栏
-  `QoS n[ · retained] · HH:MM:SS`），发送消息 `mine=true`（状态栏 `✓ Topic: … · QoS n ·
+  `QoS n[ · retained] · HH:MM:SS`，`.no_avatar = true` 不画左侧圆形头像、直接显示气泡：
+  服务端只有单一角色），发送消息 `mine=true`（状态栏 `✓ Topic: … · QoS n ·
   HH:MM:SS`，本地立即追加 outgoing 气泡，broker 回显若已订阅匹配主题则再追加 incoming）；
   连接中/等待重连/断开用 `cui_chat_divider`；新消息自动滚到底（`cui_scroll_to` + 两帧 settle）。
   → 发送窗口：发布主题输入、QoS 0/1/2 下拉、Retain 勾选、多行内容（Ctrl+Enter 提交）、

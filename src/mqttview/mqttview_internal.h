@@ -144,6 +144,7 @@ typedef struct mv_session {
 
     bool params_open;                    /* MQTT 参数卡片展开状态 */
     int param_tab;                       /* MV_PTAB_* */
+    float param_h[MV_PTAB_COUNT];        /* 各页签内容实测高度：滚动区按内容自适应（上限半窗） */
 
     int state;                           /* MV_ST_* */
     mqttx_conn *conn;

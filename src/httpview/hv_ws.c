@@ -604,7 +604,8 @@ void hv_draw_resp_chat(cui_ctx *ui, http_page *p, hv_request *req, float mid_h) 
                             .time = m->time,
                             .status = m->outgoing ? (m->done ? "已发送" : "发送中") : NULL,
                             .grouped = false,
-                            .last_in_group = true);
+                            .last_in_group = true,
+                            .no_avatar = true);
                     }
                 }
             }

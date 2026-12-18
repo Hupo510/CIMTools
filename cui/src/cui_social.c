@@ -29,7 +29,7 @@ void cui_chat_message_ex(cui_ctx *ui, const char *text, const cui_chat_opts *o) 
     rn->opacity = CUI_MAX(0.001f, in[0]);
     rn->ty = (1.0f - in[0]) * 8;
     cui__open(ui, row);
-    if (!o->mine) {
+    if (!o->mine && !o->no_avatar) {
         if (o->last_in_group || !o->grouped) {
             cui_avatar_opts ao;
             memset(&ao, 0, sizeof ao);

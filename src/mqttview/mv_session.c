@@ -755,7 +755,7 @@ static void mv_draw_msgs_panel(cui_ctx *ui, mqtt_page *p, mv_session *s) {
                             snprintf(tm, sizeof tm, "QoS %d%s · %s",
                                      m->qos, m->retained ? " · retained" : "", m->time);
                             cui_chat_message(ui, txt, .author = tline, .time = tm,
-                                             .last_in_group = true);
+                                             .last_in_group = true, .no_avatar = true);
                         }
                     }
                 }

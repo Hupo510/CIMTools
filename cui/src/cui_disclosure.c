@@ -197,8 +197,8 @@ bool cui_expandable_card_begin(cui_ctx *ui, const char *title, bool *open, const
     cui__open(ui, wrap);
     int head = cui__node_new(ui, id);
     cui_node *hn = &ui->nodes[head];
-    hn->dir = CUI_ROW; hn->align = CUI_ALIGN_CENTER; hn->gap = 12;
-    hn->pad[0] = hn->pad[2] = 14; hn->pad[1] = hn->pad[3] = 16;
+    hn->dir = CUI_ROW; hn->align = CUI_ALIGN_CENTER; hn->gap = 8;
+    hn->pad[0] = hn->pad[2] = 8; hn->pad[1] = hn->pad[3] = 12;
     hn->w = CUI_FILL;
     hn->bg = cui_alpha(CUI_C(ui, HOVER), st->hover * 0.6f);
     cui__mark_interactive(ui, head, CUI_IF_FOCUSABLE);
@@ -207,20 +207,22 @@ bool cui_expandable_card_begin(cui_ctx *ui, const char *title, bool *open, const
     if (o->icon) {
         int ib = cui__node_new(ui, 0);
         cui_node *in = &ui->nodes[ib];
-        in->w = CUI_PX(20); in->h = CUI_PX(36);   /* a bare icon: no tile behind it */
+        in->w = CUI_PX(18); in->h = CUI_PX(26);   /* a bare icon: no tile behind it */
         in->dir = CUI_STACK; in->align = CUI_ALIGN_CENTER; in->justify = CUI_JUSTIFY_CENTER;
         cui__open(ui, ib);
-        cui__icon_node(ui, o->icon, 18, CUI_C(ui, TEXT_SECONDARY));
+        cui__icon_node(ui, o->icon, 16, CUI_C(ui, TEXT_SECONDARY));
         cui__close(ui);
     }
     int col = cui__node_new(ui, 0);
-    ui->nodes[col].w = CUI_FILL; ui->nodes[col].gap = 2;
+    ui->nodes[col].w = CUI_FILL; ui->nodes[col].gap = 1;
     cui__open(ui, col);
     int tt = cui__text_node(ui, title, cui__display_len(title), CUI_FONT_MEDIUM, cui__fs(ui, ui->theme.text_body), CUI_C(ui, FOREGROUND), true);
-    ui->nodes[tt].line_height = 1.35f;
+    ui->nodes[tt].line_height = 1.3f;
     if (o->description) {
-        int dt = cui__text_node(ui, o->description, -1, CUI_FONT_BODY, cui__fs(ui, ui->theme.text_sm), CUI_C(ui, TEXT_SECONDARY), true);
-        ui->nodes[dt].line_height = 1.4f;
+        /* 单行摘要：放不下用省略号，不因说明变长把标题栏撑高 */
+        int dt = cui__text_node(ui, o->description, -1, CUI_FONT_BODY, cui__fs(ui, ui->theme.text_sm), CUI_C(ui, TEXT_SECONDARY), false);
+        ui->nodes[dt].line_height = 1.3f;
+        ui->nodes[dt].w = CUI_FILL;
     }
     cui__close(ui);
     if (o->badge) {
@@ -229,7 +231,7 @@ bool cui_expandable_card_begin(cui_ctx *ui, const char *title, bool *open, const
         bo.tone = o->badge_tone; bo.size = CUI_SIZE_SM;
         cui_badge_ex(ui, o->badge, &bo);
     }
-    cui__chevron_node(ui, t * CUI_PI, 16, cui_mix(CUI_C(ui, TEXT_MUTED), CUI_C(ui, FOREGROUND), st->hover));
+    cui__chevron_node(ui, t * CUI_PI, 14, cui_mix(CUI_C(ui, TEXT_MUTED), CUI_C(ui, FOREGROUND), st->hover));
     cui__close(ui);
     cui__focus_ring(ui, head, r.focus_visible ? 1.0f : 0.0f);
     if (t <= 0.001f && !*open) { cui__close(ui); return false; }
@@ -247,8 +249,8 @@ bool cui_expandable_card_begin(cui_ctx *ui, const char *title, bool *open, const
     cui__open(ui, clip);
     int content = cui__node_new(ui, cid);
     cui_node *ct = &ui->nodes[content];
-    ct->gap = 10; ct->w = CUI_FILL;
-    ct->pad[0] = 14; ct->pad[1] = ct->pad[3] = 16; ct->pad[2] = 16;
+    ct->gap = 8; ct->w = CUI_FILL;
+    ct->pad[0] = 10; ct->pad[1] = ct->pad[3] = 12; ct->pad[2] = 10;
     ct->ty = (1.0f - t) * -6;
     cui__open(ui, content);
     bool closing = !*open;
@@ -484,7 +486,7 @@ static void cui__roll_tile(cui_ctx *ui, cui_id sid, int value, float w, float h,
     int box = cui__node_new(ui, 0);
     cui_node *bn = &ui->nodes[box];
     bn->w = CUI_PX(w); bn->h = CUI_PX(h);
-    bn->radius = CUI_CORNERS(compact ? 8 : 12);
+    bn->radius = CUI_CORNERS(compact ? 8.f : 12.f);
     bn->bg = CUI_C(ui, SURFACE);
     bn->border = 1; bn->border_color = CUI_C(ui, BORDER);
     bn->dir = CUI_STACK; bn->align = CUI_ALIGN_CENTER; bn->justify = CUI_JUSTIFY_CENTER;
@@ -523,7 +525,7 @@ static void cui__countdown_ex_body(cui_ctx *ui, const char *id_str, double secon
     if (o->hide_days) v[1] += v[0] * 24;
     static const char *names[4] = { "Days", "Hours", "Minutes", "Seconds" };
     cui_id id = cui_make_id(ui, id_str);
-    float w = o->compact ? 44 : 68, h = o->compact ? 44 : 72, fs = cui__fs(ui, o->compact ? 20 : 32), gap = o->compact ? 6 : 12;
+    float w = o->compact ? 44.f : 68.f, h = o->compact ? 44.f : 72.f, fs = cui__fs(ui, o->compact ? 20.f : 32.f), gap = o->compact ? 6.f : 12.f;
     int units = o->hide_days ? 3 : 4;
     cui_rect pr = cui__prev_rect(ui, id);
     if (!o->compact && pr.w > 0 && pr.w < units * w + (units - 1) * gap) {
@@ -535,7 +537,7 @@ static void cui__countdown_ex_body(cui_ctx *ui, const char *id_str, double secon
     int row = cui__node_new(ui, id);
     ui->nodes[row].dir = CUI_ROW; ui->nodes[row].gap = gap; ui->nodes[row].align = CUI_ALIGN_START;
     ui->nodes[row].self_align = CUI__ALIGN_NOSTRETCH;
-    if (!o->compact) { ui->nodes[row].flags |= CUI_NF_ADAPTIVE; ui->nodes[row].min_w = units * 52 + (units - 1) * 8; }
+    if (!o->compact) { ui->nodes[row].flags |= CUI_NF_ADAPTIVE; ui->nodes[row].min_w = units * 52.f + (units - 1) * 8.f; }
     cui__open(ui, row);
     bool first = true;
     for (int k = o->hide_days ? 1 : 0; k < 4; k++) {

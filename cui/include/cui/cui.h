@@ -2116,6 +2116,7 @@ typedef struct cui_chat_opts {
     bool grouped;              /* 接续上一条消息 */
     bool last_in_group;        /* 显示头像（他人消息）和状态（自己的消息） */
     cui_texture avatar;        /* 用图片作为发送者头像，替代首字母（他人的消息） */
+    bool no_avatar;            /* 不画头像、不占头像列：单一角色场景直接显示气泡 */
     bool markdown;             /* 用 cui_markdown 渲染文本（紧凑，宽度按需） */
     cui_markdown_result *markdown_result;   /* 可选：markdown 报告的链接和任务切换 */
 } cui_chat_opts;
