@@ -244,6 +244,8 @@ void mv_draw_params_card(cui_ctx *ui, mqtt_page *p, mv_session *s, float win_h);
 
 /* ---- mv_session.c ------------------------------------------------------- */
 void mv_draw_session(cui_ctx *ui, mqtt_page *p, int slot);
+/* cui_expandable_card 自定义标题栏内容：协议/地址/连接按钮/收藏（与参数卡片同一行） */
+void mv_conn_header(cui_ctx *ui, void *user);
 void mv_session_tick(cui_ctx *ui, mqtt_page *p, mv_session *s);
 void mv_session_on_event(void *user, mqttx_conn *conn, const mqttx_event *ev);
 void mv_session_disconnect(mqtt_page *p, mv_session *s, bool user_initiated);

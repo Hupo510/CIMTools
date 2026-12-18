@@ -2990,6 +2990,11 @@ typedef struct cui_expandable_card_opts {
     const char *icon;
     const char *badge;         /* 表头中箭头之前的小徽标，颜色由 `badge_tone` 决定；`NULL` 表示没有 */
     cui_tone badge_tone;
+    /* 自定义标题栏内容：在图标之后、徽标/箭头之前占满整行中间（行布局）。
+     * 提供后不再绘制 title/description 文本；标题仍作为控件 ID。标题栏内的
+     * 交互控件会优先拿到点击，其余空白/图标/箭头区域仍点击展开或收起。 */
+    void (*header)(cui_ctx *ui, void *user);
+    void *header_user;
 } cui_expandable_card_opts;
 CUI_API bool cui_expandable_card_begin(cui_ctx *ui, const char *title, bool *open, const cui_expandable_card_opts *opts);
 CUI_API void cui_expandable_card_end(cui_ctx *ui);

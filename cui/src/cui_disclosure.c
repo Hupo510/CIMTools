@@ -197,8 +197,8 @@ bool cui_expandable_card_begin(cui_ctx *ui, const char *title, bool *open, const
     cui__open(ui, wrap);
     int head = cui__node_new(ui, id);
     cui_node *hn = &ui->nodes[head];
-    hn->dir = CUI_ROW; hn->align = CUI_ALIGN_CENTER; hn->gap = 8;
-    hn->pad[0] = hn->pad[2] = 8; hn->pad[1] = hn->pad[3] = 12;
+    hn->dir = CUI_ROW; hn->align = CUI_ALIGN_CENTER; hn->gap = o->header ? 8 : 6;
+    hn->pad[0] = hn->pad[2] = o->header ? 4 : 6; hn->pad[1] = hn->pad[3] = 12;
     hn->w = CUI_FILL;
     hn->bg = cui_alpha(CUI_C(ui, HOVER), st->hover * 0.6f);
     cui__mark_interactive(ui, head, CUI_IF_FOCUSABLE);
@@ -207,22 +207,29 @@ bool cui_expandable_card_begin(cui_ctx *ui, const char *title, bool *open, const
     if (o->icon) {
         int ib = cui__node_new(ui, 0);
         cui_node *in = &ui->nodes[ib];
-        in->w = CUI_PX(18); in->h = CUI_PX(26);   /* a bare icon: no tile behind it */
+        in->w = CUI_PX(16); in->h = CUI_PX(20);   /* a bare icon: no tile behind it */
         in->dir = CUI_STACK; in->align = CUI_ALIGN_CENTER; in->justify = CUI_JUSTIFY_CENTER;
         cui__open(ui, ib);
-        cui__icon_node(ui, o->icon, 16, CUI_C(ui, TEXT_SECONDARY));
+        cui__icon_node(ui, o->icon, 15, CUI_C(ui, TEXT_SECONDARY));
         cui__close(ui);
     }
+    /* 标题与下方说明同一行：标题按内容宽、说明吃满剩余宽度并单行省略，
+     * 这样标题栏始终只有一行文字高，不会因说明变长被撑高。 */
     int col = cui__node_new(ui, 0);
-    ui->nodes[col].w = CUI_FILL; ui->nodes[col].gap = 1;
+    ui->nodes[col].dir = CUI_ROW; ui->nodes[col].align = CUI_ALIGN_CENTER;
+    ui->nodes[col].w = CUI_FILL; ui->nodes[col].gap = o->header ? 8 : 6;
     cui__open(ui, col);
-    int tt = cui__text_node(ui, title, cui__display_len(title), CUI_FONT_MEDIUM, cui__fs(ui, ui->theme.text_body), CUI_C(ui, FOREGROUND), true);
-    ui->nodes[tt].line_height = 1.3f;
-    if (o->description) {
-        /* 单行摘要：放不下用省略号，不因说明变长把标题栏撑高 */
-        int dt = cui__text_node(ui, o->description, -1, CUI_FONT_BODY, cui__fs(ui, ui->theme.text_sm), CUI_C(ui, TEXT_SECONDARY), false);
-        ui->nodes[dt].line_height = 1.3f;
-        ui->nodes[dt].w = CUI_FILL;
+    if (o->header) {
+        o->header(ui, o->header_user);
+    } else {
+        int tt = cui__text_node(ui, title, cui__display_len(title), CUI_FONT_MEDIUM, cui__fs(ui, ui->theme.text_body), CUI_C(ui, FOREGROUND), false);
+        ui->nodes[tt].line_height = 1.3f;
+        ui->nodes[tt].w = CUI_FIT;
+        if (o->description) {
+            int dt = cui__text_node(ui, o->description, -1, CUI_FONT_BODY, cui__fs(ui, ui->theme.text_sm), CUI_C(ui, TEXT_SECONDARY), false);
+            ui->nodes[dt].line_height = 1.3f;
+            ui->nodes[dt].w = CUI_FILL;
+        }
     }
     cui__close(ui);
     if (o->badge) {

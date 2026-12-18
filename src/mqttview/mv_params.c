@@ -9,42 +9,62 @@
  *  用户属性：cui_kv_editor 键值对（MQTT 5 CONNECT user properties）
  *  遗嘱消息：遗嘱主题 / QoS / Retain / 遗嘱内容
  *
- *  所有输入行统一为「左标题（固定宽）+ 右控件」，比上下堆叠省近一半高度；
- *  默认值/占位提示放在控件内。页签区域（页签条 + 内容滚动区）不超过窗口高度
- *  的一半，内容超出时在各页签自己的 cui_scroll 内滚动。连接活动期间参数只读。
- *  卡片标题下的说明在展开/收起两种状态下都显示当前配置的基础连接摘要。
+ *  所有输入行统一为「左标题 + 右控件」：标题列宽按当前页签实际文案用
+ *  cui_measure_text 现测取最大值（最小化标题与控件间距，各列仍左边缘对齐），
+ *  比上下堆叠省近一半高度。页签区域（页签条 + 内容滚动区）高度按内容实测
+ *  自适应，内容少时不留空白；上限为窗口高度的一半，超出才内部滚动。
+ *  卡片标题栏说明在展开/收起两种状态下都显示当前配置的基础连接摘要。
  * ==========================================================================*/
 #include "mqttview_internal.h"
 
-/* 左列标题宽度（点）：各页签、各页共用，保证控件左边缘对齐。 */
-#define MV_LBL_W 104.0f
+#include <math.h>
 
 static void mv_pid(const mv_session *s, const char *name, char *out, size_t cap) {
     snprintf(out, cap, "mqtt.s%llu.%s", (unsigned long long)s->id, name);
 }
 
 /* ------------------------------------------------------------------------ */
+/* 标题列宽：按文案自动最小化（同页签所有行共用，保证控件左边缘对齐）               */
+/* ------------------------------------------------------------------------ */
+
+#define MV_LBL_FONT_SIZE 12.0f
+#define MV_LBL_GAP 8.0f          /* 标题列右缘到控件左缘的间距 */
+
+static float mv_labels_max_w(cui_ctx *ui, const char *const *labels, int count) {
+    float w = 0.0f;
+    for (int i = 0; i < count; i++) {
+        if (!labels[i]) continue;
+        cui_text_metrics m = cui_measure_text(ui, CUI_FONT_BODY, MV_LBL_FONT_SIZE, labels[i], -1);
+        if (m.width > w) w = m.width;
+    }
+    w = ceilf(w) + 0.5f;      /* 贴齐字形右缘并留半个点，避免亚像素夹字 */
+    if (w < 20.0f) w = 20.0f;
+    return w;
+}
+
+/* ------------------------------------------------------------------------ */
 /* 左标题 + 右控件 的紧凑行                                                    */
 /* ------------------------------------------------------------------------ */
 
-static void mv_label(cui_ctx *ui, const char *text) {
-    cui_text(ui, text, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY,
-             .width = CUI_PX(MV_LBL_W), .nowrap = true, .line_height = 1.3f);
+static void mv_label(cui_ctx *ui, float lw, const char *text) {
+    cui_text(ui, text, .size = MV_LBL_FONT_SIZE, .color = CUI_COLOR_TEXT_SECONDARY,
+             .width = CUI_PX(lw), .nowrap = true, .line_height = 1.3f);
 }
 
 /* 多行框的标题：顶部留一点内边距，和输入区的首行文字对齐 */
-static void mv_label_top(cui_ctx *ui, const char *text) {
-    cui_box(ui, .width = CUI_PX(MV_LBL_W), .height = CUI_FIT, .pad_top = 6.0f) {
-        cui_text(ui, text, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY,
+static void mv_label_top(cui_ctx *ui, float lw, const char *text) {
+    cui_box(ui, .width = CUI_PX(lw), .height = CUI_FIT, .pad_top = 6.0f) {
+        cui_text(ui, text, .size = MV_LBL_FONT_SIZE, .color = CUI_COLOR_TEXT_SECONDARY,
                  .width = CUI_FILL, .nowrap = true, .line_height = 1.3f);
     }
 }
 
-static bool mv_row_input(cui_ctx *ui, const char *id, const char *label, char *buf, size_t cap,
-                         const char *placeholder, bool disabled, bool password, bool clearable) {
+static bool mv_row_input(cui_ctx *ui, float lw, const char *id, const char *label, char *buf,
+                         size_t cap, const char *placeholder, bool disabled, bool password,
+                         bool clearable) {
     bool changed = false;
-    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8, .align = CUI_ALIGN_CENTER) {
-        mv_label(ui, label);
+    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = MV_LBL_GAP, .align = CUI_ALIGN_CENTER) {
+        mv_label(ui, lw, label);
         if (cui_input(ui, id, buf, cap, .placeholder = placeholder, .password = password,
                       .disabled = disabled, .clearable = clearable, .width = CUI_GROW(1))) {
             changed = true;
@@ -53,11 +73,11 @@ static bool mv_row_input(cui_ctx *ui, const char *id, const char *label, char *b
     return changed;
 }
 
-static bool mv_row_select(cui_ctx *ui, const char *id, const char *label, const char *const *items,
-                          int count, int *sel, bool disabled) {
+static bool mv_row_select(cui_ctx *ui, float lw, const char *id, const char *label,
+                          const char *const *items, int count, int *sel, bool disabled) {
     bool changed = false;
-    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8, .align = CUI_ALIGN_CENTER) {
-        mv_label(ui, label);
+    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = MV_LBL_GAP, .align = CUI_ALIGN_CENTER) {
+        mv_label(ui, lw, label);
         if (cui_select(ui, id, items, count, sel, .disabled = disabled, .width = CUI_GROW(1))) {
             changed = true;
         }
@@ -65,12 +85,12 @@ static bool mv_row_select(cui_ctx *ui, const char *id, const char *label, const 
     return changed;
 }
 
-static bool mv_row_number(cui_ctx *ui, const char *id, const char *label, double *v,
+static bool mv_row_number(cui_ctx *ui, float lw, const char *id, const char *label, double *v,
                           double min, double max, const char *suffix, int decimals, double step,
                           bool disabled) {
     bool changed = false;
-    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8, .align = CUI_ALIGN_CENTER) {
-        mv_label(ui, label);
+    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = MV_LBL_GAP, .align = CUI_ALIGN_CENTER) {
+        mv_label(ui, lw, label);
         if (cui_number(ui, id, v, min, max, .decimals = decimals, .step = step, .suffix = suffix,
                        .disabled = disabled, .width = CUI_GROW(1))) {
             changed = true;
@@ -79,22 +99,23 @@ static bool mv_row_number(cui_ctx *ui, const char *id, const char *label, double
     return changed;
 }
 
-/* 开关：label 同时是控件 ID，必须用 "###id" 隐藏标签保证唯一（见 .c 顶部说明）。 */
-static bool mv_row_switch(cui_ctx *ui, const char *id, const char *label, bool *value, bool disabled) {
+/* 开关：label 同时是控件 ID，必须用 "###id" 隐藏标签保证唯一。 */
+static bool mv_row_switch(cui_ctx *ui, float lw, const char *id, const char *label, bool *value,
+                          bool disabled) {
     bool changed = false;
     char sid[128];
     snprintf(sid, sizeof sid, "###%s", id);
-    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8, .align = CUI_ALIGN_CENTER) {
-        mv_label(ui, label);
+    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = MV_LBL_GAP, .align = CUI_ALIGN_CENTER) {
+        mv_label(ui, lw, label);
         if (cui_switch(ui, sid, value, .disabled = disabled)) changed = true;
     }
     return changed;
 }
 
-static void mv_row_textarea(cui_ctx *ui, const char *id, const char *label, char *buf, size_t cap,
-                            const char *placeholder, float height, bool disabled) {
-    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8, .align = CUI_ALIGN_START) {
-        mv_label_top(ui, label);
+static void mv_row_textarea(cui_ctx *ui, float lw, const char *id, const char *label, char *buf,
+                            size_t cap, const char *placeholder, float height, bool disabled) {
+    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = MV_LBL_GAP, .align = CUI_ALIGN_START) {
+        mv_label_top(ui, lw, label);
         cui_box(ui, .width = CUI_GROW(1), .height = CUI_FIT) {
             cui_textarea(ui, id, buf, cap, .placeholder = placeholder, .disabled = disabled,
                          .height = height, .min_height = 48.0f, .width = CUI_FILL);
@@ -102,17 +123,22 @@ static void mv_row_textarea(cui_ctx *ui, const char *id, const char *label, char
     }
 }
 
-static void mv_row_file(cui_ctx *ui, const char *id, const char *label, const char *placeholder,
-                        char *buf, size_t cap, bool disabled, bool *pick_open,
-                        const char *dlg_title, const char *filter) {
-    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 6, .align = CUI_ALIGN_CENTER) {
-        mv_label(ui, label);
+static void mv_row_file(cui_ctx *ui, float lw, const char *id, const char *label,
+                        const char *placeholder, char *buf, size_t cap, bool disabled,
+                        bool *pick_open, const char *dlg_title, const char *filter) {
+    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = MV_LBL_GAP, .align = CUI_ALIGN_CENTER) {
+        mv_label(ui, lw, label);
         cui_box(ui, .width = CUI_GROW(1), .height = CUI_FIT) {
             cui_input(ui, id, buf, cap, .placeholder = placeholder, .disabled = disabled,
                       .width = CUI_FILL);
         }
-        if (cui_icon_button(ui, CUI_ICON_FOLDER_OPEN, .tooltip = "选择文件",
-                            .disabled = disabled, .variant = CUI_BUTTON_OUTLINE)) {
+        /* 图标按钮的 ID 由 tooltip/图标推导：三行文件选择器会撞同一 ID，
+         * 用各自输入框的 id 压一层作用域，保证点哪行开的是哪行的选择器。 */
+        cui_push_id(ui, id);
+        bool picked = cui_icon_button(ui, CUI_ICON_FOLDER_OPEN, .tooltip = "选择文件",
+                                      .disabled = disabled, .variant = CUI_BUTTON_OUTLINE);
+        cui_pop_id(ui);
+        if (picked) {
             if (pick_open) *pick_open = true;
         }
     }
@@ -126,34 +152,44 @@ static void mv_row_file(cui_ctx *ui, const char *id, const char *label, const ch
 /* 基础                                                                      */
 /* ------------------------------------------------------------------------ */
 static void mv_tab_basic(cui_ctx *ui, mv_session *s) {
+    static const char *const base_labels[] = {
+        "Client ID", "用户名", "密码", "ALPN", "SSL/TLS", "SSL 安全", "证书类型"
+    };
+    static const char *const cert_labels[] = { "CA 证书", "客户端证书", "客户端私钥" };
     mv_cfg *c = &s->cfg;
     bool dis = mv_session_is_active(s);
     bool tls = mv_scheme_is_tls(c->scheme);
     char id[96];
+    /* 标题列宽取基础页与自签名证书区所有标题的最大值，两个网格左边缘一致 */
+    float lw = mv_labels_max_w(ui, base_labels,
+                               (int)(sizeof base_labels / sizeof base_labels[0]));
+    float cw = mv_labels_max_w(ui, cert_labels,
+                               (int)(sizeof cert_labels / sizeof cert_labels[0]));
+    if (cw > lw) lw = cw;
 
     cui_box(ui, .width = CUI_FILL, .height = CUI_FIT, .dir = CUI_GRID, .columns = 2,
             .min_column_width = 240, .gap = 12, .align = CUI_ALIGN_STRETCH) {
         mv_pid(s, "b.clientid", id, sizeof id);
-        (void)mv_row_input(ui, id, "Client ID", c->client_id, sizeof c->client_id,
+        (void)mv_row_input(ui, lw, id, "Client ID", c->client_id, sizeof c->client_id,
                            "留空自动生成", dis, false, true);
         mv_pid(s, "b.username", id, sizeof id);
-        (void)mv_row_input(ui, id, "用户名", c->username, sizeof c->username,
+        (void)mv_row_input(ui, lw, id, "用户名", c->username, sizeof c->username,
                            "可选", dis, false, true);
         mv_pid(s, "b.password", id, sizeof id);
-        (void)mv_row_input(ui, id, "密码", c->password, sizeof c->password,
+        (void)mv_row_input(ui, lw, id, "密码", c->password, sizeof c->password,
                            "可选", dis, true, true);
         mv_pid(s, "b.alpn", id, sizeof id);
-        (void)mv_row_input(ui, id, "ALPN", c->alpn, sizeof c->alpn,
+        (void)mv_row_input(ui, lw, id, "ALPN", c->alpn, sizeof c->alpn,
                            "如 mqtt, h2（逗号分隔）", dis || !tls, false, true);
         mv_pid(s, "b.ssl", id, sizeof id);
         {
             bool tls_val = tls;
-            (void)mv_row_switch(ui, id, "SSL/TLS", &tls_val, dis);
+            (void)mv_row_switch(ui, lw, id, "SSL/TLS", &tls_val, dis);
             if (tls_val != tls) c->scheme ^= 1;
             tls = mv_scheme_is_tls(c->scheme);
         }
         mv_pid(s, "b.verify", id, sizeof id);
-        (void)mv_row_switch(ui, id, "SSL 安全", &c->ssl_verify, dis || !tls);
+        (void)mv_row_switch(ui, lw, id, "SSL 安全", &c->ssl_verify, dis || !tls);
         {
             static const char *const cert_items[MV_CERT_COUNT] = {
                 "服务器证书（CA / 系统信任）", "自签名证书（指定 CA / 客户端证书）"
@@ -161,7 +197,7 @@ static void mv_tab_basic(cui_ctx *ui, mv_session *s) {
             int sel = c->cert_type;
             if (sel < 0 || sel >= MV_CERT_COUNT) sel = MV_CERT_SERVER;
             mv_pid(s, "b.certtype", id, sizeof id);
-            if (mv_row_select(ui, id, "证书类型", cert_items, MV_CERT_COUNT, &sel, dis || !tls)) {
+            if (mv_row_select(ui, lw, id, "证书类型", cert_items, MV_CERT_COUNT, &sel, dis || !tls)) {
                 c->cert_type = sel;
             }
         }
@@ -179,15 +215,15 @@ static void mv_tab_basic(cui_ctx *ui, mv_session *s) {
         cui_box(ui, .width = CUI_FILL, .height = CUI_FIT, .dir = CUI_GRID, .columns = 2,
                 .min_column_width = 240, .gap = 12, .align = CUI_ALIGN_STRETCH) {
             mv_pid(s, "b.ca", id, sizeof id);
-            mv_row_file(ui, id, "CA 证书", "CA 证书 PEM 路径，如 C:\\certs\\ca.pem",
+            mv_row_file(ui, lw, id, "CA 证书", "CA 证书 PEM 路径，如 C:\\certs\\ca.pem",
                         c->ca_file, sizeof c->ca_file, dis, &s->pick_ca,
                         "选择 CA 证书", "*.pem;*.crt;*.cer;*.der");
             mv_pid(s, "b.cert", id, sizeof id);
-            mv_row_file(ui, id, "客户端证书", "客户端证书 PEM 路径（可选）",
+            mv_row_file(ui, lw, id, "客户端证书", "客户端证书 PEM 路径（可选）",
                         c->cert_file, sizeof c->cert_file, dis, &s->pick_cert,
                         "选择客户端证书", "*.pem;*.crt;*.cer");
             mv_pid(s, "b.key", id, sizeof id);
-            mv_row_file(ui, id, "客户端私钥", "客户端私钥 PEM 路径（可选）",
+            mv_row_file(ui, lw, id, "客户端私钥", "客户端私钥 PEM 路径（可选）",
                         c->key_file, sizeof c->key_file, dis, &s->pick_key,
                         "选择客户端私钥", "*.pem;*.key");
         }
@@ -198,10 +234,16 @@ static void mv_tab_basic(cui_ctx *ui, mv_session *s) {
 /* 高级                                                                      */
 /* ------------------------------------------------------------------------ */
 static void mv_tab_advanced(cui_ctx *ui, mv_session *s) {
+    static const char *const adv_labels[] = {
+        "MQTT 版本", "连接超时时长", "Keep Alive", "自动重连", "重连周期", "Clean Start",
+        "会话过期时间", "接收最大值", "最大数据包大小", "主题别名最大值",
+        "请求响应信息", "请求失败信息"
+    };
     mv_cfg *c = &s->cfg;
     bool dis = mv_session_is_active(s);
     bool v5 = c->mqtt_version == 5;
     char id[96];
+    float lw = mv_labels_max_w(ui, adv_labels, (int)(sizeof adv_labels / sizeof adv_labels[0]));
 
     cui_box(ui, .width = CUI_FILL, .height = CUI_FIT, .dir = CUI_GRID, .columns = 2,
             .min_column_width = 240, .gap = 12, .align = CUI_ALIGN_STRETCH) {
@@ -209,40 +251,40 @@ static void mv_tab_advanced(cui_ctx *ui, mv_session *s) {
             static const char *const vers[3] = { "3.1", "3.1.1", "5.0" };
             int sel = c->mqtt_version == 3 ? 0 : (c->mqtt_version == 5 ? 2 : 1);
             mv_pid(s, "a.ver", id, sizeof id);
-            if (mv_row_select(ui, id, "MQTT 版本", vers, 3, &sel, dis)) {
+            if (mv_row_select(ui, lw, id, "MQTT 版本", vers, 3, &sel, dis)) {
                 c->mqtt_version = sel == 0 ? 3 : (sel == 2 ? 5 : 4);
             }
         }
         {
             double v = (double)c->connect_timeout_s;
             mv_pid(s, "a.timeout", id, sizeof id);
-            if (mv_row_number(ui, id, "连接超时时长", &v, 1, 600, "秒", 0, 1, dis)) {
+            if (mv_row_number(ui, lw, id, "连接超时时长", &v, 1, 600, "秒", 0, 1, dis)) {
                 c->connect_timeout_s = (int)(v + 0.5);
             }
         }
         {
             double v = (double)c->keepalive;
             mv_pid(s, "a.keepalive", id, sizeof id);
-            if (mv_row_number(ui, id, "Keep Alive", &v, 0, 65535, "秒", 0, 1, dis)) {
+            if (mv_row_number(ui, lw, id, "Keep Alive", &v, 0, 65535, "秒", 0, 1, dis)) {
                 c->keepalive = (int)(v + 0.5);
             }
         }
         mv_pid(s, "a.reconn_on", id, sizeof id);
-        (void)mv_row_switch(ui, id, "自动重连", &c->auto_reconnect, dis);
+        (void)mv_row_switch(ui, lw, id, "自动重连", &c->auto_reconnect, dis);
         {
             double v = (double)c->reconnect_period_ms;
             mv_pid(s, "a.reconn", id, sizeof id);
-            if (mv_row_number(ui, id, "重连周期", &v, 200, 3600000, "毫秒", 0, 1000,
+            if (mv_row_number(ui, lw, id, "重连周期", &v, 200, 3600000, "毫秒", 0, 1000,
                               dis || !c->auto_reconnect)) {
                 c->reconnect_period_ms = (int)(v + 0.5);
             }
         }
         mv_pid(s, "a.clean", id, sizeof id);
-        (void)mv_row_switch(ui, id, "Clean Start", &c->clean_start, dis);
+        (void)mv_row_switch(ui, lw, id, "Clean Start", &c->clean_start, dis);
         {
             double v = (double)c->session_expiry;
             mv_pid(s, "a.expiry", id, sizeof id);
-            if (mv_row_number(ui, id, "会话过期时间", &v, 0, 4294967295.0, "秒", 0, 60,
+            if (mv_row_number(ui, lw, id, "会话过期时间", &v, 0, 4294967295.0, "秒", 0, 60,
                               dis || !v5)) {
                 c->session_expiry = (uint32_t)(v < 0 ? 0 : v);
             }
@@ -250,14 +292,14 @@ static void mv_tab_advanced(cui_ctx *ui, mv_session *s) {
         {
             double v = (double)c->receive_max;
             mv_pid(s, "a.recvmax", id, sizeof id);
-            if (mv_row_number(ui, id, "接收最大值", &v, 0, 65535, "条", 0, 1, dis || !v5)) {
+            if (mv_row_number(ui, lw, id, "接收最大值", &v, 0, 65535, "条", 0, 1, dis || !v5)) {
                 c->receive_max = (int)(v + 0.5);
             }
         }
         {
             double v = (double)c->max_packet_size;
             mv_pid(s, "a.maxpkt", id, sizeof id);
-            if (mv_row_number(ui, id, "最大数据包大小", &v, 0, 268435455.0, "字节", 0, 1024,
+            if (mv_row_number(ui, lw, id, "最大数据包大小", &v, 0, 268435455.0, "字节", 0, 1024,
                               dis || !v5)) {
                 c->max_packet_size = (int)(v + 0.5);
             }
@@ -265,14 +307,14 @@ static void mv_tab_advanced(cui_ctx *ui, mv_session *s) {
         {
             double v = (double)c->topic_alias_max;
             mv_pid(s, "a.alias", id, sizeof id);
-            if (mv_row_number(ui, id, "主题别名最大值", &v, 0, 65535, "个", 0, 1, dis || !v5)) {
+            if (mv_row_number(ui, lw, id, "主题别名最大值", &v, 0, 65535, "个", 0, 1, dis || !v5)) {
                 c->topic_alias_max = (int)(v + 0.5);
             }
         }
         mv_pid(s, "a.rri", id, sizeof id);
-        (void)mv_row_switch(ui, id, "请求响应信息", &c->request_response_info, dis || !v5);
+        (void)mv_row_switch(ui, lw, id, "请求响应信息", &c->request_response_info, dis || !v5);
         mv_pid(s, "a.rpi", id, sizeof id);
-        (void)mv_row_switch(ui, id, "请求失败信息", &c->request_problem_info, dis || !v5);
+        (void)mv_row_switch(ui, lw, id, "请求失败信息", &c->request_problem_info, dis || !v5);
     }
     if (!v5) {
         cui_text(ui, "会话过期时间、接收最大值、最大数据包大小、主题别名最大值与请求响应/失败信息为 MQTT 5.0 属性（0 = 不发送）；选择 5.0 后生效。",
@@ -306,13 +348,16 @@ static void mv_tab_props(cui_ctx *ui, mv_session *s) {
 /* 遗嘱消息                                                                  */
 /* ------------------------------------------------------------------------ */
 static void mv_tab_will(cui_ctx *ui, mv_session *s) {
+    static const char *const will_labels[] = { "遗嘱主题", "遗嘱 QoS", "保留标志", "遗嘱内容" };
     mv_cfg *c = &s->cfg;
     bool dis = mv_session_is_active(s);
     char id[96];
+    float lw = mv_labels_max_w(ui, will_labels,
+                               (int)(sizeof will_labels / sizeof will_labels[0]));
 
     cui_column(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8) {
         mv_pid(s, "w.topic", id, sizeof id);
-        (void)mv_row_input(ui, id, "遗嘱主题", c->will_topic, sizeof c->will_topic,
+        (void)mv_row_input(ui, lw, id, "遗嘱主题", c->will_topic, sizeof c->will_topic,
                            "如 devices/01/status（留空则不发送遗嘱）", dis, false, true);
         cui_box(ui, .width = CUI_FILL, .height = CUI_FIT, .dir = CUI_GRID, .columns = 2,
                 .min_column_width = 240, .gap = 12, .align = CUI_ALIGN_STRETCH) {
@@ -320,59 +365,16 @@ static void mv_tab_will(cui_ctx *ui, mv_session *s) {
             int sel = c->will_qos;
             if (sel < 0 || sel > 2) sel = 0;
             mv_pid(s, "w.qos", id, sizeof id);
-            if (mv_row_select(ui, id, "遗嘱 QoS", qos_items, 3, &sel, dis)) {
+            if (mv_row_select(ui, lw, id, "遗嘱 QoS", qos_items, 3, &sel, dis)) {
                 c->will_qos = sel;
             }
             mv_pid(s, "w.retain_on", id, sizeof id);
-            (void)mv_row_switch(ui, id, "保留标志", &c->will_retain, dis);
+            (void)mv_row_switch(ui, lw, id, "保留标志", &c->will_retain, dis);
         }
         mv_pid(s, "w.payload", id, sizeof id);
-        mv_row_textarea(ui, id, "遗嘱内容", c->will_payload, sizeof c->will_payload,
+        mv_row_textarea(ui, lw, id, "遗嘱内容", c->will_payload, sizeof c->will_payload,
                         "遗嘱消息内容（UTF-8 文本）", 72.0f, dis);
     }
-}
-
-/* ------------------------------------------------------------------------ */
-/* 标题栏说明：当前配置的基础连接摘要                                          */
-/* ------------------------------------------------------------------------ */
-
-static void mv_short(char *out, size_t cap, const char *src) {
-    if (!out || cap == 0) return;
-    if (!src) { out[0] = 0; return; }
-    size_t n = strlen(src);
-    if (n < cap) {
-        memcpy(out, src, n + 1);
-        return;
-    }
-    size_t cut = cap - 1;
-    while (cut > 0 && ((unsigned char)src[cut] & 0xC0) == 0x80) cut--;
-    memcpy(out, src, cut);
-    out[cut] = 0;
-    if (cap >= cut + 4) strcat(out, "…");
-}
-
-static void mv_cfg_summary(const mv_cfg *c, char *out, size_t cap) {
-    if (!out || cap == 0) return;
-    if (!c) { out[0] = 0; return; }
-    char addr[73], cid[33], user[25], will[33];
-    mv_short(addr, sizeof addr, c->address[0] ? c->address : "未填写地址");
-    mv_short(cid, sizeof cid, c->client_id[0] ? c->client_id : "自动生成");
-    const char *sec = !mv_scheme_is_tls(c->scheme) ? "明文"
-                      : (c->ssl_verify ? "TLS 校验" : "TLS 跳过校验");
-    int n = snprintf(out, cap, "%s%s · MQTT %s · Client ID %s · %s · KeepAlive %ds",
-                     mv_scheme_name(c->scheme), addr, mv_version_name(c->mqtt_version),
-                     cid, sec, c->keepalive);
-    size_t o = (n > 0 && (size_t)n < cap) ? (size_t)n : cap - 1;
-    if (c->username[0] && o + 8 < cap) {
-        mv_short(user, sizeof user, c->username);
-        o += (size_t)snprintf(out + o, cap - o, " · 用户 %s", user);
-    }
-    if (c->will_topic[0] && o + 8 < cap) {
-        mv_short(will, sizeof will, c->will_topic);
-        o += (size_t)snprintf(out + o, cap - o, " · 遗嘱 %s", will);
-    }
-    if (o >= cap) o = cap - 1;
-    out[o] = 0;
 }
 
 void mv_draw_params_card(cui_ctx *ui, mqtt_page *p, mv_session *s, float win_h) {
@@ -396,14 +398,11 @@ void mv_draw_params_card(cui_ctx *ui, mqtt_page *p, mv_session *s, float win_h) 
     if (body_h > max_h) body_h = max_h;
     if (body_h < 48.0f) body_h = 48.0f;
 
-    const char *badge = mv_state_text(s->state);
-    cui_tone tone = mv_state_tone(s->state);
-    char desc[256];
-    mv_cfg_summary(&s->cfg, desc, sizeof desc);
-
+    /* 卡片标题栏：齿轮（展开/收起）+ 连接行（协议/地址/连接/收藏）+ 箭头；
+     * 点击空白、齿轮或箭头都展开/收起参数页签，栏内控件优先获得点击。 */
     cui_expandable_card(ui, "MQTT 参数", &s->params_open,
-                        .icon = CUI_ICON_SETTINGS, .description = desc,
-                        .badge = badge, .badge_tone = tone) {
+                        .icon = CUI_ICON_SETTINGS,
+                        .header = mv_conn_header, .header_user = s) {
         int prev_tab = s->param_tab;
         cui_tabs(ui, tabs_id, tab_names, MV_PTAB_COUNT, &s->param_tab,
                  .size = CUI_SIZE_SM, .no_rule = true);

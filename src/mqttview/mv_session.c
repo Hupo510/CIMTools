@@ -821,94 +821,99 @@ static void mv_draw_msgs_panel(cui_ctx *ui, mqtt_page *p, mv_session *s) {
 /* 会话页                                                                    */
 /* ------------------------------------------------------------------------ */
 
+/* ------------------------------------------------------------------------ */
+/* 标题栏连接行（嵌在 MQTT 参数卡片标题栏里，与齿轮/箭头同一行）                 */
+/* ------------------------------------------------------------------------ */
+
+void mv_conn_header(cui_ctx *ui, void *user) {
+    mv_session *s = (mv_session *)user;
+    if (!ui || !s || !s->page) return;
+    mqtt_page *p = s->page;
+    mv_cfg *c = &s->cfg;
+    bool active = mv_session_is_active(s);
+    char scheme_id[96], addr_id[96];
+    mv_pid(s, "scheme", scheme_id, sizeof scheme_id);
+    mv_pid(s, "addr", addr_id, sizeof addr_id);
+
+    static const char *const schemes[MV_SCHEME_COUNT] = {
+        "mqtt://", "mqtts://", "ws://", "wss://"
+    };
+    int sch = c->scheme;
+    if (sch < 0 || sch >= MV_SCHEME_COUNT) sch = MV_SCHEME_MQTT;
+    if (cui_select(ui, scheme_id, schemes, MV_SCHEME_COUNT, &sch,
+                   .disabled = active, .width = CUI_PX(118))) {
+        c->scheme = sch;
+        s->cfg_dirty = true;
+    }
+    if (cui_input(ui, addr_id, c->address, sizeof c->address,
+                  .placeholder = "host[:port][/path]，如 broker.emqx.io:1883 或 host:8083/mqtt",
+                  .disabled = active, .width = CUI_GROW(1))) {
+        s->cfg_dirty = true;
+    }
+    if (s->state == MV_ST_DISCONNECTED) {
+        if (cui_button(ui, "连接", .variant = CUI_BUTTON_PRIMARY,
+                       .icon = CUI_ICON_LINK)) {
+            mv_session_start_connect(p, s, false);
+        }
+    } else if (s->state == MV_ST_CONNECTED) {
+        if (cui_button(ui, "断开", .variant = CUI_BUTTON_OUTLINE,
+                       .icon = CUI_ICON_X)) {
+            mv_session_disconnect(p, s, true);
+        }
+    } else if (s->state == MV_ST_CONNECTING) {
+        if (cui_button(ui, "取消连接", .variant = CUI_BUTTON_OUTLINE,
+                       .icon = CUI_ICON_X)) {
+            mv_session_disconnect(p, s, true);
+        }
+    } else if (s->state == MV_ST_RECONNECTING) {
+        if (cui_button(ui, "停止重连", .variant = CUI_BUTTON_OUTLINE,
+                       .icon = CUI_ICON_X)) {
+            mv_session_disconnect(p, s, true);
+        }
+    } else {
+        cui_button(ui, "断开中…", .variant = CUI_BUTTON_OUTLINE, .disabled = true);
+    }
+    if (cui_icon_button(ui, CUI_ICON_BOOKMARK,
+                        .tooltip = s->fav_id > 0
+                                       ? (s->cfg_dirty ? "更新收藏会话" : "已收藏（点击更新）")
+                                       : "收藏当前会话",
+                        .selected = s->fav_id > 0,
+                        .variant = CUI_BUTTON_OUTLINE)) {
+        if (!c->address[0]) {
+            cui_toast(ui, "请先填写服务器地址再收藏", .tone = CUI_TONE_WARNING);
+        } else {
+            int old = s->fav_id;
+            int idx = mv_store_upsert(&p->store, &s->fav_id, c);
+            if (idx >= 0) {
+                s->cfg_dirty = false;
+                mv_store_save(&p->store);
+                cui_toast(ui, old > 0 ? "已更新收藏会话" : "已收藏当前会话",
+                          .tone = CUI_TONE_SUCCESS,
+                          .description = s->fav_id > 0 && p->store.fav_count > 0
+                                             ? p->store.favs[idx].name : NULL);
+            } else {
+                s->fav_id = old;
+                cui_toast(ui, "收藏失败：最多保存 64 个会话",
+                          .tone = CUI_TONE_DANGER);
+            }
+        }
+    }
+}
+
+/* ------------------------------------------------------------------------ */
+/* 会话页                                                                    */
+/* ------------------------------------------------------------------------ */
+
 void mv_draw_session(cui_ctx *ui, mqtt_page *p, int slot) {
     if (!ui || !p || slot < 0 || slot >= MV_MAX_TABS || !p->slots[slot].used) return;
     mv_session *s = &p->slots[slot];
-    mv_cfg *c = &s->cfg;
-    bool active = mv_session_is_active(s);
     cui_vec2 vp = cui_viewport_size(ui);
-
-    char scheme_id[96], addr_id[96], star_id[96];
-    mv_pid(s, "scheme", scheme_id, sizeof scheme_id);
-    mv_pid(s, "addr", addr_id, sizeof addr_id);
-    mv_pid(s, "star", star_id, sizeof star_id);
-    (void)star_id;
 
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
         cui_column(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 6,
                    .pad_left = 12, .pad_right = 12, .pad_top = 10, .pad_bottom = 8) {
-            /* 常驻连接行：请求方式 / 服务器地址 / 连接按钮 (+收藏) */
-            cui_box(ui, .width = CUI_FILL, .height = CUI_FIT, .bg = CUI_COLOR_SURFACE,
-                    .border = 1, .border_color = CUI_COLOR_BORDER, .radius = 12,
-                    .pad_x = 10, .pad_y = 8) {
-                cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8,
-                        .align = CUI_ALIGN_CENTER) {
-                    static const char *const schemes[MV_SCHEME_COUNT] = {
-                        "mqtt://", "mqtts://", "ws://", "wss://"
-                    };
-                    int sch = c->scheme;
-                    if (sch < 0 || sch >= MV_SCHEME_COUNT) sch = MV_SCHEME_MQTT;
-                    if (cui_select(ui, scheme_id, schemes, MV_SCHEME_COUNT, &sch,
-                                   .disabled = active, .width = CUI_PX(118))) {
-                        c->scheme = sch;
-                        s->cfg_dirty = true;
-                    }
-                    if (cui_input(ui, addr_id, c->address, sizeof c->address,
-                                  .placeholder = "host[:port][/path]，如 broker.emqx.io:1883 或 host:8083/mqtt",
-                                  .disabled = active, .width = CUI_GROW(1))) {
-                        s->cfg_dirty = true;
-                    }
-                    if (s->state == MV_ST_DISCONNECTED) {
-                        if (cui_button(ui, "连接", .variant = CUI_BUTTON_PRIMARY,
-                                       .icon = CUI_ICON_LINK)) {
-                            mv_session_start_connect(p, s, false);
-                        }
-                    } else if (s->state == MV_ST_CONNECTED) {
-                        if (cui_button(ui, "断开", .variant = CUI_BUTTON_OUTLINE,
-                                       .icon = CUI_ICON_X)) {
-                            mv_session_disconnect(p, s, true);
-                        }
-                    } else if (s->state == MV_ST_CONNECTING) {
-                        if (cui_button(ui, "取消连接", .variant = CUI_BUTTON_OUTLINE,
-                                       .icon = CUI_ICON_X)) {
-                            mv_session_disconnect(p, s, true);
-                        }
-                    } else if (s->state == MV_ST_RECONNECTING) {
-                        if (cui_button(ui, "停止重连", .variant = CUI_BUTTON_OUTLINE,
-                                       .icon = CUI_ICON_X)) {
-                            mv_session_disconnect(p, s, true);
-                        }
-                    } else {
-                        cui_button(ui, "断开中…", .variant = CUI_BUTTON_OUTLINE, .disabled = true);
-                    }
-                    if (cui_icon_button(ui, CUI_ICON_BOOKMARK,
-                                        .tooltip = s->fav_id > 0
-                                                       ? (s->cfg_dirty ? "更新收藏会话" : "已收藏（点击更新）")
-                                                       : "收藏当前会话",
-                                        .selected = s->fav_id > 0,
-                                        .variant = CUI_BUTTON_OUTLINE)) {
-                        if (!c->address[0]) {
-                            cui_toast(ui, "请先填写服务器地址再收藏", .tone = CUI_TONE_WARNING);
-                        } else {
-                            int old = s->fav_id;
-                            int idx = mv_store_upsert(&p->store, &s->fav_id, c);
-                            if (idx >= 0) {
-                                s->cfg_dirty = false;
-                                mv_store_save(&p->store);
-                                cui_toast(ui, old > 0 ? "已更新收藏会话" : "已收藏当前会话",
-                                          .tone = CUI_TONE_SUCCESS,
-                                          .description = s->fav_id > 0 && p->store.fav_count > 0
-                                                             ? p->store.favs[idx].name : NULL);
-                            } else {
-                                s->fav_id = old;
-                                cui_toast(ui, "收藏失败：最多保存 64 个会话",
-                                          .tone = CUI_TONE_DANGER);
-                            }
-                        }
-                    }
-                }
-            }
-            /* 可展开/收起的 MQTT 参数卡片（四个页签，最大半窗高度，内部滚动） */
+            /* 可展开/收起的 MQTT 参数卡片：连接行嵌在卡片标题栏内，标题栏下是
+             * 四个参数页签（高度自适应，上限半窗，超出内部滚动）。 */
             mv_draw_params_card(ui, p, s, vp.y);
         }
 
