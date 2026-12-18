@@ -123,6 +123,20 @@ static int hv_home_build_endpoints(http_page *p) {
             else snprintf(desc, sizeof desc, "查询参数");
             hv_ep_add_param(p, i, &pc, kv->key, "query", "string", false, desc);
         }
+        /* 请求体表单字段（form-data / x-www-form-urlencoded），只列启用的。
+         * 以前这里漏了 Body 字段，收藏了带表单参数（如 data=…）的接口在首页
+         * 展开却显示 No parameters——Body 页签的键值对同样属于接口参数。 */
+        if (s->body_kind == HV_BODY_FORM_DATA || s->body_kind == HV_BODY_URLENCODED) {
+            for (int k = 0; k < s->body_field_count && k < HV_MAX_BODY_FIELDS; k++) {
+                cui_kv_pair *kv = &s->body_fields[k];
+                if (!kv->enabled || !kv->key[0]) continue;
+                char desc[160];
+                if (kv->value[0]) snprintf(desc, sizeof desc, "值: %s", kv->value);
+                else snprintf(desc, sizeof desc, "%s字段",
+                              s->body_kind == HV_BODY_FORM_DATA ? "form-data" : "x-www-form-urlencoded");
+                hv_ep_add_param(p, i, &pc, kv->key, "body", "string", false, desc);
+            }
+        }
         /* 请求头（只列名称，不展开敏感值） */
         for (int k = 0; k < s->header_count && k < HV_MAX_HEADERS; k++) {
             cui_kv_pair *kv = &s->headers[k];

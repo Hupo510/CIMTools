@@ -1004,7 +1004,9 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   弹层（`hv_fav_dialog`，返回 0/1 保存/2 取消，`cui_popover_close` 在弹层作用域外调用），
   保存时名称取用户输入（去首尾空白，空名称禁用保存），tag 仍按 host 自动推导；`fav_id`
   指向的收藏还在则更新（含 name），否则新增（最多 64 个），立即写盘并 toast；首页
-  API Explorer 由收藏构造端点（path 高亮参数、query 参数值/请求头名作为参数说明、tag 默认 host，
+  API Explorer 由收藏构造端点（path 高亮参数、query 参数值、Body 表单字段 `form-data`/
+  `x-www-form-urlencoded` 的启用项以 `body` 位置列出（有值显示「值: …」）、请求头只列名称作为
+  参数说明、tag 默认 host，
   收藏名称写入 `cui_api_endpoint::note` 在条目右侧右对齐显示，过滤也搜索 note；
   分组折叠由组件负责），`Try it` 克隆完整规格到新请求页并切过去，「删除选中」移除当前选中收藏，
   「新建请求」创建空白 GET 页；首页选中项变化经 `store_dirty` 去抖 300 ms 落盘（销毁时补写）。
