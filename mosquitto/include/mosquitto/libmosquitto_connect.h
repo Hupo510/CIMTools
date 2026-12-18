@@ -222,6 +222,9 @@ libmosq_EXPORT int mosquitto_connect_async(struct mosquitto *mosq, const char *h
  */
 libmosq_EXPORT int mosquitto_connect_bind_async(struct mosquitto *mosq, const char *host, int port, int keepalive, const char *bind_address);
 
+/* 异步连接并携带 MQTT 5.0 CONNECT 属性（mqttx 等非阻塞客户端使用）。 */
+libmosq_EXPORT int mosquitto_connect_bind_async_v5(struct mosquitto *mosq, const char *host, int port, int keepalive, const char *bind_address, const mosquitto_property *properties);
+
 /*
  * Function: mosquitto_connect_srv
  *

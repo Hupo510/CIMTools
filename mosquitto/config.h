@@ -42,6 +42,9 @@ typedef SSIZE_T ssize_t;
 #define WS_IS_LWS 1
 #define WS_IS_BUILTIN 2
 
+/* 启用内置 WebSocket 传输（ws:// / wss://，Mbed TLS 承载 wss）。 */
+#define WITH_WEBSOCKETS WS_IS_BUILTIN
+
 #ifdef WITH_BROKER
 #  ifdef __GNUC__
 #    define BROKER_EXPORT __attribute__((__used__))

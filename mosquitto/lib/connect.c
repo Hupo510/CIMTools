@@ -175,6 +175,42 @@ int mosquitto_connect_bind_async(struct mosquitto *mosq, const char *host, int p
 }
 
 
+int mosquitto_connect_bind_async_v5(struct mosquitto *mosq, const char *host, int port, int keepalive,
+                                     const char *bind_address, const mosquitto_property *properties)
+{
+	int rc;
+
+	if(!mosq){
+		return MOSQ_ERR_INVAL;
+	}
+	if(bind_address){
+		rc = mosquitto_string_option(mosq, MOSQ_OPT_BIND_ADDRESS, bind_address);
+		if(rc){
+			return rc;
+		}
+	}
+
+	mosquitto_property_free_all(&mosq->connect_properties);
+	if(properties){
+		rc = mosquitto_property_check_all(CMD_CONNECT, properties);
+		if(rc){
+			return rc;
+		}
+		rc = mosquitto_property_copy_all(&mosq->connect_properties, properties);
+		if(rc){
+			return rc;
+		}
+		mosq->connect_properties->client_generated = true;
+	}
+
+	rc = mosquitto__connect_init(mosq, host, port, keepalive);
+	if(rc){
+		return rc;
+	}
+	return mosquitto__reconnect(mosq, false);
+}
+
+
 int mosquitto_reconnect_async(struct mosquitto *mosq)
 {
 	return mosquitto__reconnect(mosq, false);

@@ -1,0 +1,253 @@
+/* ============================================================================
+ *  mqttview_internal.h —— MQTT 页面内部共享头
+ * ----------------------------------------------------------------------------
+ *  只有 src/mqttview/ 下的 .c 才 include：会话配置/收藏存储、页面与会话状态、
+ *  常量与跨文件函数原型。
+ * ==========================================================================*/
+#ifndef CIMTOOLS_MQTTVIEW_INTERNAL_H
+#define CIMTOOLS_MQTTVIEW_INTERNAL_H
+
+#include <cui/cui.h>
+#include <cui/cui_icons.h>
+
+#include "mqttview.h"
+#include "appconfig.h"
+#include "mqttx.h"
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+/* ---- 容量上限 ------------------------------------------------------------ */
+#define MV_MAX_TABS         12
+#define MV_MAX_FAVS         64
+#define MV_MAX_SUBS         64
+#define MV_MAX_MSGS         200
+#define MV_MAX_USER_PROPS   16
+#define MV_ADDR_CAP         512
+#define MV_HOST_CAP         256
+#define MV_PATH_CAP         256
+#define MV_ID_CAP           128
+#define MV_USER_CAP         128
+#define MV_PASS_CAP         128
+#define MV_ALPN_CAP         128
+#define MV_FILE_CAP         520
+#define MV_TOPIC_CAP        256
+#define MV_WILL_CAP         8192
+#define MV_SEND_CAP         (64 * 1024)
+#define MV_MSG_DATA_MAX     (256 * 1024)
+#define MV_PREVIEW_CAP      640
+#define MV_ERR_CAP          320
+#define MV_NAME_CAP         128
+#define MV_TIME_CAP         32
+
+/* 连接协议：顺序与请求方式下拉一致：mqtt:// mqtts:// ws:// wss:// */
+enum { MV_SCHEME_MQTT = 0, MV_SCHEME_MQTTS, MV_SCHEME_WS, MV_SCHEME_WSS, MV_SCHEME_COUNT };
+/* 证书类型 */
+enum { MV_CERT_SERVER = 0, MV_CERT_SELF = 1, MV_CERT_COUNT };
+/* 参数页签 */
+enum { MV_PTAB_BASIC = 0, MV_PTAB_ADVANCED, MV_PTAB_PROPS, MV_PTAB_WILL, MV_PTAB_COUNT };
+/* 会话连接状态 */
+enum {
+    MV_ST_DISCONNECTED = 0,
+    MV_ST_CONNECTING,
+    MV_ST_CONNECTED,
+    MV_ST_DISCONNECTING,     /* 正在发 DISCONNECT（页面里基本即时完成） */
+    MV_ST_RECONNECTING       /* 断线后等自动重连计时 */
+};
+
+typedef struct mv_cfg {
+    int scheme;                          /* MV_SCHEME_* */
+    char address[MV_ADDR_CAP];           /* host[:port][/path] */
+    char client_id[MV_ID_CAP];
+    char username[MV_USER_CAP];
+    char password[MV_PASS_CAP];
+    bool ssl_verify;                     /* SSL 安全：校验证书链与主机名 */
+    char alpn[MV_ALPN_CAP];              /* 逗号分隔的 ALPN 协议名 */
+    int cert_type;                       /* MV_CERT_* */
+    char ca_file[MV_FILE_CAP];           /* 自签名证书：CA 证书文件 */
+    char cert_file[MV_FILE_CAP];         /* 客户端证书（可选） */
+    char key_file[MV_FILE_CAP];          /* 客户端私钥（可选） */
+    int mqtt_version;                    /* 3 = 3.1, 4 = 3.1.1, 5 = 5.0 */
+    int connect_timeout_s;               /* 连接超时（秒） */
+    int keepalive;                       /* Keep Alive（秒） */
+    bool auto_reconnect;
+    int reconnect_period_ms;             /* 重连周期（毫秒） */
+    bool clean_start;
+    uint32_t session_expiry;             /* 会话过期时间（秒，MQTT5） */
+    int receive_max;                     /* 接收最大值（0=不声明） */
+    int max_packet_size;                 /* 最大数据包大小（0=不声明） */
+    int topic_alias_max;                 /* 主题别名最大值（0=不声明） */
+    bool request_response_info;          /* 请求响应信息（MQTT5） */
+    bool request_problem_info;           /* 请求失败信息（MQTT5） */
+    cui_kv_pair user_props[MV_MAX_USER_PROPS];
+    int user_prop_count;
+    char will_topic[MV_TOPIC_CAP];
+    int will_qos;
+    bool will_retain;
+    char will_payload[MV_WILL_CAP];
+} mv_cfg;
+
+typedef struct mv_fav {
+    int id;
+    char name[MV_NAME_CAP];
+    char saved_at[MV_TIME_CAP];
+    mv_cfg cfg;
+} mv_fav;
+
+typedef struct mv_store {
+    mv_fav favs[MV_MAX_FAVS];
+    int fav_count;
+    int next_id;
+    int selected;                        /* 首页选中项，-1 无 */
+    char err[256];
+} mv_store;
+
+typedef struct mv_sub {
+    char topic[MV_TOPIC_CAP];
+    int qos;                             /* 请求 QoS */
+    int granted;                         /* 已授权 QoS（-1 等待中） */
+    uint32_t count;                      /* 该订阅匹配到的消息数 */
+} mv_sub;
+
+typedef struct mv_msg {
+    bool outgoing;
+    bool retained;
+    bool truncated;
+    char topic[MV_TOPIC_CAP];
+    int qos;
+    char time[16];                       /* HH:MM:SS */
+    char *data;
+    size_t len;
+    size_t cap;
+    char preview[MV_PREVIEW_CAP];        /* 聊天气泡显示文本 */
+} mv_msg;
+
+typedef struct mv_session {
+    bool used;
+    uint64_t id;                         /* 稳定控件 id 用 */
+    mqtt_page *page;
+    mv_cfg cfg;
+
+    int fav_id;                          /* 0 = 尚未收藏 */
+    bool cfg_dirty;                      /* 收藏后改过配置，提示可更新 */
+
+    bool params_open;                    /* MQTT 参数卡片展开状态 */
+    int param_tab;                       /* MV_PTAB_* */
+
+    int state;                           /* MV_ST_* */
+    mqttx_conn *conn;
+    char err[MV_ERR_CAP];
+    ULONGLONG connect_started_ms;
+    ULONGLONG connected_at_ms;
+    ULONGLONG reconnect_at_ms;
+    int reconnect_attempts;
+    bool ever_connected;
+
+    /* 订阅 */
+    mv_sub subs[MV_MAX_SUBS];
+    int sub_count;
+    char new_sub_topic[MV_TOPIC_CAP];
+    int new_sub_qos;
+
+    /* 消息 */
+    mv_msg msgs[MV_MAX_MSGS];
+    int msg_count;
+    bool msg_scroll_bottom;
+    bool msg_scroll_settle;
+
+    /* 发送窗口 */
+    char send_topic[MV_TOPIC_CAP];
+    char send_payload[MV_SEND_CAP];
+    int send_qos;
+    bool send_retain;
+
+    /* 文件选择器 */
+    bool pick_ca, pick_cert, pick_key;
+} mv_session;
+
+static inline bool mv_session_is_active(const mv_session *s) {
+    return s && (s->state == MV_ST_CONNECTING || s->state == MV_ST_CONNECTED ||
+                 s->state == MV_ST_DISCONNECTING || s->state == MV_ST_RECONNECTING);
+}
+
+struct mqtt_page {
+    cui_ctx *ui;
+    bool light;
+    mqttx_client *client;
+    void (*wake)(void *user);
+    void *wake_user;
+
+    mv_store store;
+
+    mv_session slots[MV_MAX_TABS];
+    uint64_t next_sess_id;
+
+    int tab_order[MV_MAX_TABS + 1];      /* -1 = 首页；否则槽位下标 */
+    int tab_count;
+    int active_slot;                     /* -1 = 首页 */
+};
+
+/* ---- mv_common.c -------------------------------------------------------- */
+void mv_str_copy(char *dst, size_t cap, const char *src);
+const char *mv_scheme_name(int scheme);
+const char *mv_scheme_tls_note(int scheme);
+bool mv_scheme_is_tls(int scheme);
+bool mv_scheme_is_ws(int scheme);
+int mv_scheme_default_port(int scheme);
+const char *mv_version_name(int ver);
+bool mv_parse_address(const char *addr, int scheme, char *host, size_t host_cap,
+                      int *port, char *path, size_t path_cap, char *err, size_t err_cap);
+bool mv_topic_match(const char *filter, const char *topic);
+void mv_fmt_time_now(char *out, size_t cap);
+void mv_fmt_topic_line(char *out, size_t cap, const char *topic, size_t max_bytes);
+void mv_msg_build_preview(mv_msg *m);
+void mv_fmt_duration(int ms, char *out, size_t cap);
+bool mv_valid_topic(const char *topic);
+const char *mv_state_text(int state);
+cui_tone mv_state_tone(int state);
+
+/* ---- mv_store.c --------------------------------------------------------- */
+void mv_cfg_init(mv_cfg *c);
+void mv_store_init(mv_store *st);
+bool mv_store_load(mv_store *st);
+bool mv_store_save(mv_store *st);
+int mv_store_find_id(const mv_store *st, int id);
+int mv_store_upsert(mv_store *st, int *fav_id, const mv_cfg *cfg);
+void mv_store_remove(mv_store *st, int idx);
+void mv_cfg_apply_defaults(mv_cfg *c);
+
+/* ---- mv_page.c ---------------------------------------------------------- */
+int mv_page_new_session(mqtt_page *p, const mv_cfg *src, int fav_id);
+void mv_page_close_slot(mqtt_page *p, int slot);
+void mv_tab_sync(mqtt_page *p);
+int mv_tab_index(const mqtt_page *p, int slot);
+void mv_tab_move(mqtt_page *p, int from, int to);
+void mv_session_clear(mv_session *s);
+
+/* ---- mv_home.c ---------------------------------------------------------- */
+void mv_draw_home(cui_ctx *ui, mqtt_page *p);
+
+/* ---- mv_params.c -------------------------------------------------------- */
+void mv_draw_params_card(cui_ctx *ui, mqtt_page *p, mv_session *s, float win_h);
+
+/* ---- mv_session.c ------------------------------------------------------- */
+void mv_draw_session(cui_ctx *ui, mqtt_page *p, int slot);
+void mv_session_tick(cui_ctx *ui, mqtt_page *p, mv_session *s);
+void mv_session_on_event(void *user, mqttx_conn *conn, const mqttx_event *ev);
+void mv_session_disconnect(mqtt_page *p, mv_session *s, bool user_initiated);
+void mv_session_destroy(mqtt_page *p, mv_session *s);
+void mv_session_add_msg(mv_session *s, bool outgoing, const char *topic,
+                        const void *data, size_t len, int qos, bool retained);
+
+#endif /* CIMTOOLS_MQTTVIEW_INTERNAL_H */

@@ -805,6 +805,39 @@ static int net__init_ssl_ctx(struct mosquitto *mosq)
 			}
 		}
 
+		/* ALPN（逗号分隔的协议名，如 "mqtt" 或 "x-amzn-mqtt-ca"） */
+		if(mosq->tls_alpn && mosq->tls_alpn[0]){
+			char *buf, *p, *tok;
+			const char **list;
+			int n = 0, cap = 16;
+			buf = (char *)mosquitto_strdup(mosq->tls_alpn);
+			list = (const char **)mosquitto_calloc((size_t)cap + 1, sizeof(*list));
+			if(buf && list){
+				p = buf;
+				while(*p && n < cap){
+					while(*p == ' ' || *p == '\t' || *p == ',') p++;
+					if(!*p) break;
+					tok = p;
+					while(*p && *p != ',') p++;
+					if(*p){ *p++ = '\0'; }
+					while(p > tok && (p[-1] == ' ' || p[-1] == '\t')){ p[-1] = '\0'; p--; }
+					if(tok[0]) list[n++] = tok;
+				}
+				list[n] = NULL;
+				if(n > 0){
+					mosquitto_FREE(mosq->tls_alpn_buf);
+					mosquitto_FREE(mosq->tls_alpn_list);
+					mosq->tls_alpn_buf = buf;
+					mosq->tls_alpn_list = list;
+					if(mbedtls_ssl_conf_alpn_protocols(mosq->ssl_ctx, mosq->tls_alpn_list) != 0){
+						log__printf(mosq, MOSQ_LOG_WARNING, "Warning: Unable to configure ALPN protocols.");
+					}
+					buf = NULL; list = NULL;
+				}
+			}
+			if(buf) mosquitto_FREE(buf);
+			if(list) mosquitto_FREE(list);
+		}
 		/* 校验模式：0 = 不校验证书；非 0 = 校验证书链 + 主机名 */
 		mbedtls_ssl_conf_authmode(mosq->ssl_ctx,
 				mosq->tls_cert_reqs == 0 ? MBEDTLS_SSL_VERIFY_NONE : MBEDTLS_SSL_VERIFY_REQUIRED);
@@ -872,6 +905,14 @@ void net__tls_free(struct mosquitto *mosq)
 	if(mosq->ca_chain){
 		mbedtls_x509_crt_free(mosq->ca_chain);
 		mosquitto_FREE(mosq->ca_chain);
+	}
+	if(mosq->tls_alpn_buf){
+		mosquitto_FREE(mosq->tls_alpn_buf);
+		mosq->tls_alpn_buf = NULL;
+	}
+	if(mosq->tls_alpn_list){
+		mosquitto_FREE(mosq->tls_alpn_list);
+		mosq->tls_alpn_list = NULL;
 	}
 	if(mosq->client_cert){
 		mbedtls_x509_crt_free(mosq->client_cert);

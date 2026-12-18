@@ -49,6 +49,12 @@
     <Filter Include="源文件\src\httpview">
       <UniqueIdentifier>{c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f}</UniqueIdentifier>
     </Filter>
+    <Filter Include="源文件\src\mqttview">
+      <UniqueIdentifier>{e3f4a5b6-c7d8-4e9f-8a0b-2c3d4e5f6071}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\src\mqttview">
+      <UniqueIdentifier>{f4a5b6c7-d8e9-4f0a-9b1c-3d4e5f607182}</UniqueIdentifier>
+    </Filter>
     <Filter Include="头文件\src\httpview">
       <UniqueIdentifier>{d2e3f4a5-b6c7-4d8e-9f0a-1b2c3d4e5f60}</UniqueIdentifier>
     </Filter>
@@ -100,6 +106,9 @@
       <Filter>源文件\cui</Filter>
     </ClCompile>
     <ClCompile Include="..\cui\src\cui_social.c">
+      <Filter>源文件\cui</Filter>
+    </ClCompile>
+    <ClCompile Include="..\cui\src\cui_disclosure.c">
       <Filter>源文件\cui</Filter>
     </ClCompile>
     <ClCompile Include="..\cui\src\cui_hex.c">
@@ -296,6 +305,24 @@
     </ClCompile>
     <ClCompile Include="..\src\httpview\hv_ws.c">
       <Filter>源文件\src\httpview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\mqttview\mv_common.c">
+      <Filter>源文件\src\mqttview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\mqttview\mv_home.c">
+      <Filter>源文件\src\mqttview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\mqttview\mv_page.c">
+      <Filter>源文件\src\mqttview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\mqttview\mv_params.c">
+      <Filter>源文件\src\mqttview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\mqttview\mv_session.c">
+      <Filter>源文件\src\mqttview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\mqttview\mv_store.c">
+      <Filter>源文件\src\mqttview</Filter>
     </ClCompile>
     <ClCompile Include="..\widget\cui_sidenav.c">
       <Filter>源文件\widget</Filter>
@@ -805,6 +832,12 @@
     </ClInclude>
     <ClInclude Include="..\src\httpview\httpview_internal.h">
       <Filter>头文件\src\httpview</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\mqttview\mqttview.h">
+      <Filter>头文件\src\mqttview</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\mqttview\mqttview_internal.h">
+      <Filter>头文件\src\mqttview</Filter>
     </ClInclude>
   </ItemGroup>
   <ItemGroup>

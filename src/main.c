@@ -83,6 +83,7 @@
 #include "uartview/uartview.h"   /* 串口页：模块内部分文件，对外只有这一个头 */
 #include "term/term_page.h"      /* Lua 终端页：标签条 + 每页一个虚拟机 */
 #include "httpview/httpview.h"  /* HTTP 接口调试工作台：doc_tabs + 请求/响应查看 */
+#include "mqttview/mqttview.h"  /* MQTT 客户端调试工作台：首页收藏 + 会话/订阅/消息 */
 #include "appconfig.h"   /* 主题/强调色、高亮规则、查找历史、波特率、最近串口都在这 */
 #include "lua_pack.h"    /* 内嵌的 script 资源包（api 说明 + examples 示例） */
 #include "lua_plugin.h"  /* 插件框架：后台扫描 script\plugins 并执行 annotate 插件 */
@@ -126,6 +127,8 @@ static const cui_sidenav_entry k_nav[] = {
     { .icon = CUI_CODICON_TERMINAL, .label = "lua终端", .compact_label = "终端" },
     /* HTTP 接口调试：短名 "HTTP"，长名 "HTTP接口调试" */
     { .icon = CUI_ICON_GLOBE, .label = "HTTP接口调试", .compact_label = "HTTP" },
+    /* MQTT 客户端：短名 "MQTT"，长名 "MQTT客户端" */
+    { .icon = CUI_ICON_RADIO, .label = "MQTT客户端", .compact_label = "MQTT" },
     /* 设置：动作型条目，钉在面板底部 */
     { .kind = CUI_SIDENAV_ACTION, .bottom = true,
       .icon = CUI_CODICON_SETTINGS_GEAR,
@@ -138,6 +141,7 @@ typedef enum {
     NAV_LOGVIEW,
     NAV_TERM,
     NAV_HTTP,
+    NAV_MQTT,
     NAV_SETTINGS,
     NAV_COUNT
 } nav_index;
@@ -148,6 +152,7 @@ typedef enum {
     PAGE_LOGVIEW,
     PAGE_TERM,
     PAGE_HTTP,
+    PAGE_MQTT,
     PAGE_COUNT
 } page_id;
 
@@ -163,6 +168,7 @@ typedef struct {
     uv_page *uartview;                  /* 串口调试器页面 */
     term_page *term;                    /* Lua 终端页面（多标签，每页一个执行环境） */
     http_page *http;                    /* HTTP 接口调试工作台（首页 Explorer + 请求页） */
+    mqtt_page *mqtt;                    /* MQTT 客户端调试工作台（首页收藏 + 会话页） */
     lexer_panel *lexer;                 /* 词法规则抽屉：一份规则，两个页面共用 */
     bool lexer_open;                    /* 抽屉的开合意图（关闭动画期间仍为 true） */
     plugin_panel *plugin_settings;      /* 插件参数抽屉：持久参数保存到 plugins.json */
@@ -190,6 +196,9 @@ static void draw_page(app_state *s, cui_ctx *ui, int page) {
             break;
         case PAGE_HTTP:
             httpview_page_draw(ui, s->http);
+            break;
+        case PAGE_MQTT:
+            mqttview_page_draw(ui, s->mqtt);
             break;
         case PAGE_UARTVIEW:
         default:
@@ -341,6 +350,8 @@ static void draw(app_state *s, cui_ctx *ui) {
     /* HTTP 请求泵：把 httpx 完成队列搬回 UI 线程并推进响应状态；与当前页是否
      * 可见无关，后台页签里的请求也要照常收结果。 */
     httpview_page_tick(ui, s->http);
+    /* MQTT 客户端泵：泵出 mqttx 事件并处理自动重连计时（与页面是否可见无关）。 */
+    mqttview_page_tick(ui, s->mqtt);
 
     /* ---- ② 主题：每帧最多切一次，且必须在任何绘制之前 ---- */
     bool page_light = logview_page_light(s->logview);
@@ -351,6 +362,7 @@ static void draw(app_state *s, cui_ctx *ui) {
     s->light_push = false;
     uartview_page_set_light(s->uartview, s->light);
     httpview_page_set_light(s->http, s->light);
+    mqttview_page_set_light(s->mqtt, s->light);
     if ((cui_get_theme_mode(ui) == CUI_THEME_LIGHT) != s->light)
         cui_set_theme(ui, s->light ? CUI_THEME_LIGHT : CUI_THEME_DARK);
     /* 这里也写一次：主题有两个写入口（设置菜单、日志页工具栏按钮），后者是页面
@@ -530,6 +542,16 @@ int main(void) {
         return 8;
     }
     httpview_page_set_waker(s.http, app_wake, s.app);
+    s.mqtt = mqttview_page_create(ui);
+    if (!s.mqtt) {
+        httpview_page_destroy(s.http);
+        term_page_destroy(s.term);
+        uartview_page_destroy(s.uartview);
+        logview_page_destroy(s.logview);
+        cui_app_destroy(s.app);
+        return 9;
+    }
+    mqttview_page_set_waker(s.mqtt, app_wake, s.app);
     /* 收包线程要能把界面从"无限等待"里叫醒：否则界面闲着时没有帧，数据泵不跑，
      * 1 MB 接收缓冲满了就静默丢包（见 uartview_page_tick 的说明）。 */
     uartview_page_set_waker(s.uartview, app_wake, s.app);
@@ -542,6 +564,7 @@ int main(void) {
     uartview_page_watch_devices(s.uartview, s.app);
     s.lexer = lexer_panel_create();
     if (!s.lexer) {
+        mqttview_page_destroy(s.mqtt);
         httpview_page_destroy(s.http);
         term_page_destroy(s.term);
         uartview_page_destroy(s.uartview);
@@ -552,6 +575,7 @@ int main(void) {
     s.plugin_settings = plugin_panel_create();
     if (!s.plugin_settings) {
         lexer_panel_destroy(s.lexer);
+        mqttview_page_destroy(s.mqtt);
         httpview_page_destroy(s.http);
         term_page_destroy(s.term);
         uartview_page_destroy(s.uartview);
@@ -585,6 +609,7 @@ int main(void) {
     lexer_panel_destroy(s.lexer);
     plugin_panel_destroy(s.plugin_settings);
     term_page_destroy(s.term);
+    mqttview_page_destroy(s.mqtt);
     httpview_page_destroy(s.http);
     uartview_page_destroy(s.uartview);
     logview_page_destroy(s.logview);

@@ -25,6 +25,13 @@ extern "C" {
 typedef struct mqttx_client mqttx_client;
 typedef struct mqttx_conn mqttx_conn;
 
+/* 用户属性键值对（MQTT 5.0 CONNECT user property）。 */
+#define MQTTX_MAX_USER_PROPS 32
+typedef struct mqttx_prop {
+    const char *key;
+    const char *value;
+} mqttx_prop;
+
 /* 连接参数。所有字符串在调用时拷贝，调用后不必保活。 */
 typedef struct mqttx_opts {
     const char *host;           /* 必填 */
@@ -49,6 +56,20 @@ typedef struct mqttx_opts {
     size_t      will_payload_len;
     int         will_qos;
     int         will_retain;
+
+    /* ---- 调试工作台扩展（Lua 调用方 memset 后保持 0 即可） ---- */
+    int         ws;                     /* 1 = MQTT over WebSocket（transport=ws） */
+    const char *ws_path;                /* WebSocket 路径，默认 "/mqtt" */
+    const char *alpn;                   /* TLS ALPN 协议名，逗号分隔 */
+    int         session_expiry_set;     /* 1 = 发送会话过期时间（秒） */
+    uint32_t    session_expiry_interval;
+    int         receive_maximum;        /* 0 = 不发送；1..65535 */
+    uint32_t    maximum_packet_size;    /* 0 = 不发送 */
+    int         topic_alias_maximum;    /* 0 = 不发送；1..65535 */
+    int         request_response_information; /* -1 = 不发送；0/1 */
+    int         request_problem_information;  /* -1 = 不发送；0/1 */
+    const mqttx_prop *user_props;       /* CONNECT 用户属性 */
+    int         user_prop_count;
 } mqttx_opts;
 
 enum mqttx_event_type {

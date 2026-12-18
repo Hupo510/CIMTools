@@ -365,6 +365,8 @@ struct mosquitto {
 	char *tls_engine;
 	char *tls_engine_kpass_sha1;
 	char *tls_alpn;
+	char *tls_alpn_buf;            /* ALPN 协议名列表（拆分后的可写缓冲，mbedtls 配置引用） */
+	const char **tls_alpn_list;   /* 以 NULL 结尾的协议名指针数组 */
 	int tls_cert_reqs;
 	bool tls_insecure;
 	bool ssl_ctx_defaults;

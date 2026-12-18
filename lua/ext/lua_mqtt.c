@@ -482,6 +482,8 @@ static int lex_l_mq_connect(lua_State *L)
     if (timeout <= 0) timeout = 10000;
 
     memset(&o, 0, sizeof o);
+    o.request_response_information = -1;
+    o.request_problem_information = -1;
     o.host = host;
     o.port = (int)port;
     o.keepalive = (int)keepalive;

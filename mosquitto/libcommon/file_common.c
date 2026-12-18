@@ -449,7 +449,7 @@ int mosquitto_write_file(const char *target_path, bool restrict_read, int (*writ
 error:
 	if(fptr){
 		fclose(fptr);
-		unlink(tmp_file_path);
+		_unlink(tmp_file_path);
 	}
 	return MOSQ_ERR_ERRNO;
 }

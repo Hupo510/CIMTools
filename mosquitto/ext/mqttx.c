@@ -59,6 +59,10 @@ typedef struct mqttx_job {
     char *cp_tls_version;
     char *cp_will_topic;
     void *will_payload;
+    char *cp_ws_path;
+    char *cp_alpn;
+    mqttx_prop *up_props;
+    int up_count;
 
     /* PUBLISH / SUBSCRIBE / UNSUBSCRIBE */
     char *topic;
@@ -98,6 +102,10 @@ typedef struct mqttx_sess {
     uint64_t connect_deadline;
     uint64_t force_close_at;
     int timeout_ms;
+    struct { int mid; char topic[256]; } psub[16];
+    int psub_n;
+    struct { int mid; char topic[256]; } punsub[16];
+    int punsub_n;
 } mqttx_sess;
 
 struct mqttx_conn {
@@ -178,6 +186,14 @@ static void mx_job_free(mqttx_job *j)
     free(j->cp_host); free(j->cp_client_id); free(j->cp_username); free(j->cp_password);
     free(j->cp_cafile); free(j->cp_capath); free(j->cp_certfile); free(j->cp_keyfile);
     free(j->cp_tls_version); free(j->cp_will_topic); free(j->will_payload);
+    free(j->cp_ws_path); free(j->cp_alpn);
+    if(j->up_props){
+        for(int i = 0; i < j->up_count; i++){
+            free((void *)j->up_props[i].key);
+            free((void *)j->up_props[i].value);
+        }
+        free(j->up_props);
+    }
     free(j->topic); free(j->payload);
     free(j);
 }
@@ -223,6 +239,45 @@ static void mx_push_simple(mqttx_client *c, uint64_t id, int type, int status,
     ev.qos = qos;
     if(err) snprintf(ev.err, sizeof ev.err, "%s", err);
     mx_push_event_raw(c, id, &ev, NULL, NULL, 0);
+}
+
+static void mx_push_topic_simple(mqttx_client *c, uint64_t id, int type, int status,
+                                 int mid, int qos, const char *err, const char *topic)
+{
+    mqttx_event ev;
+    memset(&ev, 0, sizeof ev);
+    ev.type = type;
+    ev.status = status;
+    ev.mid = mid;
+    ev.qos = qos;
+    if(err) snprintf(ev.err, sizeof ev.err, "%s", err);
+    mx_push_event_raw(c, id, &ev, topic ? topic : "", NULL, 0);
+}
+
+static void mx_pending_add(void *list, int *count, int mid, const char *topic)
+{
+    struct { int mid; char topic[256]; } *arr = (void *)list;
+    if(!arr || !count || *count >= 16 || mid <= 0) return;
+    arr[*count].mid = mid;
+    snprintf(arr[*count].topic, sizeof arr[*count].topic, "%s", topic ? topic : "");
+    (*count)++;
+}
+
+static const char *mx_pending_take(void *list, int *count, int mid, char *out, size_t cap)
+{
+    struct { int mid; char topic[256]; } *arr = (void *)list;
+    int i, j;
+    if(out && cap) out[0] = 0;
+    if(!arr || !count) return NULL;
+    for(i = 0; i < *count; i++){
+        if(arr[i].mid == mid){
+            if(out && cap) snprintf(out, cap, "%s", arr[i].topic);
+            for(j = i; j + 1 < *count; j++) arr[j] = arr[j + 1];
+            (*count)--;
+            return out;
+        }
+    }
+    return NULL;
 }
 
 /* ==========================================================================*/
@@ -367,12 +422,16 @@ static void mx_on_subscribe(struct mosquitto *mosq, void *obj, int mid,
     (void)mosq;
     if(!s || !s->client) return;
     if(qos_count > 0 && granted_qos) granted = granted_qos[0];
-    if(granted >= 0x80){
-        char err[64];
-        snprintf(err, sizeof err, "订阅被拒绝（0x%02X）", granted);
-        mx_push_simple(s->client, s->id, MQTX_EV_SUBSCRIBED, granted, mid, 0, err);
-    }else{
-        mx_push_simple(s->client, s->id, MQTX_EV_SUBSCRIBED, 0, mid, granted & 0x03, "");
+    {
+        char topic[256];
+        mx_pending_take(s->psub, &s->psub_n, mid, topic, sizeof topic);
+        if(granted >= 0x80){
+            char err[64];
+            snprintf(err, sizeof err, "订阅被拒绝（0x%02X）", granted);
+            mx_push_topic_simple(s->client, s->id, MQTX_EV_SUBSCRIBED, granted, mid, 0, err, topic[0] ? topic : NULL);
+        }else{
+            mx_push_topic_simple(s->client, s->id, MQTX_EV_SUBSCRIBED, 0, mid, granted & 0x03, "", topic[0] ? topic : NULL);
+        }
     }
 }
 
@@ -381,7 +440,11 @@ static void mx_on_unsubscribe(struct mosquitto *mosq, void *obj, int mid)
     mqttx_sess *s = (mqttx_sess *)obj;
     (void)mosq;
     if(!s || !s->client) return;
-    mx_push_simple(s->client, s->id, MQTX_EV_UNSUBSCRIBED, 0, mid, 0, "");
+    {
+        char topic[256];
+        mx_pending_take(s->punsub, &s->punsub_n, mid, topic, sizeof topic);
+        mx_push_topic_simple(s->client, s->id, MQTX_EV_UNSUBSCRIBED, 0, mid, 0, "", topic[0] ? topic : NULL);
+    }
 }
 
 /* 后台线程：处理一条作业 */
@@ -427,6 +490,12 @@ static void mx_process_job(mqttx_client *c, mqttx_job *j)
             mosquitto_int_option(mosq, MOSQ_OPT_PROTOCOL_VERSION, o->protocol);
         }
         mosquitto_int_option(mosq, MOSQ_OPT_TCP_NODELAY, 1);
+        if(o->ws){
+            /* mosq_t_ws = 2：内置 WebSocket 传输；路径默认 /mqtt */
+            mosquitto_int_option(mosq, MOSQ_OPT_TRANSPORT, 2);
+            mosquitto_string_option(mosq, MOSQ_OPT_HTTP_PATH,
+                                    (o->ws_path && o->ws_path[0]) ? o->ws_path : "/mqtt");
+        }
 
         if((o->username || o->password) &&
            mosquitto_username_pw_set(mosq, o->username, o->password) != MOSQ_ERR_SUCCESS){
@@ -455,6 +524,9 @@ static void mx_process_job(mqttx_client *c, mqttx_job *j)
                                             (o->tls_version && o->tls_version[0]) ? o->tls_version : NULL,
                                             NULL);
             }
+            if(rc == MOSQ_ERR_SUCCESS && o->alpn && o->alpn[0]){
+                rc = mosquitto_string_option(mosq, MOSQ_OPT_TLS_ALPN, o->alpn);
+            }
             if(rc != MOSQ_ERR_SUCCESS){
                 char eb[220];
                 snprintf(eb, sizeof eb, "TLS 配置失败：%s", mx_strerror(rc));
@@ -465,9 +537,46 @@ static void mx_process_job(mqttx_client *c, mqttx_job *j)
             }
         }
 
-        rc = mosquitto_connect_async(mosq, o->host,
-                                     o->port > 0 ? o->port : MQTX_DEFAULT_PORT,
-                                     o->keepalive > 0 ? o->keepalive : MQTX_DEFAULT_KEEPALIVE);
+        {
+            mosquitto_property *cprops = NULL;
+            int prc = MOSQ_ERR_SUCCESS;
+            int port_val = o->port > 0 ? o->port : MQTX_DEFAULT_PORT;
+            int ka_val = o->keepalive > 0 ? o->keepalive : MQTX_DEFAULT_KEEPALIVE;
+            if(o->protocol == MQTT_PROTOCOL_V5){
+                if(o->session_expiry_set)
+                    prc = mosquitto_property_add_int32(&cprops, MQTT_PROP_SESSION_EXPIRY_INTERVAL,
+                                                       o->session_expiry_interval);
+                if(prc == MOSQ_ERR_SUCCESS && o->receive_maximum > 0 && o->receive_maximum <= 65535)
+                    prc = mosquitto_property_add_int16(&cprops, MQTT_PROP_RECEIVE_MAXIMUM,
+                                                       (uint16_t)o->receive_maximum);
+                if(prc == MOSQ_ERR_SUCCESS && o->maximum_packet_size > 0)
+                    prc = mosquitto_property_add_int32(&cprops, MQTT_PROP_MAXIMUM_PACKET_SIZE,
+                                                       o->maximum_packet_size);
+                if(prc == MOSQ_ERR_SUCCESS && o->topic_alias_maximum > 0 && o->topic_alias_maximum <= 65535)
+                    prc = mosquitto_property_add_int16(&cprops, MQTT_PROP_TOPIC_ALIAS_MAXIMUM,
+                                                       (uint16_t)o->topic_alias_maximum);
+                if(prc == MOSQ_ERR_SUCCESS && o->request_response_information >= 0)
+                    prc = mosquitto_property_add_byte(&cprops, MQTT_PROP_REQUEST_RESPONSE_INFORMATION,
+                                                      o->request_response_information ? 1 : 0);
+                if(prc == MOSQ_ERR_SUCCESS && o->request_problem_information >= 0)
+                    prc = mosquitto_property_add_byte(&cprops, MQTT_PROP_REQUEST_PROBLEM_INFORMATION,
+                                                      o->request_problem_information ? 1 : 0);
+                for(int i = 0; prc == MOSQ_ERR_SUCCESS && i < o->user_prop_count && i < MQTTX_MAX_USER_PROPS; i++){
+                    if(!o->user_props || !o->user_props[i].key || !o->user_props[i].key[0]) continue;
+                    prc = mosquitto_property_add_string_pair(&cprops, MQTT_PROP_USER_PROPERTY,
+                                                             o->user_props[i].key,
+                                                             o->user_props[i].value ? o->user_props[i].value : "");
+                }
+                if(prc == MOSQ_ERR_SUCCESS){
+                    rc = mosquitto_connect_bind_async_v5(mosq, o->host, port_val, ka_val, NULL, cprops);
+                }else{
+                    rc = prc;
+                }
+                mosquitto_property_free_all(&cprops);
+            }else{
+                rc = mosquitto_connect_async(mosq, o->host, port_val, ka_val);
+            }
+        }
         if(rc != MOSQ_ERR_SUCCESS){
             char eb[220];
             snprintf(eb, sizeof eb, "连接 %s 失败：%s", o->host, mx_strerror(rc));
@@ -540,15 +649,19 @@ fail_client:
     case MJ_SUBSCRIBE:
         s = mx_sess_find(c, j->id);
         if(!s || !s->mosq || !s->connected){
-            mx_push_simple(c, j->id, MQTX_EV_SUBSCRIBED, MOSQ_ERR_NO_CONN, 0, 0, "连接已断开");
+            mx_push_topic_simple(c, j->id, MQTX_EV_SUBSCRIBED, MOSQ_ERR_NO_CONN, 0, 0, "连接已断开", j->topic);
             return;
         }
         {
             int mid = 0;
+            char *topic = mx_strdup(j->topic);
             int rc = mosquitto_subscribe(s->mosq, &mid, j->topic, j->qos);
             if(rc != MOSQ_ERR_SUCCESS){
-                mx_push_simple(c, j->id, MQTX_EV_SUBSCRIBED, rc, mid, 0, mx_strerror(rc));
+                mx_push_topic_simple(c, j->id, MQTX_EV_SUBSCRIBED, rc, mid, 0, mx_strerror(rc), topic);
+            }else{
+                mx_pending_add(s->psub, &s->psub_n, mid, topic);
             }
+            free(topic);
             mx_sess_update_poll_arm(s);
         }
         return;
@@ -556,15 +669,19 @@ fail_client:
     case MJ_UNSUBSCRIBE:
         s = mx_sess_find(c, j->id);
         if(!s || !s->mosq || !s->connected){
-            mx_push_simple(c, j->id, MQTX_EV_UNSUBSCRIBED, MOSQ_ERR_NO_CONN, 0, 0, "连接已断开");
+            mx_push_topic_simple(c, j->id, MQTX_EV_UNSUBSCRIBED, MOSQ_ERR_NO_CONN, 0, 0, "连接已断开", j->topic);
             return;
         }
         {
             int mid = 0;
+            char *topic = mx_strdup(j->topic);
             int rc = mosquitto_unsubscribe(s->mosq, &mid, j->topic);
             if(rc != MOSQ_ERR_SUCCESS){
-                mx_push_simple(c, j->id, MQTX_EV_UNSUBSCRIBED, rc, mid, 0, mx_strerror(rc));
+                mx_push_topic_simple(c, j->id, MQTX_EV_UNSUBSCRIBED, rc, mid, 0, mx_strerror(rc), topic);
+            }else{
+                mx_pending_add(s->punsub, &s->punsub_n, mid, topic);
             }
+            free(topic);
             mx_sess_update_poll_arm(s);
         }
         return;
@@ -751,6 +868,7 @@ static int mx_copy_opts(mqttx_job *j, const mqttx_opts *o)
     j->opts.password = NULL; j->opts.cafile = NULL; j->opts.capath = NULL;
     j->opts.certfile = NULL; j->opts.keyfile = NULL; j->opts.tls_version = NULL;
     j->opts.will_topic = NULL; j->opts.will_payload = NULL; j->opts.will_payload_len = 0;
+    j->opts.ws_path = NULL; j->opts.alpn = NULL; j->opts.user_props = NULL;
 
     j->cp_host = mx_strdup(o->host);
     j->cp_client_id = mx_strdup(o->client_id);
@@ -762,6 +880,21 @@ static int mx_copy_opts(mqttx_job *j, const mqttx_opts *o)
     j->cp_keyfile = mx_strdup(o->keyfile);
     j->cp_tls_version = mx_strdup(o->tls_version);
     j->cp_will_topic = mx_strdup(o->will_topic);
+    j->cp_ws_path = mx_strdup(o->ws_path);
+    j->cp_alpn = mx_strdup(o->alpn);
+    if(o->user_props && o->user_prop_count > 0){
+        int n = o->user_prop_count;
+        if(n > MQTTX_MAX_USER_PROPS) n = MQTTX_MAX_USER_PROPS;
+        j->up_props = (mqttx_prop *)calloc((size_t)n, sizeof *j->up_props);
+        if(!j->up_props) return 0;
+        for(int i = 0; i < n; i++){
+            if(!o->user_props[i].key || !o->user_props[i].key[0]) continue;
+            j->up_props[j->up_count].key = mx_strdup(o->user_props[i].key);
+            j->up_props[j->up_count].value = mx_strdup(o->user_props[i].value ? o->user_props[i].value : "");
+            if(!j->up_props[j->up_count].key || !j->up_props[j->up_count].value) return 0;
+            j->up_count++;
+        }
+    }
     if(o->will_payload && o->will_payload_len > 0){
         j->will_payload = mx_memdup(o->will_payload, o->will_payload_len);
         if(!j->will_payload) return 0;
@@ -776,6 +909,8 @@ static int mx_copy_opts(mqttx_job *j, const mqttx_opts *o)
     if(o->keyfile && !j->cp_keyfile) return 0;
     if(o->tls_version && !j->cp_tls_version) return 0;
     if(o->will_topic && !j->cp_will_topic) return 0;
+    if(o->ws_path && !j->cp_ws_path) return 0;
+    if(o->alpn && !j->cp_alpn) return 0;
 
     j->opts.host = j->cp_host;
     j->opts.client_id = j->cp_client_id;
@@ -786,6 +921,10 @@ static int mx_copy_opts(mqttx_job *j, const mqttx_opts *o)
     j->opts.certfile = j->cp_certfile;
     j->opts.keyfile = j->cp_keyfile;
     j->opts.tls_version = j->cp_tls_version;
+    j->opts.ws_path = j->cp_ws_path;
+    j->opts.alpn = j->cp_alpn;
+    j->opts.user_props = j->up_props;
+    j->opts.user_prop_count = j->up_count;
     j->opts.will_topic = j->cp_will_topic;
     j->opts.will_payload = j->will_payload;
     return 1;

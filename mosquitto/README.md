@@ -2,6 +2,7 @@
 
 本目录是上游 **Eclipse Mosquitto 2.1.4** 客户端库的一份裁剪移植，接入本工程
 自带的 `mbedtls/`（替代 OpenSSL）与 `libuv/`（异步事件循环），再经
+`mosquitto/ext/mqttx` 供界面线程使用（`src/mqttview/` MQTT 客户端工作台）与
 `lua/ext/lua_mqtt.c` 暴露给 Lua 脚本。**不是 broker 源码**。
 
 ## 来源与许可
@@ -21,7 +22,9 @@ mosquitto/
     mosquitto.h         对外头（客户端 API）
     mosquitto/*.h       内部公共头（defs/types/properties…）
   lib/                  客户端库主体（上游 lib/ 拷贝后裁剪）
-  libcommon/            客户端用到的公共工具（memory/strings/file/time/topic/utf8/random/mqtt/property）
+    net_ws.c / http_client.c / picohttpparser.c/.h
+                        内置 WebSocket 传输（ws:// / wss://；含握手用的 picohttpparser）
+  libcommon/            客户端用到的公共工具（memory/strings/file/time/topic/utf8/random/mqtt/property + base64）
   ext/
     mqttx.h / mqttx.c   本工程写的 libuv 后台线程封装（类比 curl/ext/httpx）
   LICENSE.txt / epl-v20 / edl-v10
@@ -37,20 +40,32 @@ property_mosq / alias_mosq / libmosquitto 等）、`libcommon/` 里客户端需�
 **删除/未移植**（不进 exe）：
 
 * `src/`、`plugins/`、`common/`：broker、桥接、动态插件、持久化等；
-* WebSocket（`net_ws.c`、`http_client.c` 实现）、SOCKS5、SRV 记录（`srv_mosq.c` 保留空壳/未启用）；
-* `password_common.c` / `base64_common.c` / `cjson_common.c`：旧版 JSON/口令依赖，客户端用不到；
+* SOCKS5、SRV 记录（`srv_mosq.c` 保留空壳/未启用）；
+* `password_common.c` / `cjson_common.c`：旧版口令 / cJSON 依赖，客户端用不到；
+* `base64_common.c` 以 mbedTLS 重写（`mbedtls_base64_encode/decode`），供 WebSocket 握手使用；
 * `net_mosq_ocsp.c`、`tls_mosq.c`（OpenSSL 实现）与所有 OpenSSL include。
+
+**WebSocket（后续补齐）**：为对齐 MQTTX 的 `ws:// / wss://`，从上游拷回了
+`lib/net_ws.c`、`lib/http_client.c`、`lib/picohttpparser.c/.h`，`config.h` 定义
+`WITH_WEBSOCKETS WS_IS_BUILTIN`；`net_ws.c` 的 `ws__create_accept_key` 改用
+`psa_hash_compute(PSA_ALG_SHA_1)` + `mosquitto_base64_encode`（`libcommon/base64_common.c`），
+不再依赖 OpenSSL BIO。wss 的 TLS 仍由 `net_mosq.c` 的 mbedTLS 层承载。
 
 ## 相对上游的关键修改
 
 | 文件 | 修改 |
 | --- | --- |
-| `config.h` | `#define WITH_TLS 1`、`OPENSSL_NO_ENGINE`；补齐 Windows/MSVC 缺的 `strcasecmp` 等兼容宏、`BROKER_EXPORT`、`SSL_VERIFY_NONE/PEER` |
-| `lib/net_mosq.c` | **TLS 从 OpenSSL 改为 mbedTLS**：`net__init_tls` 调 `psa_crypto_init`；`mbedtls_ssl_config_defaults(CLIENT)` + 版本/校验模式/CA 链/客户端证书配置；CA 来自 `ca_file` / `ca_path` / Windows 系统证书库（`CertOpenSystemStoreW(ROOT/CA)` 逐张 DER 解析）；BIO 回调用非阻塞 `send/recv` 接入，握手由首次 `mbedtls_ssl_write/read` 自动推进，`WANT_READ/WANT_WRITE` 映射 `EAGAIN` 并维护 `want_write` / `tls_want_read`；`MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET` 重试忽略；`insecure` 时 `mbedtls_ssl_set_hostname(ssl, NULL)`；另外修复了原 `net__try_connect_tcp` 对多地址（如 `localhost` 先解析出 `::1` 但服务只监听 IPv4）的顺序连接问题——非阻塞模式改为并发发起并监听多个地址，先成功者胜出（失败立即关闭重试，100 ms 内未出结果则保留首个挂起地址） |
+| `config.h` | `#define WITH_TLS 1`、`OPENSSL_NO_ENGINE`、`WITH_WEBSOCKETS WS_IS_BUILTIN`；补齐 Windows/MSVC 缺的 `strcasecmp` 等兼容宏、`BROKER_EXPORT`、`SSL_VERIFY_NONE/PEER` |
+| `lib/net_mosq.c` | **TLS 从 OpenSSL 改为 mbedTLS**：`net__init_tls` 调 `psa_crypto_init`；`mbedtls_ssl_config_defaults(CLIENT)` + 版本/校验模式/CA 链/客户端证书配置；CA 来自 `ca_file` / `ca_path` / Windows 系统证书库（`CertOpenSystemStoreW(ROOT/CA)` 逐张 DER 解析）；BIO 回调用非阻塞 `send/recv` 接入，握手由首次 `mbedtls_ssl_write/read` 自动推进，`WANT_READ/WANT_WRITE` 映射 `EAGAIN` 并维护 `want_write` / `tls_want_read`；`MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET` 重试忽略；`insecure` 时 `mbedtls_ssl_set_hostname(ssl, NULL)`（mbedtls 4.x 在 `VERIFY_REQUIRED` 下完全不调用 set_hostname 会报 `CERTIFICATE_VERIFICATION_WITHOUT_HOSTNAME`，所以始终调用，只把主机名传 NULL）；**ALPN**：`tls_alpn` 逗号拆分后 `mbedtls_ssl_conf_alpn_protocols`，释放时回收缓冲（`tls_alpn_buf/list`）；另外修复了原 `net__try_connect_tcp` 对多地址（如 `localhost` 先解析出 `::1` 但服务只监听 IPv4）的顺序连接问题——非阻塞模式改为并发发起并监听多个地址，先成功者胜出（失败立即关闭重试，100 ms 内未出结果则保留首个挂起地址） |
 | `lib/mosquitto_internal.h` / `tls_mosq.h` / `net_mosq.h` | SSL 字段与原型换成 mbedTLS 类型（`mbedtls_ssl_context`、`mbedtls_ssl_config`、`mbedtls_x509_crt`、`mbedtls_pk_context`），`tls_want_read` 标记；`SSL_DATA_PENDING` 用 `mbedtls_ssl_get_bytes_avail`；删除 `net__tls_verify_hostname` 等 OpenSSL 专用接口 |
 | `lib/options.c` | 去掉 OpenSSL include/engine 处理；`mosquitto_tls_set` 允许在 `tls_use_os_certs` 下 `cafile/capath` 均空；`mosquitto_tls_opts_set` 版本为空时保持默认；`MOSQ_OPT_SSL_CTX` 返回 `MOSQ_ERR_NOT_SUPPORTED` |
 | `lib/loop.c` | 握手完成判断 `mbedtls_ssl_is_handshake_over`；未握手前不因普通待发包挂可写 |
 | `lib/libmosquitto.c` | `mosquitto__destroy` 调 `net__tls_free`；`mosquitto_socket` 返回 `intptr_t`（64 位 SOCKET 句柄，避免截断）；`mosquitto_want_write` 在 `tls_want_read` 时返回 false；初始化 `tls_want_read=false`、默认 `tls_cert_reqs = SSL_VERIFY_PEER`（1） |
+| `lib/connect.c` / `include/mosquitto/libmosquitto_connect.h` | 新增 `mosquitto_connect_bind_async_v5(mosq, host, port, keepalive, bind_address, properties)`：异步连接并携带 MQTT 5 CONNECT 属性（`connect_properties` 深拷贝、`client_generated=true`，由 `send__connect` 编进 CONNECT 报文） |
+| `lib/http_client.c` | WebSocket 握手完成后 `send__connect` 传入 `connect_properties`（`client_generated` 时直接传，否则复制首节点并置 `client_generated=true`），使 ws/wss 同样支持 MQTT 5 属性；`http_client.h` 保留作为上游接口声明 |
+| `lib/net_ws.c` | `ws__create_accept_key` 用 `psa_hash_compute(PSA_ALG_SHA_1)` + `mosquitto_base64_encode` 计算 `Sec-WebSocket-Accept`（去掉 OpenSSL BIO/base64） |
+| `libcommon/base64_common.c` | 重写为 mbedTLS `mbedtls_base64_encode/decode` 实现，分配走 `mosquitto_malloc/free` |
+| `libcommon/file_common.c` | MSVC 下用 `_unlink`（上游 `unlink`） |
 | `lib/util_mosq.c` | 去掉 BIGNUM；`mosquitto__hex2bin` 手写解析（支持奇数位补 0），`sha1` 输出 20 字节 |
 | `libcommon/random_common.c` | 用 Windows `BCryptGenRandom` 实现 `mosquitto__rand_bytes` |
 | `include/mosquitto.h` / `libmosquitto_loop.h` | `mosquitto_socket()` 返回类型改 `intptr_t`（`libmosquitto.c` 同步） |
@@ -77,6 +92,14 @@ property_mosq / alias_mosq / libmosquitto 等）、`libcommon/` 里客户端需�
   即释放。
 * 事件类型：`MQTX_EV_CONNECTED`（含 CONNACK 返回码）、`MQTX_EV_DISCONNECTED`、
   `MQTX_EV_MESSAGE`、`MQTX_EV_PUBLISHED`、`MQTX_EV_SUBSCRIBED`、`MQTX_EV_UNSUBSCRIBED`。
+* **扩展选项**（`mqttx_opts`，全部在 `mx_copy_opts` 深拷贝进作业）：`ws` / `ws_path`
+  （`MOSQ_OPT_TRANSPORT=2` 内置 WebSocket，默认路径 `/mqtt`）、`alpn`（`MOSQ_OPT_TLS_ALPN`）、
+  MQTT 5 CONNECT 属性 `session_expiry_set/session_expiry_interval`、`receive_maximum`、
+  `maximum_packet_size`、`topic_alias_maximum`、`request_response_information` /
+  `request_problem_information`（`-1` = 不发送）、`user_props[32]`（User Property 键值对）。
+  `protocol == 5` 时走 `mosquitto_connect_bind_async_v5`，否则 `mosquitto_connect_async`。
+  mqttx 自己为每个订阅/退订保存 `mid → topic` 映射（各 16 条），`SUBSCRIBED` /
+  `UNSUBSCRIBED` 事件带回主题，前端无需按顺序猜。
 
 ## Lua 封装
 
