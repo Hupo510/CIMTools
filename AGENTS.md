@@ -64,7 +64,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `src/httpview/` | **HTTP 接口调试工作台**（导航第四项，短名「HTTP」）。`hv_page.c`（doc_tabs 骨架：固定首页 + 最多 12 个请求槽位、httpx 回调与槽位生命周期）、`hv_home.c`（首页 API Explorer：收藏列表、Try it 克隆请求、删除选中、新建请求）、`hv_request.c`（请求页上段 request_bar + 收藏星标、中段 Params/Authorization/Headers/Body/Options 页签、发送与取消）、`hv_response.c`（下段 Body/Headers/Content 页签 + WebSocket 成功后的 Frame 页签、状态/耗时/大小、自动响应格式检测与 JSON/Markdown/代码/HEX/图片/文本查看器）、`hv_ws.c`（WebSocket 前端：`hv_ws_prepare` 握手参数/认证、`hv_ws_connect/disconnect`、`hv_ws_on_event` 维护会话与消息聚合、Frame 对话气泡列表/发送条、Body 单帧详情文本/HEX）、`hv_store.c`（`hv_spec` 与 `%LOCALAPPDATA%\CIMTools\request.json` 收藏持久化）、`hv_common.c`（Base64/URL 编码/字节格式化/标签名推导）；底层请求用 `curl/ext/httpx.h`（libuv + libcurl multi 异步；`httpx_ws.c` 提供持久 WebSocket 会话） |
 | `src/mqttview/` | **MQTT 客户端调试工作台**（导航第五项，短名「MQTT」）。`mqttview.h` / `mqttview_internal.h`（对外头与内部共享：`mv_cfg` / `mv_session` / `mqtt_page` 结构、枚举与上限）、`mv_page.c`（doc_tabs 外壳：固定首页 + 最多 12 个会话页、事件泵、自动重连调度）、`mv_home.c`（首页收藏列表：单击选中、双击打开、删除、新建）、`mv_session.c`（会话页连接行、订阅面板自绘标签与悬停卡片/红叉退订/计数、`cui_chat_message` 消息列表、发送窗口、mqttx 事件处理与重连状态机）、`mv_params.c`（`cui_expandable_card` 四页签参数卡片：基础/高级/用户属性/遗嘱消息；左标题（按文案实测最小宽）+ 右控件的紧凑行、按内容自适应高度（上限半窗、超出滚动）；卡片标题栏用 `.header` 回调内嵌连接行，与齿轮/箭头同一行）、`mv_store.c`（`%LOCALAPPDATA%\CIMTools\mqtt_sessions.json` 读写与按协议+地址+Client ID 去重）、`mv_common.c`（地址解析/主题通配符/预览/状态文案）、`mv_codec.c`（发布负载 6 种格式编解码：Plaintext/JSON/Base64/Hex/CBOR/MsgPack，含接收多格式解码与格式切换转换）；底层用 `mosquitto/ext/mqttx.h`（MQTT 3.1/3.1.1/5.0、TLS/ALPN/客户端证书、内置 WebSocket ws/wss、CONNECT 属性与用户属性、PUBLISH 属性 `mqttx_publish_v5`、遗嘱） |
 | `src/term/` | **lua 终端页**（导航第三项，短名「终端」）。`term_page.c`（页面：doc_tabs 多标签 + `cui_terminal` 输出区 + 命令分派 + Tab 补全 + 状态栏）、`term_fs.c`（**虚拟工作目录**：`cd` 只改自己那份字符串，绝不调 `_chdir`/`SetCurrentDirectory`；路径归一化、列目录、读写、建/删/改/复制、补全、`rm` 护栏）、`term_vm.c`（一条标签一个 Lua 线程：作业队列 + 输出环形缓冲 + 中断）。三条约束写在各自文件头：① 命令只改虚拟机的执行环境，不改进程环境；② 虚拟机"谁建谁用"，界面线程只做 submit/interrupt/drain；③ Ctrl+C 有选区=复制、无选区=中断。**命令串行**：脚本没结束（`term_vm_alive`：正在跑、排队、还有没跑完的 `sys.task`）时输入行用 `cui_terminal` 的 `input_locked` 锁住，并以灰字显示正在跑的那条命令（`locked_text`）——不接受键入/Enter/Tab、不闪插入符，但仍可聚焦，Ctrl+C 照样能中断。**只挂 `sys.subscribe` 不锁输入**（脚本已结束，`term_vm_watching` 单独给状态栏显示"监听中"）。**输出实时刷新靠唤醒**：`term_page_set_waker` 把 `cui_app_wake` 挂到每条标签的 `term_vm` 上，终端线程每次写输出/推进协程/作业结束都投一条空消息叫醒帧循环——不挂的话界面静止时不出帧，`progress.lua` 这种 `sys.write` + `'\r'` 原地重画就只在光标闪烁（0.53 s）时跳一下，看着像"一秒才刷新一次"。投递是**合并**的（缓冲没被取空之前不重投），狂打印也灌不满消息队列。**每条命令结束补一个空行**：`term_exec` 返回"要不要补"，`term_page_tick` 在下一帧（脚本还要等 `term_vm_alive` 变假 + 输出搬干净）调 `term_gap`，让下一条命令的回显不会贴着上一条的输出 |
-| `widget/` | 可复用 CUI 组件；`cui_history_input.c/.h`（可输入 + 历史下拉选择输入框：输入框内嵌箭头、历史弹层、聚焦边框高亮与四角完整，支持多实例 ID 隔离；MQTT 发布主题复用），`cui_logview*` 是日志引擎，`cui_status_ext` 是状态栏紧凑控件，`cui_path_select` 是路径栏式的文件选择器（`cui_path_bar` 的皮 + `cui_tree_table` 的列表，支持多级目录与「大小/修改时间/类型」详情列） |
+| `widget/` | 可复用 CUI 组件；`cui_select_input.c/.h`（可输入 + 选项下拉选择的单行输入框：输入框内嵌箭头、选项弹层、聚焦边框高亮与四角完整、四周统一 `pad` 内边距默认 4、支持多实例 ID 隔离；MQTT 发布主题复用），`cui_logview*` 是日志引擎，`cui_status_ext` 是状态栏紧凑控件，`cui_path_select` 是路径栏式的文件选择器（`cui_path_bar` 的皮 + `cui_tree_table` 的列表，支持多级目录与「大小/修改时间/类型」详情列） |
 | `serial/` | Windows SetupAPI 串口枚举、重叠 I/O 读写、设备通知 |
 | `cui/` | CUI 框架、Win32 平台、DirectWrite、示例和组件参考。**`cui/src` 是按需裁剪的**：`vcxproj` 只列用到的组件，用到新产品（例如 `cui_code_editor` 要 `cui_editor.c`、它依赖的语法表在 `cui_code.c`；`cui_tree_table` 要 `cui_treetable.c`，它建在数据网格上，所以还要 `cui_grid.c`）时，两处都得手动加进 `ClCompile`，否则 `--check` 单个文件能过、链接时才报 `LNK2019` |
 | `pcre2/` | 静态 PCRE2 源码 |
@@ -1097,7 +1097,7 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   → 发送窗口（对照 MQTTX MsgPublish，自上而下）：工具栏（负载格式下拉 Plaintext/JSON/
   Base64/Hex/CBOR/MsgPack、QoS 0/1/2、Retain、Meta 按钮（非 MQTT 5.0 禁用）、负载历史
   ◀ i/n ▶）→ 多行 payload 编辑区（CUI_FONT_MONO，Ctrl+Enter 提交，placeholder 随格式变化）
-  → 最底行（发布主题用 widget `cui_history_input`：输入框内嵌历史箭头，弹出「发布主题历史」
+  → 最底行（发布主题用 widget `cui_select_input`：输入框内嵌下拉箭头，倒序传入历史使最新在前，弹出「发布主题历史」
   最多 12 条，点选回填并关闭；右侧「发送」按钮，未连接或（主题空且无主题别名）时禁用；
   不再显示「发布」文字）。
   * 负载格式（`mv_codec.c`）：发送时 `mv_payload_encode` 按格式编码——Plaintext/JSON 原文
@@ -1112,7 +1112,7 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
     失败为 SYNCHRONOUS 发布 rc 或异步 PUBLISHED 失败 toast。
   * MQTT 5 发布属性 Meta 悬浮窗（`cui_popover` 锚定 Meta 按钮上方 `TOP_START`、宽 620，
     不占发送区布局；按钮激活时主色高亮）：标题行 + 「完成」关闭按钮；用户属性
-    `cui_kv_editor`（`.no_auto_add = true`，标题右侧「+」追加按钮显式新增空行 `enabled=true`，
+    `cui_kv_editor`（`.no_auto_add = true`，新会话默认带 1 组启用的空 KV 行，标题右侧「+」追加按钮显式新增空行 `enabled=true`，
     最多 16 对）；2 列网格：内容类型、消息过期时间（秒）、载荷格式指示器开关、主题别名、
     订阅标识符、响应主题、关联数据（文本，写 Correlation Data 二进制）；留空/0 不发送。
     **`cui_popover_close` 必须在 `cui_popover` 块外调用**：块内被 `cui_push_id_int` 压了

@@ -13,7 +13,7 @@
  *  订阅列表里已有的全部主题。
  * ==========================================================================*/
 #include "mqttview_internal.h"
-#include "cui_history_input.h"
+#include "cui_select_input.h"
 
 static void mv_send_hist_free(mv_session *s);
 
@@ -1146,20 +1146,22 @@ static void mv_draw_msgs_panel(cui_ctx *ui, mqtt_page *p, mv_session *s) {
             /* 最底一行：主题输入（右侧展开发布主题历史）+ 发送按钮 */
             cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8,
                     .align = CUI_ALIGN_CENTER) {
-                /* 可输入 + 历史下拉输入框（widget/cui_history_input）：箭头内嵌在框内右侧 */
+                /* 可输入 + 选项下拉输入框（widget/cui_select_input）：箭头内嵌在框内右侧。
+                 * 历史按旧→新存放，组件按数组原序自上而下显示，这里倒序传入让最新主题在前 */
                 const char *thist[MV_MAX_TOPIC_HIST];
                 for (int i = 0; i < s->send_topic_hist_count; i++)
-                    thist[i] = s->send_topic_hist[i];
-                char tinput_id[96], tph[128];
+                    thist[i] = s->send_topic_hist[s->send_topic_hist_count - 1 - i];
+                char tinput_id[96];
                 mv_pid(s, "send.topichist", tinput_id, sizeof tinput_id);
-                snprintf(tph, sizeof tph, v_send5 ? "发布主题，如 demo/echo（留空时配合主题别名）"
-                                                   : "发布主题，如 demo/echo");
-                (void)cui_history_input(ui, tinput_id, thist, s->send_topic_hist_count,
-                                        s->send_topic, sizeof s->send_topic,
-                                        .width = CUI_GROW(1), .placeholder = tph,
-                                        .list_title = "发布主题历史",
-                                        .empty_text = "还没有发送过消息；发布成功后会在这里记录主题",
-                                        .button_tooltip = "发布主题历史");
+                (void)cui_select_input(ui, tinput_id, thist, s->send_topic_hist_count,
+                                       s->send_topic, sizeof s->send_topic,
+                                       .width = CUI_GROW(1),
+                                       /* 占位文字要活到帧末绘制：必须是静态字面量，不能是本地缓冲 */
+                                       .placeholder = v_send5 ? "发布主题，如 demo/echo（留空时配合主题别名）"
+                                                              : "发布主题，如 demo/echo",
+                                       .list_title = "发布主题历史",
+                                       .empty_text = "还没有发送过消息；发布成功后会在这里记录主题",
+                                       .button_tooltip = "发布主题历史");
                 if (cui_button(ui, "发送", .size = CUI_SIZE_SM, .variant = CUI_BUTTON_PRIMARY,
                                .icon = CUI_ICON_SEND, .disabled = !can_send)) {
                     mv_do_send(ui, s);

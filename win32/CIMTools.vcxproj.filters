@@ -333,7 +333,7 @@
     <ClCompile Include="..\widget\cui_path_select.c">
       <Filter>源文件\widget</Filter>
     </ClCompile>
-    <ClCompile Include="..\widget\cui_history_input.c">
+    <ClCompile Include="..\widget\cui_select_input.c">
       <Filter>源文件\widget</Filter>
     </ClCompile>
     <ClCompile Include="..\widget\cui_logview_store.c">
@@ -668,7 +668,7 @@
     <ClInclude Include="..\widget\cui_path_select.h">
       <Filter>头文件\widget</Filter>
     </ClInclude>
-    <ClInclude Include="..\widget\cui_history_input.h">
+    <ClInclude Include="..\widget\cui_select_input.h">
       <Filter>头文件\widget</Filter>
     </ClInclude>
     <ClInclude Include="..\widget\cui_logview.h">

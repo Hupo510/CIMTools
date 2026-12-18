@@ -131,6 +131,9 @@ int mv_page_new_session(mqtt_page *p, const mv_cfg *src, int fav_id) {
     s->send_qos = 0;
     s->send_format = MV_FMT_PLAINTEXT;
     s->send_hist_idx = -1;
+    /* Meta 用户属性默认给一组空 KV：打开悬浮窗就能直接填，而不是一片空白 */
+    s->send_prop_count = 1;
+    s->send_props[0].enabled = true;
     s->msg_scroll_bottom = true;
     /* 发送窗口主题默认沿用第一个订阅或空 */
     mv_tab_sync(p);

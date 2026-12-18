@@ -1,23 +1,22 @@
 /*
- * cui_history_input 的实现：一行输入框 + 右端内嵌箭头按钮 + 历史弹出列表。
+ * cui_select_input 的实现：一行输入框 + 右端内嵌箭头按钮 + 选项弹出列表。
  *
  * 外框为什么自己画
  * ----------------
  * CUI 的 cui_input 只画整块圆角框，不支持在框内尾部塞一个按钮；而 cui_select 的
  * 触发器虽有内嵌箭头却不能自由编辑文本。这里照输入框的尺寸与配色画一层外框，
  * 里面放 `borderless` 的 cui_input（只负责文本与光标）和幽灵图标按钮（只负责展开
- * 历史）。外框按圆角半径留出左右内边距，避免直角矩形底色的输入框盖住圆角描边；
- * 边框色默认用与普通输入框相同的 CONTROL_EDGE（BORDER_STRONG），聚焦时换成
- * 强调色，暗色/浅色与中性强调色主题都跟随。
+ * 列表）。外框、内层输入框四周使用同一个 `pad` 内边距，内层圆角取 `radius - pad`，
+ * 两层圆弧同心，无边框输入的底色不会盖住外框描边与圆角。
  *
  * ID 约定
  * -------
- * 输入框与弹出层的 id 串由调用方 id 派生（"<id>.in" / "<id>.history"）；箭头按钮
+ * 输入框与弹出层的 id 串由调用方 id 派生（"<id>.in" / "<id>.list"）；箭头按钮
  * 用 cui_push_id(ui, id) 压一层作用域，这样同一页里多个实例的图标按钮不会因为
- * tooltip 相同而共用一个 ID。每项历史的按钮以 "###<id>.hist.<i>" 区分身份，可见
- * 文本只显示截断后的主题/历史串。
+ * tooltip 相同而共用一个 ID。每项的按钮以 "###<id>.item.<i>" 区分身份，可见
+ * 文本只显示截断后的选项串。
  */
-#include "cui_history_input.h"
+#include "cui_select_input.h"
 
 #include <cui/cui_icons.h>
 
@@ -25,7 +24,7 @@
 #include <string.h>
 
 /* UTF-8 安全截断到 cap-1 字节，放不下时补省略号。 */
-static void hi_short(char *out, size_t cap, const char *src) {
+static void si_short(char *out, size_t cap, const char *src) {
     if (!out || cap == 0) return;
     if (!src) { out[0] = 0; return; }
     size_t n = strlen(src);
@@ -42,33 +41,41 @@ static void hi_short(char *out, size_t cap, const char *src) {
     }
 }
 
-cui_history_input_result cui_history_input_ex(cui_ctx *ui, const char *id,
-                                              const char *const *history, int history_count,
-                                              char *buf, size_t cap,
-                                              const cui_history_input_opts *opts) {
-    cui_history_input_result res;
+cui_select_input_result cui_select_input_ex(cui_ctx *ui, const char *id,
+                                            const char *const *items, int item_count,
+                                            char *buf, size_t cap,
+                                            const cui_select_input_opts *opts) {
+    cui_select_input_result res;
     memset(&res, 0, sizeof res);
     res.picked = -1;
     if (!ui || !id || !buf || cap == 0) return res;
 
-    cui_history_input_opts d;
+    cui_select_input_opts d;
     memset(&d, 0, sizeof d);
     if (!opts) opts = &d;
-    if (history_count < 0) history_count = 0;
-    if (!history) history_count = 0;
+    if (item_count < 0) item_count = 0;
+    if (!items) item_count = 0;
 
     float bh = opts->height > 0.0f ? opts->height : 36.0f;
     if (bh < 24.0f) bh = 24.0f;
     float rad = opts->radius > 0.0f ? opts->radius : 10.0f;
     if (rad > bh * 0.5f) rad = bh * 0.5f;
-    float side = rad;                      /* 左右内边距至少等于圆角，保护四角描边 */
+    /* 四周统一内边距：左右与上下默认相同。内层输入框比外框小 2*pad，圆角取
+     * rad - pad 与外框同心，边框和四角不会被输入框的矩形底色盖住。 */
+    float pad = opts->pad > 0.0f ? opts->pad : 4.0f;
+    float max_pad = (bh - 18.0f) * 0.5f;   /* 输入区至少留 18 点高 */
+    if (max_pad < 0.0f) max_pad = 0.0f;
+    if (pad > max_pad) pad = max_pad;
+    float ih = bh - 2.0f * pad;
+    float ir = rad - pad;
+    if (ir < 0.0f) ir = 0.0f;
     float btn = bh - 8.0f;
+    if (btn > ih) btn = ih;
     if (btn < 18.0f) btn = 18.0f;
-    float ih = bh - 2.0f;
 
     char in_id[192], pop_id[192];
     snprintf(in_id, sizeof in_id, "%s.in", id);
-    snprintf(pop_id, sizeof pop_id, "%s.history", id);
+    snprintf(pop_id, sizeof pop_id, "%s.list", id);
 
     /* 边框：与普通输入框一致（默认 CONTROL_EDGE = BORDER_STRONG，聚焦转强调色） */
     cui_color border = cui_color_of(ui, CUI_COLOR_BORDER_STRONG);
@@ -82,22 +89,23 @@ cui_history_input_result cui_history_input_ex(cui_ctx *ui, const char *id,
     cui_size w = opts->width.kind ? opts->width : CUI_FILL;
     cui_box(ui, .width = w, .height = CUI_PX(bh), .bg = CUI_COLOR_SURFACE,
             .border = 1, .border_color = border, .radius = rad,
-            .pad_left = side, .pad_right = side, .pad_top = 1.0f, .pad_bottom = 1.0f) {
+            .pad_left = pad, .pad_right = pad, .pad_top = pad, .pad_bottom = pad) {
         cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 0,
                 .align = CUI_ALIGN_CENTER) {
-            int ir = cui_input(ui, in_id, buf, cap,
-                               .placeholder = opts->placeholder,
-                               .disabled = opts->disabled,
-                               .clearable = opts->clearable,
-                               .width = CUI_GROW(1), .borderless = true, .height = ih);
-            if (ir & CUI_CHANGED) res.changed = true;
-            if (ir & CUI_SUBMITTED) res.submitted = true;
+            int ir_code = cui_input(ui, in_id, buf, cap,
+                                    .placeholder = opts->placeholder,
+                                    .disabled = opts->disabled,
+                                    .clearable = opts->clearable,
+                                    .width = CUI_GROW(1), .borderless = true,
+                                    .radius = ir, .height = ih);
+            if (ir_code & CUI_CHANGED) res.changed = true;
+            if (ir_code & CUI_SUBMITTED) res.submitted = true;
 
             /* 箭头按钮：压 id 作用域避免多实例同 tooltip 撞 ID */
             cui_push_id(ui, id);
             bool toggle = cui_icon_button(ui, CUI_ICON_CHEVRON_DOWN,
                                           .tooltip = opts->button_tooltip ? opts->button_tooltip
-                                                                          : "历史记录",
+                                                                          : "展开选项",
                                           .variant = CUI_BUTTON_GHOST,
                                           .size = CUI_SIZE_SM,
                                           .width = CUI_PX(btn), .height = btn,
@@ -110,25 +118,25 @@ cui_history_input_result cui_history_input_ex(cui_ctx *ui, const char *id,
             float lw = opts->list_width > 0.0f ? opts->list_width : 380.0f;
             bool picked_now = false;
             cui_popover(ui, pop_id, .placement = pl, .width = lw, .pad = 8, .gap = 4) {
-                cui_text(ui, opts->list_title ? opts->list_title : "历史记录",
+                cui_text(ui, opts->list_title ? opts->list_title : "选项",
                          .font = CUI_FONT_MEDIUM, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
                 bool any = false;
-                for (int i = history_count - 1; i >= 0; i--) {
-                    if (!history[i] || !history[i][0]) continue;
+                for (int i = 0; i < item_count; i++) {
+                    if (!items[i] || !items[i][0]) continue;
                     any = true;
                     char vis[56], lbl[260];
-                    hi_short(vis, sizeof vis, history[i]);
-                    snprintf(lbl, sizeof lbl, "%s###%s.hist.%d", vis, id, i);
+                    si_short(vis, sizeof vis, items[i]);
+                    snprintf(lbl, sizeof lbl, "%s###%s.item.%d", vis, id, i);
                     if (cui_button(ui, lbl, .size = CUI_SIZE_SM, .variant = CUI_BUTTON_GHOST,
                                    .full_width = true)) {
-                        snprintf(buf, cap, "%s", history[i]);
+                        snprintf(buf, cap, "%s", items[i]);
                         res.changed = true;
                         res.picked = i;
                         picked_now = true;
                     }
                 }
                 if (!any) {
-                    cui_text(ui, opts->empty_text ? opts->empty_text : "暂无历史记录",
+                    cui_text(ui, opts->empty_text ? opts->empty_text : "暂无可选项",
                              .size = 12, .color = CUI_COLOR_TEXT_MUTED);
                 }
             }

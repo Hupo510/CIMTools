@@ -843,8 +843,11 @@ int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_inp
                                  : (disabled ? CUI_C(ui, SURFACE_MUTED) : CUI_C(ui, SURFACE));
         if (o->borderless) {
             /* 无框：不收边框、不收圆角，也不做 hover/focus 的边缘变色——它就是
-             * 一块能打字的区域，边界交给外面的面板去画。 */
-            bn->radius = CUI_CORNERS(0);
+             * 一块能打字的区域，边界交给外面的面板去画。调用方显式传 radius 时
+             * 保留该圆角（例如嵌进圆角外框时用与外框同心的内层圆角，避免矩形
+             * 底色盖住外框描边）。 */
+            float r = o->radius > 0 ? CUI_MIN(o->radius, h * 0.5f) : 0.0f;
+            bn->radius = CUI_CORNERS(r);
             bn->border = 0;
         } else if (o->quiet) {
             /* 静息态当**文本**看：不铺 SURFACE 底色、边框全透明，只有聚焦时才
