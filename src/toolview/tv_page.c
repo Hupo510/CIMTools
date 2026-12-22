@@ -81,6 +81,7 @@ tv_page *toolview_page_create(cui_ctx *ui) {
     for (int i = 0; i < TV_TOOL_COUNT; i++) {
         p->icons[i] = tv_load_png_resource(ui, tv_tools[i].res_id, &p->icon_w[i], &p->icon_h[i]);
     }
+    p->voltage_bg = tv_load_png_resource(ui, TV_RES_VOLT_BG, &p->voltage_bg_w, &p->voltage_bg_h);
     return p;
 }
 
@@ -141,6 +142,10 @@ void toolview_page_destroy(tv_page *p) {
             cui_image_destroy(p->ui, p->icons[i]);
             p->icons[i] = 0;
         }
+    }
+    if (p->voltage_bg && p->ui) {
+        cui_image_destroy(p->ui, p->voltage_bg);
+        p->voltage_bg = 0;
     }
     free(p);
 }

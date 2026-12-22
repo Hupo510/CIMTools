@@ -6,7 +6,8 @@
  *  · ASCII表：0..255 全表，列出十进制/OCT/HEX/BIN/字符/HTML代码/转义或实体/描述，
  *    顶部可按字符/缩写/描述过滤。
  *  · 标准电容表：标准电容值表（pF/nF/μF 共 11 列）+ 常见电容耐压表（按类型）。
- *  · 标准电阻表：E6/E12/E24/E48/E96/E192 六个系列页签，网格展示全部基准值。
+ *  · 标准电阻表：复刻 res_serie.py 的 6 列合并单元格对照表（E6..E192 共 192 行，
+ *    同值跨行合并），表头固定、表体滚动，自绘 canvas。
  * ==========================================================================*/
 #include "toolview_internal.h"
 
@@ -161,54 +162,84 @@ void tv_draw_cap(cui_ctx *ui, tv_page *p) {
 /* 标准电阻表                                                                */
 /* ------------------------------------------------------------------------ */
 
+#define TV_RES_ROW_H 22.0f
+
+/* 自绘合并单元格表格：6 列（E6..E192）共享 192 行，相同基值的单元格纵向合并，
+ * 与 tktools/res_serie.py 的 HTML <table rowspan> 结构一致。 */
+static void tv_res_paint(cui_ctx *ui, cui_rect r, void *user) {
+    (void)user;
+    if (!ui || r.w <= 1.0f || r.h <= 1.0f) return;
+    cui_color fg = cui_color_of(ui, CUI_COLOR_FOREGROUND);
+    cui_color border = cui_alpha(cui_color_of(ui, CUI_COLOR_BORDER), 0.85f);
+    cui_color stripe = cui_alpha(cui_color_of(ui, CUI_COLOR_FOREGROUND), 0.028f);
+    float col_w = r.w / (float)TV_RES_COLS;
+
+    for (int row = 0; row < TV_RES_ROWS; row++) {
+        if (row & 1) {
+            cui_rect sr = { r.x, r.y + (float)row * TV_RES_ROW_H, r.w, TV_RES_ROW_H };
+            cui_draw_rect(ui, sr, CUI_CORNERS(0), stripe);
+        }
+    }
+    for (int i = 0; i < TV_RES_CELL_COUNT; i++) {
+        const tv_res_cell *c = &tv_res_cells[i];
+        cui_rect cell = {
+            r.x + col_w * (float)c->col,
+            r.y + (float)c->row * TV_RES_ROW_H,
+            col_w,
+            (float)c->span * TV_RES_ROW_H
+        };
+        cui_draw_rect_border(ui, cell, CUI_CORNERS(0), (cui_color){ 0 }, border, 1.0f);
+        cui_text_metrics m = cui_measure_text(ui, CUI_FONT_BODY, 12.5f, c->value, -1);
+        cui_draw_text(ui, CUI_FONT_BODY, 12.5f,
+                      (cui_vec2){ cell.x + (cell.w - m.width) * 0.5f,
+                                  cell.y + (cell.h - m.height) * 0.5f },
+                      fg, c->value, -1);
+    }
+}
+
 void tv_draw_res(cui_ctx *ui, tv_page *p) {
-    if (!ui || !p) return;
-    if (p->res.tab < 0 || p->res.tab >= TV_E_COUNT) p->res.tab = 0;
+    (void)p;
+    if (!ui) return;
     tv_draw_tool_header(ui, p, TV_TOOL_RES);
 
-    static const char *const k_tabs[TV_E_COUNT] = {
-        "E6 ±20%", "E12 ±10%", "E24 ±5%", "E48 ±2%", "E96 ±1%", "E192 ±0.5%"
+    static const char *const k_heads[TV_RES_COLS] = {
+        "E6 (±20%)", "E12 (±10%)", "E24 (±5%)",
+        "E48 (±2%)", "E96 (±1%)", "E192 (±0.5%)"
     };
+
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
         cui_box(ui, .width = CUI_FILL, .height = CUI_FIT,
-                .pad_left = 16, .pad_right = 16, .pad_top = 4, .pad_bottom = 8) {
-            cui_tabs(ui, "tv.res.tabs", k_tabs, TV_E_COUNT, &p->res.tab,
-                     .size = CUI_SIZE_SM, .no_rule = true);
-        }
-        cui_separator(ui);
-        cui_box(ui, .width = CUI_FILL, .height = CUI_FIT,
-                .pad_left = 16, .pad_right = 16, .pad_top = 8, .pad_bottom = 6) {
+                .pad_left = 16, .pad_right = 16, .pad_top = 6, .pad_bottom = 8) {
             cui_column(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 2) {
-                char title[160];
-                snprintf(title, sizeof title, "%s 系列 · 允许偏差 %s · 共 %d 个基准值（×10ⁿ Ω）",
-                         tv_e_names[p->res.tab], tv_e_tol[p->res.tab], tv_e_counts[p->res.tab]);
-                cui_text(ui, title, .font = CUI_FONT_MEDIUM, .size = 14.0f,
-                         .color = CUI_COLOR_FOREGROUND);
-                cui_text(ui, "公式：Val = d × 10^(i/N)，d 为 1/10/100/1000…；N = 6/12/24/48/96/192。",
+                cui_text(ui, "E 系列标准电阻值对照表（单位 Ω，基准值 ×10ⁿ）",
+                         .font = CUI_FONT_MEDIUM, .size = 14.0f, .color = CUI_COLOR_FOREGROUND);
+                cui_text(ui, "公式：Val = d × 10^(i/N)，i = 0..N-1；六列自上而下对照，相同基准值合并为同一单元格。",
                          .size = 11.5f, .color = CUI_COLOR_TEXT_SECONDARY);
             }
         }
-        cui_scroll(ui, .id = "tv.res.scroll", .width = CUI_FILL, .height = CUI_FILL) {
-            cui_box(ui, .width = CUI_FILL, .height = CUI_FIT,
-                    .pad_left = 16, .pad_right = 16, .pad_bottom = 16) {
-                const int *vals = tv_e_series[p->res.tab];
-                int cnt = tv_e_counts[p->res.tab];
-                cui_box(ui, .width = CUI_FILL, .height = CUI_FIT, .dir = CUI_GRID,
-                        .columns = 8, .min_column_width = 72.0f, .gap = 8.0f,
-                        .align = CUI_ALIGN_STRETCH) {
-                    for (int i = 0; i < cnt; i++) {
-                        char val[16];
-                        snprintf(val, sizeof val, "%d", vals[i]);
-                        cui_box(ui, .width = CUI_FILL, .height = CUI_PX(30.0f), .radius = 6.0f,
-                                .bg = CUI_COLOR_SURFACE_MUTED) {
-                            cui_row(ui, .width = CUI_FILL, .height = CUI_FILL,
-                                    .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
-                                cui_text(ui, val, .font = CUI_FONT_MONO, .size = 13.0f,
-                                         .color = CUI_COLOR_FOREGROUND, .tabular = true);
-                            }
+        /* 表头固定在顶部，不随 192 行数据滚动 */
+        cui_box(ui, .width = CUI_FILL, .height = CUI_FIT,
+                .pad_left = 16, .pad_right = 16) {
+            cui_box(ui, .width = CUI_FILL, .height = CUI_FIT, .dir = CUI_GRID,
+                    .columns = TV_RES_COLS, .gap = 0.0f) {
+                for (int c = 0; c < TV_RES_COLS; c++) {
+                    cui_box(ui, .width = CUI_FILL, .height = CUI_PX(34.0f),
+                            .bg = CUI_COLOR_SURFACE_MUTED,
+                            .border = 1.0f, .border_color = CUI_COLOR_BORDER) {
+                        cui_row(ui, .width = CUI_FILL, .height = CUI_FILL,
+                                .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
+                            cui_text(ui, k_heads[c], .font = CUI_FONT_MEDIUM, .size = 12.5f,
+                                     .color = CUI_COLOR_FOREGROUND, .nowrap = true);
                         }
                     }
                 }
+            }
+        }
+        cui_box(ui, .width = CUI_FILL, .height = CUI_FILL,
+                .pad_left = 16, .pad_right = 16, .pad_top = 4, .pad_bottom = 12) {
+            cui_scroll(ui, .id = "tv.res.scroll", .width = CUI_FILL, .height = CUI_FILL) {
+                cui_canvas(ui, "tv.res.table", CUI_FILL,
+                           CUI_PX(TV_RES_ROWS * TV_RES_ROW_H), tv_res_paint, NULL, 0);
             }
         }
     }

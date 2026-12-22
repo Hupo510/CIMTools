@@ -33,6 +33,7 @@ enum {
 #define TV_RES_RES   104
 #define TV_RES_TIME  105
 #define TV_RES_VOLT  106
+#define TV_RES_VOLT_BG 107   /* 分压器电路图背景 PNG */
 
 typedef struct tv_tool_info {
     const char *name;        /* 工具页签 / 卡片标题 */
@@ -71,10 +72,23 @@ extern const int tv_e24[24];
 extern const int tv_e48[48];
 extern const int tv_e96[96];
 extern const int tv_e192[192];
+extern const int tv_vol_serie[192];   /* voltage_divider.py ResSerie.SERIE */
 extern const int tv_e_counts[TV_E_COUNT];
 extern const int *const tv_e_series[TV_E_COUNT];
 extern const char *const tv_e_names[TV_E_COUNT];
 extern const char *const tv_e_tol[TV_E_COUNT];
+
+/* 标准电阻表六列合并单元格（192 行，对应 tktools/res_serie.py 的 HTML 表格） */
+#define TV_RES_ROWS  192
+#define TV_RES_COLS  6
+#define TV_RES_CELL_COUNT 378
+typedef struct tv_res_cell {
+    unsigned char col;       /* 0..5: E6/E12/E24/E48/E96/E192 */
+    unsigned char row;       /* 起始行 0..191 */
+    unsigned char span;      /* 合并行数（1..34） */
+    char value[4];           /* 三位基准值，如 "100" */
+} tv_res_cell;
+extern const tv_res_cell tv_res_cells[TV_RES_CELL_COUNT];
 
 /* ------------------------------------------------------------------------ */
 /* CRC 模型（tv_crc.c）                                                     */
@@ -120,18 +134,28 @@ typedef struct tv_res_state {
     int tab;                 /* 0..5 = E6..E192 */
 } tv_res_state;
 
+#define TV_TZ_COUNT 16
+
 typedef struct tv_time_state {
     bool inited;
-    char ts[32];             /* 时间戳输入框（Unix 秒） */
-    char text[40];           /* 北京时间输入框（YYYY-MM-DD HH:MM:SS） */
+    int ts_unit;             /* 0 = 秒 (s)，1 = 毫秒 (ms) */
+    int tz;                  /* 时区索引（tv_time.c 的 k_tzones） */
+    char ts[48];             /* 时间戳输入框 */
+    char text[48];           /* 日期时间输入框（YYYY-MM-DD HH:MM:SS[.fff]） */
     bool ts_err;             /* 时间戳输入非法 */
-    bool text_err;           /* 时间文本非法 */
-    char now_ts[32];         /* 当前时间戳（只读） */
-    char now_text[48];       /* 当前北京时间（只读） */
-    time_t last_now;
+    bool text_err;           /* 日期时间输入非法 */
+    char result_text[64];    /* 时间戳 → 日期时间 结果 */
+    char result_sec[32];     /* 日期时间 → 时间戳 结果（秒） */
+    char result_ms[32];      /* 日期时间 → 时间戳 结果（毫秒） */
+    bool has_result_text;
+    bool has_result_ts;
+    char now_sec[32];        /* 当前时间戳（秒，只读） */
+    char now_ms[32];         /* 当前时间戳（毫秒，只读） */
+    char now_text[64];       /* 当前时区日期时间（只读） */
+    long long last_now_ms;
 } tv_time_state;
 
-#define TV_MATCH_MAX 128
+#define TV_MATCH_MAX 192
 
 typedef struct tv_match {
     double r1, r2, acc;
@@ -147,6 +171,10 @@ typedef struct tv_vol_state {
     int match_count;
     int match_idx;
     int match_kind;          /* 1 = 按 R1/R2 匹配；2 = 按 Vout/Vin 匹配 */
+    double match_target;     /* 匹配时的目标比例（R1/R2 或 Vout/Vin） */
+    double match_rl;         /* 匹配时的负载电阻（match_kind == 2 且启用时） */
+    bool match_rl_used;      /* 匹配时是否启用 RL */
+    char match_label[80];    /* 目标说明（结果列表表头显示） */
     char msg[160];
     bool msg_err;
 } tv_vol_state;
@@ -165,6 +193,8 @@ struct tv_page {
     int order_count;
     cui_texture icons[TV_TOOL_COUNT];
     int icon_w[TV_TOOL_COUNT], icon_h[TV_TOOL_COUNT];
+    cui_texture voltage_bg;              /* 分压器电路图背景（RCDATA 107） */
+    int voltage_bg_w, voltage_bg_h;
     char ascii_filter[64];
     tv_crc_state crc;
     tv_res_state res;

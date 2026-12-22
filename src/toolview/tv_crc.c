@@ -19,23 +19,25 @@
 #include <windows.h>
 #endif
 
+/* 名称与 tktools/crcsum.py 的 MODEL_NAMES 一致：型号后保留对应多项式公式，
+ * 便于在模型下拉中直接对照算法。 */
 const tv_crc_model tv_crc_models[TV_CRC_MODELS] = {
-    { "自定义",             8,  0x00000000u, 0x00000007u, 0x00000000u, false, false },
-    { "CRC-8",              8,  0x00000000u, 0x00000007u, 0x00000000u, false, false },
-    { "CRC-8/ITU",          8,  0x00000000u, 0x00000007u, 0x00000055u, false, false },
-    { "CRC-8/ROHC",         8,  0x000000FFu, 0x00000007u, 0x00000000u, true,  true  },
-    { "CRC-8/MAXIM",        8,  0x00000000u, 0x00000031u, 0x00000000u, true,  true  },
-    { "CRC-16/IBM",         16, 0x00000000u, 0x00008005u, 0x00000000u, true,  true  },
-    { "CRC-16/MAXIM",       16, 0x00000000u, 0x00008005u, 0x0000FFFFu, true,  true  },
-    { "CRC-16/USB",         16, 0x0000FFFFu, 0x00008005u, 0x0000FFFFu, true,  true  },
-    { "CRC-16/MODBUS",      16, 0x0000FFFFu, 0x00008005u, 0x00000000u, true,  true  },
-    { "CRC-16/CCITT",       16, 0x00000000u, 0x00001021u, 0x00000000u, true,  true  },
-    { "CRC-16/CCITT-FALSE", 16, 0x0000FFFFu, 0x00001021u, 0x00000000u, false, false },
-    { "CRC-16/X25",         16, 0x0000FFFFu, 0x00001021u, 0x0000FFFFu, true,  true  },
-    { "CRC-16/XMODEM",      16, 0x00000000u, 0x00001021u, 0x00000000u, false, false },
-    { "CRC-16/DNP",         16, 0x00000000u, 0x00003D65u, 0x0000FFFFu, true,  true  },
-    { "CRC-32",             32, 0xFFFFFFFFu, 0x04C11DB7u, 0xFFFFFFFFu, true,  true  },
-    { "CRC-32/MPEG-2",      32, 0xFFFFFFFFu, 0x04C11DB7u, 0x00000000u, false, false },
+    { "自定义", 8, 0x00000000u, 0x00000007u, 0x00000000u, false, false },
+    { "CRC-8 x8+x2+x+1", 8, 0x00000000u, 0x00000007u, 0x00000000u, false, false },
+    { "CRC-8/ITU x8+x2+x+1", 8, 0x00000000u, 0x00000007u, 0x00000055u, false, false },
+    { "CRC-8/ROHC x8+x2+x+1", 8, 0x000000FFu, 0x00000007u, 0x00000000u, true, true },
+    { "CRC-8/MAXIM x8+x5+x4+1", 8, 0x00000000u, 0x00000031u, 0x00000000u, true, true },
+    { "CRC-16/IBM x16+x15+x2+1", 16, 0x00000000u, 0x00008005u, 0x00000000u, true, true },
+    { "CRC-16/MAXIM x16+x15+x2+1", 16, 0x00000000u, 0x00008005u, 0x0000FFFFu, true, true },
+    { "CRC-16/USB x16+x15+x2+1", 16, 0x0000FFFFu, 0x00008005u, 0x0000FFFFu, true, true },
+    { "CRC-16/MODBUS x16+x15+x2+1", 16, 0x0000FFFFu, 0x00008005u, 0x00000000u, true, true },
+    { "CRC-16/CCITT x16+x12+x5+1", 16, 0x00000000u, 0x00001021u, 0x00000000u, true, true },
+    { "CRC-16/CCITT-FALSE x16+x12+x5+1", 16, 0x0000FFFFu, 0x00001021u, 0x00000000u, false, false },
+    { "CRC-16/X25 x16+x12+x5+1", 16, 0x0000FFFFu, 0x00001021u, 0x0000FFFFu, true, true },
+    { "CRC-16/XMODEM x16+x12+x5+1", 16, 0x00000000u, 0x00001021u, 0x00000000u, false, false },
+    { "CRC-16/DNP x16+x13+x12+x11+x10+x8+x6+x5+x2+1", 16, 0x00000000u, 0x00003D65u, 0x0000FFFFu, true, true },
+    { "CRC-32 x32+x26+x23+x22+x16+x12+x11+x10+x8+x7+x5+x4+x2+x+1", 32, 0xFFFFFFFFu, 0x04C11DB7u, 0xFFFFFFFFu, true, true },
+    { "CRC-32/MPEG-2 x32+x26+x23+x22+x16+x12+x11+x10+x8+x7+x5+x4+x2+x+1", 32, 0xFFFFFFFFu, 0x04C11DB7u, 0x00000000u, false, false },
 };
 
 void tv_crc_free_file(tv_crc_state *st) {

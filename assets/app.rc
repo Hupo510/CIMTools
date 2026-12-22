@@ -47,3 +47,5 @@ LUA_PACK RCDATA "lua.pak"
 104 RCDATA "images\\tool_res.png"
 105 RCDATA "images\\tool_timestamp.png"
 106 RCDATA "images\\tool_voltage.png"
+// 分压器计算器电路背景图（tktools/voltage_divider.py 中的 PNG 原图，138×228）
+107 RCDATA "images\\tool_voltage_bg.png"
