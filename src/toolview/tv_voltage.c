@@ -7,9 +7,13 @@
  *    按 create_window / create_text 的坐标叠加在图上或画布对应位置。
  *  · 正向计算：输入 Vin、R1、R2（可选负载 RL，勾选后与 R2 并联），计算 Vout、
  *    R1/R2、Vout/Vin 与回路功率 Ptot；修改 R1/R2/RL 自动联动更新。
+ *  · 计算触发与 tktools 一致：输入框改动只记 dirty 不计算；按 Enter 或离开输入框
+ *    （失焦/点击输入框外）时按字段语义计算——Vin/R1/R2/RL 算 Vout 与功率，
+ *    R1/R2 匹配比例，Vout 或 Vout/Vin 按输出电压比例匹配；勾选负载立即重算。
  *  · 反向匹配：按 R1/R2、Vout、Vout/Vin 从原脚本 ResSerie.SERIE（E192，192 个
- *    基值）匹配全部可行标准电阻组合（最多 192 组，按误差升序），底部结果表
- *    列出序号 / R1 / R2 / 实际比例 / 相对误差，可点击行或「下一组」应用。
+ *    基值）匹配全部可行标准电阻组合（最多 192 组，按误差升序），结果显示在
+ *    右侧与电路画布等高（520 点）的面板内（超出表内滚动），列出序号 / R1 / R2 /
+ *    实际比例 / 相对误差，可点击行或「下一组」应用。
  *  · 数值输入支持 SI 前缀 p / n / u / m / k / M / G 与单位 V / Ω（可省略），
  *    例如 3.3V、10k、100k、1.65V、470m、2M。输出自动选前缀并保留合适位数。
  * ==========================================================================*/
@@ -404,6 +408,25 @@ static void tv_vol_result_metrics(const tv_vol_state *st, const tv_match *m,
         *err_pct_out = (target != 0.0) ? fabs(actual - target) / fabs(target) * 100.0 : 0.0;
 }
 
+enum {
+    TV_VOL_F_VIN = 0,
+    TV_VOL_F_R1,
+    TV_VOL_F_R2,
+    TV_VOL_F_RL,
+    TV_VOL_F_VOUT,
+    TV_VOL_F_RATIO,
+    TV_VOL_F_VOUTVIN,
+    TV_VOL_F_COUNT
+};
+static const char *const k_vol_field_ids[TV_VOL_F_COUNT] = {
+    "tv.vol.vin", "tv.vol.r1", "tv.vol.r2", "tv.vol.rl",
+    "tv.vol.vout", "tv.vol.r1r2", "tv.vol.voutvin"
+};
+
+static bool tv_vol_rect_has(cui_rect r, float x, float y) {
+    return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+}
+
 void tv_voltage_draw(cui_ctx *ui, tv_page *p) {
     if (!ui || !p) return;
     tv_vol_state *st = &p->vol;
@@ -413,21 +436,20 @@ void tv_voltage_draw(cui_ctx *ui, tv_page *p) {
 
     int act_vout = 0, act_r1r2 = 0, act_vout_match = 0, act_ratio_match = 0, act_next = 0;
     int r_vin = 0, r_r1 = 0, r_r2 = 0, r_vout = 0, r_rl = 0, r_ratio = 0, r_voutvin = 0;
-    bool changed_r1 = false, changed_r2 = false, changed_rl = false, changed_rl_used = false;
+    bool rl_toggled = false;
     int apply_row = -1;
 
     cui_scroll(ui, .id = "tv.vol.scroll", .width = CUI_FILL, .height = CUI_FILL) {
         cui_column(ui, .width = CUI_FILL, .height = CUI_FIT,
                    .pad_left = 16, .pad_right = 16, .pad_top = 12, .pad_bottom = 16, .gap = 12) {
-            cui_text(ui, "按 tktools 电路图布局叠加输入框：修改 R1 / R2 / RL 自动更新 Vout 与功率，输入框按 Enter 也可计算；下方列出全部标准电阻匹配结果与误差。",
+            cui_text(ui, "按 tktools 电路图布局叠加输入框：修改输入后按 Enter 或移开焦点即计算；左侧电路图输入，右侧列出标准电阻匹配结果与误差。",
                      .size = 12.0f, .color = CUI_COLOR_TEXT_SECONDARY);
 
-            /* ---- 电路画布 + 右侧操作 ---- */
             cui_box(ui, .width = CUI_FILL, .height = CUI_FIT, .radius = 10.0f, .border = 1,
                     .border_color = CUI_COLOR_BORDER, .pad = 14, .gap = 12) {
                 cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 24,
                         .align = CUI_ALIGN_START, .wrap = true) {
-                    /* 300×400 画布：背景 PNG 与输入组件按原脚本坐标叠加 */
+                    /* ---- 左侧：300×400 画布（放大 1.3 倍），背景 PNG 与输入框按原坐标叠加 ---- */
                     cui_box(ui, .dir = CUI_STACK, .width = CUI_PX(TV_VOL_CANVAS_W),
                             .height = CUI_PX(TV_VOL_CANVAS_H), .radius = 10.0f,
                             .bg = CUI_COLOR_SURFACE_MUTED, .border = 1.0f,
@@ -444,22 +466,29 @@ void tv_voltage_draw(cui_ctx *ui, tv_page *p) {
                         /* Vin：原脚本 create_window(96, 28, anchor=CENTER)，宽高约 72×22 */
                         r_vin = tv_vol_overlay_input(ui, "tv.vol.vin", st->vin, sizeof st->vin,
                                                      "Vin", 60.0f, 17.0f);
+                        st->field_rect[TV_VOL_F_VIN] = cui_last_rect(ui);
                         /* R1 / R2：create_window(108, 110/193, anchor=NW) */
                         r_r1 = tv_vol_overlay_input(ui, "tv.vol.r1", st->r1, sizeof st->r1,
                                                     "R1", 108.0f, 110.0f);
+                        st->field_rect[TV_VOL_F_R1] = cui_last_rect(ui);
                         r_r2 = tv_vol_overlay_input(ui, "tv.vol.r2", st->r2, sizeof st->r2,
                                                     "R2", 108.0f, 193.0f);
+                        st->field_rect[TV_VOL_F_R2] = cui_last_rect(ui);
                         /* Vout / RL：create_window(200, 110/193, anchor=NW) */
                         r_vout = tv_vol_overlay_input(ui, "tv.vol.vout", st->vout, sizeof st->vout,
                                                       "Vout", 200.0f, 110.0f);
+                        st->field_rect[TV_VOL_F_VOUT] = cui_last_rect(ui);
                         r_rl = tv_vol_overlay_input(ui, "tv.vol.rl", st->rl, sizeof st->rl,
                                                     "RL", 200.0f, 193.0f);
+                        st->field_rect[TV_VOL_F_RL] = cui_last_rect(ui);
                         /* 启用负载电阻复选框：create_window(180, 235, anchor=NW) */
                         tv_vol_layer_begin(ui, 180.0f * TV_VOL_S, 235.0f * TV_VOL_S);
                         bool rl = st->rl_used;
                         if (cui_checkbox(ui, "启用负载电阻(RL)", &rl)) {
-                            st->rl_used = rl;
-                            changed_rl_used = true;
+                            if (rl != st->rl_used) {
+                                st->rl_used = rl;
+                                rl_toggled = true;
+                            }
                         }
                         cui_box_end(ui);
                         /* 说明文字：(12, 270)，折行宽度 276 */
@@ -474,6 +503,7 @@ void tv_voltage_draw(cui_ctx *ui, tv_page *p) {
                         cui_box_end(ui);
                         r_ratio = tv_vol_overlay_input(ui, "tv.vol.r1r2", st->r1r2,
                                                        sizeof st->r1r2, "R1/R2", 70.0f, 330.0f);
+                        st->field_rect[TV_VOL_F_RATIO] = cui_last_rect(ui);
                         /* Vout/Vin：标签 (155,340) 左对齐，输入框 (210,330) */
                         tv_vol_layer_begin(ui, 155.0f * TV_VOL_S, (340.0f - 8.0f) * TV_VOL_S);
                         cui_text(ui, "Vout/Vin:", .size = 12.0f, .color = CUI_COLOR_TEXT_SECONDARY,
@@ -482,6 +512,7 @@ void tv_voltage_draw(cui_ctx *ui, tv_page *p) {
                         r_voutvin = tv_vol_overlay_input(ui, "tv.vol.voutvin", st->voutvin,
                                                          sizeof st->voutvin, "Vout/Vin",
                                                          210.0f, 330.0f);
+                        st->field_rect[TV_VOL_F_VOUTVIN] = cui_last_rect(ui);
                         /* 功率：标签 (13,365) 左对齐，数值 (171,365) */
                         tv_vol_layer_begin(ui, 13.0f * TV_VOL_S, (365.0f - 8.0f) * TV_VOL_S);
                         cui_text(ui, "该回路消耗的功率为：Ptot =", .size = 12.0f,
@@ -493,145 +524,144 @@ void tv_voltage_draw(cui_ctx *ui, tv_page *p) {
                         cui_box_end(ui);
                     }
 
-                    /* 右侧操作区 */
-                    cui_column(ui, .width = CUI_GROW(1), .min_width = 260.0f,
-                               .height = CUI_FIT, .gap = 10.0f) {
-                        cui_text(ui, "操作", .font = CUI_FONT_MEDIUM, .size = 14.0f,
-                                 .color = CUI_COLOR_FOREGROUND);
-                        cui_box(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8.0f) {
-                            if (cui_button(ui, "计算输出电压", .size = CUI_SIZE_SM,
-                                           .variant = CUI_BUTTON_PRIMARY, .icon = CUI_ICON_PLAY,
-                                           .full_width = true)) {
-                                act_vout = 1;
+                    /* ---- 右侧：计算结果列表，与电路图等高，超出滚动 ---- */
+                    cui_box(ui, .width = CUI_GROW(1), .min_width = 320.0f,
+                            .height = CUI_PX(TV_VOL_CANVAS_H), .radius = 10.0f,
+                            .border = 1.0f, .border_color = CUI_COLOR_BORDER,
+                            .bg = CUI_COLOR_SURFACE_MUTED, .pad = 12.0f, .gap = 8.0f) {
+                        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 8.0f) {
+                            cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8,
+                                    .align = CUI_ALIGN_CENTER) {
+                                cui_text(ui, "计算结果", .font = CUI_FONT_MEDIUM, .size = 14.0f,
+                                         .color = CUI_COLOR_FOREGROUND, .nowrap = true);
+                                if (st->match_count > 0) {
+                                    char cnt[48];
+                                    snprintf(cnt, sizeof cnt, "共 %d 组", st->match_count);
+                                    cui_badge(ui, cnt, .tone = CUI_TONE_INFO, .size = CUI_SIZE_SM);
+                                }
+                                cui_spacer(ui);
+                                if (cui_button(ui, "下一组", .size = CUI_SIZE_SM,
+                                               .variant = CUI_BUTTON_OUTLINE,
+                                               .disabled = st->match_count <= 1)) {
+                                    act_next = 1;
+                                }
                             }
-                            if (cui_button(ui, "按 R1/R2 匹配标准电阻", .size = CUI_SIZE_SM,
-                                           .variant = CUI_BUTTON_OUTLINE,
-                                           .icon = CUI_ICON_REFRESH_CW, .full_width = true)) {
-                                act_r1r2 = 1;
+                            if (st->match_label[0]) {
+                                cui_text(ui, st->match_label, .size = 12.0f,
+                                         .color = CUI_COLOR_ACCENT, .nowrap = true);
                             }
-                            if (cui_button(ui, "按 Vout 匹配标准电阻", .size = CUI_SIZE_SM,
-                                           .variant = CUI_BUTTON_OUTLINE,
-                                           .icon = CUI_ICON_REFRESH_CW, .full_width = true)) {
-                                act_vout_match = 1;
+                            if (st->msg[0]) {
+                                cui_text(ui, st->msg, .size = 12.0f,
+                                         .color = st->msg_err ? CUI_COLOR_DANGER
+                                                              : CUI_COLOR_TEXT_SECONDARY,
+                                         .nowrap = false);
                             }
-                            if (cui_button(ui, "按 Vout/Vin 匹配标准电阻", .size = CUI_SIZE_SM,
-                                           .variant = CUI_BUTTON_OUTLINE,
-                                           .icon = CUI_ICON_REFRESH_CW, .full_width = true)) {
-                                act_ratio_match = 1;
+                            if (st->match_count <= 0) {
+                                cui_box(ui, .width = CUI_FILL, .height = CUI_GROW(1),
+                                        .gap = 8.0f) {
+                                    cui_text(ui, "尚无标准电阻匹配结果", .font = CUI_FONT_MEDIUM,
+                                             .size = 13.0f, .color = CUI_COLOR_TEXT_SECONDARY);
+                                    cui_text(ui,
+                                             "在左侧输入框中修改数值后按 Enter 或移开焦点即可计算：\n"
+                                             "· Vin / R1 / R2 / RL / 负载复选框 → 计算 Vout、比例与功率；\n"
+                                             "· R1/R2 → 按比例匹配标准电阻组合；\n"
+                                             "· Vout 或 Vout/Vin → 按输出电压比例匹配标准电阻组合。",
+                                             .size = 12.0f, .color = CUI_COLOR_TEXT_MUTED,
+                                             .nowrap = false, .width = CUI_FILL);
+                                }
+                            } else {
+                                cui_table_column cols[5] = {
+                                    { "序号",     CUI_PX(52.0f),  CUI_TEXT_RIGHT, false },
+                                    { "R1",       CUI_PX(112.0f), CUI_TEXT_RIGHT, false },
+                                    { "R2",       CUI_PX(112.0f), CUI_TEXT_RIGHT, false },
+                                    { "实际比例", CUI_PX(112.0f), CUI_TEXT_RIGHT, false },
+                                    { "误差（相对目标）", CUI_FILL, CUI_TEXT_RIGHT, false },
+                                };
+                                /* 结果表高度填满右侧剩余空间，超过自动在表内滚动 */
+                                cui_table(ui, "tv.vol.results", cols, 5, .height = CUI_FILL,
+                                          .striped = true, .compact = true, .selectable = true) {
+                                    for (int i = 0; i < st->match_count; i++) {
+                                        const tv_match *m = &st->matches[i];
+                                        if (cui_table_row(ui, i == st->match_idx)) apply_row = i;
+                                        double actual = 0.0, err_pct = 0.0;
+                                        tv_vol_result_metrics(st, m, &actual, &err_pct);
+                                        char idx[16], r1s[24], r2s[24], ratio_s[32], err_s[32];
+                                        snprintf(idx, sizeof idx, "%d", i + 1);
+                                        tv_format_size(m->r1, "Ω", r1s, sizeof r1s);
+                                        tv_format_size(m->r2, "Ω", r2s, sizeof r2s);
+                                        snprintf(ratio_s, sizeof ratio_s, "%.6f", actual);
+                                        if (err_pct >= 0.001)
+                                            snprintf(err_s, sizeof err_s, "%.4f%%", err_pct);
+                                        else
+                                            snprintf(err_s, sizeof err_s, "%.3e%%", err_pct);
+                                        cui_table_cell_text(ui, idx);
+                                        cui_table_cell_text(ui, r1s);
+                                        cui_table_cell_text(ui, r2s);
+                                        cui_table_cell_text(ui, ratio_s);
+                                        cui_table_cell_text(ui, err_s);
+                                    }
+                                }
+                                cui_text(ui, "点击行应用该组电阻；误差 = |实际比例 − 目标比例| / 目标比例 × 100%。",
+                                         .size = 11.0f, .color = CUI_COLOR_TEXT_MUTED, .nowrap = false);
                             }
-                            if (cui_button(ui, "下一组", .size = CUI_SIZE_SM,
-                                           .variant = CUI_BUTTON_OUTLINE, .full_width = true,
-                                           .disabled = st->match_count <= 1)) {
-                                act_next = 1;
-                            }
-                        }
-                        if (st->match_count > 0) {
-                            char mc[96];
-                            snprintf(mc, sizeof mc, "当前选用第 %d / %d 组；下方列表可点选任意一组",
-                                     st->match_idx + 1, st->match_count);
-                            cui_text(ui, mc, .size = 11.5f, .color = CUI_COLOR_ACCENT, .nowrap = true);
-                        }
-                        if (st->msg[0]) {
-                            cui_text(ui, st->msg, .size = 12.0f,
-                                     .color = st->msg_err ? CUI_COLOR_DANGER : CUI_COLOR_TEXT_SECONDARY,
-                                     .nowrap = false);
-                        }
-                        cui_text(ui, "数值支持 p/n/u/m/k/M/G 前缀与 V、Ω 单位；标准电阻匹配使用 voltage_divider.py 的 E192 序列，保留全部可行组合（最多 192 组）。",
-                                 .size = 11.5f, .color = CUI_COLOR_TEXT_MUTED, .nowrap = false);
-                    }
-                }
-            }
-
-            /* ---- 全部匹配结果列表 ---- */
-            if (st->match_count > 0) {
-                cui_box(ui, .width = CUI_FILL, .height = CUI_FIT, .radius = 10.0f, .border = 1,
-                        .border_color = CUI_COLOR_BORDER, .pad = 12, .gap = 10.0f) {
-                    cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8,
-                            .align = CUI_ALIGN_CENTER) {
-                        cui_text(ui, "全部可行结果", .font = CUI_FONT_MEDIUM, .size = 14.0f,
-                                 .color = CUI_COLOR_FOREGROUND, .nowrap = true);
-                        char cnt[48];
-                        snprintf(cnt, sizeof cnt, "共 %d 组", st->match_count);
-                        cui_badge(ui, cnt, .tone = CUI_TONE_INFO, .size = CUI_SIZE_SM);
-                        cui_text(ui, st->match_label, .size = 12.0f,
-                                 .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
-                        cui_spacer(ui);
-                        cui_text(ui, "按误差从小到大排序 · 点击任意行应用该组电阻",
-                                 .size = 11.5f, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
-                    }
-                    cui_table_column cols[5] = {
-                        { "序号",     CUI_PX(56.0f),  CUI_TEXT_RIGHT, false },
-                        { "R1",       CUI_PX(120.0f), CUI_TEXT_RIGHT, false },
-                        { "R2",       CUI_PX(120.0f), CUI_TEXT_RIGHT, false },
-                        { "实际比例", CUI_PX(130.0f), CUI_TEXT_RIGHT, false },
-                        { "误差（相对目标）", CUI_FILL, CUI_TEXT_RIGHT, false },
-                    };
-                    cui_table(ui, "tv.vol.results", cols, 5, .height = CUI_PX(280.0f),
-                              .striped = true, .compact = true, .selectable = true) {
-                        for (int i = 0; i < st->match_count; i++) {
-                            const tv_match *m = &st->matches[i];
-                            if (cui_table_row(ui, i == st->match_idx)) apply_row = i;
-                            double actual = 0.0, err_pct = 0.0;
-                            tv_vol_result_metrics(st, m, &actual, &err_pct);
-                            char idx[16], r1s[24], r2s[24], ratio_s[32], err_s[32];
-                            snprintf(idx, sizeof idx, "%d", i + 1);
-                            tv_format_size(m->r1, "Ω", r1s, sizeof r1s);
-                            tv_format_size(m->r2, "Ω", r2s, sizeof r2s);
-                            snprintf(ratio_s, sizeof ratio_s, "%.6f", actual);
-                            if (err_pct >= 0.001)
-                                snprintf(err_s, sizeof err_s, "%.4f%%", err_pct);
-                            else
-                                snprintf(err_s, sizeof err_s, "%.3e%%", err_pct);
-                            cui_table_cell_text(ui, idx);
-                            cui_table_cell_text(ui, r1s);
-                            cui_table_cell_text(ui, r2s);
-                            cui_table_cell_text(ui, ratio_s);
-                            cui_table_cell_text(ui, err_s);
                         }
                     }
-                    cui_text(ui, "说明：R1 / R2 为标准 E192 系列阻值（单位 Ω）；实际比例在“按 R1/R2”模式下为 R1/R2，在“按 Vout/Vin”模式下为含负载 RL 的实际分压比；误差 = |实际比例 − 目标比例| / 目标比例 × 100%。",
-                             .size = 11.5f, .color = CUI_COLOR_TEXT_MUTED, .nowrap = false);
                 }
             }
         }
     }
 
-    /* Enter 提交触发对应计算（与原 Python 脚本的输入框回车行为一致） */
-    if ((r_vin & CUI_SUBMITTED) || (r_r1 & CUI_SUBMITTED) || (r_r2 & CUI_SUBMITTED) ||
-        (r_rl & CUI_SUBMITTED))
+    /* 提交语义（对应 tktools 输入框回车 / 离开输入框时计算）：
+     *  · CHANGED 只记 dirty，不立刻计算；
+     *  · Enter（SUBMITTED）总是触发；
+     *  · 焦点离开该输入框（BLURRED、焦点切到其他控件，或点击落在该输入框之外）时，
+     *    仅当该字段有未提交改动才触发，避免 Enter 后点击结果行时重复计算。 */
+    int flags_arr[TV_VOL_F_COUNT] = { r_vin, r_r1, r_r2, r_rl, r_vout, r_ratio, r_voutvin };
+    cui_id focused_now = cui_focused_id(ui);
+    cui_vec2 mpos = cui_mouse_pos(ui);
+    bool left_press = cui_mouse_clicked(ui, CUI_MOUSE_LEFT);
+    bool commit[TV_VOL_F_COUNT];
+    for (int i = 0; i < TV_VOL_F_COUNT; i++) {
+        unsigned bit = 1u << i;
+        int f = flags_arr[i];
+        if (f & CUI_CHANGED) st->dirty |= bit;
+        bool enter = (f & CUI_SUBMITTED) != 0;
+        bool blur = (f & CUI_BLURRED) != 0;
+        bool lost = focused_now != cui_make_id(ui, k_vol_field_ids[i]);
+        bool outside = left_press && !tv_vol_rect_has(st->field_rect[i], mpos.x, mpos.y);
+        bool trigger = enter || ((blur || lost || outside) && (st->dirty & bit));
+        if (trigger) st->dirty &= ~bit;
+        commit[i] = trigger;
+    }
+
+    if (rl_toggled) act_vout = 1;
+    if (commit[TV_VOL_F_VIN] || commit[TV_VOL_F_R1] || commit[TV_VOL_F_R2] ||
+        commit[TV_VOL_F_RL])
         act_vout = 1;
-    if (r_vout & CUI_SUBMITTED) act_vout_match = 1;
-    if (r_ratio & CUI_SUBMITTED) act_r1r2 = 1;
-    if (r_voutvin & CUI_SUBMITTED) act_ratio_match = 1;
+    if (commit[TV_VOL_F_VOUT]) act_vout_match = 1;
+    if (commit[TV_VOL_F_RATIO]) act_r1r2 = 1;
+    if (commit[TV_VOL_F_VOUTVIN]) act_ratio_match = 1;
 
-    if (changed_r1 || changed_r2 || changed_rl || changed_rl_used) {
-        /* 仅在当前输入都合法时静默联动更新，避免打字过程中反复弹错 */
-        tv_vol_state probe = *st;
-        probe.msg[0] = 0;
-        probe.msg_err = false;
-        if (tv_voltage_compute_vout(&probe)) {
-            /* 应用更新但保留提示 */
-            snprintf(st->vout, sizeof st->vout, "%s", probe.vout);
-            snprintf(st->r1r2, sizeof st->r1r2, "%s", probe.r1r2);
-            snprintf(st->voutvin, sizeof st->voutvin, "%s", probe.voutvin);
-            snprintf(st->power, sizeof st->power, "%s", probe.power);
-        }
-    }
+    bool recalculated = false;
     if (act_vout) {
         st->match_count = 0;
         st->match_idx = 0;
         st->match_kind = 0;
         st->match_label[0] = 0;
         if (tv_voltage_compute_vout(st)) tv_vol_ok(st, "已计算 Vout、比例与功率。");
+        recalculated = true;
     }
     if (act_r1r2) {
         (void)tv_voltage_match_res(st);
+        recalculated = true;
     }
     if (act_vout_match) {
         (void)tv_voltage_match_vol(st, true);
+        recalculated = true;
     }
     if (act_ratio_match) {
         (void)tv_voltage_match_vol(st, false);
+        recalculated = true;
     }
     if (act_next && st->match_count > 1) {
         st->match_idx = (st->match_idx + 1) % st->match_count;
@@ -640,7 +670,8 @@ void tv_voltage_draw(cui_ctx *ui, tv_page *p) {
         snprintf(msg, sizeof msg, "第 %d / %d 组匹配结果。", st->match_idx + 1, st->match_count);
         tv_vol_ok(st, msg);
     }
-    if (apply_row >= 0 && apply_row < st->match_count && apply_row != st->match_idx) {
+    if (!recalculated && apply_row >= 0 && apply_row < st->match_count &&
+        apply_row != st->match_idx) {
         st->match_idx = apply_row;
         tv_voltage_apply_match(st);
         char msg[160];

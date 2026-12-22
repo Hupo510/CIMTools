@@ -167,6 +167,8 @@ typedef struct tv_vol_state {
     char r1r2[24], voutvin[24];
     char power[32];
     bool rl_used;
+    unsigned dirty;          /* 输入框用户改动但尚未提交（Enter/失焦/点别处）的字段位 */
+    cui_rect field_rect[7];  /* 7 个输入框最近一帧矩形（判断点击是否离开该输入框） */
     tv_match matches[TV_MATCH_MAX];
     int match_count;
     int match_idx;
