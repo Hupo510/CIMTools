@@ -31,3 +31,19 @@
 1 ICON "icons\\icon.ico"
 
 LUA_PACK RCDATA "lua.pak"
+
+// 三、开发小工具图标（RCDATA 101..106）
+//
+//   由 tktools 各脚本里的 ICON（b85 编码 PNG）还原出的 PNG 原图，放在
+//   assets/images/ 下。运行时 src/toolview/tv_page.c 用 FindResourceW /
+//   LoadResource / LockResource 取出，经 CUI 内置 stb_image 解码成纹理，
+//   供工具卡片与工具页标题显示。
+//
+//   101 ASCII表  · 102 标准电容表 · 103 CRC计算器
+//   104 标准电阻表 · 105 时间戳转换 · 106 分压器计算器
+101 RCDATA "images\\tool_ascii.png"
+102 RCDATA "images\\tool_cond.png"
+103 RCDATA "images\\tool_crc.png"
+104 RCDATA "images\\tool_res.png"
+105 RCDATA "images\\tool_timestamp.png"
+106 RCDATA "images\\tool_voltage.png"

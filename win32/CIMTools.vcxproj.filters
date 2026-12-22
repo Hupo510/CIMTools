@@ -52,6 +52,12 @@
     <Filter Include="源文件\src\mqttview">
       <UniqueIdentifier>{e3f4a5b6-c7d8-4e9f-8a0b-2c3d4e5f6071}</UniqueIdentifier>
     </Filter>
+    <Filter Include="源文件\src\toolview">
+      <UniqueIdentifier>{e5f6a7b8-c9d0-4e1f-8a2b-3c4d5e6f7082}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="头文件\src\toolview">
+      <UniqueIdentifier>{f6a7b8c9-d0e1-4f2a-9b3c-4d5e6f708193}</UniqueIdentifier>
+    </Filter>
     <Filter Include="头文件\src\mqttview">
       <UniqueIdentifier>{f4a5b6c7-d8e9-4f0a-9b1c-3d4e5f607182}</UniqueIdentifier>
     </Filter>
@@ -327,6 +333,27 @@
     <ClCompile Include="..\src\mqttview\mv_store.c">
       <Filter>源文件\src\mqttview</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\toolview\tv_crc.c">
+      <Filter>源文件\src\toolview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\toolview\tv_home.c">
+      <Filter>源文件\src\toolview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\toolview\tv_page.c">
+      <Filter>源文件\src\toolview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\toolview\tv_ref.c">
+      <Filter>源文件\src\toolview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\toolview\tv_tables.c">
+      <Filter>源文件\src\toolview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\toolview\tv_time.c">
+      <Filter>源文件\src\toolview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\toolview\tv_voltage.c">
+      <Filter>源文件\src\toolview</Filter>
+    </ClCompile>
     <ClCompile Include="..\widget\cui_sidenav.c">
       <Filter>源文件\widget</Filter>
     </ClCompile>
@@ -334,6 +361,9 @@
       <Filter>源文件\widget</Filter>
     </ClCompile>
     <ClCompile Include="..\widget\cui_select_input.c">
+      <Filter>源文件\widget</Filter>
+    </ClCompile>
+    <ClCompile Include="..\widget\cui_image_card.c">
       <Filter>源文件\widget</Filter>
     </ClCompile>
     <ClCompile Include="..\widget\cui_logview_store.c">
@@ -671,6 +701,9 @@
     <ClInclude Include="..\widget\cui_select_input.h">
       <Filter>头文件\widget</Filter>
     </ClInclude>
+    <ClInclude Include="..\widget\cui_image_card.h">
+      <Filter>头文件\widget</Filter>
+    </ClInclude>
     <ClInclude Include="..\widget\cui_logview.h">
       <Filter>头文件\widget</Filter>
     </ClInclude>
@@ -847,6 +880,12 @@
     </ClInclude>
     <ClInclude Include="..\src\mqttview\mqttview_internal.h">
       <Filter>头文件\src\mqttview</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\toolview\toolview.h">
+      <Filter>头文件\src\toolview</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\toolview\toolview_internal.h">
+      <Filter>头文件\src\toolview</Filter>
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
