@@ -767,6 +767,11 @@ typedef struct cui_input_opts {
     /* 不画插入符。给"只读展示"用：内容在、能选中复制，但没有那个闪烁的光标，
      * 一眼就知道敲不进去（终端跑脚本时输入行显示的"正在执行的命令"就是它）。 */
     bool caret_hidden;
+    /* 单行文本水平对齐（默认 CUI_TEXT_START，即靠左）。CUI_TEXT_CENTER 时内容与
+     * 占位符在输入框内居中，插入符、选区、点击定位与输入法候选框位置同步居中；
+     * CUI_TEXT_RIGHT / CUI_TEXT_END 为右对齐。内容宽于输入框时从起点滚动显示。
+     * 多行文本域不适用。 */
+    cui_text_align align;
 } cui_input_opts;
 
 /* 单行文本字段。返回 CUI_CHANGED / CUI_SUBMITTED（Enter）标志。 */

@@ -353,7 +353,7 @@ static void tv_voltage_init_state(tv_vol_state *st) {
 #define TV_VOL_S        1.3f
 #define TV_VOL_CANVAS_W (300.0f * TV_VOL_S)
 #define TV_VOL_CANVAS_H (400.0f * TV_VOL_S)
-#define TV_VOL_IN_W     (72.0f * TV_VOL_S)
+#define TV_VOL_IN_W     (60.0f * TV_VOL_S)
 #define TV_VOL_IN_H     (22.0f * TV_VOL_S)
 
 /* 叠放在 CUI_STACK 中的绝对定位层：铺满画布的透明盒子，用 padding 偏移内容。 */
@@ -369,12 +369,14 @@ static void tv_vol_layer_begin(cui_ctx *ui, float x, float y) {
 }
 
 static int tv_vol_overlay_input(cui_ctx *ui, const char *id, char *buf, size_t cap,
-                                const char *placeholder, float px, float py) {
+                                const char *placeholder, cui_text_align align,
+                                float px, float py) {
     int r;
     tv_vol_layer_begin(ui, px * TV_VOL_S, py * TV_VOL_S);
     r = cui_input(ui, id, buf, cap, .placeholder = placeholder,
                   .width = CUI_PX(TV_VOL_IN_W), .height = TV_VOL_IN_H,
-                  .size = CUI_SIZE_SM, .pad_x = 4.0f, .radius = 4.0f);
+                  .size = CUI_SIZE_SM, .pad_x = 4.0f, .radius = 4.0f,
+                  .align = align);
     cui_box_end(ui);
     return r;
 }
@@ -463,23 +465,24 @@ void tv_voltage_draw(cui_ctx *ui, tv_page *p) {
                         }
                         cui_box_end(ui);
 
-                        /* Vin：原脚本 create_window(96, 28, anchor=CENTER)，宽高约 72×22 */
+                        /* Vin：原脚本 create_window(96, 28, anchor=CENTER) 且 justify=CENTER，
+                         * 内容居中显示与输入 */
                         r_vin = tv_vol_overlay_input(ui, "tv.vol.vin", st->vin, sizeof st->vin,
-                                                     "Vin", 60.0f, 17.0f);
+                                                     "Vin", CUI_TEXT_CENTER, 66.0f, 17.0f);
                         st->field_rect[TV_VOL_F_VIN] = cui_last_rect(ui);
                         /* R1 / R2：create_window(108, 110/193, anchor=NW) */
                         r_r1 = tv_vol_overlay_input(ui, "tv.vol.r1", st->r1, sizeof st->r1,
-                                                    "R1", 108.0f, 110.0f);
+                                                    "R1", CUI_TEXT_START, 108.0f, 110.0f);
                         st->field_rect[TV_VOL_F_R1] = cui_last_rect(ui);
                         r_r2 = tv_vol_overlay_input(ui, "tv.vol.r2", st->r2, sizeof st->r2,
-                                                    "R2", 108.0f, 193.0f);
+                                                    "R2", CUI_TEXT_START, 108.0f, 193.0f);
                         st->field_rect[TV_VOL_F_R2] = cui_last_rect(ui);
                         /* Vout / RL：create_window(200, 110/193, anchor=NW) */
                         r_vout = tv_vol_overlay_input(ui, "tv.vol.vout", st->vout, sizeof st->vout,
-                                                      "Vout", 200.0f, 110.0f);
+                                                      "Vout", CUI_TEXT_START, 200.0f, 110.0f);
                         st->field_rect[TV_VOL_F_VOUT] = cui_last_rect(ui);
                         r_rl = tv_vol_overlay_input(ui, "tv.vol.rl", st->rl, sizeof st->rl,
-                                                    "RL", 200.0f, 193.0f);
+                                                    "RL", CUI_TEXT_START, 200.0f, 193.0f);
                         st->field_rect[TV_VOL_F_RL] = cui_last_rect(ui);
                         /* 启用负载电阻复选框：create_window(180, 235, anchor=NW) */
                         tv_vol_layer_begin(ui, 180.0f * TV_VOL_S, 235.0f * TV_VOL_S);
@@ -502,7 +505,8 @@ void tv_voltage_draw(cui_ctx *ui, tv_page *p) {
                                  .nowrap = true);
                         cui_box_end(ui);
                         r_ratio = tv_vol_overlay_input(ui, "tv.vol.r1r2", st->r1r2,
-                                                       sizeof st->r1r2, "R1/R2", 70.0f, 330.0f);
+                                                       sizeof st->r1r2, "R1/R2", CUI_TEXT_START,
+                                                       70.0f, 330.0f);
                         st->field_rect[TV_VOL_F_RATIO] = cui_last_rect(ui);
                         /* Vout/Vin：标签 (155,340) 左对齐，输入框 (210,330) */
                         tv_vol_layer_begin(ui, 155.0f * TV_VOL_S, (340.0f - 8.0f) * TV_VOL_S);
@@ -511,7 +515,7 @@ void tv_voltage_draw(cui_ctx *ui, tv_page *p) {
                         cui_box_end(ui);
                         r_voutvin = tv_vol_overlay_input(ui, "tv.vol.voutvin", st->voutvin,
                                                          sizeof st->voutvin, "Vout/Vin",
-                                                         210.0f, 330.0f);
+                                                         CUI_TEXT_START, 210.0f, 330.0f);
                         st->field_rect[TV_VOL_F_VOUTVIN] = cui_last_rect(ui);
                         /* 功率：标签 (13,365) 左对齐，数值 (171,365) */
                         tv_vol_layer_begin(ui, 13.0f * TV_VOL_S, (365.0f - 8.0f) * TV_VOL_S);

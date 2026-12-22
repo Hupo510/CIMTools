@@ -35,7 +35,16 @@ typedef struct {
     cui_text_layout_line *lines;
     float bar_t;               /* 覆盖式滚动条的显隐 0..1 */
     bool bar_big;              /* 指针压在上面或被按住：加粗、加深 */
+    cui_text_align align;      /* 单行水平对齐（中心/右）；默认靠起点 */
 } cui__edit_paint;
+
+/* 单行文本在文本区内按 align 对齐时的起始偏移；内容宽于文本区返回 0（交给滚动）。 */
+static float cui__align_offset(cui_text_align align, float area_w, float content_w) {
+    if (content_w >= area_w) return 0.0f;
+    if (align == CUI_TEXT_CENTER) return (area_w - content_w) * 0.5f;
+    if (align == CUI_TEXT_RIGHT || align == CUI_TEXT_END) return area_w - content_w;
+    return 0.0f;
+}
 
 static int cui__edit_mask(char *out, int cap, int len_cp) {
     /* 每个码点一个圆点 */
@@ -80,8 +89,16 @@ static void cui__paint_edit(cui_ctx *ui, cui_node *n, void *data) {
         ui->text_direction = n->rtl ? CUI_DIRECTION_RTL : CUI_DIRECTION_LTR;
 #endif
         float w = cui__text_width(ui, p->font, p->size, p->placeholder, -1, false);
-        float x = n->rtl ? r.x + CUI_MAX(0, r.w - w) : r.x;
-        cui__draw_text_ellipsis(ui, p->font, p->size, x, y, r.w, p->placeholder_color, p->placeholder, (int)strlen(p->placeholder), false);
+        float x;
+        if (p->align == CUI_TEXT_CENTER)
+            x = r.x + CUI_MAX(0, (r.w - w) * 0.5f);
+        else if (p->align == CUI_TEXT_RIGHT || p->align == CUI_TEXT_END)
+            x = r.x + CUI_MAX(0, r.w - w);
+        else
+            x = n->rtl ? r.x + CUI_MAX(0, r.w - w) : r.x;
+        cui__draw_text_ellipsis(ui, p->font, p->size, x, y, CUI_MAX(1.0f, r.x + r.w - x),
+                                p->placeholder_color, p->placeholder,
+                                (int)strlen(p->placeholder), false);
 #ifdef CUI_TEXT_SHAPING
         ui->text_direction = direction;
 #endif
@@ -90,7 +107,9 @@ static void cui__paint_edit(cui_ctx *ui, cui_node *n, void *data) {
     ui->text_unshaped = true;   /* 正在编辑的文本：插入符位置逐字形跟随 */
     if (!p->multiline) {
         float y = r.y + (r.h - fh) * 0.5f;
-        float x = r.x - p->scroll_x;
+        /* 居中/右对齐偏移：仅在内容未溢出时生效；溢出后交给 scroll_x 滚动 */
+        float content_w = cui__x_at(ui, p, p->buf, p->len, p->len);
+        float x = r.x + cui__align_offset(p->align, r.w, content_w) - p->scroll_x;
         const char *shown = p->buf;
         int shown_len = p->len;
         char *mask = NULL;
@@ -339,6 +358,7 @@ typedef struct {
     cui__edit_paint measure;             /* 字体、字号与遮罩，供 cui__x_at 使用 */
     bool shift, word_mod, line_mod, prim;
     bool digits_only;                    /* 只收 0-9（见 cui_input_opts::digits_only） */
+    cui_text_align align;                /* 单行水平对齐（默认起点） */
     bool moved, edited, vertical;
 } cui__edit_frame;
 
@@ -382,7 +402,8 @@ static void cui__edit_pointer(cui__edit_frame *c, cui_interact r) {
     if (!(r.active && (ui->mdown[0] || ui->mpressed[0]) && c->area.w > 0)) return;
     int pos;
     if (!c->multiline) {
-        float x = ui->mx - c->area.x + e->scroll_x;
+        float full = cui__x_at(ui, &c->measure, buf, len, len);
+        float x = ui->mx - c->area.x - cui__align_offset(c->align, c->area.w, full) + e->scroll_x;
         if (c->password) {
             /* 逐个遍历码点 */
             int p = 0, best = 0;
@@ -577,8 +598,11 @@ static void cui__edit_follow_caret(cui__edit_frame *c, const cui__edit_result *r
     }
     if (ui->platform.set_text_input_rect) {
         cui_rect cr = area;
-        if (!c->multiline) cr.x = area.x + cui__x_at(ui, &c->measure, c->buf, len, e->cursor) - e->scroll_x;
-        else if (c->nlines > 0) {   /* 插入符所在行，使候选列表在其下方展开，而非在整个区域下方 */
+        if (!c->multiline) {
+            float full = cui__x_at(ui, &c->measure, c->buf, len, len);
+            cr.x = area.x + cui__align_offset(c->align, area.w, full) +
+                   cui__x_at(ui, &c->measure, c->buf, len, e->cursor) - e->scroll_x;
+        } else if (c->nlines > 0) {   /* 插入符所在行，使候选列表在其下方展开，而非在整个区域下方 */
             int ln = cui__line_of(c->lines, c->nlines, e->cursor);
             const cui_text_layout_line *L = &c->lines[ln];
             cr.x = area.x + cui__text_width(ui, c->font, c->size, c->buf + L->start, e->cursor - L->start, false);
@@ -594,7 +618,7 @@ static void cui__edit_follow_caret(cui__edit_frame *c, const cui__edit_result *r
 static cui__edit_result cui__edit_logic(cui_ctx *ui, cui_id id, cui_edit_state *e, char *buf, size_t cap,
                                         bool multiline, bool password, bool read_only, cui_rect area,
                                         cui_font font, float size, float line_h, bool digits_only,
-                                        cui_interact r) {
+                                        cui_text_align align, cui_interact r) {
     cui__edit_result res;
     memset(&res, 0, sizeof res);
     int len = (int)strlen(buf);
@@ -617,6 +641,7 @@ static cui__edit_result cui__edit_logic(cui_ctx *ui, cui_id id, cui_edit_state *
     c.multiline = multiline; c.password = password; c.read_only = read_only;
     c.area = area; c.font = font; c.size = size; c.line_h = line_h;
     c.digits_only = digits_only;
+    c.align = align;
     c.measure.font = font; c.measure.size = size; c.measure.password = password;
     if (multiline) c.nlines = cui__edit_lines(ui, font, size, buf, len, area.w, &c.lines);
 
@@ -763,7 +788,7 @@ int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_inp
     }
     bool password = o->password && !e->show_password;
     cui__edit_result er = cui__edit_logic(ui, id, e, buf, cap, multiline, password, o->read_only || disabled, area,
-                                          font, size, line_h, o->digits_only, rf);
+                                          font, size, line_h, o->digits_only, o->align, rf);
     float wheel = multiline && !disabled && area.h > 0 ? cui__take_vertical_wheel(ui, area_id) : 0;
     if (wheel != 0) {
         /* 无论输入框是否聚焦，滚轮都会滚动文本 */
@@ -929,6 +954,7 @@ int cui__text_field(cui_ctx *ui, cui_id id, char *buf, size_t cap, const cui_inp
     p->line_h = line_h;
     p->bar_t = multiline ? e->bar_t : 0.0f;
     p->bar_big = e->bar_drag != 0 || (e->bar_hot && rf.hovered);
+    p->align = multiline ? CUI_TEXT_START : o->align;
     if (multiline) {
         cui_rect a = area;
         p->line_count = cui__edit_lines(ui, font, size, p->buf, len, a.w > 0 ? a.w : 200, &p->lines);

@@ -1184,6 +1184,9 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   无条件推进（仅时间戳页激活时每秒预约重绘刷新当前时间），无后台线程/waker。
 - 页面外壳 `cui_doc_tabs`：固定首页（`首页##tv.home`，不可关闭）+ 已打开工具页签（同一工具只开
   一个页签，`tool##tv<tool>`，可关闭/拖动排序）；首页卡片点击调 `tv_open_tool`。
+- `cui_input_opts` 新增 `align`（`cui_text_align`，默认起点）：单行输入支持居中/右对齐显示与输入，
+  文本绘制、占位符、点击定位、插入符/选区、输入法候选框位置均按对齐偏移计算；内容宽于输入框
+  时退回从起点滚动。分压器 Vin 用 `.align = CUI_TEXT_CENTER`（对应 Python `justify=tk.CENTER`）。
 - 新组件 `widget/cui_image_card.c/.h`：薄封装 `cui_card`，左图标（`cui_texture`，无纹理时灰块
   占位）+ 右两行文本（标题 `CUI_FONT_MEDIUM` 15、说明 12 次要/弱化色），默认 14/10 内边距、
   12 间距、12 圆角；`cui_image_card(ui, tex, title, desc, .id=..., .width=CUI_FILL, .height=CUI_PX(78))`
@@ -1223,9 +1226,10 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   - 分压器计算器（`tv_voltage.c`）：复刻 `voltage_divider.py` 的 300×400 画布并放大 1.3 倍
     （390×520）：`cui_box(.dir=CUI_STACK)` 中先放电路图 PNG（原图 138×228 在 (81,40)，放大
     后 179×296），再用铺满画布、`pad_left/pad_top` 偏移的透明 BOX 层按 Python `create_window`
-    坐标叠加真实 CUI 输入框：Vin 中心 (96,28)、R1 (108,110)、R2 (108,193)、Vout (200,110)、
-    RL (200,193)、负载复选框 (180,235)、R1/R2 (70,330)、Vout/Vin (210,330)、功率值 (171,365)；
-    说明文字 (12,270) 宽 276 折行。输入框宽高 72×22×1.3、`height` 显式覆盖为 28.6 点。
+    坐标叠加真实 CUI 输入框（宽按 60×1.3）：Vin 坐标 (66,17) 且内容居中（`CUI_TEXT_CENTER`）、
+    R1 (108,110)、R2 (108,193)、Vout (200,110)、RL (200,193)、负载复选框 (180,235)、
+    R1/R2 (70,330)、Vout/Vin (210,330)、功率值 (171,365)；说明文字 (12,270) 宽 276 折行。
+    输入框宽 60×1.3、高 22×1.3（`height` 显式覆盖为 28.6 点）。
     计算触发与 tktools 对齐：输入框改动只置 `st->dirty` 位，不即时计算；按 Enter
     （`CUI_SUBMITTED`）总是触发，离开输入框（`CUI_BLURRED`、焦点切到其他控件，或左键按下
     位置落在 `field_rect[i]` 之外——CUI 点空白不总是清焦点）仅在 dirty 时触发；触发后清 dirty，
@@ -1241,7 +1245,7 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
     **全部**可行组合（`TV_MATCH_MAX = 192`，按误差升序）；结果表列出序号 / R1 / R2 / 实际比例 /
     相对误差（%，`|实际−目标|/目标×100`），存储 `match_target` / `match_rl` / `match_rl_used`
     供误差重算；点击结果行或「下一组」应用该组（同一帧若刚重算则忽略行点击以免错位）。
-- 验证：Release 3,633,152 字节、`--harness` 构建 0 错误（仅 11 条既有 pcre2 警告）；
+- 验证：Release 3,633,664 字节、`--harness` 构建 0 错误（仅 11 条既有 pcre2 警告）；
   harness 截图核对首页 6 卡片（3×2、PNG 图标正常）、ASCII 表、电容表、电阻表 6 列合并单元格
   对照表（E6/E12/E24/E48/E96/E192 对齐）、CRC 下拉标签含多项式公式、CRC-16/MODBUS 计算
   （`123456789` → `4B37`）、HEX 模式；时间戳 1700000000123 ms → `2023-11-15 06:13:20.123`
@@ -1249,7 +1253,8 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   → 1700000000 / 1700000000123、「填入当前」毫秒结果；分压器电路图叠加输入框布局、负载开关、
   标准电阻匹配 R1/R2=1.234 得 34 组（首组 39kΩ / 31.6kΩ、误差 0.0144%，与 Python 结果一致）、
   右侧同高结果面板（34/101 组表内滚动、点击行应用第 3 / 34 组联动 R1/R2）、Vin=5V 失焦
-  触发计算 Vout=2.5V / 1.25mW、Vout=2.5V 失焦触发 Vout 匹配 101 组、Enter 触发 R1/R2 匹配。
+  触发计算 Vout=2.5V / 1.25mW、Vout=2.5V 失焦触发 Vout 匹配 101 组、Enter 触发 R1/R2 匹配；
+  Vin 输入框 `3.3V` / `12` 居中显示、长文本溢出时收缩为起点滚动裁剪在框内。
 
 ### 配置与 JSON 持久化
 
