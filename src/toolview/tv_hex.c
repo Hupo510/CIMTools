@@ -4,8 +4,8 @@
  *  · 模式：智能识别 / HEX → ASCII / ASCII → HEX；输入、模式、编码或选项变化即时重算。
  *  · 字符编码（libiconv 1.19，默认 UTF-8）：HEX→ASCII 时把字节按所选编码解码为
  *    UTF-8 文本显示；ASCII→HEX 时把输入 UTF-8 文本按所选编码编码成字节再转 HEX。
- *    可选 UTF-8 / GBK / GB18030 / GB2312 / BIG5 / SHIFT_JIS / EUC-JP / EUC-KR /
- *    ISO-8859-1 / CP1252 / UTF-16LE / UTF-16BE / ASCII。
+ *    下拉选项按 VSCode 编码列表标注「编码名 代码」（如 `Western (Windows 1252)
+ *    windows1252`），截图列表去重后 46 项 + UTF-8 / UTF-16 LE 共 48 项（见 k_encs）。
  *  · 自动识别：去掉空白后非空、偶数长度且全为 0-9 a-f A-F 视为 HEX，否则 ASCII。
  *  · HEX → ASCII：先按所选编码解码；输出时 0x09/0x0a/0x0d 保留真实字符，可打印
  *    字符原样显示，其余控制/不可打印字符显示为「·」；勾选「控制字符显示为转义符」时
@@ -30,21 +30,72 @@ typedef struct tv_hex_enc {
     const char *iconv_name;  /* libiconv 编码名 */
 } tv_hex_enc;
 
-#define TV_HEX_ENC_COUNT 13
+#define TV_HEX_ENC_COUNT 48
+/* 选项文案与 VSCode 的编码选择列表一致（"名称 代码"），按截图顺序排列并去重：
+ * 三张截图分别有 2 处/6 处重叠（CP866、CP1125；Windows1254、ISO8859-9、
+ * CP857、Windows1258、GBK、GB18030），这里按代码去重后共 46 项；另补首部
+ * VSCode 列表开头的 UTF-8 与 UTF-16 LE（默认 UTF-8），共 48 项。
+ * 右侧为对应 libiconv 规范编码名（均已确认在 libiconv 1.19 别名表中）。 */
 static const tv_hex_enc k_encs[TV_HEX_ENC_COUNT] = {
-    { "UTF-8（默认）", "UTF-8" },
-    { "GBK",          "GBK" },
-    { "GB18030",      "GB18030" },
-    { "GB2312",       "GB2312" },
-    { "BIG5",         "BIG5" },
-    { "Shift_JIS",    "SHIFT_JIS" },
-    { "EUC-JP",       "EUC-JP" },
-    { "EUC-KR",       "EUC-KR" },
-    { "ISO-8859-1",   "ISO-8859-1" },
-    { "Windows-1252", "CP1252" },
-    { "UTF-16LE",     "UTF-16LE" },
-    { "UTF-16BE",     "UTF-16BE" },
-    { "ASCII",        "ASCII" },
+    /* Unicode（默认 UTF-8） */
+    { "UTF-8  utf8",                               "UTF-8" },
+    { "UTF-16 LE  utf16le",                        "UTF-16LE" },
+    { "UTF-16 BE  utf16be",                        "UTF-16BE" },
+    /* Western / DOS */
+    { "Western (Windows 1252)  windows1252",       "CP1252" },
+    { "Western (ISO 8859-1)  iso88591",            "ISO-8859-1" },
+    { "Western (ISO 8859-3)  iso88593",            "ISO-8859-3" },
+    { "Western (ISO 8859-15)  iso885915",          "ISO-8859-15" },
+    { "Western (Mac Roman)  macroman",             "MACINTOSH" },
+    { "DOS (CP 437)  cp437",                       "CP437" },
+    /* Arabic / Baltic / Celtic */
+    { "Arabic (Windows 1256)  windows1256",        "CP1256" },
+    { "Arabic (ISO 8859-6)  iso88596",             "ISO-8859-6" },
+    { "Baltic (Windows 1257)  windows1257",        "CP1257" },
+    { "Baltic (ISO 8859-4)  iso88594",             "ISO-8859-4" },
+    { "Celtic (ISO 8859-14)  iso885914",           "ISO-8859-14" },
+    /* Central European */
+    { "Central European (Windows 1250)  windows1250", "CP1250" },
+    { "Central European (ISO 8859-2)  iso88592",    "ISO-8859-2" },
+    { "Central European (CP 852)  cp852",          "CP852" },
+    /* Cyrillic */
+    { "Cyrillic (Windows 1251)  windows1251",      "CP1251" },
+    { "Cyrillic (CP 866)  cp866",                  "CP866" },
+    { "Cyrillic (CP 1125)  cp1125",                "CP1125" },
+    { "Cyrillic (ISO 8859-5)  iso88595",           "ISO-8859-5" },
+    { "Cyrillic (KOI8-R)  koi8r",                  "KOI8-R" },
+    { "Cyrillic (KOI8-U)  koi8u",                  "KOI8-U" },
+    /* Estonian / Greek / Hebrew / Nordic / Romanian */
+    { "Estonian (ISO 8859-13)  iso885913",         "ISO-8859-13" },
+    { "Greek (Windows 1253)  windows1253",         "CP1253" },
+    { "Greek (ISO 8859-7)  iso88597",              "ISO-8859-7" },
+    { "Hebrew (Windows 1255)  windows1255",        "CP1255" },
+    { "Hebrew (ISO 8859-8)  iso88598",             "ISO-8859-8" },
+    { "Nordic (ISO 8859-10)  iso885910",           "ISO-8859-10" },
+    { "Romanian (ISO 8859-16)  iso885916",         "ISO-8859-16" },
+    /* Turkish / Vietnamese */
+    { "Turkish (Windows 1254)  windows1254",       "CP1254" },
+    { "Turkish (ISO 8859-9)  iso88599",            "ISO-8859-9" },
+    { "Turkish (CP 857)  cp857",                   "CP857" },
+    { "Vietnamese (Windows 1258)  windows1258",    "CP1258" },
+    /* Chinese */
+    { "Simplified Chinese (GBK)  gbk",             "GBK" },
+    { "Simplified Chinese (GB18030)  gb18030",     "GB18030" },
+    { "Traditional Chinese (Big5)  cp950",         "CP950" },
+    { "Traditional Chinese (Big5-HKSCS)  big5hkscs", "BIG5-HKSCS" },
+    /* Japanese / Korean */
+    { "Japanese (Shift JIS)  shiftjis",            "SHIFT_JIS" },
+    { "Japanese (EUC-JP)  eucjp",                  "EUC-JP" },
+    { "Korean (EUC-KR)  euckr",                    "EUC-KR" },
+    /* Thai / Latin-Thai */
+    { "Thai (Windows 874)  windows874",            "CP874" },
+    { "Latin/Thai (ISO 8859-11)  iso885911",       "ISO-8859-11" },
+    /* 其余 KOI8 / Chinese / DOS */
+    { "Cyrillic (KOI8-RU)  koi8ru",                "KOI8-RU" },
+    { "Tajik (KOI8-T)  koi8t",                     "KOI8-T" },
+    { "Simplified Chinese (GB 2312)  gb2312",      "GB2312" },
+    { "Nordic DOS (CP 865)  cp865",                "CP865" },
+    { "Western European DOS (CP 850)  cp850",      "CP850" },
 };
 
 /* ------------------------------------------------------------------------ */
@@ -493,7 +544,7 @@ void tv_hex_draw(cui_ctx *ui, tv_page *p) {
                 int enc = st->encoding;
                 if (enc < 0 || enc >= TV_HEX_ENC_COUNT) enc = 0;
                 if (cui_select(ui, "tv.hex.encoding", labels, TV_HEX_ENC_COUNT, &enc,
-                               .width = CUI_PX(190.0f))) {
+                               .width = CUI_PX(320.0f))) {
                     if (enc != st->encoding) {
                         st->encoding = enc;
                         rerun = true;
