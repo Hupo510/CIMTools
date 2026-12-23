@@ -1256,17 +1256,16 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
     `NoteSerial/frontend/Hex_Ascii/hex_ascii.html`；字符编码转换依赖 `libiconv 1.19`）：
     模式分段控件（智能识别 / HEX → ASCII / ASCII → HEX）+ 当前模式标签；选项行左侧三个复选框
     `HEX 输出大写`（默认开）、`HEX 输出带空格`（默认开）、`控制字符显示为转义符`（默认关），
-    同一行右侧居右 `字符编码：` + `cui_select`（宽 320；选项标注按用户提供的 3 张 VSCode
-    编码列表截图：「编码名  代码」，重叠项按代码去重后 46 项 + UTF-8 / UTF-16 LE 共 48 项，默认
-    UTF-8：UTF-8 utf8、UTF-16 LE utf16le、UTF-16 BE utf16be、Western (Windows 1252)
-    windows1252、Western (ISO 8859-1/3/15) iso88591/iso88593/iso885915、Western (Mac Roman)
-    macroman、DOS (CP 437) cp437、Arabic/Baltic/Celtic、Central European、Cyrillic (Windows
-    1251/CP 866/CP 1125/ISO 8859-5/KOI8-R/KOI8-U/KOI8-RU)、Estonian、Greek、Hebrew、Nordic、
-    Romanian、Turkish (Windows 1254/ISO 8859-9/CP 857)、Vietnamese、Simplified Chinese
-    (GBK/GB18030/GB 2312) gbk/gb18030/gb2312、Traditional Chinese (Big5/Big5-HKSCS)
-    cp950/big5hkscs、Japanese (Shift JIS/EUC-JP) shiftjis/eucjp、Korean (EUC-KR) euckr、
-    Thai (Windows 874) windows874、Latin/Thai (ISO 8859-11) iso885911、Tajik (KOI8-T) koi8t、
-    Nordic DOS (CP 865) cp865、Western European DOS (CP 850) cp850，右侧映射 libiconv 规范名；
+    同一行右侧居右 `字符编码：` + `cui_select`（宽 280；选项名称按用户提供的 3 张 VSCode
+    编码列表截图去重：重叠项按编码去重后 46 项 + UTF-8 / UTF-16 LE 共 48 项，默认 UTF-8；
+    选项仅显示编码名、不重复短代码，Unicode 三项为 UTF-8 / UTF-16 LE / UTF-16 BE，其余为
+    Western (Windows 1252)、Western (ISO 8859-1/3/15)、Western (Mac Roman)、DOS (CP 437)、
+    Arabic/Baltic/Celtic、Central European、Cyrillic (Windows 1251/CP 866/CP 1125/ISO 8859-5/
+    KOI8-R/KOI8-U/KOI8-RU)、Estonian、Greek、Hebrew、Nordic、Romanian、Turkish (Windows 1254/
+    ISO 8859-9/CP 857)、Vietnamese、Simplified Chinese (GBK/GB18030/GB 2312)、Traditional
+    Chinese (Big5/Big5-HKSCS)、Japanese (Shift JIS/EUC-JP)、Korean (EUC-KR)、Thai (Windows 874)、
+    Latin/Thai (ISO 8859-11)、Tajik (KOI8-T)、Nordic DOS (CP 865)、Western European DOS (CP 850)；
+    右侧映射 libiconv 规范名；
     下拉超出高度时内部滚动；不再显示编码说明文字）；输入区（`cui_textarea` 8 KiB、清空、粘贴）与输出区（只读
     `cui_textarea` 24 KiB、复制结果），输入/模式/编码/选项变化即时重算（在画输出区前完成）；
     状态行错误/成功配色。算法：auto 去空白后非空、偶数长度且全为 0-9a-fA-F 判为 HEX；HEX→ASCII
@@ -1277,7 +1276,7 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
     可打印字符；其余输出「·」并标不可打印；状态「共 N 字节，可打印 M 个。」（有不可打印时追加
     提示）；ASCII→HEX 用 `iconv_open(encoding, "UTF-8")` 流式编码并输出 HEX（大/小写与空格由选项
     控制；无法表示字符/溢出/无效编码报错，输出清空），状态「共 N 字节。」。
-- 验证：Release 4,586,496 字节、`--harness` 构建 0 错误（仅 11 条既有 pcre2 警告）；
+- 验证：Release 4,585,984 字节、`--harness` 构建 0 错误（仅 11 条既有 pcre2 警告）；
   harness 截图核对首页 7 卡片（1280 宽 4+3 居中、新 HEX 图标透明底正常）、ASCII 表、电容表、电阻表 6 列合并单元格
   对照表（E6/E12/E24/E48/E96/E192 对齐）、CRC 下拉标签含多项式公式、CRC-16/MODBUS 计算
   （`123456789` → `4B37`）、HEX 模式；时间戳 1700000000123 ms → `2023-11-15 06:13:20.123`
@@ -1295,8 +1294,7 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   表示的字符」、UTF-8 中文→`E4 B8 AD E6 96 87`、CP1252 `E9`→`é`（1 字节可打印 1 个）、
   `41 09 0A 42 00 C3 BF` 开转义→`A\t\nB\0ÿ`（7 字节可打印 3）、`12 34`→`·4`（2 字节可打印 1）、
   手动 HEX→ASCII `123` 报奇数长度错误、`12GG` 报非 HEX 错误、清空重置；编码选择框已移至选项行
-  右侧居右且与复选框同行；VSCode 标注选项 48 项去重、下拉可滚动，选 `Simplified Chinese (GBK)
-  gbk` 后 `D6 D0 CE C4`→`中文`（共 4 字节，可打印 2 个）。
+  右侧居右且与复选框同行；VSCode 标注选项 48 项去重、下拉可滚动，选 `Simplified Chinese (GBK)` 后 `D6 D0 CE C4`→`中文`（共 4 字节，可打印 2 个）。
 
 ### 配置与 JSON 持久化
 
