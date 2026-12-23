@@ -496,9 +496,9 @@ void iconvlist (int (*do_one) (unsigned int namescount,
         namesbuf[i++] = aliasbuf[j++].name;
       while (j < num_aliases && aliasbuf[j].encoding_index == ei);
       if (i > 1)
-        qsort(namesbuf, i, sizeof(const char *), compare_by_name);
+        qsort((char *)namesbuf, i, sizeof(const char *), compare_by_name);
       /* Call the callback. */
-      if (do_one(i,namesbuf,data))
+      if (do_one((unsigned int)i,namesbuf,data))
         break;
     }
   }
