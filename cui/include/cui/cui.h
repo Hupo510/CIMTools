@@ -779,6 +779,9 @@ CUI_API int cui_input_ex(cui_ctx *ui, const char *id, char *buf, size_t cap, con
 /* 支持按词折行的多行文本区域。滚轮先滚动文本，在文本区域边缘处再传给外层滚动视
  * 图。 */
 CUI_API int cui_textarea_ex(cui_ctx *ui, const char *id, char *buf, size_t cap, const cui_input_opts *opts);
+/* 设置多行文本域的垂直滚动位置（点，0 为顶部），下一次绘制生效；不改变文本、焦点
+ * 或选区。宿主替换文本内容后可用它把显示窗口滚回顶部。 */
+CUI_API void cui_textarea_scroll_to(cui_ctx *ui, const char *id, float y);
 /* 带搜索图标与清除按钮的搜索字段。 */
 CUI_API int cui_search_ex(cui_ctx *ui, const char *id, char *buf, size_t cap, const cui_input_opts *opts);
 

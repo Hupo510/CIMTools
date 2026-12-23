@@ -383,7 +383,10 @@ void tv_base64_draw(cui_ctx *ui, tv_page *p) {
                         }
                     }
                 }
-                if (rerun) tv_b64_run(st);
+                if (rerun) {
+                    tv_b64_run(st);
+                    cui_textarea_scroll_to(ui, "tv.b64.output", 0.0f);
+                }
                 if (st->resolved_out == 2) {
                     if (st->has_bytes && st->nbytes > 0) {
                         cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .min_height = 130.0f,

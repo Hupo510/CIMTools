@@ -1216,6 +1216,10 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   父列剩余空间，下限 130），Hex 输出的 `cui_hex_view` 外层容器 `.height = CUI_FILL,
   .min_height = 130`、视图 `.height = -1.0f` 随卡片伸缩。窗口变高时两区等比例增高填满窗口，
   窗口变矮到最小高度以下时整页恢复滚动，控件不被压扁。
+- 输出区滚动复位：CUI 新增公开 API `cui_textarea_scroll_to(ui, id, y)`（多行文本域垂直滚动位置，0 为顶部，
+  下一帧绘制生效，不改变文本/焦点/选区；重置 `cui_edit_state::scroll_y`）。HEX/ASCII、Base64、AES
+  三个工具在 `rerun` 重算时（输入内容/格式、选项或输出显示格式变化）调用它把输出文本域滚回顶部，
+  避免输出区滚到底后修改输入区仍沿用旧 `scroll_y`、新结果较短时文字被画在视口上方而看起来为空。
 - 工具实现（全部 C + CUI，数据来自 Python 原项目）：
   - ASCII表（`tv_ref.c` / `tv_tables.c`）：0..255 全表（十进制/OCT/HEX/二进制/字符/HTML 代码/
     转义或实体/描述），顶部 `cui_input` 可按字符、缩写、十六进制、描述过滤；`cui_table` 固定高度
@@ -1326,7 +1330,7 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
     可打印则 `ASCII（自动）`，否则回退 `Hex（自动回退）`。显式 Base64 输出用 `ce_base64_encode`，
     显式 ASCII 输出用 `ce_decode_bytes` + `ce_render_ascii`，显式 Hex 同 Hex 视图。复用
     `tv_page.aes` 状态（输入 16 KiB、字节 ~32 KiB，work/cipher/text/output 各缓冲）。
-- 验证：Release 4,619,776 字节、`--harness` 构建 0 错误（仅 11 条既有 pcre2 警告）；
+- 验证：Release 4,620,288 字节、`--harness` 构建 0 错误（仅 11 条既有 pcre2 警告）；
   harness 截图核对首页 9 卡片（1280 宽 4+4+1 居中、HEX/Base64/AES 图标透明底正常）、ASCII 表、电容表、电阻表 6 列合并单元格
   对照表（E6/E12/E24/E48/E96/E192 对齐）、CRC 下拉标签含多项式公式、CRC-16/MODBUS 计算
   （`123456789` → `4B37`）、HEX 模式；时间戳 1700000000123 ms → `2023-11-15 06:13:20.123`
@@ -1338,7 +1342,10 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   Vin 输入框 `3.3V` / `12` 居中显示、长文本溢出时收缩为起点滚动裁剪在框内；工具首页定宽卡片
   1280 宽 4+4+1、1600 宽 5+4、900 宽 2×4+1 且每行居中；自适应高度：Base64 900 高两输入域各
   243 高、AES 900 高各 154 高（对称等分）、HEX 启动 1080 高各 302 高、900→1100 实时拉伸后
-  各 302 高，AES 700 高时两卡片保持 220 最小高且页面出现滚动；HEX/ASCII：`48 65 6C 6C 6F`→`Hello`
+  各 302 高，AES 700 高时两卡片保持 220 最小高且页面出现滚动；HEX/Base64/AES 输出滚动复位：输入 2400
+  字符长文本生成超长输出，滚轮滚到底后点击输入区 Ctrl+A 替换为 `Hi`（AES 先填密钥/IV 并把输出显示切
+  Base64），输出区分别在顶左显示 `SGk=`、`48 69`、24 字符密文 Base64（共 16 字节），不再因旧滚动位置
+  显示空白；HEX/ASCII：`48 65 6C 6C 6F`→`Hello`
   （共 5 字节，可打印 5 个）、`Hello`→`48 65 6C 6C 6F`（大写带空格）、取消大写+空格→`48656c6c6f`、
   默认 UTF-8 下 `E4 B8 AD E6 96 87`→`中文`（6 字节可打印 2 个）、`D6 D0 CE C4` 报「按 UTF-8 解码
   失败：输入含无效的 UTF-8 字节序列」、切 GBK 后 `D6 D0 CE C4`→`中文`（4 字节可打印 2 个）、

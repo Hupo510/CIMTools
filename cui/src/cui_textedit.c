@@ -1031,6 +1031,12 @@ int cui_textarea_ex(cui_ctx *ui, const char *id, char *buf, size_t cap, const cu
     return cui__text_field(ui, cui_make_id(ui, id), buf, cap, o, true, CUI__FIELD_BOXED, NULL);
 }
 
+void cui_textarea_scroll_to(cui_ctx *ui, const char *id, float y) {
+    if (!ui || !id) return;
+    cui_edit_state *e = cui_state(ui, cui_make_id(ui, id), sizeof *e);
+    e->scroll_y = y > 0 ? y : 0;
+}
+
 int cui_search_ex(cui_ctx *ui, const char *id, char *buf, size_t cap, const cui_input_opts *o) {
     cui_input_opts d;
     memset(&d, 0, sizeof d);

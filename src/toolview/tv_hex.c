@@ -227,7 +227,10 @@ void tv_hex_draw(cui_ctx *ui, tv_page *p) {
                     cui_toast(ui, "剪贴板为空", .tone = CUI_TONE_WARNING);
                 }
             }
-            if (rerun) tv_hex_run(st);
+            if (rerun) {
+                tv_hex_run(st);
+                cui_textarea_scroll_to(ui, "tv.hex.output", 0.0f);
+            }
 
             /* 输出区 */
             cui_box(ui, .width = CUI_FILL, .height = CUI_GROW(1), .min_height = 220.0f, .radius = 10.0f, .border = 1,
