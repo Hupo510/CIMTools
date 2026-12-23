@@ -54,7 +54,7 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>WIN32;_WINDOWS;_DEBUG;_CRT_SECURE_NO_WARNINGS;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;HAVE_CONFIG_H;CURL_STATICLIB;LIBMOSQUITTO_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>..\mosquitto;..\mosquitto\include;..\mosquitto\lib;..\mosquitto\libcommon;..\mosquitto\ext;..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\src;..\widget;..\pcre2\include;..\pcre2\src;..\jansson\include;..\jansson\src;..\lua\src;..\lua\ext;..\lua\resource;..\mbedtls\include;..\mbedtls\src;..\curl\include;..\curl\lib;..\curl\ext;..\libuv\include;..\libuv\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\mosquitto;..\mosquitto\include;..\mosquitto\lib;..\mosquitto\libcommon;..\mosquitto\ext;..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\src;..\widget;..\pcre2\include;..\pcre2\src;..\jansson\include;..\jansson\src;..\lua\src;..\lua\ext;..\lua\resource;..\mbedtls\include;..\mbedtls\src;..\curl\include;..\curl\lib;..\curl\ext;..\libuv\include;..\libuv\src;..\libiconv\include;..\libiconv\lib;..\libiconv\libcharset\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <LanguageStandard_C>stdc17</LanguageStandard_C>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
@@ -74,7 +74,7 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>WIN32;_WINDOWS;NDEBUG;_CRT_SECURE_NO_WARNINGS;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;HAVE_CONFIG_H;CURL_STATICLIB;LIBMOSQUITTO_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>..\mosquitto;..\mosquitto\include;..\mosquitto\lib;..\mosquitto\libcommon;..\mosquitto\ext;..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\src;..\widget;..\pcre2\include;..\pcre2\src;..\jansson\include;..\jansson\src;..\lua\src;..\lua\ext;..\lua\resource;..\mbedtls\include;..\mbedtls\src;..\curl\include;..\curl\lib;..\curl\ext;..\libuv\include;..\libuv\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\mosquitto;..\mosquitto\include;..\mosquitto\lib;..\mosquitto\libcommon;..\mosquitto\ext;..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\src;..\widget;..\pcre2\include;..\pcre2\src;..\jansson\include;..\jansson\src;..\lua\src;..\lua\ext;..\lua\resource;..\mbedtls\include;..\mbedtls\src;..\curl\include;..\curl\lib;..\curl\ext;..\libuv\include;..\libuv\src;..\libiconv\include;..\libiconv\lib;..\libiconv\libcharset\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
       <LanguageStandard_C>stdc17</LanguageStandard_C>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
@@ -144,6 +144,9 @@
     <ClCompile Include="..\src\uartview\uv_layout.c" />
     <ClCompile Include="..\src\uartview\uv_logview.c" />
     <ClCompile Include="..\src\uartview\uv_lua.c" />
+    <ClCompile Include="..\libiconv\lib\compat.c" />
+    <ClCompile Include="..\libiconv\lib\iconv.c" />
+    <ClCompile Include="..\libiconv\libcharset\lib\localcharset.c" />
     <ClCompile Include="..\src\uartview\uv_params.c" />
     <ClCompile Include="..\src\uartview\uv_port.c" />
     <ClCompile Include="..\src\uartview\uv_send.c" />

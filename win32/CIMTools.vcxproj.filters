@@ -91,6 +91,9 @@
     <Filter Include="源文件\lua">
       <UniqueIdentifier>{5c1e7a20-3b84-4d61-9f2c-7a0b1e3d0001}</UniqueIdentifier>
     </Filter>
+    <Filter Include="源文件\libiconv">
+      <UniqueIdentifier>{b2c3d4e5-5555-4f6a-8b02-libiconv0001}</UniqueIdentifier>
+    </Filter>
     <Filter Include="头文件\lua">
       <UniqueIdentifier>{5c1e7a20-3b84-4d61-9f2c-7a0b1e3d0002}</UniqueIdentifier>
     </Filter>
@@ -626,6 +629,15 @@
     </ClCompile>
     <ClCompile Include="..\lua\src\lzio.c">
       <Filter>源文件\lua</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libiconv\lib\compat.c">
+      <Filter>源文件\libiconv</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libiconv\lib\iconv.c">
+      <Filter>源文件\libiconv</Filter>
+    </ClCompile>
+    <ClCompile Include="..\libiconv\libcharset\lib\localcharset.c">
+      <Filter>源文件\libiconv</Filter>
     </ClCompile>
   </ItemGroup>
   <ItemGroup>

@@ -7,3 +7,4 @@ curl            https://curl.se/
 libuv           https://libuv.org/
 mbedtls         https://github.com/Mbed-TLS/mbedtls
 mosquitto       https://github.com/eclipse/mosquitto
+libiconv 1.19    https://www.gnu.org/software/libiconv/

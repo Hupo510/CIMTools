@@ -136,6 +136,7 @@ INCS="-I$(win mosquitto) -I$(win mosquitto/include) -I$(win mosquitto/lib) -I$(w
 -I$(win mbedtls/include) -I$(win mbedtls/src) \
 -I$(win curl/include) -I$(win curl/lib) -I$(win curl/ext) \
 -I$(win libuv/include) -I$(win libuv/src) \
+-I$(win libiconv/include) -I$(win libiconv/lib) -I$(win libiconv/libcharset/include) \
 -I$(win widget) -I$(win src) \
 -I$(win serial) -I$(win tools/harness) -I$(win .)"
 
@@ -270,7 +271,7 @@ run_step() {
 # jansson/src/version.c 都叫 version.obj，扔在一起后编的会把先编的覆盖掉 ——
 # 症状是"源文件明明编过了，链接时却一片符号找不到"（error.c / winapi.c /
 # snprintf.c 同理）。分子目录是最省事又不会再犯的做法。
-GRP_LUA=""; GRP_UV=""; GRP_CURL=""; GRP_JSN=""; GRP_MB=""; GRP_MQ=""; GRP_MQC=""; REST_C=""
+GRP_LUA=""; GRP_UV=""; GRP_CURL=""; GRP_JSN=""; GRP_MB=""; GRP_MQ=""; GRP_MQC=""; GRP_ICONV=""; REST_C=""
 for s in $C_SRCS; do
     case "$s" in
         *lua/src/*)      GRP_LUA="$GRP_LUA $s" ;;
@@ -280,6 +281,8 @@ for s in $C_SRCS; do
         *mbedtls/src/*)  GRP_MB="$GRP_MB $s" ;;
         *mosquitto/lib/*)      GRP_MQ="$GRP_MQ $s" ;;
         *mosquitto/libcommon/*) GRP_MQC="$GRP_MQC $s" ;;
+        *libiconv/lib/*)       GRP_ICONV="$GRP_ICONV $s" ;;
+        *libiconv/libcharset/*) GRP_ICONV="$GRP_ICONV $s" ;;
         *)               REST_C="$REST_C $s" ;;
     esac
 done
@@ -307,6 +310,7 @@ build_batch "1f/4 C(mbedtls)" "_mbedtls" "/W0" "$DEFS" $GRP_MB
 build_batch "1g/4 C(mosq)" "_mosq" "/W0" "$DEFS" $GRP_MQ
 build_batch "1h/4 C(mosqcommon)" "_mosqcommon" "/W0" "$DEFS" $GRP_MQC
 build_batch "1e/4 C(lua)"  "_lua"  "/W0"  "$DEFS"  $GRP_LUA
+build_batch "1i/4 C(iconv)" "_iconv" "/W0" "$VDEFS" $GRP_ICONV
 
 if [ -n "${CPP_SRCS// /}" ]; then
     run_step "2/4 C++" cl /nologo /c /std:c++17 /EHsc /utf-8 $MP $WARN $DEFS $OPT $RT $INCS "/Fo${OBJW}\\" "/Fd${OBJW}\\vc.pdb" $CPP_SRCS
