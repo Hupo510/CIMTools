@@ -59,6 +59,13 @@ int ce_hex_parse(const char *src, uint8_t *bytes, size_t byte_cap, size_t *nbyte
 bool ce_hex_format(const uint8_t *bytes, size_t nbytes, bool upper, bool spaced,
                    char *out, size_t outcap);
 
+/* 去空白后是否像规范 Base64（有显式 = 时要求长度 4 的倍数；无 = 时要求长度 >= 8、4 的倍数且含数字或 + /）。 */
+bool ce_looks_like_base64(const char *s);
+/* Base64 解码（忽略空白，可省略末尾填充）：返回 0 成功、1 非法字符、2 长度/填充非法、3 输出溢出。 */
+int ce_base64_decode(const char *src, uint8_t *out, size_t outcap, size_t *outlen);
+/* Base64 编码（标准字母表、带 = 填充、无换行）；返回 false 表示输出缓冲区不足。 */
+bool ce_base64_encode(const uint8_t *bytes, size_t nbytes, char *out, size_t outcap);
+
 /* 渲染 iconv 解码出的 UTF-8 文本：控制字符可转义；tab/LF/CR 保留；可打印字符
  * 原样；其余不可打印字符显示「·」。*printable_out 为可打印计数，*unprintable_out
  * 标记是否出现不可打印字符。返回 false 表示输出截断。 */

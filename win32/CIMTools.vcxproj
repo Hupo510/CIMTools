@@ -183,6 +183,7 @@
     <ClCompile Include="..\src\toolview\tv_crc.c" />
     <ClCompile Include="..\src\toolview\tv_hex.c" />
     <ClCompile Include="..\src\toolview\tv_base64.c" />
+    <ClCompile Include="..\src\toolview\tv_aes.c" />
     <ClCompile Include="..\src\toolview\tv_home.c" />
     <ClCompile Include="..\src\toolview\tv_page.c" />
     <ClCompile Include="..\src\toolview\tv_ref.c" />

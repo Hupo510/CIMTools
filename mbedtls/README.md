@@ -32,7 +32,8 @@ TLS / X.509 / RSA / ECC / PSA 全套源文件与头文件，现在可以完整�
    Base64 / AES-ECB·CBC·CTR·CFB·OFB + PKCS7。它直接调 `drivers/builtin` 的底层
    实现，头文件用 `mbedtls/private/*.h`（上游内部也在用），所以在 include 前手动
    `#define MBEDTLS_ALLOW_PRIVATE_ACCESS`。Lua 侧接口与行为没变，仍见
-   `lua/api/crypto.lua` 与 `lua/ext/README.md`。
+   `lua/api/crypto.lua` 与 `lua/ext/README.md`。开发小工具里的 AES 加解密工具
+   （`src/toolview/tv_aes.c`）用同一套 `mbedtls/private/aes.h` 底层 API。
 2. **`mosquitto/lib/net_mosq.c`（MQTT over TLS）**：由 OpenSSL 适配为 mbedTLS：
    - `mbedtls_ssl_config_defaults(CLIENT, STREAM, PRESET_DEFAULT)`，版本默认允许
      TLS 1.2 / 1.3，可用 `tls_version` 限定；

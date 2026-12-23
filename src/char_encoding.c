@@ -230,6 +230,120 @@ bool ce_hex_format(const uint8_t *bytes, size_t nbytes, bool upper, bool spaced,
 }
 
 /* ------------------------------------------------------------------------ */
+/* Base64 算法                                                               */
+/* ------------------------------------------------------------------------ */
+
+static int ce_b64_value(unsigned char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+/* 去掉空白后是否像规范 Base64（自动识别用；无显式填充要求长度 >= 8 且为 4 的倍数）。 */
+bool ce_looks_like_base64(const char *s) {
+    if (!s) return false;
+    size_t len = 0;
+    int pad = 0;
+    bool pad_started = false;
+    /* 无显式 = 时只凭纯字母很容易把英文单词误判为 Base64（如 "Hello AES" 去空白
+     * 后是 8 个 Base64 字母）；此时要求出现数字或 + / 才自动识别，纯字母串交给
+     * ASCII（手动选择 Base64 输入仍可正常解码）。 */
+    bool has_marker = false;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (ce_is_space(*p)) continue;
+        if (*p == '=') {
+            pad_started = true;
+            if (++pad > 2) return false;
+            len++;
+            continue;
+        }
+        if (pad_started) return false;
+        int v = ce_b64_value(*p);
+        if (v < 0) return false;
+        if ((*p >= '0' && *p <= '9') || *p == '+' || *p == '/') has_marker = true;
+        len++;
+    }
+    if (len == 0) return false;
+    if (pad > 0) return len % 4 == 0;
+    return has_marker && len >= 8 && len % 4 == 0;
+}
+
+/* Base64 解码（忽略空白）。返回 0 成功；1 非法字符；2 长度/填充非法；3 输出溢出。 */
+int ce_base64_decode(const char *src, uint8_t *out, size_t outcap, size_t *outlen) {
+    if (outlen) *outlen = 0;
+    if (!src) return 2;
+    int quad[4];
+    int q = 0, eq_in_quad = 0;
+    size_t total = 0, n = 0;
+    bool saw_pad = false;
+    int pad_total = 0;
+
+    for (const unsigned char *p = (const unsigned char *)src; *p; p++) {
+        if (ce_is_space(*p)) continue;
+        if (*p == '=') {
+            saw_pad = true;
+            if (++pad_total > 2) return 2;
+            quad[q++] = 0;
+            eq_in_quad++;
+        } else {
+            if (saw_pad) return 2;
+            int v = ce_b64_value(*p);
+            if (v < 0) return 1;
+            quad[q++] = v;
+        }
+        total++;
+        if (q == 4) {
+            int bytes = 3 - eq_in_quad;
+            if (bytes < 1 || bytes > 3) return 2;
+            if (n + (size_t)bytes > outcap) return 3;
+            out[n++] = (uint8_t)((quad[0] << 2) | (quad[1] >> 4));
+            if (bytes >= 2) out[n++] = (uint8_t)(((quad[1] & 0xF) << 4) | (quad[2] >> 2));
+            if (bytes >= 3) out[n++] = (uint8_t)(((quad[2] & 0x3) << 6) | quad[3]);
+            q = 0;
+            eq_in_quad = 0;
+        }
+    }
+    if (total == 0) return 2;
+    if (q == 1) return 2;
+    if (q >= 2) {
+        if (saw_pad) return 2;    /* 显式填充必须凑满 4 的倍数 */
+        int bytes = q == 2 ? 1 : 2;
+        if (n + (size_t)bytes > outcap) return 3;
+        out[n++] = (uint8_t)((quad[0] << 2) | (quad[1] >> 4));
+        if (bytes >= 2) out[n++] = (uint8_t)(((quad[1] & 0xF) << 4) | 0);
+    }
+    if (outlen) *outlen = n;
+    return 0;
+}
+
+/* Base64 编码（标准字母表、带 = 填充、无换行）。返回 false 表示输出缓冲区不足。 */
+bool ce_base64_encode(const uint8_t *bytes, size_t nbytes, char *out, size_t outcap) {
+    static const char k_b64[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    if (!out || outcap == 0) return false;
+    size_t need = ((nbytes + 2) / 3) * 4;
+    if (need + 1 > outcap) {
+        out[0] = 0;
+        return false;
+    }
+    size_t o = 0;
+    for (size_t i = 0; i < nbytes; i += 3) {
+        unsigned b0 = bytes[i];
+        unsigned b1 = (i + 1 < nbytes) ? bytes[i + 1] : 0;
+        unsigned b2 = (i + 2 < nbytes) ? bytes[i + 2] : 0;
+        out[o++] = k_b64[b0 >> 2];
+        out[o++] = k_b64[((b0 & 0x03) << 4) | (b1 >> 4)];
+        out[o++] = (i + 1 < nbytes) ? k_b64[((b1 & 0x0F) << 2) | (b2 >> 6)] : '=';
+        out[o++] = (i + 2 < nbytes) ? k_b64[b2 & 0x3F] : '=';
+    }
+    out[o] = 0;
+    return true;
+}
+
+/* ------------------------------------------------------------------------ */
 /* libiconv 编解码                                                           */
 /* ------------------------------------------------------------------------ */
 

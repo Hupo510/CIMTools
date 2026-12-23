@@ -23,6 +23,7 @@ enum {
     TV_TOOL_VOLT,        /* 分压器计算器 */
     TV_TOOL_HEX,         /* HEX / ASCII 转换 */
     TV_TOOL_BASE64,      /* Base64 编解码 */
+    TV_TOOL_AES,         /* AES 加解密 */
     TV_TOOL_COUNT
 };
 
@@ -38,6 +39,7 @@ enum {
 #define TV_RES_VOLT_BG 107   /* 分压器电路图背景 PNG */
 #define TV_RES_HEX   108     /* HEX/ASCII 转换图标 PNG */
 #define TV_RES_BASE64 109    /* Base64 编解码图标 PNG */
+#define TV_RES_AES    110    /* AES 加解密图标 PNG */
 
 typedef struct tv_tool_info {
     const char *name;        /* 工具页签 / 卡片标题 */
@@ -209,6 +211,50 @@ typedef struct tv_b64_state {
     cui_hex_selection hex_sel;       /* Hex（cui_hex_view）模式选区 */
 } tv_b64_state;
 
+/* ---- AES 加解密工具（tv_aes.c） ---------------------------------------- */
+#define TV_AES_KEY_HEX_CAP 128
+#define TV_AES_IV_HEX_CAP  64
+#define TV_AES_INPUT_CAP   (16 * 1024)
+#define TV_AES_BYTES_CAP   (TV_AES_INPUT_CAP * 2 + 64)     /* 输入解析/按编码编码后的字节 */
+#define TV_AES_CIPHER_CAP  (TV_AES_BYTES_CAP + 32)         /* PKCS7 最多补一块 */
+#define TV_AES_TEXT_CAP    (TV_AES_CIPHER_CAP * 2 + 16)    /* iconv 解码 UTF-8 */
+#define TV_AES_OUTPUT_CAP  (TV_AES_CIPHER_CAP * 3 + 1)     /* HEX 带空格（每字节 3 字符） */
+
+typedef struct tv_aes_state {
+    bool inited;
+    int op;                  /* 0 加密、1 解密 */
+    int mode;                /* 0 CBC、1 ECB、2 CTR、3 CFB、4 OFB */
+    bool padding;            /* PKCS7 填充（仅 CBC/ECB 块模式有效，默认开） */
+    int in_mode;             /* 0 自动、1 ASCII、2 Hex、3 Base64 */
+    int out_mode;            /* 0 自动、1 ASCII、2 Hex（cui_hex_view）、3 Base64 */
+    int encoding;            /* 字符编码索引（共享 char_encoding，默认 UTF-8） */
+    bool upper;              /* HEX 输出大写（默认开） */
+    bool spaced;             /* HEX 输出带空格（默认开） */
+    bool escape;             /* 控制字符显示为转义符（默认关） */
+    int resolved_in;         /* 1 ASCII、2 Hex、3 Base64 */
+    int resolved_out;        /* 1 ASCII、2 Hex（cui_hex_view）、3 Base64 */
+    char key_hex[TV_AES_KEY_HEX_CAP];   /* 密钥 HEX（16/24/32 字节） */
+    char iv_hex[TV_AES_IV_HEX_CAP];     /* IV HEX（16 字节，ECB 不使用） */
+    char input[TV_AES_INPUT_CAP];
+    uint8_t bytes[TV_AES_BYTES_CAP];    /* 输入按格式解析出的字节 */
+    size_t nbytes;
+    uint8_t work[TV_AES_BYTES_CAP + 16];/* 填充分组缓冲 */
+    uint8_t cipher[TV_AES_CIPHER_CAP];  /* 加密/解密结果字节 */
+    size_t cipher_len;
+    bool has_result;
+    char text[TV_AES_TEXT_CAP];         /* 按编码解码出的 UTF-8 文本 */
+    size_t text_len;
+    char output[TV_AES_OUTPUT_CAP];     /* ASCII/Base64 文本；Hex 视图时保留 HEX 供复制 */
+    char in_label[80];                  /* 当前输入格式标注 */
+    char out_label[80];                 /* 当前输出显示标注 */
+    char param_status[192];             /* 密钥/IV/模式 状态或错误 */
+    bool param_err;
+    char in_status[192];
+    char out_status[256];
+    bool in_err, out_err;
+    cui_hex_selection hex_sel;
+} tv_aes_state;
+
 #define TV_MATCH_MAX 192
 
 typedef struct tv_match {
@@ -258,6 +304,7 @@ struct tv_page {
     tv_vol_state vol;
     tv_hex_state hex;
     tv_b64_state b64;
+    tv_aes_state aes;
 };
 
 /* ---- tv_page.c ---------------------------------------------------------- */
@@ -291,5 +338,8 @@ void tv_hex_draw(cui_ctx *ui, tv_page *p);
 
 /* ---- tv_base64.c -------------------------------------------------------- */
 void tv_base64_draw(cui_ctx *ui, tv_page *p);
+
+/* ---- tv_aes.c ----------------------------------------------------------- */
+void tv_aes_draw(cui_ctx *ui, tv_page *p);
 
 #endif /* CIMTOOLS_TOOLVIEW_INTERNAL_H */

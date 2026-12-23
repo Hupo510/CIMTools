@@ -32,7 +32,7 @@
 
 LUA_PACK RCDATA "lua.pak"
 
-// 三、开发小工具图标（RCDATA 101..109）
+// 三、开发小工具图标（RCDATA 101..110）
 //
 //   由 tktools 各脚本里的 ICON（b85 编码 PNG）还原出的 PNG 原图，放在
 //   assets/images/ 下。运行时 src/toolview/tv_page.c 用 FindResourceW /
@@ -41,11 +41,12 @@ LUA_PACK RCDATA "lua.pak"
 //
 //   101 ASCII表  · 102 标准电容表 · 103 CRC计算器
 //   104 标准电阻表 · 105 时间戳转换 · 106 分压器计算器 · 108 HEX/ASCII转换
-//   109 Base64编解码
+//   109 Base64编解码 · 110 AES加解密
 //   108：HEX/ASCII 转换图标（Hex-ASCII.png，64×64 RGBA，透明底；
 //   蓝底 0x41 + 青色 A + 双向箭头）。
 //   109：Base64 编解码图标（Base64-v2.png，64×64 RGBA，透明底；
 //   蓝色 Base64 底牌 + 右上/左下蓝绿箭头）。
+//   110：AES 加解密图标（AES.png，64×64 RGBA，透明底；蓝色 AES 锁 + 双向箭头）。
 101 RCDATA "images\\tool_ascii.png"
 102 RCDATA "images\\tool_cond.png"
 103 RCDATA "images\\tool_crc.png"
@@ -56,3 +57,4 @@ LUA_PACK RCDATA "lua.pak"
 107 RCDATA "images\\tool_voltage_bg.png"
 108 RCDATA "images\\tool_hex.png"
 109 RCDATA "images\\tool_base64.png"
+110 RCDATA "images\\tool_aes.png"
