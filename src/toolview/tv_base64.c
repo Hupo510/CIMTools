@@ -271,7 +271,8 @@ void tv_base64_draw(cui_ctx *ui, tv_page *p) {
     int r_in = 0;
 
     cui_scroll(ui, .id = "tv.b64.scroll", .width = CUI_FILL, .height = CUI_FILL) {
-        cui_column(ui, .width = CUI_FILL, .height = CUI_FIT,
+        /* 高度 CUI_FILL：滚动区只有这一个子项时会被撑到视口高，内部两张卡片按 GROW 均分剩余高度 */
+        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL,
                    .pad_left = 16, .pad_right = 16, .pad_top = 12, .pad_bottom = 16, .gap = 12) {
 
             /* 选项 + 字符编码（同一行：选项靠左，编码选择靠右） */
@@ -288,7 +289,7 @@ void tv_base64_draw(cui_ctx *ui, tv_page *p) {
             }
 
             /* 输入区 */
-            cui_box(ui, .width = CUI_FILL, .height = CUI_FIT, .radius = 10.0f, .border = 1,
+            cui_box(ui, .width = CUI_FILL, .height = CUI_GROW(1), .min_height = 220.0f, .radius = 10.0f, .border = 1,
                     .border_color = CUI_COLOR_BORDER, .pad = 12, .gap = 8) {
                 cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8,
                         .align = CUI_ALIGN_CENTER) {
@@ -321,7 +322,7 @@ void tv_base64_draw(cui_ctx *ui, tv_page *p) {
                 }
                 r_in = cui_textarea(ui, "tv.b64.input", st->input, sizeof st->input,
                                     .placeholder = "在此输入 ASCII 文本、HEX 字节串或 Base64（自动忽略空白）",
-                                    .height = 140.0f, .font = CUI_FONT_MONO, .width = CUI_FILL);
+                                    .height = -1.0f, .min_height = 130.0f, .font = CUI_FONT_MONO, .width = CUI_FILL);
                 if (r_in & CUI_CHANGED) rerun = true;
                 tv_b64_status_line(ui, st->in_status,
                                    st->in_err ? CUI_COLOR_DANGER : CUI_COLOR_TEXT_SECONDARY);
@@ -352,7 +353,7 @@ void tv_base64_draw(cui_ctx *ui, tv_page *p) {
             if (rerun) tv_b64_run(st);
 
             /* 输出区 */
-            cui_box(ui, .width = CUI_FILL, .height = CUI_FIT, .radius = 10.0f, .border = 1,
+            cui_box(ui, .width = CUI_FILL, .height = CUI_GROW(1), .min_height = 220.0f, .radius = 10.0f, .border = 1,
                     .border_color = CUI_COLOR_BORDER, .pad = 12, .gap = 8) {
                 cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8,
                         .align = CUI_ALIGN_CENTER) {
@@ -385,7 +386,7 @@ void tv_base64_draw(cui_ctx *ui, tv_page *p) {
                 if (rerun) tv_b64_run(st);
                 if (st->resolved_out == 2) {
                     if (st->has_bytes && st->nbytes > 0) {
-                        cui_box(ui, .width = CUI_FILL, .height = CUI_PX(300.0f),
+                        cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .min_height = 130.0f,
                                 .radius = 8.0f, .border = 1,
                                 .border_color = CUI_COLOR_BORDER,
                                 .bg = CUI_COLOR_SURFACE_MUTED, .clip = true) {
@@ -394,7 +395,7 @@ void tv_base64_draw(cui_ctx *ui, tv_page *p) {
                                          .size = 12.0f, .base = 0);
                         }
                     } else {
-                        cui_box(ui, .width = CUI_FILL, .height = CUI_PX(300.0f),
+                        cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .min_height = 130.0f,
                                 .radius = 8.0f, .border = 1,
                                 .border_color = CUI_COLOR_BORDER,
                                 .bg = CUI_COLOR_SURFACE_MUTED) {
@@ -408,7 +409,7 @@ void tv_base64_draw(cui_ctx *ui, tv_page *p) {
                 } else {
                     (void)cui_textarea(ui, "tv.b64.output", st->output, sizeof st->output,
                                        .placeholder = "转换结果将显示在这里…",
-                                       .height = 160.0f, .read_only = true,
+                                       .height = -1.0f, .min_height = 130.0f, .read_only = true,
                                        .font = CUI_FONT_MONO, .width = CUI_FILL);
                 }
                 tv_b64_status_line(ui, st->out_status,

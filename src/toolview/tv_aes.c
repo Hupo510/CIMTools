@@ -473,7 +473,8 @@ void tv_aes_draw(cui_ctx *ui, tv_page *p) {
     int r_in = 0, r_key = 0, r_iv = 0;
 
     cui_scroll(ui, .id = "tv.aes.scroll", .width = CUI_FILL, .height = CUI_FILL) {
-        cui_column(ui, .width = CUI_FILL, .height = CUI_FIT,
+        /* 高度 CUI_FILL：滚动区只有这一个子项时会被撑到视口高，内部两张卡片按 GROW 均分剩余高度 */
+        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL,
                    .pad_left = 16, .pad_right = 16, .pad_top = 12, .pad_bottom = 16, .gap = 12) {
 
             /* ---- AES 参数卡片 ---- */
@@ -559,7 +560,7 @@ void tv_aes_draw(cui_ctx *ui, tv_page *p) {
             }
 
             /* ---- 输入区 ---- */
-            cui_box(ui, .width = CUI_FILL, .height = CUI_FIT, .radius = 10.0f, .border = 1,
+            cui_box(ui, .width = CUI_FILL, .height = CUI_GROW(1), .min_height = 220.0f, .radius = 10.0f, .border = 1,
                     .border_color = CUI_COLOR_BORDER, .pad = 12, .gap = 8) {
                 cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8,
                         .align = CUI_ALIGN_CENTER) {
@@ -592,7 +593,7 @@ void tv_aes_draw(cui_ctx *ui, tv_page *p) {
                 }
                 r_in = cui_textarea(ui, "tv.aes.input", st->input, sizeof st->input,
                                     .placeholder = "在此输入明文 / 密文：ASCII 文本、HEX 字节串或 Base64（自动忽略空白）",
-                                    .height = 130.0f, .font = CUI_FONT_MONO, .width = CUI_FILL);
+                                    .height = -1.0f, .min_height = 130.0f, .font = CUI_FONT_MONO, .width = CUI_FILL);
                 if (r_in & CUI_CHANGED) rerun = true;
                 tv_aes_status_line(ui, st->in_status,
                                    st->in_err ? CUI_COLOR_DANGER : CUI_COLOR_TEXT_SECONDARY);
@@ -623,7 +624,7 @@ void tv_aes_draw(cui_ctx *ui, tv_page *p) {
             if (rerun) tv_aes_run(st);
 
             /* ---- 输出区 ---- */
-            cui_box(ui, .width = CUI_FILL, .height = CUI_FIT, .radius = 10.0f, .border = 1,
+            cui_box(ui, .width = CUI_FILL, .height = CUI_GROW(1), .min_height = 220.0f, .radius = 10.0f, .border = 1,
                     .border_color = CUI_COLOR_BORDER, .pad = 12, .gap = 8) {
                 cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8,
                         .align = CUI_ALIGN_CENTER) {
@@ -656,7 +657,7 @@ void tv_aes_draw(cui_ctx *ui, tv_page *p) {
                 if (rerun) tv_aes_run(st);
                 if (st->resolved_out == 2) {
                     if (st->has_result && st->cipher_len > 0) {
-                        cui_box(ui, .width = CUI_FILL, .height = CUI_PX(300.0f),
+                        cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .min_height = 130.0f,
                                 .radius = 8.0f, .border = 1,
                                 .border_color = CUI_COLOR_BORDER,
                                 .bg = CUI_COLOR_SURFACE_MUTED, .clip = true) {
@@ -665,7 +666,7 @@ void tv_aes_draw(cui_ctx *ui, tv_page *p) {
                                          .size = 12.0f, .base = 0);
                         }
                     } else {
-                        cui_box(ui, .width = CUI_FILL, .height = CUI_PX(300.0f),
+                        cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .min_height = 130.0f,
                                 .radius = 8.0f, .border = 1,
                                 .border_color = CUI_COLOR_BORDER,
                                 .bg = CUI_COLOR_SURFACE_MUTED) {
@@ -679,7 +680,7 @@ void tv_aes_draw(cui_ctx *ui, tv_page *p) {
                 } else {
                     (void)cui_textarea(ui, "tv.aes.output", st->output, sizeof st->output,
                                        .placeholder = "加解密结果将显示在这里…",
-                                       .height = 140.0f, .read_only = true,
+                                       .height = -1.0f, .min_height = 130.0f, .read_only = true,
                                        .font = CUI_FONT_MONO, .width = CUI_FILL);
                 }
                 tv_aes_status_line(ui, st->out_status,

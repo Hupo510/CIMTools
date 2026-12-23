@@ -1209,6 +1209,13 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   + `SizeofResource` + `LoadResource` + `LockResource`，调用 `cui__png_decode` 得 RGBA 后
   `cui_image_create` 缓存 9 张图标纹理（另加 107 分压器电路背景），销毁时 `cui_image_destroy`。
   **注意 `RT_RCDATA` 宏在宽字符 API 下需包 `MAKEINTRESOURCEW`，否则 C4133 警告**。
+- HEX/ASCII、Base64、AES 三个工具的输入/输出区自适应高度：外层 `cui_scroll` 的唯一子列
+  用 `.height = CUI_FILL`（CUI 滚动列对唯一 GROW 子项取 `max(pref_h, 视口内高)`，内容超出时
+  仍按自然高滚动）；输入卡片与输出卡片均 `.height = CUI_GROW(1), .min_height = 220`，按 1:1
+  均分剩余高度；卡片内文本域 `.height = -1.0f, .min_height = 130.0f`（CUI 多行输入负高度填满
+  父列剩余空间，下限 130），Hex 输出的 `cui_hex_view` 外层容器 `.height = CUI_FILL,
+  .min_height = 130`、视图 `.height = -1.0f` 随卡片伸缩。窗口变高时两区等比例增高填满窗口，
+  窗口变矮到最小高度以下时整页恢复滚动，控件不被压扁。
 - 工具实现（全部 C + CUI，数据来自 Python 原项目）：
   - ASCII表（`tv_ref.c` / `tv_tables.c`）：0..255 全表（十进制/OCT/HEX/二进制/字符/HTML 代码/
     转义或实体/描述），顶部 `cui_input` 可按字符、缩写、十六进制、描述过滤；`cui_table` 固定高度
@@ -1329,7 +1336,9 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   右侧同高结果面板（34/101 组表内滚动、点击行应用第 3 / 34 组联动 R1/R2）、Vin=5V 失焦
   触发计算 Vout=2.5V / 1.25mW、Vout=2.5V 失焦触发 Vout 匹配 101 组、Enter 触发 R1/R2 匹配；
   Vin 输入框 `3.3V` / `12` 居中显示、长文本溢出时收缩为起点滚动裁剪在框内；工具首页定宽卡片
-  1280 宽 4+4+1、1600 宽 5+4、900 宽 2×4+1 且每行居中；HEX/ASCII：`48 65 6C 6C 6F`→`Hello`
+  1280 宽 4+4+1、1600 宽 5+4、900 宽 2×4+1 且每行居中；自适应高度：Base64 900 高两输入域各
+  243 高、AES 900 高各 154 高（对称等分）、HEX 启动 1080 高各 302 高、900→1100 实时拉伸后
+  各 302 高，AES 700 高时两卡片保持 220 最小高且页面出现滚动；HEX/ASCII：`48 65 6C 6C 6F`→`Hello`
   （共 5 字节，可打印 5 个）、`Hello`→`48 65 6C 6C 6F`（大写带空格）、取消大写+空格→`48656c6c6f`、
   默认 UTF-8 下 `E4 B8 AD E6 96 87`→`中文`（6 字节可打印 2 个）、`D6 D0 CE C4` 报「按 UTF-8 解码
   失败：输入含无效的 UTF-8 字节序列」、切 GBK 后 `D6 D0 CE C4`→`中文`（4 字节可打印 2 个）、
