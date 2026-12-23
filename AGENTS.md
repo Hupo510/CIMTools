@@ -73,6 +73,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `serial/` | Windows SetupAPI 串口枚举、重叠 I/O 读写、设备通知 |
 | `cui/` | CUI 框架、Win32 平台、DirectWrite、示例和组件参考。**`cui/src` 是按需裁剪的**：`vcxproj` 只列用到的组件，用到新产品（例如 `cui_code_editor` 要 `cui_editor.c`、它依赖的语法表在 `cui_code.c`；`cui_tree_table` 要 `cui_treetable.c`，它建在数据网格上，所以还要 `cui_grid.c`）时，两处都得手动加进 `ClCompile`，否则 `--check` 单个文件能过、链接时才报 `LNK2019` |
 | `pcre2/` | 静态 PCRE2 源码 |
+| `libiconv/` | **GNU libiconv 1.19 静态源码**（LGPL-2.1，`Licenses.txt` 已登记）。仅移植库本体：`lib/iconv.c`（编码表/别名/转换循环）、`lib/compat.c`、`libcharset/lib/localcharset.c`（Windows 走 `GetACP`/`GetOEMCP`）及 `lib/*.h|*.def` 表（281 个）。`include/iconv.h` 由 `iconv.h.build.in` 填值生成（`HAVE_VISIBILITY=0`、`DLL_VARIABLE` 空、`ICONV_CONST` 空、`USE_MBSTATE_T=1`、`BROKEN_WCHAR_H=0`、`EILSEQ=42`）；`lib/config.h` 为手工 MSVC 配置（`WORDS_LITTLEENDIAN=1`、`ENABLE_EXTRA=0`、`ICONV_CONST` 空、`HAVE_MBRTOWC/WCRTOMB/MBSINIT=1`、`USE_DOS` 由 `_MSC_VER` 自动开）。唯一上游源改动：`localcharset.c` 的 `<config.h>` → `"config.h"` + `libcharset/lib/config.h` 转发头，避免与 `mosquitto/config.h` 争抢 include 路径。构建：`vcxproj`/`build_app.sh` 追加 include 目录（`libiconv/include`、`libiconv/lib`、`libiconv/libcharset/include`），3 个 `.c` 显式列在工程，脚本归 `1i/4 C(iconv)` `/W0`、obj 子目录 `_iconv`；详见 `libiconv/README.md` |
 | `jansson/` | 静态 Jansson 2.15.1 源码；`include/` 放公开头与 MSVC 配置头，`src/` 放内部实现 |
 | `mbedtls/` | **Mbed TLS 4.3.0 源码**（算法来自其 TF-PSA-Crypto 1.3.0 子模块）。最初只给 `crypto` 扩展拷了 8 个算法文件；加入 MQTT over TLS 后从 `D:/Hupo/CUI-Serial/mbedtls-4.3.0` 补齐了 TLS / X.509 / RSA / ECC / PSA 全套（`src/` 共 109 个 `.c` + 完整公开/私有头），`include/psa/crypto_config.h` 已恢复上游完整默认配置（116 项全开）。`lua_crypto.c` 仍用 `mbedtls/private/` 头；`mosquitto/lib/net_mosq.c` 用 mbedTLS 实现 TLS 1.2/1.3 客户端（`psa_crypto_init`、证书链 + 主机名校验、系统证书库 / `ca_file` / `ca_path`、客户端证书、`insecure`/`verify` 开关）。编译：`..\mbedtls\src\*.c` 通配 `/W0`、obj 子目录 `$(IntDir)mbedtls\`（`build_app.sh` 为 `1f/4 C(mbedtls)`）。详见 `mbedtls/README.md` |
 | `mosquitto/` | **从 Mosquitto 2.1.4 移植的 MQTT 客户端库**（只客户端+`libcommon`，去掉 broker/WebSocket/SOCKS/SRV/OpenSSL；TLS 改接 `mbedtls/`，`random_common` 改 `BCryptGenRandom`）。`include/` 是对外头、`lib/` 客户端核心、`config.h` 本工程配置、`ext/mqttx.c/.h` 是 **libuv 后台线程封装**（一个 client 一个线程 + uv_async 作业队列 + 每会话 uv_poll/uv_timer 200 ms 驱动 mosquitto 非阻塞 socket 与 mbedTLS 握手，事件经线程安全队列回前台 `mqttx_client_pump`；回调只在后台线程调 mosquitto，Lua/UI 只在前台线程）。`net__try_connect_tcp` 非阻塞连接改为多地址并发探测（解决 `localhost` 先解析出 `::1`、服务只监听 IPv4 时连不上的问题）。构建：`vcxproj` / `build_app.sh` include 路径放最前（优先于 `pcre2/src/config.h`）、`/DLIBMOSQUITTO_STATIC`、通配 `lib/*.c`、`libcommon/*.c`、`ext/*.c`（前两组 obj 分目录），链接用 `build/obj/app/link.rsp` 响应文件避开 32K 命令行上限。详见 `mosquitto/README.md` |
@@ -1252,16 +1253,22 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
     相对误差（%，`|实际−目标|/目标×100`），存储 `match_target` / `match_rl` / `match_rl_used`
     供误差重算；点击结果行或「下一组」应用该组（同一帧若刚重算则忽略行点击以免错位）。
   - HEX/ASCII 转换（`tv_hex.c`，`TV_TOOL_HEX`，资源 108，名「HEX/ASCII转换」；仿
-    `NoteSerial/frontend/Hex_Ascii/hex_ascii.html`）：模式分段控件（智能识别 / HEX → ASCII /
-    ASCII → HEX）+ 当前模式标签；选项 `HEX 输出大写`（默认开）、`HEX 输出带空格`（默认开）、
-    `控制字符显示为转义符`（默认关）；输入区（`cui_textarea` 8 KiB、清空、粘贴）与输出区
-    （只读 `cui_textarea` 24 KiB、复制结果），输入/模式/选项变化即时重算（在画输出区前完成）；
-    状态行与 HTML 一致。算法：auto 去空白后非空、偶数长度且全为 0-9a-fA-F 判为 HEX；HEX→ASCII
-    奇数长度/非 HEX 字符两类错误与提示语、0x09/0a/0d 保留真实字符、0x20..0x7e 原样、0x80..0xff
-    按对应码点 UTF-8 输出、其余非打印显示「·」，转义模式 00/07/08/09/0a/0b/0c/0d → `\0 \a \b
-    \t \n \v \f \r` 且不计可打印；ASCII→HEX 按 JS 规则码点 <=0xFF 取单字节、>0xFF 按 UTF-8
-    拆多字节；输出大写/空格由选项控制；状态行「共 N 字节，可打印 M 个。」及非打印提示/错误提示。
-- 验证：Release 3,649,536 字节、`--harness` 构建 0 错误（仅 11 条既有 pcre2 警告）；
+    `NoteSerial/frontend/Hex_Ascii/hex_ascii.html`；字符编码转换依赖 `libiconv 1.19`）：
+    模式分段控件（智能识别 / HEX → ASCII / ASCII → HEX）+ 当前模式标签；选项行左侧三个复选框
+    `HEX 输出大写`（默认开）、`HEX 输出带空格`（默认开）、`控制字符显示为转义符`（默认关），
+    同一行右侧居右 `字符编码：` + `cui_select`（13 项：UTF-8 默认、GBK、GB18030、GB2312、BIG5、
+    Shift_JIS、EUC-JP、EUC-KR、ISO-8859-1、Windows-1252(CP1252)、UTF-16LE、UTF-16BE、ASCII，
+    不再显示编码说明文字）；输入区（`cui_textarea` 8 KiB、清空、粘贴）与输出区（只读
+    `cui_textarea` 24 KiB、复制结果），输入/模式/编码/选项变化即时重算（在画输出区前完成）；
+    状态行错误/成功配色。算法：auto 去空白后非空、偶数长度且全为 0-9a-fA-F 判为 HEX；HEX→ASCII
+    先校验解析字节（奇数长度/非 HEX 字符两类错误 + 输入提示），再用
+    `iconv_open("UTF-8", encoding)` 解码到 `st->decoded`（EILSEQ/EINVAL 报「按 X 解码失败：输入含
+    无效的 X 字节序列」），再按码点渲染：转义模式 00/07/08/09/0a/0b/0c/0d → `\0 \a \b \t \n
+    \v \f \r` 且计不可打印；0x09/0a/0d 保留真实字符；>=0x20 且非 0x7F/C1 控制输出 UTF-8 并计
+    可打印字符；其余输出「·」并标不可打印；状态「共 N 字节，可打印 M 个。」（有不可打印时追加
+    提示）；ASCII→HEX 用 `iconv_open(encoding, "UTF-8")` 流式编码并输出 HEX（大/小写与空格由选项
+    控制；无法表示字符/溢出/无效编码报错，输出清空），状态「共 N 字节。」。
+- 验证：Release 4,583,424 字节、`--harness` 构建 0 错误（仅 11 条既有 pcre2 警告）；
   harness 截图核对首页 7 卡片（1280 宽 4+3 居中、新 HEX 图标透明底正常）、ASCII 表、电容表、电阻表 6 列合并单元格
   对照表（E6/E12/E24/E48/E96/E192 对齐）、CRC 下拉标签含多项式公式、CRC-16/MODBUS 计算
   （`123456789` → `4B37`）、HEX 模式；时间戳 1700000000123 ms → `2023-11-15 06:13:20.123`
@@ -1273,9 +1280,13 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   Vin 输入框 `3.3V` / `12` 居中显示、长文本溢出时收缩为起点滚动裁剪在框内；工具首页定宽卡片
   1280 宽 4+3、1600 宽 5+2、900 宽 2×3+1 且每行居中；HEX/ASCII：`48 65 6C 6C 6F`→`Hello`
   （共 5 字节，可打印 5 个）、`Hello`→`48 65 6C 6C 6F`（大写带空格）、取消大写+空格→`48656c6c6f`、
-  `41 09 0A 42 00 FF` 开转义→`A\t\nB\0ÿ`（6 字节可打印 3）、`12 34`→`·4`（2 字节可打印 1）、
-  手动 HEX→ASCII `123` 报奇数长度错误、`12GG` 报非 HEX 错误、中文→`E4 B8 AD E6 96 87`（6 字节）、
-  清空重置、复制结果到剪贴板验证为 `48 65 6C 6C 6F`。
+  默认 UTF-8 下 `E4 B8 AD E6 96 87`→`中文`（6 字节可打印 2 个）、`D6 D0 CE C4` 报「按 UTF-8 解码
+  失败：输入含无效的 UTF-8 字节序列」、切 GBK 后 `D6 D0 CE C4`→`中文`（4 字节可打印 2 个）、
+  GBK 下粘贴 `中文`→`D6 D0 CE C4`（4 字节）、GBK 下含 emoji 报「按 GBK 编码失败：输入含无法用 GBK
+  表示的字符」、UTF-8 中文→`E4 B8 AD E6 96 87`、CP1252 `E9`→`é`（1 字节可打印 1 个）、
+  `41 09 0A 42 00 C3 BF` 开转义→`A\t\nB\0ÿ`（7 字节可打印 3）、`12 34`→`·4`（2 字节可打印 1）、
+  手动 HEX→ASCII `123` 报奇数长度错误、`12GG` 报非 HEX 错误、清空重置；编码选择框已移至选项行
+  右侧居右且与复选框同行。
 
 ### 配置与 JSON 持久化
 
@@ -1511,6 +1522,7 @@ Jansson 的 `jansson/include`、`jansson/src` 也在头文件搜索路径中，�
 | `1c/4 C(curl)` | `curl/lib` | `/W0` | `_curl` |
 | `1d/4 C(jsn)` | `jansson/src` | `/W0` | `_jsn` |
 | `1e/4 C(lua)` | `lua/src`（`C4701` 三十条全在 `lvm.c`，`C4310` 在 `lcode.c`） | `/W0` | `_lua` |
+| `1i/4 C(iconv)` | `libiconv/lib` + `libiconv/libcharset/lib`（GNU libiconv 1.19） | `/W0` | `_iconv` |
 | `2b/4 rc` | `assets/app.rc` → `$(IntDir)res/app.res`，链接时一起喂给 `link` | — | `res` |
 
 `.rc` 里的路径相对 **`.rc` 文件所在目录**解析（`icons\\icon.ico` → `assets/icons/icon.ico`），

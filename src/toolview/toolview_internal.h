@@ -163,11 +163,13 @@ typedef struct tv_time_state {
 typedef struct tv_hex_state {
     bool inited;
     int mode;                /* 0 = 智能识别，1 = HEX→ASCII，2 = ASCII→HEX */
+    int encoding;            /* 字符编码索引（0 = UTF-8 默认，见 tv_hex.c k_encs） */
     bool upper;              /* HEX 输出大写（默认开） */
     bool spaced;             /* HEX 输出带空格（默认开） */
     bool escape;             /* 控制字符显示为转义符（默认关） */
     char input[TV_HEX_INPUT_CAP];
     char output[TV_HEX_OUTPUT_CAP];
+    char decoded[TV_HEX_OUTPUT_CAP];  /* HEX 字节经 libiconv 解码出的 UTF-8 文本 */
     char mode_label[64];     /* 当前模式徽标 */
     char in_status[192];
     char out_status[256];

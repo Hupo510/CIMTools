@@ -1,21 +1,51 @@
 /* ============================================================================
  *  tv_hex.c —— HEX / ASCII 互转（仿 NoteSerial/frontend/Hex_Ascii/hex_ascii.html）
  * ----------------------------------------------------------------------------
- *  · 模式：智能识别 / HEX → ASCII / ASCII → HEX；输入、模式或选项变化即时重算。
+ *  · 模式：智能识别 / HEX → ASCII / ASCII → HEX；输入、模式、编码或选项变化即时重算。
+ *  · 字符编码（libiconv 1.19，默认 UTF-8）：HEX→ASCII 时把字节按所选编码解码为
+ *    UTF-8 文本显示；ASCII→HEX 时把输入 UTF-8 文本按所选编码编码成字节再转 HEX。
+ *    可选 UTF-8 / GBK / GB18030 / GB2312 / BIG5 / SHIFT_JIS / EUC-JP / EUC-KR /
+ *    ISO-8859-1 / CP1252 / UTF-16LE / UTF-16BE / ASCII。
  *  · 自动识别：去掉空白后非空、偶数长度且全为 0-9 a-f A-F 视为 HEX，否则 ASCII。
- *  · HEX → ASCII：字节 0x09/0x0a/0x0d 保留为真实字符；可打印字节 0x20..0x7e
- *    原样显示（0x80..0xff 按对应 Unicode 码点 UTF-8 输出）；其余显示为「·」；
- *    勾选「控制字符显示为转义符」时 0x00/07/08/09/0a/0b/0c/0d 显示 \0 \a \b
- *    \t \n \v \f \r（且不计入可打印数）。错误：奇数长度 / 非 HEX 字符。
- *  · ASCII → HEX：按原 JS 规则逐码点：码点 <= 0xFF 输出单字节，> 0xFF 按 UTF-8
- *    拆成多字节；输出可选大写与小写、带空格或不带空格。
- *  · 界面：模式分段控件 + 三个选项 + 输入区（清空/粘贴）+ 输出区（复制结果），
- *    状态行与 HTML 一致；纯算法集中在本文件前部，便于自测。
+ *  · HEX → ASCII：先按所选编码解码；输出时 0x09/0x0a/0x0d 保留真实字符，可打印
+ *    字符原样显示，其余控制/不可打印字符显示为「·」；勾选「控制字符显示为转义符」时
+ *    U+0000/07/08/09/0a/0b/0c/0d 显示 \0 \a \b \t \n \v \f \r（不计可打印）。
+ *    错误：奇数长度 / 非 HEX 字符 / 该编码下无效字节序列。
+ *  · ASCII → HEX：输出大写/小写、带空格/不带空格由选项控制；输入含所选编码无法
+ *    表示的字符时报错。纯算法集中在本文件前部，便于自测。
  * ==========================================================================*/
 #include "toolview_internal.h"
 
+#include <errno.h>
+#include <iconv.h>
 #include <stdio.h>
 #include <string.h>
+
+/* ------------------------------------------------------------------------ */
+/* 可选字符编码（iconv 名称）                                                */
+/* ------------------------------------------------------------------------ */
+
+typedef struct tv_hex_enc {
+    const char *label;       /* 下拉显示名 */
+    const char *iconv_name;  /* libiconv 编码名 */
+} tv_hex_enc;
+
+#define TV_HEX_ENC_COUNT 13
+static const tv_hex_enc k_encs[TV_HEX_ENC_COUNT] = {
+    { "UTF-8（默认）", "UTF-8" },
+    { "GBK",          "GBK" },
+    { "GB18030",      "GB18030" },
+    { "GB2312",       "GB2312" },
+    { "BIG5",         "BIG5" },
+    { "Shift_JIS",    "SHIFT_JIS" },
+    { "EUC-JP",       "EUC-JP" },
+    { "EUC-KR",       "EUC-KR" },
+    { "ISO-8859-1",   "ISO-8859-1" },
+    { "Windows-1252", "CP1252" },
+    { "UTF-16LE",     "UTF-16LE" },
+    { "UTF-16BE",     "UTF-16BE" },
+    { "ASCII",        "ASCII" },
+};
 
 /* ------------------------------------------------------------------------ */
 /* 输出缓冲（截断保护）                                                      */
@@ -25,12 +55,15 @@ typedef struct tv_hex_out {
     char *buf;
     size_t cap;
     size_t len;
+    bool overflow;
 } tv_hex_out;
 
 static void tv_hex_out_ch(tv_hex_out *o, char c) {
     if (o->len + 1 < o->cap) {
         o->buf[o->len++] = c;
         o->buf[o->len] = 0;
+    } else {
+        o->overflow = true;
     }
 }
 
@@ -95,11 +128,8 @@ static bool tv_hex_is_blank(const char *s) {
     return true;
 }
 
-/* HEX 文本 → ASCII 文本。
- * 返回 0 成功；1 奇数长度错误；2 含非 HEX 字符错误。
- * 成功时 *total_out 为字节数，*printable_out 为可打印数。 */
-static int tv_hex_h2a(const char *src, bool escape, char *out, size_t outcap,
-                      int *total_out, int *printable_out) {
+/* 校验并解析 HEX 文本为字节。返回 0 成功；1 奇数长度；2 含非 HEX 字符。 */
+static int tv_hex_parse(const char *src, unsigned char *bytes, size_t byte_cap, size_t *nbytes) {
     size_t compact = 0;
     bool bad = false;
     for (const unsigned char *p = (const unsigned char *)src; *p; p++) {
@@ -107,18 +137,9 @@ static int tv_hex_h2a(const char *src, bool escape, char *out, size_t outcap,
         compact++;
         if (!tv_hex_is_hex(*p)) bad = true;
     }
-    if (compact % 2 != 0) {
-        if (out && outcap) out[0] = 0;
-        return 1;
-    }
-    if (bad || compact == 0) {
-        if (out && outcap) out[0] = 0;
-        return 2;
-    }
-
-    tv_hex_out o = { out, outcap, 0 };
-    if (outcap) out[0] = 0;
-    int total = 0, printable = 0;
+    if (compact % 2 != 0) return 1;
+    if (bad || compact == 0) return 2;
+    size_t n = 0;
     int hi = -1;
     for (const unsigned char *p = (const unsigned char *)src; *p; p++) {
         if (tv_hex_space(*p)) continue;
@@ -127,73 +148,76 @@ static int tv_hex_h2a(const char *src, bool escape, char *out, size_t outcap,
             hi = d;
             continue;
         }
-        unsigned b = (unsigned)((hi << 4) | d);
+        if (n < byte_cap) bytes[n++] = (unsigned char)((hi << 4) | d);
         hi = -1;
-        total++;
-        if (escape) {
-            const char *esc = NULL;
-            switch (b) {
-                case 0x00: esc = "\\0"; break;
-                case 0x07: esc = "\\a"; break;
-                case 0x08: esc = "\\b"; break;
-                case 0x09: esc = "\\t"; break;
-                case 0x0A: esc = "\\n"; break;
-                case 0x0B: esc = "\\v"; break;
-                case 0x0C: esc = "\\f"; break;
-                case 0x0D: esc = "\\r"; break;
-                default: break;
-            }
-            if (esc) {
-                tv_hex_out_str(&o, esc);
-                continue;
-            }
-        }
-        if (b == 0x09 || b == 0x0A || b == 0x0D) {
-            tv_hex_out_ch(&o, (char)b);
-            printable++;
-        } else if (b >= 0x20 && b != 0x7F) {
-            /* JS String.fromCharCode(b)：0x80..0xff 为对应 Unicode 码点，按 UTF-8 输出 */
-            tv_hex_out_utf8(&o, b);
-            printable++;
-        } else {
-            tv_hex_out_utf8(&o, 0x00B7);   /* · */
-        }
     }
-    if (total_out) *total_out = total;
-    if (printable_out) *printable_out = printable;
+    if (nbytes) *nbytes = n;
     return 0;
 }
 
-/* 向 HEX 输出追加一个字节（按 upper/spaced 控制大小写与空格）。 */
-static void tv_hex_emit_byte(tv_hex_out *o, unsigned b, bool upper, bool spaced, int index) {
-    if (spaced && index > 0) tv_hex_out_ch(o, ' ');
-    const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
-    tv_hex_out_ch(o, digits[(b >> 4) & 0x0F]);
-    tv_hex_out_ch(o, digits[b & 0x0F]);
+/* 用 libiconv 把字节按 encoding 解码为 UTF-8。
+ * 返回 0 成功；-1 不支持的编码；-2 输入含无效字节序列；-3 输出溢出；-4 其他错误。 */
+static int tv_hex_decode_text(const unsigned char *bytes, size_t nbytes, const char *encoding,
+                              char *out, size_t outcap, size_t *outlen) {
+    iconv_t cd = iconv_open("UTF-8", encoding);
+    if (cd == (iconv_t)(-1)) return -1;
+    tv_hex_out o = { out, outcap, 0, false };
+    if (outcap) out[0] = 0;
+    char *inp = (char *)bytes;
+    size_t inleft = nbytes;
+    bool flushing = false;
+    int result = 0;
+    for (;;) {
+        char chunk[512];
+        char *outp = chunk;
+        size_t outleft = sizeof chunk;
+        errno = 0;
+        size_t rc = iconv(cd, flushing ? NULL : &inp, flushing ? NULL : &inleft,
+                          &outp, &outleft);
+        size_t produced = sizeof chunk - outleft;
+        for (size_t i = 0; i < produced; i++) tv_hex_out_ch(&o, chunk[i]);
+        if (o.overflow) {
+            result = -3;
+            break;
+        }
+        if (rc == (size_t)-1) {
+            if (errno == E2BIG) continue;
+            result = (errno == EILSEQ || errno == EINVAL) ? -2 : -4;
+            break;
+        }
+        if (flushing) break;
+        if (inleft == 0) {
+            flushing = true;
+            continue;
+        }
+    }
+    iconv_close(cd);
+    if (result == 0 && outlen) *outlen = o.len;
+    return result;
 }
 
-/* 从 UTF-8 解一个码点；非法序列退化为单字节。返回消费的字节数。 */
-static int tv_hex_decode_utf8(const unsigned char *p, unsigned *cp_out) {
+/* 从 UTF-8 解一个码点（有界；非法序列退化为单字节）。返回消费的字节数。 */
+static int tv_hex_decode_utf8(const unsigned char *p, size_t avail, unsigned *cp_out) {
     unsigned c = p[0];
     if (c < 0x80) {
         *cp_out = c;
         return 1;
     }
-    if ((c & 0xE0) == 0xC0 && p[1] && (p[1] & 0xC0) == 0x80) {
+    if ((c & 0xE0) == 0xC0 && avail >= 2 && (p[1] & 0xC0) == 0x80) {
         unsigned cp = ((c & 0x1F) << 6) | (p[1] & 0x3F);
         if (cp >= 0x80) {
             *cp_out = cp;
             return 2;
         }
-    } else if ((c & 0xF0) == 0xE0 && p[1] && (p[1] & 0xC0) == 0x80 &&
-               p[2] && (p[2] & 0xC0) == 0x80) {
+    } else if ((c & 0xF0) == 0xE0 && avail >= 3 &&
+               (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80) {
         unsigned cp = ((c & 0x0F) << 12) | ((p[1] & 0x3F) << 6) | (p[2] & 0x3F);
         if (cp >= 0x800 && !(cp >= 0xD800 && cp <= 0xDFFF)) {
             *cp_out = cp;
             return 3;
         }
-    } else if ((c & 0xF8) == 0xF0 && p[1] && (p[1] & 0xC0) == 0x80 &&
-               p[2] && (p[2] & 0xC0) == 0x80 && p[3] && (p[3] & 0xC0) == 0x80) {
+    } else if ((c & 0xF8) == 0xF0 && avail >= 4 &&
+               (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80 && (p[3] & 0xC0) == 0x80) {
         unsigned cp = ((c & 0x07) << 18) | ((p[1] & 0x3F) << 12) |
                       ((p[2] & 0x3F) << 6) | (p[3] & 0x3F);
         if (cp >= 0x10000 && cp <= 0x10FFFF) {
@@ -205,48 +229,121 @@ static int tv_hex_decode_utf8(const unsigned char *p, unsigned *cp_out) {
     return 1;
 }
 
-/* ASCII 文本 → HEX 文本：码点 <= 0xFF 输出单字节，> 0xFF 按 UTF-8 拆成多字节。 */
-static void tv_hex_a2h(const char *src, bool upper, bool spaced, char *out, size_t outcap,
-                       int *bytes_out) {
-    tv_hex_out o = { out, outcap, 0 };
+static const char *tv_hex_esc_for(unsigned cp) {
+    switch (cp) {
+        case 0x00: return "\\0";
+        case 0x07: return "\\a";
+        case 0x08: return "\\b";
+        case 0x09: return "\\t";
+        case 0x0A: return "\\n";
+        case 0x0B: return "\\v";
+        case 0x0C: return "\\f";
+        case 0x0D: return "\\r";
+        default: return NULL;
+    }
+}
+
+/* 把 iconv 解码出的 UTF-8 文本按显示选项渲染：转义控制字符 / 保留 tab LF CR /
+ * 其余控制与不可打印字符显示「·」。输出可打印字符数并标记是否出现不可打印。 */
+static void tv_hex_render_text(const char *decoded, size_t dlen, bool escape,
+                               char *out, size_t outcap, int *printable_out,
+                               bool *had_unprintable) {
+    tv_hex_out o = { out, outcap, 0, false };
     if (outcap) out[0] = 0;
-    int nbytes = 0;
-    const unsigned char *p = (const unsigned char *)src;
-    while (*p) {
+    int printable = 0;
+    bool unp = false;
+    const unsigned char *p = (const unsigned char *)decoded;
+    const unsigned char *end = p + dlen;
+    while (p < end) {
         unsigned cp = 0;
-        int used = tv_hex_decode_utf8(p, &cp);
-        if (cp <= 0xFF) {
-            tv_hex_emit_byte(&o, cp & 0xFF, upper, spaced, nbytes++);
-        } else {
-            unsigned char utf8[4];
-            int n = 0;
-            if (cp < 0x800) {
-                utf8[n++] = (unsigned char)(0xC0 | (cp >> 6));
-                utf8[n++] = (unsigned char)(0x80 | (cp & 0x3F));
-            } else if (cp < 0x10000) {
-                utf8[n++] = (unsigned char)(0xE0 | (cp >> 12));
-                utf8[n++] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
-                utf8[n++] = (unsigned char)(0x80 | (cp & 0x3F));
-            } else {
-                utf8[n++] = (unsigned char)(0xF0 | (cp >> 18));
-                utf8[n++] = (unsigned char)(0x80 | ((cp >> 12) & 0x3F));
-                utf8[n++] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
-                utf8[n++] = (unsigned char)(0x80 | (cp & 0x3F));
+        int used = tv_hex_decode_utf8(p, (size_t)(end - p), &cp);
+        if (escape) {
+            const char *esc = tv_hex_esc_for(cp);
+            if (esc) {
+                tv_hex_out_str(&o, esc);
+                unp = true;
+                p += used;
+                continue;
             }
-            for (int i = 0; i < n; i++) tv_hex_emit_byte(&o, utf8[i], upper, spaced, nbytes++);
+        }
+        if (cp == 0x09 || cp == 0x0A || cp == 0x0D) {
+            tv_hex_out_ch(&o, (char)cp);
+            printable++;
+        } else if (cp >= 0x20 && cp != 0x7F && !(cp >= 0x80 && cp <= 0x9F)) {
+            tv_hex_out_utf8(&o, cp);
+            printable++;
+        } else {
+            tv_hex_out_utf8(&o, 0x00B7);   /* · */
+            unp = true;
         }
         p += used;
     }
-    if (bytes_out) *bytes_out = nbytes;
+    if (printable_out) *printable_out = printable;
+    if (had_unprintable) *had_unprintable = unp;
 }
 
-/* 按当前状态重算输出与状态行（对应 HTML 的 run()）。 */
+/* 向 HEX 输出追加一个字节（按 upper/spaced 控制大小写与空格）。 */
+static void tv_hex_emit_byte(tv_hex_out *o, unsigned b, bool upper, bool spaced, int index) {
+    if (spaced && index > 0) tv_hex_out_ch(o, ' ');
+    const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    tv_hex_out_ch(o, digits[(b >> 4) & 0x0F]);
+    tv_hex_out_ch(o, digits[b & 0x0F]);
+}
+
+/* 用 libiconv 把输入 UTF-8 文本按 encoding 编码为字节流并直接格式化为 HEX。
+ * 返回 0 成功；-1 不支持的编码；-2 含无法表示的字符；-3 输出溢出；-4 其他错误。 */
+static int tv_hex_encode_hex(const char *src, const char *encoding, bool upper, bool spaced,
+                             char *out, size_t outcap, int *nbytes_out) {
+    iconv_t cd = iconv_open(encoding, "UTF-8");
+    if (cd == (iconv_t)(-1)) return -1;
+    tv_hex_out o = { out, outcap, 0, false };
+    if (outcap) out[0] = 0;
+    char *inp = (char *)src;
+    size_t inleft = strlen(src);
+    bool flushing = false;
+    int result = 0;
+    int nbytes = 0;
+    for (;;) {
+        char chunk[512];
+        char *outp = chunk;
+        size_t outleft = sizeof chunk;
+        errno = 0;
+        size_t rc = iconv(cd, flushing ? NULL : &inp, flushing ? NULL : &inleft,
+                          &outp, &outleft);
+        size_t produced = sizeof chunk - outleft;
+        for (size_t i = 0; i < produced; i++) {
+            tv_hex_emit_byte(&o, (unsigned char)chunk[i], upper, spaced, nbytes++);
+            if (o.overflow) break;
+        }
+        if (o.overflow) {
+            result = -3;
+            break;
+        }
+        if (rc == (size_t)-1) {
+            if (errno == E2BIG) continue;
+            result = (errno == EILSEQ || errno == EINVAL) ? -2 : -4;
+            break;
+        }
+        if (flushing) break;
+        if (inleft == 0) {
+            flushing = true;
+            continue;
+        }
+    }
+    iconv_close(cd);
+    if (result == 0 && nbytes_out) *nbytes_out = nbytes;
+    return result;
+}
+
+/* 按当前状态重算输出与状态行（对应 HTML 的 run()，编码经 libiconv）。 */
 static void tv_hex_run(tv_hex_state *st) {
     if (!st) return;
     st->in_status[0] = 0;
     st->out_status[0] = 0;
     st->in_err = false;
     st->out_err = false;
+    if (st->encoding < 0 || st->encoding >= TV_HEX_ENC_COUNT) st->encoding = 0;
+    const char *enc = k_encs[st->encoding].iconv_name;
 
     int resolved;
     if (st->mode == 1) resolved = 1;
@@ -263,28 +360,67 @@ static void tv_hex_run(tv_hex_state *st) {
     }
 
     if (resolved == 1) {
-        int total = 0, printable = 0;
-        int err = tv_hex_h2a(st->input, st->escape, st->output, sizeof st->output,
-                             &total, &printable);
-        if (err) {
+        unsigned char bytes[TV_HEX_INPUT_CAP / 2];
+        size_t nbytes = 0;
+        int perr = tv_hex_parse(st->input, bytes, sizeof bytes, &nbytes);
+        if (perr) {
             st->output[0] = 0;
             st->out_err = true;
             st->in_err = true;
             snprintf(st->out_status, sizeof st->out_status, "%s",
-                     err == 1 ? "HEX 长度必须为偶数（每两个字符表示一个字节）。"
-                              : "输入包含非 HEX 字符（仅允许 0-9 a-f A-F）。");
+                     perr == 1 ? "HEX 长度必须为偶数（每两个字符表示一个字节）。"
+                               : "输入包含非 HEX 字符（仅允许 0-9 a-f A-F）。");
             snprintf(st->in_status, sizeof st->in_status, "%s",
                      "提示：输入疑似 HEX 但格式有误，已切换为 HEX→ASCII 解析。");
-        } else if (total != printable) {
-            snprintf(st->out_status, sizeof st->out_status,
-                     "共 %d 字节，可打印 %d 个。（不可打印字符以 · 显示）", total, printable);
-        } else {
-            snprintf(st->out_status, sizeof st->out_status,
-                     "共 %d 字节，可打印 %d 个。", total, printable);
+            return;
         }
+        size_t dlen = 0;
+        int derr = tv_hex_decode_text(bytes, nbytes, enc, st->decoded, sizeof st->decoded, &dlen);
+        if (derr) {
+            st->output[0] = 0;
+            st->out_err = true;
+            if (derr == -1)
+                snprintf(st->out_status, sizeof st->out_status,
+                         "不支持的字符编码：%s。", enc);
+            else if (derr == -2)
+                snprintf(st->out_status, sizeof st->out_status,
+                         "按 %s 解码失败：输入含无效的 %s 字节序列。", enc, enc);
+            else if (derr == -3)
+                snprintf(st->out_status, sizeof st->out_status, "解码结果超过缓冲区上限。");
+            else
+                snprintf(st->out_status, sizeof st->out_status, "按 %s 解码失败。", enc);
+            return;
+        }
+        int printable = 0;
+        bool unp = false;
+        tv_hex_render_text(st->decoded, dlen, st->escape, st->output, sizeof st->output,
+                           &printable, &unp);
+        if (unp)
+            snprintf(st->out_status, sizeof st->out_status,
+                     "共 %d 字节，可打印 %d 个。（不可打印字符以 · 显示）",
+                     (int)nbytes, printable);
+        else
+            snprintf(st->out_status, sizeof st->out_status,
+                     "共 %d 字节，可打印 %d 个。", (int)nbytes, printable);
     } else {
         int nbytes = 0;
-        tv_hex_a2h(st->input, st->upper, st->spaced, st->output, sizeof st->output, &nbytes);
+        int eerr = tv_hex_encode_hex(st->input, enc, st->upper, st->spaced,
+                                     st->output, sizeof st->output, &nbytes);
+        if (eerr) {
+            st->output[0] = 0;
+            st->out_err = true;
+            if (eerr == -1)
+                snprintf(st->out_status, sizeof st->out_status,
+                         "不支持的字符编码：%s。", enc);
+            else if (eerr == -2)
+                snprintf(st->out_status, sizeof st->out_status,
+                         "按 %s 编码失败：输入含无法用 %s 表示的字符。", enc, enc);
+            else if (eerr == -3)
+                snprintf(st->out_status, sizeof st->out_status, "HEX 输出超过缓冲区上限。");
+            else
+                snprintf(st->out_status, sizeof st->out_status, "按 %s 编码失败。", enc);
+            return;
+        }
         snprintf(st->out_status, sizeof st->out_status, "共 %d 字节。", nbytes);
     }
 }
@@ -306,6 +442,7 @@ void tv_hex_draw(cui_ctx *ui, tv_page *p) {
     if (!st->inited) {
         memset(st, 0, sizeof *st);
         st->mode = 0;
+        st->encoding = 0;     /* 默认 UTF-8 */
         st->upper = true;
         st->spaced = true;
         st->escape = false;
@@ -342,12 +479,26 @@ void tv_hex_draw(cui_ctx *ui, tv_page *p) {
                          .color = CUI_COLOR_ACCENT, .nowrap = true);
             }
 
-            /* 选项 */
+            /* 选项 + 字符编码（同一行：选项靠左，编码选择靠右） */
             cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 18,
                     .align = CUI_ALIGN_CENTER, .wrap = true) {
                 if (cui_checkbox(ui, "HEX 输出大写", &st->upper)) rerun = true;
                 if (cui_checkbox(ui, "HEX 输出带空格", &st->spaced)) rerun = true;
                 if (cui_checkbox(ui, "控制字符显示为转义符", &st->escape)) rerun = true;
+                cui_spacer(ui);
+                cui_text(ui, "字符编码：", .size = 12.0f,
+                         .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
+                const char *labels[TV_HEX_ENC_COUNT];
+                for (int i = 0; i < TV_HEX_ENC_COUNT; i++) labels[i] = k_encs[i].label;
+                int enc = st->encoding;
+                if (enc < 0 || enc >= TV_HEX_ENC_COUNT) enc = 0;
+                if (cui_select(ui, "tv.hex.encoding", labels, TV_HEX_ENC_COUNT, &enc,
+                               .width = CUI_PX(190.0f))) {
+                    if (enc != st->encoding) {
+                        st->encoding = enc;
+                        rerun = true;
+                    }
+                }
             }
 
             /* 输入区 */
