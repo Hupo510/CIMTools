@@ -8,12 +8,13 @@
  *      - Hex：解析 HEX 字节串（忽略空白，要求偶数长度）。
  *      - Base64：解码 Base64；自动忽略空格、制表符、回车、换行等空白字符；
  *        支持缺省填充（长度为 4n+2 / 4n+3），显式 = 只能位于末尾 1~2 位且总长 4 的倍数。
- *  · 输出显示：自动 / ASCII / Hex / Hex Viewer。
+ *  · 输出显示：自动 / ASCII / Hex / Base64。
  *      - 自动：输入为 Base64 时按所选编码可解码且无不可打印字符则显示 ASCII，
- *        否则回退 HEX；输入为 ASCII/Hex 时自动编码为 Base64 文本。
+ *        否则回退 Hex；输入为 ASCII/Hex 时自动编码为 Base64 文本。
  *      - ASCII：按所选编码解码并渲染（控制字符可转义、不可打印显示「·」）。
- *      - Hex：按大写/空格选项格式化。
- *      - Hex Viewer：直接把解码出的字节交给 CUI 的 cui_hex_view 组件显示。
+ *      - Hex：直接用 CUI 的 cui_hex_view 组件显示字节（复制结果按大写/空格选项
+ *        生成 HEX 文本）。
+ *      - Base64：把字节编码为标准 Base64 文本（带 = 填充、无换行）。
  *  · 字符编码选择与编解码、HEX 解析/格式化、ASCII 渲染均复用共享模块。
  * ==========================================================================*/
 #include "toolview_internal.h"
@@ -147,8 +148,8 @@ static const char *tv_b64_in_name(int mode) {
 static const char *tv_b64_out_name(int mode) {
     switch (mode) {
         case 1: return "ASCII";
-        case 2: return "HEX";
-        case 3: return "Hex Viewer";
+        case 2: return "Hex";
+        case 3: return "Base64";
         default: return "自动";
     }
 }
@@ -279,19 +280,24 @@ static void tv_b64_run(tv_b64_state *st) {
     }
     if (st->out_mode == 2) {
         st->resolved_out = 2;
-        snprintf(st->out_label, sizeof st->out_label, "HEX");
+        snprintf(st->out_label, sizeof st->out_label, "Hex");
         (void)ce_hex_format(st->bytes, st->nbytes, st->upper, st->spaced,
-                            st->output, sizeof st->output);
-        snprintf(st->out_status, sizeof st->out_status, "共 %d 字节。", (int)st->nbytes);
+                            st->output, sizeof st->output);   /* 供复制结果使用 */
+        snprintf(st->out_status, sizeof st->out_status,
+                 "共 %d 字节（cui_hex_view 显示；复制结果为 HEX）。", (int)st->nbytes);
         return;
     }
     if (st->out_mode == 3) {
         st->resolved_out = 3;
-        snprintf(st->out_label, sizeof st->out_label, "Hex Viewer");
-        (void)ce_hex_format(st->bytes, st->nbytes, st->upper, st->spaced,
-                            st->output, sizeof st->output);   /* 供复制结果使用 */
+        snprintf(st->out_label, sizeof st->out_label, "Base64");
+        if (!tv_b64_encode(st->bytes, st->nbytes, st->output, sizeof st->output)) {
+            st->out_err = true;
+            snprintf(st->out_status, sizeof st->out_status, "Base64 输出超过缓冲区上限。");
+            return;
+        }
         snprintf(st->out_status, sizeof st->out_status,
-                 "共 %d 字节（Hex Viewer 显示；复制结果为 HEX）。", (int)st->nbytes);
+                 "共 %d 字节，编码为 Base64（共 %d 字符）。",
+                 (int)st->nbytes, (int)strlen(st->output));
         return;
     }
 
@@ -301,13 +307,13 @@ static void tv_b64_run(tv_b64_state *st) {
      *   · 输入为 ASCII / HEX（编码场景）→ 自动编码为 Base64 文本。 */
     if (st->resolved_in != 3) {
         if (!tv_b64_encode(st->bytes, st->nbytes, st->output, sizeof st->output)) {
-            st->resolved_out = 4;
+            st->resolved_out = 3;
             snprintf(st->out_label, sizeof st->out_label, "Base64（自动编码）");
             st->out_err = true;
             snprintf(st->out_status, sizeof st->out_status, "Base64 输出超过缓冲区上限。");
             return;
         }
-        st->resolved_out = 4;
+        st->resolved_out = 3;
         snprintf(st->out_label, sizeof st->out_label, "Base64（自动编码）");
         snprintf(st->out_status, sizeof st->out_status,
                  "共 %d 字节，编码为 Base64（共 %d 字符）。",
@@ -330,11 +336,11 @@ static void tv_b64_run(tv_b64_state *st) {
         }
     }
     st->resolved_out = 2;
-    snprintf(st->out_label, sizeof st->out_label, "HEX（自动回退）");
+    snprintf(st->out_label, sizeof st->out_label, "Hex（自动回退）");
     (void)ce_hex_format(st->bytes, st->nbytes, st->upper, st->spaced,
-                        st->output, sizeof st->output);
+                        st->output, sizeof st->output);   /* 供复制结果使用 */
     snprintf(st->out_status, sizeof st->out_status,
-             "共 %d 字节（ASCII 不可打印/无法解码，自动以 HEX 显示）。", (int)st->nbytes);
+             "共 %d 字节（ASCII 不可打印/无法解码，自动以 Hex 视图显示）。", (int)st->nbytes);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -366,7 +372,7 @@ void tv_base64_draw(cui_ctx *ui, tv_page *p) {
     tv_draw_tool_header(ui, p, TV_TOOL_BASE64);
 
     static const char *const k_in_modes[4] = { "自动", "ASCII", "Hex", "Base64" };
-    static const char *const k_out_modes[4] = { "自动", "ASCII", "Hex", "Hex Viewer" };
+    static const char *const k_out_modes[4] = { "自动", "ASCII", "Hex", "Base64" };
     bool rerun = false;
     bool clear_clicked = false;
     bool paste_clicked = false;
@@ -485,7 +491,7 @@ void tv_base64_draw(cui_ctx *ui, tv_page *p) {
                     }
                 }
                 if (rerun) tv_b64_run(st);
-                if (st->resolved_out == 3) {
+                if (st->resolved_out == 2) {
                     if (st->has_bytes && st->nbytes > 0) {
                         cui_box(ui, .width = CUI_FILL, .height = CUI_PX(300.0f),
                                 .radius = 8.0f, .border = 1,
@@ -502,7 +508,7 @@ void tv_base64_draw(cui_ctx *ui, tv_page *p) {
                                 .bg = CUI_COLOR_SURFACE_MUTED) {
                             cui_row(ui, .width = CUI_FILL, .height = CUI_FILL,
                                     .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
-                                cui_text(ui, "（无数据，Hex Viewer 将在此显示字节）",
+                                cui_text(ui, "（无数据，Hex 将在此显示字节）",
                                          .size = 12.0f, .color = CUI_COLOR_TEXT_MUTED);
                             }
                         }
@@ -517,7 +523,7 @@ void tv_base64_draw(cui_ctx *ui, tv_page *p) {
                                    st->out_err ? CUI_COLOR_DANGER : CUI_COLOR_SUCCESS);
             }
 
-            cui_text(ui, "输入格式：自动 / ASCII / Hex / Base64（Base64 自动忽略空格与换行） · 输出显示：自动 / ASCII / Hex / Hex Viewer · 自动输出：输入为 Base64 时解码显示（ASCII/HEX），输入为 ASCII/Hex 时编码为 Base64",
+            cui_text(ui, "输入格式：自动 / ASCII / Hex / Base64（Base64 忽略空白） · 输出显示：自动 / ASCII / Hex / Base64 · 自动：Base64 输入解码显示，ASCII/Hex 输入编码",
                      .size = 11.5f, .color = CUI_COLOR_TEXT_MUTED, .nowrap = false);
         }
     }

@@ -187,26 +187,26 @@ typedef struct tv_hex_state {
 typedef struct tv_b64_state {
     bool inited;
     int in_mode;             /* 0 自动、1 ASCII、2 Hex、3 Base64 */
-    int out_mode;            /* 0 自动、1 ASCII、2 Hex、3 Hex Viewer */
+    int out_mode;            /* 0 自动、1 ASCII、2 Hex（cui_hex_view）、3 Base64 */
     int encoding;            /* 字符编码索引（共享 char_encoding，默认 UTF-8） */
     bool upper;              /* HEX 输出大写（默认开） */
     bool spaced;             /* HEX 输出带空格（默认开） */
     bool escape;             /* 控制字符显示为转义符（默认关） */
     int resolved_in;         /* 实际输入解析方式：1 ASCII、2 Hex、3 Base64 */
-    int resolved_out;        /* 实际输出显示：1 ASCII、2 Hex、3 Hex Viewer */
+    int resolved_out;        /* 实际输出显示：1 ASCII、2 Hex（cui_hex_view）、3 Base64 */
     char input[TV_B64_INPUT_CAP];
     uint8_t bytes[TV_B64_BYTES_CAP];
     size_t nbytes;
     char text[TV_B64_TEXT_CAP];      /* 按编码解码出的 UTF-8 文本 */
     size_t text_len;
-    char output[TV_B64_OUTPUT_CAP];  /* ASCII/Hex 文本；Hex Viewer 时保留 HEX 供复制 */
+    char output[TV_B64_OUTPUT_CAP];  /* ASCII/Base64 文本；Hex 视图时保留 HEX 供复制 */
     char in_label[80];               /* 当前输入解析格式标注 */
     char out_label[80];              /* 当前输出显示格式标注 */
     char in_status[192];
     char out_status[256];
     bool in_err, out_err;
     bool has_bytes;
-    cui_hex_selection hex_sel;       /* Hex Viewer 选区 */
+    cui_hex_selection hex_sel;       /* Hex（cui_hex_view）模式选区 */
 } tv_b64_state;
 
 #define TV_MATCH_MAX 192

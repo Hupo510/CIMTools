@@ -13,7 +13,7 @@
  *    · 时间戳转换     —— Unix 时间戳（秒/毫秒）⇄ 日期时间、多时区选择、当前时间显示
  *    · 分压器计算器   —— 电路图 PNG 上叠加输入框、电阻分压/带负载/功率、标准电阻匹配全部结果与误差
  *    · HEX/ASCII转换  —— HEX 与 ASCII 互转（自动识别/手动模式、大小写/空格/转义选项、粘贴复制）
- *    · Base64编解码   —— Base64 编码/解码（输入自动/ASCII/Hex/Base64；输出自动/ASCII/Hex/Hex Viewer）
+ *    · Base64编解码   —— Base64 编码/解码（输入自动/ASCII/Hex/Base64；输出自动/ASCII/Hex/Base64，Hex 用 cui_hex_view）
  *
  *  工具图标 PNG 由 tktools 脚本中的 ICON（b85 编码的 PNG）还原，放在
  *  assets/images/ 并由 assets/app.rc 以 RCDATA 编进 exe，运行时用 Win32 的
