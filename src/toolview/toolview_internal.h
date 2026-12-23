@@ -21,6 +21,7 @@ enum {
     TV_TOOL_RES,         /* 标准电阻表 */
     TV_TOOL_TIME,        /* 时间戳转换 */
     TV_TOOL_VOLT,        /* 分压器计算器 */
+    TV_TOOL_HEX,         /* HEX / ASCII 转换 */
     TV_TOOL_COUNT
 };
 
@@ -34,6 +35,7 @@ enum {
 #define TV_RES_TIME  105
 #define TV_RES_VOLT  106
 #define TV_RES_VOLT_BG 107   /* 分压器电路图背景 PNG */
+#define TV_RES_HEX   108     /* HEX/ASCII 转换图标 PNG */
 
 typedef struct tv_tool_info {
     const char *name;        /* 工具页签 / 卡片标题 */
@@ -155,6 +157,23 @@ typedef struct tv_time_state {
     long long last_now_ms;
 } tv_time_state;
 
+#define TV_HEX_INPUT_CAP   (8 * 1024)
+#define TV_HEX_OUTPUT_CAP  (TV_HEX_INPUT_CAP * 3 + 1)
+
+typedef struct tv_hex_state {
+    bool inited;
+    int mode;                /* 0 = 智能识别，1 = HEX→ASCII，2 = ASCII→HEX */
+    bool upper;              /* HEX 输出大写（默认开） */
+    bool spaced;             /* HEX 输出带空格（默认开） */
+    bool escape;             /* 控制字符显示为转义符（默认关） */
+    char input[TV_HEX_INPUT_CAP];
+    char output[TV_HEX_OUTPUT_CAP];
+    char mode_label[64];     /* 当前模式徽标 */
+    char in_status[192];
+    char out_status[256];
+    bool in_err, out_err;
+} tv_hex_state;
+
 #define TV_MATCH_MAX 192
 
 typedef struct tv_match {
@@ -202,6 +221,7 @@ struct tv_page {
     tv_res_state res;
     tv_time_state tm;
     tv_vol_state vol;
+    tv_hex_state hex;
 };
 
 /* ---- tv_page.c ---------------------------------------------------------- */
@@ -229,5 +249,8 @@ void tv_time_draw(cui_ctx *ui, tv_page *p);
 
 /* ---- tv_voltage.c ------------------------------------------------------- */
 void tv_voltage_draw(cui_ctx *ui, tv_page *p);
+
+/* ---- tv_hex.c ----------------------------------------------------------- */
+void tv_hex_draw(cui_ctx *ui, tv_page *p);
 
 #endif /* CIMTOOLS_TOOLVIEW_INTERNAL_H */

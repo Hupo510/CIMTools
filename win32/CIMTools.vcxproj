@@ -169,6 +169,7 @@
     <ClCompile Include="..\src\mqttview\mv_session.c" />
     <ClCompile Include="..\src\mqttview\mv_store.c" />
     <ClCompile Include="..\src\toolview\tv_crc.c" />
+    <ClCompile Include="..\src\toolview\tv_hex.c" />
     <ClCompile Include="..\src\toolview\tv_home.c" />
     <ClCompile Include="..\src\toolview\tv_page.c" />
     <ClCompile Include="..\src\toolview\tv_ref.c" />

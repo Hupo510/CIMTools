@@ -336,6 +336,9 @@
     <ClCompile Include="..\src\toolview\tv_crc.c">
       <Filter>源文件\src\toolview</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\toolview\tv_hex.c">
+      <Filter>源文件\src\toolview</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\toolview\tv_home.c">
       <Filter>源文件\src\toolview</Filter>
     </ClCompile>

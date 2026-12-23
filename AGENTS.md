@@ -47,8 +47,9 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
   3.1.1 / 5.0、TLS（自签名 CA / 客户端证书 / ALPN）、MQTT 5 CONNECT 属性与用户属性；断线自动
   重连并重新订阅；收藏会话存 `%LOCALAPPDATA%\CIMTools\mqtt_sessions.json`。
 - 开发小工具（导航短名「工具」）：从 `C:/Programs/tktools` 移植的 6 个小工具——ASCII表、
-  标准电容表、CRC计算器、标准电阻表、时间戳转换、分压器计算器；`cui_doc_tabs` 固定首页用
-  `cui_image_card` 卡片网格展示（左 PNG 图标、右大字标题+小字说明），点击卡片打开对应工具页签。
+  标准电容表、CRC计算器、标准电阻表、时间戳转换、分压器计算器，以及仿
+  `NoteSerial/frontend/Hex_Ascii/hex_ascii.html` 的 HEX/ASCII 互转工具；`cui_doc_tabs` 固定首页用
+  `cui_image_card` 定宽卡片（折行、每行居中）展示（左 PNG 图标、右大字标题+小字说明），点击卡片打开对应工具页签。
 
 工程使用 MSVC，C17，C++桥接 C++17，UTF-8 源码，Release x64 是主要构建目标。
 
@@ -66,7 +67,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `src/plugin_settings.c/.h` | 设置菜单里的「插件参数…」抽屉（720 宽）+ 持久参数存储：抽屉内左右分栏——左侧 `cui_nav_item`（`cui_scroll` id `ps.nav`，宽 190，同组 `ps.nav` 共享滑动高亮）列出"声明过 `@param` 的插件"，点击切换 `sel_plugin` 并把右侧 `cui_scroll`（id `ps.detail`）滚回顶部；右侧显示选中插件的名称/相对路径·版本/描述与普通参数控件（输入框/数字/开关/下拉，id `ps.<插件下标>.<参数下标>`），临时参数（`@param` 带 `temp`）只列灰字"（临时参数，首次调用时询问）"。修改只写草稿并去抖 250 ms 落盘，关闭抽屉立即补写，写到 `%LOCALAPPDATA%\CIMTools\plugins.json`（`{"version":1,"plugins":{"<@namespace|相对路径>":{"<参数>":<按类型存的值>}}}`，写临时文件再原子替换）；插件目录后台扫描完成后自动同步（扫描中显示 spinner 占位），无任何参数插件时显示空提示 |
 | `src/httpview/` | **HTTP 接口调试工作台**（导航第四项，短名「HTTP」）。`hv_page.c`（doc_tabs 骨架：固定首页 + 最多 12 个请求槽位、httpx 回调与槽位生命周期）、`hv_home.c`（首页 API Explorer：收藏列表、Try it 克隆请求、删除选中、新建请求）、`hv_request.c`（请求页上段 request_bar + 收藏星标、中段 Params/Authorization/Headers/Body/Options 页签、发送与取消）、`hv_response.c`（下段 Body/Headers/Content 页签 + WebSocket 成功后的 Frame 页签、状态/耗时/大小、自动响应格式检测与 JSON/Markdown/代码/HEX/图片/文本查看器）、`hv_ws.c`（WebSocket 前端：`hv_ws_prepare` 握手参数/认证、`hv_ws_connect/disconnect`、`hv_ws_on_event` 维护会话与消息聚合、Frame 对话气泡列表/发送条、Body 单帧详情文本/HEX）、`hv_store.c`（`hv_spec` 与 `%LOCALAPPDATA%\CIMTools\request.json` 收藏持久化）、`hv_common.c`（Base64/URL 编码/字节格式化/标签名推导）；底层请求用 `curl/ext/httpx.h`（libuv + libcurl multi 异步；`httpx_ws.c` 提供持久 WebSocket 会话） |
 | `src/mqttview/` | **MQTT 客户端调试工作台**（导航第五项，短名「MQTT」）。`mqttview.h` / `mqttview_internal.h`（对外头与内部共享：`mv_cfg` / `mv_session` / `mqtt_page` 结构、枚举与上限）、`mv_page.c`（doc_tabs 外壳：固定首页 + 最多 12 个会话页、事件泵、自动重连调度）、`mv_home.c`（首页收藏列表：单击选中、双击打开、删除、新建）、`mv_session.c`（会话页连接行、订阅面板自绘标签与悬停卡片/红叉退订/计数、`cui_chat_message` 消息列表、发送窗口、mqttx 事件处理与重连状态机）、`mv_params.c`（`cui_expandable_card` 四页签参数卡片：基础/高级/用户属性/遗嘱消息；左标题（按文案实测最小宽）+ 右控件的紧凑行、按内容自适应高度（上限半窗、超出滚动）；卡片标题栏用 `.header` 回调内嵌连接行，与齿轮/箭头同一行）、`mv_store.c`（`%LOCALAPPDATA%\CIMTools\mqtt_sessions.json` 读写与按协议+地址+Client ID 去重）、`mv_common.c`（地址解析/主题通配符/预览/状态文案）、`mv_codec.c`（发布负载 6 种格式编解码：Plaintext/JSON/Base64/Hex/CBOR/MsgPack，含接收多格式解码与格式切换转换）；底层用 `mosquitto/ext/mqttx.h`（MQTT 3.1/3.1.1/5.0、TLS/ALPN/客户端证书、内置 WebSocket ws/wss、CONNECT 属性与用户属性、PUBLISH 属性 `mqttx_publish_v5`、遗嘱） |
-| `src/toolview/` | **开发小工具页面**（导航第六项，短名「工具」）。`toolview.h` / `toolview_internal.h`（对外 API `toolview_page_*` 与内部状态）、`tv_page.c`（doc_tabs 外壳：固定首页 + 6 个工具页签（同一工具只开一个，可关闭/拖动排序）、Win32 RCDATA 读取 PNG 资源（6 个图标 + 分压器电路图背景 107）并解码为 CUI 纹理、公共工具标题行）、`tv_home.c`（首页：`cui_image_card` 定宽卡片 280×78、可折行行容器居中排列）、`tv_tables.c`（由 tktools 的 Python 数据生成的 ASCII 0..255 全表、标准电容/耐压表、E6/E12/E24/E48/E96/E192 系列、电阻表 378 个合并单元格、`tv_vol_serie` 分压器原脚本 ResSerie.SERIE）、`tv_ref.c`（ASCII表可筛选 + 标准电容表两个表 + 标准电阻表六列合并单元格对照表（canvas 自绘、192 行滚动、表头固定））、`tv_crc.c`（15 种预置 CRC（下拉标签保留多项式公式）+ 自定义模型、ASCII/HEX/原生文件导入、HEX/BIN 结果与复制）、`tv_time.c`（Unix 秒/毫秒时间戳 ⇄ 日期时间、16 个固定偏移时区、当前秒/毫秒/所选时区时间每秒刷新、结果复制）、`tv_voltage.c`（按 tktools 画布坐标叠加在电路图 PNG 上的 Vin/R1/R2/Vout/RL 输入框与复选框、R1/R2、Vout/Vin、功率；Enter/离开输入框触发计算；右侧与画布等高结果面板列出全部标准电阻匹配结果与误差（序号/R1/R2/实际比例/相对误差，表内滚动，点击行应用或「下一组」）） |
+| `src/toolview/` | **开发小工具页面**（导航第六项，短名「工具」）。`toolview.h` / `toolview_internal.h`（对外 API `toolview_page_*` 与内部状态）、`tv_page.c`（doc_tabs 外壳：固定首页 + 7 个工具页签（同一工具只开一个，可关闭/拖动排序）、Win32 RCDATA 读取 PNG 资源（7 个工具图标 101..106/108 + 分压器电路图背景 107）并解码为 CUI 纹理、公共工具标题行）、`tv_home.c`（首页：`cui_image_card` 定宽卡片 280×78、可折行行容器居中排列）、`tv_tables.c`（由 tktools 的 Python 数据生成的 ASCII 0..255 全表、标准电容/耐压表、E6/E12/E24/E48/E96/E192 系列、电阻表 378 个合并单元格、`tv_vol_serie` 分压器原脚本 ResSerie.SERIE）、`tv_ref.c`（ASCII表可筛选 + 标准电容表两个表 + 标准电阻表六列合并单元格对照表（canvas 自绘、192 行滚动、表头固定））、`tv_crc.c`（15 种预置 CRC（下拉标签保留多项式公式）+ 自定义模型、ASCII/HEX/原生文件导入、HEX/BIN 结果与复制）、`tv_time.c`（Unix 秒/毫秒时间戳 ⇄ 日期时间、16 个固定偏移时区、当前秒/毫秒/所选时区时间每秒刷新、结果复制）、`tv_voltage.c`（按 tktools 画布坐标叠加在电路图 PNG 上的 Vin/R1/R2/Vout/RL 输入框与复选框、R1/R2、Vout/Vin、功率；Enter/离开输入框触发计算；右侧与画布等高结果面板列出全部标准电阻匹配结果与误差（序号/R1/R2/实际比例/相对误差，表内滚动，点击行应用或「下一组」））、`tv_hex.c`（HEX/ASCII 互转，仿 `hex_ascii.html`：智能识别/HEX→ASCII/ASCII→HEX 三模式、输入即转换、大小写/空格/转义选项、清空/粘贴/复制与状态行） |
 | `src/term/` | **lua 终端页**（导航第三项，短名「终端」）。`term_page.c`（页面：doc_tabs 多标签 + `cui_terminal` 输出区 + 命令分派 + Tab 补全 + 状态栏）、`term_fs.c`（**虚拟工作目录**：`cd` 只改自己那份字符串，绝不调 `_chdir`/`SetCurrentDirectory`；路径归一化、列目录、读写、建/删/改/复制、补全、`rm` 护栏）、`term_vm.c`（一条标签一个 Lua 线程：作业队列 + 输出环形缓冲 + 中断）。三条约束写在各自文件头：① 命令只改虚拟机的执行环境，不改进程环境；② 虚拟机"谁建谁用"，界面线程只做 submit/interrupt/drain；③ Ctrl+C 有选区=复制、无选区=中断。**命令串行**：脚本没结束（`term_vm_alive`：正在跑、排队、还有没跑完的 `sys.task`）时输入行用 `cui_terminal` 的 `input_locked` 锁住，并以灰字显示正在跑的那条命令（`locked_text`）——不接受键入/Enter/Tab、不闪插入符，但仍可聚焦，Ctrl+C 照样能中断。**只挂 `sys.subscribe` 不锁输入**（脚本已结束，`term_vm_watching` 单独给状态栏显示"监听中"）。**输出实时刷新靠唤醒**：`term_page_set_waker` 把 `cui_app_wake` 挂到每条标签的 `term_vm` 上，终端线程每次写输出/推进协程/作业结束都投一条空消息叫醒帧循环——不挂的话界面静止时不出帧，`progress.lua` 这种 `sys.write` + `'\r'` 原地重画就只在光标闪烁（0.53 s）时跳一下，看着像"一秒才刷新一次"。投递是**合并**的（缓冲没被取空之前不重投），狂打印也灌不满消息队列。**每条命令结束补一个空行**：`term_exec` 返回"要不要补"，`term_page_tick` 在下一帧（脚本还要等 `term_vm_alive` 变假 + 输出搬干净）调 `term_gap`，让下一条命令的回显不会贴着上一条的输出 |
 | `widget/` | 可复用 CUI 组件；`cui_image_card.c/.h`（左侧 PNG 图标 `cui_texture` + 右侧大字标题/小字说明的圆角卡片，基于 `cui_card` 悬停/点击/焦点，返回点击；工具首页用），`cui_select_input.c/.h`（可输入 + 选项下拉选择的单行输入框：输入框内嵌箭头、选项弹层、聚焦边框高亮与四角完整、四周统一 `pad` 内边距默认 4、支持多实例 ID 隔离；MQTT 发布主题复用），`cui_logview*` 是日志引擎，`cui_status_ext` 是状态栏紧凑控件，`cui_path_select` 是路径栏式的文件选择器（`cui_path_bar` 的皮 + `cui_tree_table` 的列表，支持多级目录与「大小/修改时间/类型」详情列） |
 | `serial/` | Windows SetupAPI 串口枚举、重叠 I/O 读写、设备通知 |
@@ -87,8 +88,8 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `curl/ext/` | **异步 HTTP 客户端**：`httpx.h`（公开 API）、`httpx_client.c`（线程 / 作业队列 / 完成队列 / 生命周期）、`httpx_multi.c`（socket / timer 回调、`uv_poll` 生命周期、完成收割）、`httpx_request.c`（一次性请求：setopt / 收数据 / 结果翻译）、`httpx_ws.c`（持久 WebSocket：`CURLOPT_CONNECT_ONLY=2` 握手、`uv_poll` 驱动 `curl_ws_recv/send`、事件队列；WS 握手 DONE 不摘 easy）。铁律：**所有 libcurl 调用只在 uv 线程**，**用户回调只在创建线程**（`httpx_client_pump` 的调用线程） |
 | `libuv/` | **libuv 1.53.0 源码**（只编 `src/*.c` + `src/win/*.c`，`src/unix/` 不参与）。`curl/ext` 的事件循环就是它 |
 | `tools/build_http.sh` | 把 `curl/tests`、`curl/examples` 下的单文件程序编成**控制台** exe（`build/http/*.exe`）。第三方库按目录分组缓存 `.obj`，改一行测试只重编那一个文件。`--run` 编完直接跑 |
-| `assets/app.rc` | **资源脚本**：`1 ICON "icons\\icon.ico"`（ID 1 同时是 PE 程序图标与窗口图标，换图标只替换 `assets/icons/icon.ico`）、`LUA_PACK RCDATA "lua.pak"`（内嵌脚本包）、6 个工具 PNG 图标 `101..106 RCDATA "images\\tool_*.png"`，以及分压器电路图背景 `107 RCDATA "images\\tool_voltage_bg.png"`（均由 `src/toolview/tv_page.c` 用 `FindResourceW` + `LockResource` 取出、经 CUI `cui__png_decode` 解码为纹理） |
-| `assets/images/` | 工具卡片 PNG 图标（`tool_ascii.png` / `tool_cond.png` / `tool_crc.png` / `tool_res.png` / `tool_timestamp.png` / `tool_voltage.png`），从 `C:/Programs/tktools` 各脚本的 `ICON`（b85 编码 PNG）原样还原；`tool_voltage_bg.png`（138×228）由 `voltage_divider.py` 的 `PNG` 变量还原，作为分压器电路图背景。改图后重新还原并构建即可（app.rc 的 RCDATA 101..107 自动编进 exe） |
+| `assets/app.rc` | **资源脚本**：`1 ICON "icons\\icon.ico"`（ID 1 同时是 PE 程序图标与窗口图标，换图标只替换 `assets/icons/icon.ico`）、`LUA_PACK RCDATA "lua.pak"`（内嵌脚本包）、7 个工具 PNG 图标 `101..106` / `108 RCDATA "images\\tool_*.png"`，以及分压器电路图背景 `107 RCDATA "images\\tool_voltage_bg.png"`（均由 `src/toolview/tv_page.c` 用 `FindResourceW` + `LockResource` 取出、经 CUI `cui__png_decode` 解码为纹理） |
+| `assets/images/` | 工具卡片 PNG 图标（`tool_ascii.png` / `tool_cond.png` / `tool_crc.png` / `tool_res.png` / `tool_timestamp.png` / `tool_voltage.png`），从 `C:/Programs/tktools` 各脚本的 `ICON`（b85 编码 PNG）原样还原；`tool_voltage_bg.png`（138×228）由 `voltage_divider.py` 的 `PNG` 变量还原，作为分压器电路图背景；`tool_hex.png`（64×64 RGBA，透明底：蓝底 `0x41` + 青色 `A` + 双向箭头）为 HEX/ASCII 工具图标（由用户提供 `Hex-ASCII.png` 复制而来）。改图后重新还原并构建即可（app.rc 的 RCDATA 101..108 自动编进 exe） |
 | `assets/icons/` | 图标源文件：`icon.png`（256×256 源稿，**改图标只改它**）、`icon.ico`（由 `tools/make_icon.py` 生成，9 档 16/20/24/32/40/48/64/128/256；≤64 走 BMP 兼容老外壳，128/256 走 PNG）、`icon.svg`（矢量源） |
 | `tools/make_icon.py` | `icon.png` → `icon.ico` 的生成器。`--dry-run` 只打印尺寸表与体积，`--sizes 16,32,256` 可裁。**不要手工往 .ico 里塞尺寸**，改源稿后重跑它 |
 | `assets/fonts/` | 应用字体和图标字体 |
@@ -1195,14 +1196,15 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   占位）+ 右两行文本（标题 `CUI_FONT_MEDIUM` 15、说明 12 次要/弱化色），默认 14/10 内边距、
   12 间距、12 圆角；`cui_image_card(ui, tex, title, desc, .id=..., .width=CUI_FILL, .height=CUI_PX(78))`
   返回点击。
-- 图标资源：`assets/images/tool_*.png`（64×64 或 48×48）来自 `C:/Programs/tktools` 的
+- 图标资源：`assets/images/tool_*.png`（64×64 或 48×48）前 6 个来自 `C:/Programs/tktools` 的
   `ascii_tab.py` / `cond_std.py` / `crcsum.py` / `res_serie.py` / `timestamp.py` /
-  `voltage_divider.py` 的 `ICON`（`base64.b85decode(ICON.replace(b"\n", b""))`）；`assets/app.rc`
-  声明为 `101..106 RCDATA`；`tv_page.c` 建页时用 `FindResourceW(GetModuleHandleW(NULL),
-  MAKEINTRESOURCEW(res_id), MAKEINTRESOURCEW(RT_RCDATA))` + `SizeofResource` + `LoadResource` +
-  `LockResource`，调用 `cui__png_decode` 得 RGBA 后 `cui_image_create` 缓存 6 张纹理，销毁时
-  `cui_image_destroy`。**注意 `RT_RCDATA` 宏在宽字符 API 下需包 `MAKEINTRESOURCEW`，否则
-  C4133 警告**。
+  `voltage_divider.py` 的 `ICON`（`base64.b85decode(ICON.replace(b"\n", b""))`）；第 7 个
+  `tool_hex.png` 为 64×64 RGBA、透明底、蓝底 `0x41` + 青色 `A` + 双向箭头图标（`Hex-ASCII.png`）。
+  `assets/app.rc` 声明为 `101..106`、`108 RCDATA`；`tv_page.c` 建页时用
+  `FindResourceW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(res_id), MAKEINTRESOURCEW(RT_RCDATA))`
+  + `SizeofResource` + `LoadResource` + `LockResource`，调用 `cui__png_decode` 得 RGBA 后
+  `cui_image_create` 缓存 7 张图标纹理（另加 107 分压器电路背景），销毁时 `cui_image_destroy`。
+  **注意 `RT_RCDATA` 宏在宽字符 API 下需包 `MAKEINTRESOURCEW`，否则 C4133 警告**。
 - 工具实现（全部 C + CUI，数据来自 Python 原项目）：
   - ASCII表（`tv_ref.c` / `tv_tables.c`）：0..255 全表（十进制/OCT/HEX/二进制/字符/HTML 代码/
     转义或实体/描述），顶部 `cui_input` 可按字符、缩写、十六进制、描述过滤；`cui_table` 固定高度
@@ -1249,8 +1251,18 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
     **全部**可行组合（`TV_MATCH_MAX = 192`，按误差升序）；结果表列出序号 / R1 / R2 / 实际比例 /
     相对误差（%，`|实际−目标|/目标×100`），存储 `match_target` / `match_rl` / `match_rl_used`
     供误差重算；点击结果行或「下一组」应用该组（同一帧若刚重算则忽略行点击以免错位）。
-- 验证：Release 3,633,664 字节、`--harness` 构建 0 错误（仅 11 条既有 pcre2 警告）；
-  harness 截图核对首页 6 卡片（3×2、PNG 图标正常）、ASCII 表、电容表、电阻表 6 列合并单元格
+  - HEX/ASCII 转换（`tv_hex.c`，`TV_TOOL_HEX`，资源 108，名「HEX/ASCII转换」；仿
+    `NoteSerial/frontend/Hex_Ascii/hex_ascii.html`）：模式分段控件（智能识别 / HEX → ASCII /
+    ASCII → HEX）+ 当前模式标签；选项 `HEX 输出大写`（默认开）、`HEX 输出带空格`（默认开）、
+    `控制字符显示为转义符`（默认关）；输入区（`cui_textarea` 8 KiB、清空、粘贴）与输出区
+    （只读 `cui_textarea` 24 KiB、复制结果），输入/模式/选项变化即时重算（在画输出区前完成）；
+    状态行与 HTML 一致。算法：auto 去空白后非空、偶数长度且全为 0-9a-fA-F 判为 HEX；HEX→ASCII
+    奇数长度/非 HEX 字符两类错误与提示语、0x09/0a/0d 保留真实字符、0x20..0x7e 原样、0x80..0xff
+    按对应码点 UTF-8 输出、其余非打印显示「·」，转义模式 00/07/08/09/0a/0b/0c/0d → `\0 \a \b
+    \t \n \v \f \r` 且不计可打印；ASCII→HEX 按 JS 规则码点 <=0xFF 取单字节、>0xFF 按 UTF-8
+    拆多字节；输出大写/空格由选项控制；状态行「共 N 字节，可打印 M 个。」及非打印提示/错误提示。
+- 验证：Release 3,649,536 字节、`--harness` 构建 0 错误（仅 11 条既有 pcre2 警告）；
+  harness 截图核对首页 7 卡片（1280 宽 4+3 居中、新 HEX 图标透明底正常）、ASCII 表、电容表、电阻表 6 列合并单元格
   对照表（E6/E12/E24/E48/E96/E192 对齐）、CRC 下拉标签含多项式公式、CRC-16/MODBUS 计算
   （`123456789` → `4B37`）、HEX 模式；时间戳 1700000000123 ms → `2023-11-15 06:13:20.123`
   （Asia/Shanghai）、UTC 下 1700000000 → `2023-11-14 22:13:20`、`2023-11-15 06:13:20.123`
@@ -1259,7 +1271,11 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   右侧同高结果面板（34/101 组表内滚动、点击行应用第 3 / 34 组联动 R1/R2）、Vin=5V 失焦
   触发计算 Vout=2.5V / 1.25mW、Vout=2.5V 失焦触发 Vout 匹配 101 组、Enter 触发 R1/R2 匹配；
   Vin 输入框 `3.3V` / `12` 居中显示、长文本溢出时收缩为起点滚动裁剪在框内；工具首页定宽卡片
-  1280 宽 4+2、1600 宽 5+1、900 宽 2×3 且每行居中。
+  1280 宽 4+3、1600 宽 5+2、900 宽 2×3+1 且每行居中；HEX/ASCII：`48 65 6C 6C 6F`→`Hello`
+  （共 5 字节，可打印 5 个）、`Hello`→`48 65 6C 6C 6F`（大写带空格）、取消大写+空格→`48656c6c6f`、
+  `41 09 0A 42 00 FF` 开转义→`A\t\nB\0ÿ`（6 字节可打印 3）、`12 34`→`·4`（2 字节可打印 1）、
+  手动 HEX→ASCII `123` 报奇数长度错误、`12GG` 报非 HEX 错误、中文→`E4 B8 AD E6 96 87`（6 字节）、
+  清空重置、复制结果到剪贴板验证为 `48 65 6C 6C 6F`。
 
 ### 配置与 JSON 持久化
 
