@@ -46,3 +46,10 @@ libiconv/
   `_iconv`（与 libuv/curl/mbedtls 等第三方库同策略）。
 - 验证：`bash tools/build_app.sh --check -s libiconv/lib/iconv.c libiconv/lib/compat.c libiconv/libcharset/lib/localcharset.c`
   0 警告 0 错误；HL 工具编码转换实测见 `AGENTS.md` 的 HEX/ASCII 条目。
+
+## 警告设置
+
+- 仅在 `libiconv` 库自身的 3 个源文件（`lib/compat.c`、`lib/iconv.c`、
+  `libcharset/lib/localcharset.c`）上屏蔽 **C4311**（`“类型强制转换”：指针截断`）：
+  vcxproj 用逐文件 `<DisableSpecificWarnings>4311</...>`，`build_app.sh` 的
+  `1i/4 C(iconv)` 批次加 `/wd4311`。工程其它源文件仍保持原有警告级别，不受影响。

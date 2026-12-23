@@ -144,9 +144,17 @@
     <ClCompile Include="..\src\uartview\uv_layout.c" />
     <ClCompile Include="..\src\uartview\uv_logview.c" />
     <ClCompile Include="..\src\uartview\uv_lua.c" />
-    <ClCompile Include="..\libiconv\lib\compat.c" />
-    <ClCompile Include="..\libiconv\lib\iconv.c" />
-    <ClCompile Include="..\libiconv\libcharset\lib\localcharset.c" />
+    <!-- libiconv 1.19：仅在该库 3 个源文件上屏蔽 C4311（指针截断，第三方库自身的
+         32/64 位转换写法），不影响工程其它文件的警告级别。 -->
+    <ClCompile Include="..\libiconv\lib\compat.c">
+      <DisableSpecificWarnings>4311;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
+    <ClCompile Include="..\libiconv\lib\iconv.c">
+      <DisableSpecificWarnings>4311;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
+    <ClCompile Include="..\libiconv\libcharset\lib\localcharset.c">
+      <DisableSpecificWarnings>4311;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
     <ClCompile Include="..\src\uartview\uv_params.c" />
     <ClCompile Include="..\src\uartview\uv_port.c" />
     <ClCompile Include="..\src\uartview\uv_send.c" />

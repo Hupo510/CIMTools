@@ -310,7 +310,7 @@ build_batch "1f/4 C(mbedtls)" "_mbedtls" "/W0" "$DEFS" $GRP_MB
 build_batch "1g/4 C(mosq)" "_mosq" "/W0" "$DEFS" $GRP_MQ
 build_batch "1h/4 C(mosqcommon)" "_mosqcommon" "/W0" "$DEFS" $GRP_MQC
 build_batch "1e/4 C(lua)"  "_lua"  "/W0"  "$DEFS"  $GRP_LUA
-build_batch "1i/4 C(iconv)" "_iconv" "/W0" "$VDEFS" $GRP_ICONV
+build_batch "1i/4 C(iconv)" "_iconv" "/W0 /wd4311" "$VDEFS" $GRP_ICONV
 
 if [ -n "${CPP_SRCS// /}" ]; then
     run_step "2/4 C++" cl /nologo /c /std:c++17 /EHsc /utf-8 $MP $WARN $DEFS $OPT $RT $INCS "/Fo${OBJW}\\" "/Fd${OBJW}\\vc.pdb" $CPP_SRCS
