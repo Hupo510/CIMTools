@@ -1,13 +1,13 @@
 /* ============================================================================
  *  tv_page.c —— 开发小工具页面外壳：生命周期、PNG 资源图标、doc_tabs、首页切换
  * ----------------------------------------------------------------------------
- *  · 图标：assets/app.rc 把全部工具 PNG 以 RCDATA（ID 101..108）编进 exe；
+ *  · 图标：assets/app.rc 把全部工具 PNG 以 RCDATA（ID 101..109）编进 exe；
  *    建页时用 Win32 FindResourceW / LoadResource / LockResource 取出内存，交给
  *    CUI 的 PNG 解码入口（cui__png_decode）转 RGBA，再 cui_image_create 成纹理。
  *  · 标签页：cui_doc_tabs，固定不可关闭的「首页」+ 已打开的工具页签（同一工具
  *    只开一个页签）；点击首页卡片打开/聚焦对应工具页签，页签可关闭、可拖动排序。
  *  · 首页/工具页绘制由 tv_home.c / tv_ref.c / tv_crc.c / tv_time.c / tv_voltage.c /
- *    tv_hex.c 分别负责；本文件只做路由与公共标题行。
+ *    tv_hex.c / tv_base64.c 分别负责；本文件只做路由与公共标题行。
  * ==========================================================================*/
 #include "toolview_internal.h"
 
@@ -34,6 +34,7 @@ const tv_tool_info tv_tools[TV_TOOL_COUNT] = {
     { "时间戳转换",   "时间戳转换工具",      TV_RES_TIME  },
     { "分压器计算器", "电阻分压计算器",      TV_RES_VOLT  },
     { "HEX/ASCII转换", "HEX 与 ASCII 互转工具", TV_RES_HEX },
+    { "Base64编解码", "Base64 编解码工具", TV_RES_BASE64 },
 };
 
 /* 从 exe 的 RCDATA 资源读取 PNG 并建立 CUI 纹理。失败返回 0。 */
@@ -262,6 +263,7 @@ void toolview_page_draw(cui_ctx *ui, tv_page *p) {
                     case TV_TOOL_TIME:  tv_time_draw(ui, p); break;
                     case TV_TOOL_VOLT:  tv_voltage_draw(ui, p); break;
                     case TV_TOOL_HEX:   tv_hex_draw(ui, p); break;
+                    case TV_TOOL_BASE64: tv_base64_draw(ui, p); break;
                     default: tv_draw_home(ui, p); break;
                 }
             }

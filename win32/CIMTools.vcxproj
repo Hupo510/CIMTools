@@ -133,6 +133,7 @@
     <ClCompile Include="..\src\annotate.c" />
     <ClCompile Include="..\src\lua_plugin.c" />
     <ClCompile Include="..\src\appconfig.c" />
+    <ClCompile Include="..\src\char_encoding.c" />
     <ClCompile Include="..\src\lexer_settings.c" />
     <ClCompile Include="..\src\plugin_settings.c" />
     <ClCompile Include="..\src\main.c" />
@@ -181,6 +182,7 @@
     <ClCompile Include="..\src\mqttview\mv_store.c" />
     <ClCompile Include="..\src\toolview\tv_crc.c" />
     <ClCompile Include="..\src\toolview\tv_hex.c" />
+    <ClCompile Include="..\src\toolview\tv_base64.c" />
     <ClCompile Include="..\src\toolview\tv_home.c" />
     <ClCompile Include="..\src\toolview\tv_page.c" />
     <ClCompile Include="..\src\toolview\tv_ref.c" />
@@ -416,6 +418,7 @@
     <ClInclude Include="..\src\annotate.h" />
     <ClInclude Include="..\src\lua_plugin.h" />
     <ClInclude Include="..\src\appconfig.h" />
+    <ClInclude Include="..\src\char_encoding.h" />
     <ClInclude Include="..\src\lexer_settings.h" />
     <ClInclude Include="..\src\plugin_settings.h" />
     <ClInclude Include="..\src\uartview\uartview.h" />

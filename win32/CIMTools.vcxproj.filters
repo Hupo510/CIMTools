@@ -228,6 +228,9 @@
     <ClCompile Include="..\src\appconfig.c">
       <Filter>源文件\src</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\char_encoding.c">
+      <Filter>源文件\src</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\rawlog.c">
       <Filter>源文件\src</Filter>
     </ClCompile>
@@ -340,6 +343,9 @@
       <Filter>源文件\src\toolview</Filter>
     </ClCompile>
     <ClCompile Include="..\src\toolview\tv_hex.c">
+      <Filter>源文件\src\toolview</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\toolview\tv_base64.c">
       <Filter>源文件\src\toolview</Filter>
     </ClCompile>
     <ClCompile Include="..\src\toolview\tv_home.c">
@@ -690,6 +696,9 @@
       <Filter>头文件\serial</Filter>
     </ClInclude>
     <ClInclude Include="..\src\appconfig.h">
+      <Filter>头文件\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\char_encoding.h">
       <Filter>头文件\src</Filter>
     </ClInclude>
     <ClInclude Include="..\src\annotate.h">

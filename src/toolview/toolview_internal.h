@@ -22,6 +22,7 @@ enum {
     TV_TOOL_TIME,        /* 时间戳转换 */
     TV_TOOL_VOLT,        /* 分压器计算器 */
     TV_TOOL_HEX,         /* HEX / ASCII 转换 */
+    TV_TOOL_BASE64,      /* Base64 编解码 */
     TV_TOOL_COUNT
 };
 
@@ -36,6 +37,7 @@ enum {
 #define TV_RES_VOLT  106
 #define TV_RES_VOLT_BG 107   /* 分压器电路图背景 PNG */
 #define TV_RES_HEX   108     /* HEX/ASCII 转换图标 PNG */
+#define TV_RES_BASE64 109    /* Base64 编解码图标 PNG */
 
 typedef struct tv_tool_info {
     const char *name;        /* 工具页签 / 卡片标题 */
@@ -163,7 +165,7 @@ typedef struct tv_time_state {
 typedef struct tv_hex_state {
     bool inited;
     int mode;                /* 0 = 智能识别，1 = HEX→ASCII，2 = ASCII→HEX */
-    int encoding;            /* 字符编码索引（0 = UTF-8 默认，见 tv_hex.c k_encs） */
+    int encoding;            /* 字符编码索引（0 = UTF-8 默认，见 src/char_encoding.h） */
     bool upper;              /* HEX 输出大写（默认开） */
     bool spaced;             /* HEX 输出带空格（默认开） */
     bool escape;             /* 控制字符显示为转义符（默认关） */
@@ -175,6 +177,37 @@ typedef struct tv_hex_state {
     char out_status[256];
     bool in_err, out_err;
 } tv_hex_state;
+
+/* ---- Base64 编解码工具（tv_base64.c） ----------------------------------- */
+#define TV_B64_INPUT_CAP   (16 * 1024)
+#define TV_B64_BYTES_CAP   (TV_B64_INPUT_CAP * 2 + 16)   /* ASCII 按 UTF-16 编码最多 2 倍 */
+#define TV_B64_TEXT_CAP    (TV_B64_BYTES_CAP * 2 + 16)   /* iconv 解码 UTF-8 最多约 2 倍 */
+#define TV_B64_OUTPUT_CAP  (TV_B64_BYTES_CAP * 3 + 1)    /* HEX 带空格（每字节 3 字符） */
+
+typedef struct tv_b64_state {
+    bool inited;
+    int in_mode;             /* 0 自动、1 ASCII、2 Hex、3 Base64 */
+    int out_mode;            /* 0 自动、1 ASCII、2 Hex、3 Hex Viewer */
+    int encoding;            /* 字符编码索引（共享 char_encoding，默认 UTF-8） */
+    bool upper;              /* HEX 输出大写（默认开） */
+    bool spaced;             /* HEX 输出带空格（默认开） */
+    bool escape;             /* 控制字符显示为转义符（默认关） */
+    int resolved_in;         /* 实际输入解析方式：1 ASCII、2 Hex、3 Base64 */
+    int resolved_out;        /* 实际输出显示：1 ASCII、2 Hex、3 Hex Viewer */
+    char input[TV_B64_INPUT_CAP];
+    uint8_t bytes[TV_B64_BYTES_CAP];
+    size_t nbytes;
+    char text[TV_B64_TEXT_CAP];      /* 按编码解码出的 UTF-8 文本 */
+    size_t text_len;
+    char output[TV_B64_OUTPUT_CAP];  /* ASCII/Hex 文本；Hex Viewer 时保留 HEX 供复制 */
+    char in_label[80];               /* 当前输入解析格式标注 */
+    char out_label[80];              /* 当前输出显示格式标注 */
+    char in_status[192];
+    char out_status[256];
+    bool in_err, out_err;
+    bool has_bytes;
+    cui_hex_selection hex_sel;       /* Hex Viewer 选区 */
+} tv_b64_state;
 
 #define TV_MATCH_MAX 192
 
@@ -224,6 +257,7 @@ struct tv_page {
     tv_time_state tm;
     tv_vol_state vol;
     tv_hex_state hex;
+    tv_b64_state b64;
 };
 
 /* ---- tv_page.c ---------------------------------------------------------- */
@@ -254,5 +288,8 @@ void tv_voltage_draw(cui_ctx *ui, tv_page *p);
 
 /* ---- tv_hex.c ----------------------------------------------------------- */
 void tv_hex_draw(cui_ctx *ui, tv_page *p);
+
+/* ---- tv_base64.c -------------------------------------------------------- */
+void tv_base64_draw(cui_ctx *ui, tv_page *p);
 
 #endif /* CIMTOOLS_TOOLVIEW_INTERNAL_H */
