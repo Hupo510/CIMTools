@@ -47,11 +47,12 @@ typedef struct rawlog {
     volatile LONG error;     /* 最近一次错误码 */
 } rawlog;
 
-/* 在 dir 下新建一份日志：`<tag>_YYYYMMDD_HHMMSS_<pid>_<index>.log`。
+/* 在 dir 下新建一份日志：`<tag>_YYYYMMDD_HHMMSS_<pid>.log`（不含槽位 `_p0` 后缀）。
  * 目录不存在会创建。失败返回 false，error 里有系统错误码。
  * 已经打开的先按 discard_empty=false 关掉，避免句柄泄漏。
- * 同名文件已存在（同一秒内重开/清理）时依次加 `_2`、`_3`…，不覆盖已有日志。 */
-bool rawlog_open(rawlog *r, const wchar_t *dir, const char *tag, int index);
+ * 同名文件已存在（同一进程同一秒重开/另开一路同端口）时，把最后那个数字
+ * （pid 部分）依次 +1（`_4404` → `_4405` → `_4406`…），绝不覆盖已有日志。 */
+bool rawlog_open(rawlog *r, const wchar_t *dir, const char *tag);
 
 /* 追加原始字节。可在收包循环里每块调用一次，内部按 64 KB 聚合。 */
 void rawlog_write(rawlog *r, const void *data, size_t length);

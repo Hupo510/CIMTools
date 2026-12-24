@@ -154,6 +154,8 @@ void uartview_page_tick(cui_ctx *ui, uv_page *p) {
     ULONGLONG next_due = 0;
     for (int i = 0; i < UV_MAX_PORTS; i++) {
         uv_port *a = &p->slots[i];
+        /* 另存为的旧文件移动不依赖该标签是否还开着/可见，每帧推进直到落地 */
+        uv_raw_save_move_step(ui, p, a);
         if (!a->used) continue;
         /* 清理请求：换文件/清视图都要在这里做（帧首、绘制之前），不阻塞界面 */
         uv_clear_step(ui, p, a);

@@ -69,7 +69,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `src/python_env.c/.h` | **Python 运行环境管理**：扫描本机 Python DLL 候选（PEP 514 注册表 32/64 位、App Paths、`py.exe -0p`、常见安装目录、PATH）；按所选 DLL 文件名解析版本（`python314.dll` → 3.14），在 `%LOCALAPPDATA%\CIMTools\script\.venv\<版本>\` 下用对应 `python.exe -m venv` 创建虚拟环境（目录无效时 `--clear` 重建）；后台线程通过子进程检查/安装 pip（`ensurepip --upgrade`，离线）并执行 `python -X utf8 -m pip list --format=json` 解析已安装库及版本（jansson）；输出上限/轮询读取/关闭时终止子进程避免退出卡死；对外提供锁保护的快照、库列表拷贝、候选列表与同步路径推导（`venv_dir`/`venv_python`/`venv_usable`）。目录布局与 `%LOCALAPPDATA%` 见本文件「Python 运行环境与 Lua↔Python 桥」 |
 | `src/python_settings.c/.h` | 设置菜单里的「Python 运行环境…」抽屉（`cui_sheet`，宽 700）：Python DLL 候选 `cui_select`（可搜索）+「浏览 DLL…」（`cui_app_file_dialog` 过滤 `.dll`）+「重新扫描」；虚拟环境状态（未配置/准备中/就绪/失败、消息、venv 目录与版本、已加载运行时与所选 DLL 不一致时的重启提示）；已安装第三方库表格（库/版本，`cui_table` 独立滚动，带数量徽章、刷新按钮、准备中 spinner）。选中 DLL 即写 `config.json` 的 `python.dll` 并调用 `python_env_set_dll` 触发后台准备；抽屉只读 `python_env_snapshot` / `python_env_copy_packages` 按 `revision` 刷新，后台完成时经 `python_env_set_waker` 叫醒界面 |
 | `src/serial_log.c/.h` | **串口原始日志目录/统计/清理**（不依赖界面）：`serial_log_dir_default` / `resolve`（配置 `uart.log_dir` 为空时用默认 `<配置目录>\logs`，统一 `GetFullPathNameW` 规范化、去末尾反斜杠）、`serial_log_dir_ensure_w`（递归建目录，支持 UNC 前缀跳过 `\\server\share`）、`serial_log_dir_prepare`（要求盘符或 UNC 绝对路径、校验目标不是文件、建目录 + `FILE_FLAG_DELETE_ON_CLOSE` 临时文件写入测试，返回规范化 UTF-8 路径与错误说明）；`serial_log_stats_scan`（只统计目录直属 `*.log` 普通文件的数量/字节/最旧最新修改时间、用 `GENERIC_WRITE`+`FILE_SHARE_READ` 试开探测写占用并统计 7/30 天前未占用文件的体积）；`serial_log_clean(days)`（`days>0` 按最后修改时间早于 cutoff 删，`days<=0` 删全部未在写入的日志，失败计入 skipped；不递归子目录、跳过 reparse point、不动非 `.log` 文件） |
-| `src/serial_settings.c/.h` | 设置菜单里的「串口参数…」抽屉（`cui_sheet` 宽 700，内部 `cui_scroll`）：①自定义波特率卡片（计数徽章 `N / 24`、输入添加/回车、内置 11 档提示与去重、超 24 档提示、行内「设为默认」与垃圾桶删除、「清空自定义」用 `cui_confirm_button` 两步确认 + `cui_disabled_scope` 禁用）；②串口日志写入目录卡片（默认/自定义徽章、当前生效路径展示、输入框 +「保存路径」/Enter 提交、「浏览目录…」用 `cui_app_file_dialog` 的 `CUI_FILE_FOLDER`、「恢复默认」、「打开目录」用 `ShellExecuteW`，保存后对新打开的串口与「清理」新建文件生效）；③日志统计与清理卡片（累计大小/正在写入/7 天前可清/30 天前可清/修改时间范围、分段选 7 天/30 天/全部 + `cui_confirm_button` 确认清理，完成后立即重扫并显示结果 `cui_alert` 与 toast）。抽屉打开、应用路径、清理后都重扫统计；`uart.log_dir` 被其它实例改动时若输入框未聚焦自动刷新草稿与统计 |
+| `src/serial_settings.c/.h` | 设置菜单里的「串口参数…」抽屉（`cui_sheet` 宽 700，内部 `cui_scroll`）：①自定义波特率卡片（计数徽章 `N / 24`、输入添加/回车、内置 11 档提示与去重、超 24 档提示、行内「设为默认」与垃圾桶删除、「清空自定义」用 `cui_confirm_button` 两步确认 + `cui_disabled_scope` 禁用）；②串口日志写入目录卡片（默认/自定义徽章、当前生效路径展示、输入框 +「保存路径」/Enter 提交、「浏览目录…」用 `cui_app_file_dialog` 的 `CUI_FILE_FOLDER`（CUI Win32 后端 `cui_dialogs.c` 用 `IFileOpenDialog` + `FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR` 资源管理器目录选择器，带地址栏/文件名输入框，支持直接粘贴完整路径与新建文件夹；`serial_settings.c` 示例文件名已同步为不带 `_p` 的新格式）、「恢复默认」、「打开目录」用 `ShellExecuteW`，保存后对新打开的串口与「清理」新建文件生效）；③日志统计与清理卡片（累计大小/正在写入/7 天前可清/30 天前可清/修改时间范围、分段选 7 天/30 天/全部 + `cui_confirm_button` 确认清理，完成后立即重扫并显示结果 `cui_alert` 与 toast）。抽屉打开、应用路径、清理后都重扫统计；`uart.log_dir` 被其它实例改动时若输入框未聚焦自动刷新草稿与统计 |
 | `src/httpview/` | **HTTP 接口调试工作台**（导航第四项，短名「HTTP」）。`hv_page.c`（doc_tabs 骨架：固定首页 + 最多 12 个请求槽位、httpx 回调与槽位生命周期）、`hv_home.c`（首页 API Explorer：收藏列表、Try it 克隆请求、删除选中、新建请求）、`hv_request.c`（请求页上段 request_bar + 收藏星标、中段 Params/Authorization/Headers/Body/Options 页签、发送与取消）、`hv_response.c`（下段 Body/Headers/Content 页签 + WebSocket 成功后的 Frame 页签、状态/耗时/大小、自动响应格式检测与 JSON/Markdown/代码/HEX/图片/文本查看器）、`hv_ws.c`（WebSocket 前端：`hv_ws_prepare` 握手参数/认证、`hv_ws_connect/disconnect`、`hv_ws_on_event` 维护会话与消息聚合、Frame 对话气泡列表/发送条、Body 单帧详情文本/HEX）、`hv_store.c`（`hv_spec` 与 `%LOCALAPPDATA%\CIMTools\request.json` 收藏持久化）、`hv_common.c`（Base64/URL 编码/字节格式化/标签名推导）；底层请求用 `curl/ext/httpx.h`（libuv + libcurl multi 异步；`httpx_ws.c` 提供持久 WebSocket 会话） |
 | `src/mqttview/` | **MQTT 客户端调试工作台**（导航第五项，短名「MQTT」）。`mqttview.h` / `mqttview_internal.h`（对外头与内部共享：`mv_cfg` / `mv_session` / `mqtt_page` 结构、枚举与上限）、`mv_page.c`（doc_tabs 外壳：固定首页 + 最多 12 个会话页、事件泵、自动重连调度）、`mv_home.c`（首页收藏列表：单击选中、双击打开、删除、新建）、`mv_session.c`（会话页连接行、订阅面板自绘标签与悬停卡片/红叉退订/计数、`cui_chat_message` 消息列表、发送窗口、mqttx 事件处理与重连状态机）、`mv_params.c`（`cui_expandable_card` 四页签参数卡片：基础/高级/用户属性/遗嘱消息；左标题（按文案实测最小宽）+ 右控件的紧凑行、按内容自适应高度（上限半窗、超出滚动）；卡片标题栏用 `.header` 回调内嵌连接行，与齿轮/箭头同一行）、`mv_store.c`（`%LOCALAPPDATA%\CIMTools\mqtt_sessions.json` 读写与按协议+地址+Client ID 去重）、`mv_common.c`（地址解析/主题通配符/预览/状态文案）、`mv_codec.c`（发布负载 6 种格式编解码：Plaintext/JSON/Base64/Hex/CBOR/MsgPack，含接收多格式解码与格式切换转换）；底层用 `mosquitto/ext/mqttx.h`（MQTT 3.1/3.1.1/5.0、TLS/ALPN/客户端证书、内置 WebSocket ws/wss、CONNECT 属性与用户属性、PUBLISH 属性 `mqttx_publish_v5`、遗嘱） |
 | `src/toolview/` | **开发小工具页面**（导航第六项，短名「工具」）。`toolview.h` / `toolview_internal.h`（对外 API `toolview_page_*` 与内部状态）、`tv_page.c`（doc_tabs 外壳：固定首页 + 9 个工具页签（同一工具只开一个，可关闭/拖动排序）、Win32 RCDATA 读取 PNG 资源（9 个工具图标 101..106/108/109/110 + 分压器电路图背景 107）并解码为 CUI 纹理、公共工具标题行）、`tv_home.c`（首页：`cui_image_card` 定宽卡片 280×78、可折行行容器居中排列）、`tv_tables.c`（由 tktools 的 Python 数据生成的 ASCII 0..255 全表、标准电容/耐压表、E6/E12/E24/E48/E96/E192 系列、电阻表 378 个合并单元格、`tv_vol_serie` 分压器原脚本 ResSerie.SERIE）、`tv_ref.c`（ASCII表可筛选 + 标准电容表两个表 + 标准电阻表六列合并单元格对照表（canvas 自绘、192 行滚动、表头固定））、`tv_crc.c`（15 种预置 CRC（下拉标签保留多项式公式）+ 自定义模型、ASCII/HEX/原生文件导入、HEX/BIN 结果与复制）、`tv_time.c`（Unix 秒/毫秒时间戳 ⇄ 日期时间、16 个固定偏移时区、当前秒/毫秒/所选时区时间每秒刷新、结果复制）、`tv_voltage.c`（按 tktools 画布坐标叠加在电路图 PNG 上的 Vin/R1/R2/Vout/RL 输入框与复选框、R1/R2、Vout/Vin、功率；Enter/离开输入框触发计算；右侧与画布等高结果面板列出全部标准电阻匹配结果与误差（序号/R1/R2/实际比例/相对误差，表内滚动，点击行应用或「下一组」））、`tv_hex.c`（HEX/ASCII 互转，仿 `hex_ascii.html`：智能识别/HEX→ASCII/ASCII→HEX 三模式、输入即转换、大小写/空格/转义选项、清空/粘贴/复制与状态行）、`tv_base64.c`（Base64 编解码：输入自动/ASCII/Hex/Base64（Base64 自动忽略空白），输出自动/ASCII/Hex/Base64（Hex 直接用 `cui_hex_view` 显示），共享字符编码；自动输出：输入 Base64 时解码显示 ASCII（不可打印回退 Hex），输入 ASCII/Hex 时编码为 Base64）、`tv_aes.c`（AES 加解密，Mbed TLS 4.3.0 Aes：AES-128/192/256 × CBC/ECB/CTR/CFB/OFB，CBC/ECB 可选 PKCS7、流模式不填充；密钥/IV 为 HEX；输入自动/ASCII/Hex/Base64、输出自动/ASCII/Hex/Base64，Hex 用 `cui_hex_view`；自动输出加密优先 Hex 视图、解密 ASCII/回退 Hex） |
@@ -590,10 +590,28 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   若配置了 `uart.log_dir` 则用自定义目录），再进 1 MB 环形
   缓冲给界面。落盘路径上不允许出现"面板可见吗""视图队列满吗""这一帧画了吗"
   之类的条件 —— 显示可以滞后、可以少一段，原始数据一个字节都不能丢。
-- 原始日志每次打开串口新建一份，关串口只 flush 不删；文件名带端口、时间、
-  PID 与槽位，多实例/同秒重开都不会撞；同一秒内撞名时依次追加 `_2`、`_3`——
-  `CREATE_ALWAYS` 会把同名旧日志截成 0，那条数据就没了。打开了但一字节没收到
-  才删空文件。
+- 原始日志每次打开串口新建一份，关串口只 flush 不删；文件名格式为
+  `<端口>_YYYYMMDD_HHMMSS_<PID>.log`（例如 `COM3_20261224_172429_4404.log`，
+  **去掉末尾 `_p0` 槽位段**），同一秒内撞名时把**最后一个数字（PID 段）依次加 1**
+  规避（`4404 → 4405 → 4406…`，最多尝试 100000 次，找不到空位报错返回，绝不走
+  `CREATE_ALWAYS` 覆盖已有日志）。自然关闭且一字节没收到才删空文件。
+- **状态栏「文件」项右键菜单**（`uv_status.c`）：左键仍是 `uv_reveal_path` 在资源
+  管理器中定位；右键（`cui_context_menu_begin` 紧贴 `cui_status_bar_item` 调用，靠
+  `p->file_menu_port` 记下右键点中的是哪一路）弹出两个菜单项：
+  - `复制日志文件路径`：经 `cui_set_clipboard_text` 复制**带英文双引号**的完整路径
+    （如 `"D://...//COM36_....log"`），并 toast 确认；无可用文件时两项 `.disabled`。
+  - `日志文件另存为`：调用 `uv_raw_save_as`（`uv_port.c`）弹系统保存框（`CUI_FILE_SAVE`，
+    `default_name` 传当前完整路径，对话框直接开在源目录并预填文件名；无扩展名补 `.log`），
+    然后把当前原始日志**移动并重命名**（`MoveFileExW` 带 `MOVEFILE_REPLACE_EXISTING |
+    MOVEFILE_COPY_ALLOWED`，跨盘也能移动；覆盖目标已由系统保存框 `OFN_OVERWRITEPROMPT` 确认）。
+    **绝不能复用「清理」的 `raw_reset`**——那会丢显示环字节并清空界面日志。做法是独立的
+    `raw_reopen`/`raw_reopen_ack`：串口正在写时收包线程执行 `rawlog_close(&a->raw, false)`
+    并立刻 `uv_raw_open` 开新文件继续落盘（UI 先 `SetEvent(wake_evt)` 叫醒 `win_serial_wait_rx`），
+    置 `raw_reopen_ack` 后由每帧 tick（不依赖页面可见）里的 `uv_raw_save_move_step` 用
+    `MoveFileExW` 移动旧文件——**界面日志和显示环完全不清**。串口已关闭时直接同步移动并把
+    `a->raw.path`/`path_w` 更新为移动后的新路径；`uv_port_stop_serial` 里对仍在 pending 的
+    移动兜底执行（句柄已随线程退出关闭），5 秒超时则放弃并保留原文件。注意判「旧句柄已关」
+    不能看 `a->raw.file == NULL`（reader 已开新文件时它非空），要看 `raw_reopen_ack`。
 - 落盘是 64 KB 缓冲 + **200 ms 时间兜底**：低速串口（115200 下 64 KB 要 5.7 秒）
   不能等填满，否则状态栏一直显示"落盘 0"、崩溃还整段丢。缓冲只由接收线程访问，
   关串口时在读线程 join 之后由 UI 线程 flush 一次。
@@ -1492,7 +1510,14 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
     可打印则 `ASCII（自动）`，否则回退 `Hex（自动回退）`。显式 Base64 输出用 `ce_base64_encode`，
     显式 ASCII 输出用 `ce_decode_bytes` + `ce_render_ascii`，显式 Hex 同 Hex 视图。复用
     `tv_page.aes` 状态（输入 16 KiB、字节 ~32 KiB，work/cipher/text/output 各缓冲）。
-- 验证：Release 4,738,560 字节、`--harness` 4,745,728 字节，构建 0 错误（仅 11 条既有 pcre2 警告）；串口参数设置抽屉：手动添加 `256000/500000/3000000` 写 `uart.bauds`，非法 `10` 与内置 `9600` 被拒；设 `500000` 为默认（`state.json` `last_baud=500000`）后删除它，`config.json` 同步移除且 `last_baud` 回退 `115200`；两步确认清空后 `bauds=[]` 且主页下拉只剩 11 档内置；自定义波特率在下拉里按数值排序且内置 `921600` 不被挤掉；自定义日志目录写入 `uart.log_dir`、相对路径拒绝且配置不变；放入 40 天/10 天/新日志、非 `.log`、子目录 `.log` 与模拟占用（`FILE_APPEND_DATA`+`FILE_SHARE_READ` 持句柄且 mtime 40 天）的 `active.log`：统计准确报出 `1` 个正在写入，30 天清理删 `old40.log` 并报告跳过 1 个（错误码 32），全部清理在锁定期间只删未占用的 `.log`，释放句柄后再清全部才删掉 `active.log`，非 `.log` 与子目录始终保留；恢复默认清掉 `uart.log_dir`；渲染器：默认 GL 启动（`renderer=opengl`），设置→渲染器二级面板为 OpenGL/D3D12 二选一分段（无截断），选 D3D12 写 `config.json`「"renderer":"d3d12"」且当前进程仍 GL（toast「渲染器已保存，重启后生效」、面板提示「重启后生效（当前：OpenGL）」），重启后实际 `renderer=d3d12` 且工具页 9 个 PNG 图标正常；从 D3D12 选 OpenGL 写回 `opengl`、进程仍 `d3d12`，重启后 `renderer=opengl`；D3D12 下窗口 900×600→1280×900 缩放渲染正常；`tools/benchmark_renderers.ps1 -Frames 20` 两侧均产出 bench 文件并对比（opengl/d3d12）；Python 运行环境（见上节）：3.14/3.8 venv 创建与库列表、设置抽屉 DLL 选择/浏览、`python` 终端命令（脚本/`-c`/`-V`/Ctrl+C）、`-m`（`pip --version`、脚本根模块跨 cwd 查找、缺参/`-i` 提示）、两个 python 示例脚本、Lua↔Python 调用与嵌套回调、venv 自动进入与 `.pth`、关闭时中断创建全部通过；
+- 验证：Release 4,742,656 字节、`--harness` 4,751,360 字节，构建 0 错误（仅 11 条既有 pcre2 警告）；
+  日志文件名与状态栏菜单/另存为/目录选择器：`rawlog` 独立单测连续建 3 份得到
+  `COM3_..._26928.log / _26929.log / _26930.log`（无 `_p0`、末尾数字依次 +1、字节互不覆盖）；
+  com0com 虚拟串口对 COM36/COM37 实测：右击状态栏「文件」弹出「复制日志文件路径」「日志文件另存为」两项，
+  复制后剪贴板为带双引号完整路径且文件存在；串口开着点另存为并保存为中文目标名后，旧文件 1740 字节原样移到新位置、
+  新日志继续接收后续 1350 字节到 raw 目录新文件且界面日志行号未归零；串口关闭后另存为移动后，再复制状态栏路径得到新目标路径（带引号）；
+  「浏览目录…」打开的是新式 `IFileOpenDialog`（地址栏/导航树/`选择文件夹`），在文件名框写入含空格中文完整路径后点击选择，
+  `config.json` 的 `uart.log_dir` 精确写入该目录；串口参数设置抽屉：手动添加 `256000/500000/3000000` 写 `uart.bauds`，非法 `10` 与内置 `9600` 被拒；设 `500000` 为默认（`state.json` `last_baud=500000`）后删除它，`config.json` 同步移除且 `last_baud` 回退 `115200`；两步确认清空后 `bauds=[]` 且主页下拉只剩 11 档内置；自定义波特率在下拉里按数值排序且内置 `921600` 不被挤掉；自定义日志目录写入 `uart.log_dir`、相对路径拒绝且配置不变；放入 40 天/10 天/新日志、非 `.log`、子目录 `.log` 与模拟占用（`FILE_APPEND_DATA`+`FILE_SHARE_READ` 持句柄且 mtime 40 天）的 `active.log`：统计准确报出 `1` 个正在写入，30 天清理删 `old40.log` 并报告跳过 1 个（错误码 32），全部清理在锁定期间只删未占用的 `.log`，释放句柄后再清全部才删掉 `active.log`，非 `.log` 与子目录始终保留；恢复默认清掉 `uart.log_dir`；渲染器：默认 GL 启动（`renderer=opengl`），设置→渲染器二级面板为 OpenGL/D3D12 二选一分段（无截断），选 D3D12 写 `config.json`「"renderer":"d3d12"」且当前进程仍 GL（toast「渲染器已保存，重启后生效」、面板提示「重启后生效（当前：OpenGL）」），重启后实际 `renderer=d3d12` 且工具页 9 个 PNG 图标正常；从 D3D12 选 OpenGL 写回 `opengl`、进程仍 `d3d12`，重启后 `renderer=opengl`；D3D12 下窗口 900×600→1280×900 缩放渲染正常；`tools/benchmark_renderers.ps1 -Frames 20` 两侧均产出 bench 文件并对比（opengl/d3d12）；Python 运行环境（见上节）：3.14/3.8 venv 创建与库列表、设置抽屉 DLL 选择/浏览、`python` 终端命令（脚本/`-c`/`-V`/Ctrl+C）、`-m`（`pip --version`、脚本根模块跨 cwd 查找、缺参/`-i` 提示）、两个 python 示例脚本、Lua↔Python 调用与嵌套回调、venv 自动进入与 `.pth`、关闭时中断创建全部通过；
   harness 截图核对首页 9 卡片（1280 宽 4+4+1 居中、HEX/Base64/AES 图标透明底正常）、ASCII 表、电容表、电阻表 6 列合并单元格
   对照表（E6/E12/E24/E48/E96/E192 对齐）、CRC 下拉标签含多项式公式、CRC-16/MODBUS 计算
   （`123456789` → `4B37`）、HEX 模式；时间戳 1700000000123 ms → `2023-11-15 06:13:20.123`

@@ -343,7 +343,7 @@ static void sps_draw_dir(cui_ctx *ui, serial_panel *p) {
             cui_spacer(ui);
         }
 
-        cui_text(ui, "串口打开时，原始字节按原始格式写入该目录（如 COM3_20261224_162800_1234_p1.log）；"
+        cui_text(ui, "串口打开时，原始字节按原始格式写入该目录（如 COM3_20261224_162800_1234.log）；"
                      "界面显示用的临时文件随关串口删除，不受此项影响。",
                  .size = 11.5f, .color = CUI_COLOR_TEXT_MUTED, .nowrap = false);
         cui_text(ui, "保存后对新打开的串口和点「清理」后新建的日志文件生效；"

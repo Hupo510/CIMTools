@@ -17,6 +17,7 @@
 #include <windows.h>
 #include <commdlg.h>
 #include <shlobj.h>
+#include <shobjidl.h>
 #include <shellapi.h>
 #include <wchar.h>
 
@@ -44,20 +45,43 @@ typedef struct {
     WCHAR *path;
 } cui__folder_dialog;
 
-/* 选择文件系统路径时返回 S_OK，取消时返回 S_FALSE，否则返回 COM 失败码。 */
+/* 选择文件系统路径时返回 S_OK，取消时返回 S_FALSE，否则返回 COM 失败码。
+ * 用资源管理器风格的 IFileOpenDialog（FOS_PICKFOLDERS），带地址栏、新建文件夹
+ * 和文件名输入框——用户可以直接把完整目录路径粘贴到文件名框或地址栏里回车选择，
+ * 不再用老的 SHBrowseForFolder 目录树（没有路径编辑框，粘贴路径很不方便）。 */
 static DWORD WINAPI cui__browse_folder(void *data) {
     cui__folder_dialog *dialog = data;
     HRESULT com = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     if (FAILED(com)) return (DWORD)com;
-    BROWSEINFOW info = { 0 };
-    info.hwndOwner = dialog->owner;
-    info.lpszTitle = dialog->title;
-    info.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
-    LPITEMIDLIST pidl = SHBrowseForFolderW(&info);
+
     BOOL selected = FALSE;
-    if (pidl) {
-        selected = SHGetPathFromIDListW(pidl, dialog->path);
-        CoTaskMemFree(pidl);
+    IFileOpenDialog *dlg = NULL;
+    HRESULT hr = CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER,
+                                  &IID_IFileOpenDialog, (void **)&dlg);
+    if (SUCCEEDED(hr) && dlg) {
+        DWORD opts = 0;
+        if (SUCCEEDED(dlg->lpVtbl->GetOptions(dlg, &opts))) {
+            opts |= FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
+            /* 文件名框留出来给用户粘贴/输入路径（不加 FOS_NO... 限制） */
+            dlg->lpVtbl->SetOptions(dlg, opts);
+        }
+        if (dialog->title && dialog->title[0])
+            dlg->lpVtbl->SetTitle(dlg, dialog->title);
+        hr = dlg->lpVtbl->Show(dlg, dialog->owner);
+        if (SUCCEEDED(hr)) {
+            IShellItem *item = NULL;
+            if (SUCCEEDED(dlg->lpVtbl->GetResult(dlg, &item)) && item) {
+                PWSTR path = NULL;
+                if (SUCCEEDED(item->lpVtbl->GetDisplayName(item, SIGDN_FILESYSPATH, &path)) && path) {
+                    wcsncpy(dialog->path, path, MAX_PATH * 4 - 1);
+                    dialog->path[MAX_PATH * 4 - 1] = 0;
+                    selected = TRUE;
+                    CoTaskMemFree(path);
+                }
+                item->lpVtbl->Release(item);
+            }
+        }
+        dlg->lpVtbl->Release(dlg);
     }
     CoUninitialize();
     return selected ? S_OK : S_FALSE;

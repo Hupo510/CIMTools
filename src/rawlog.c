@@ -21,7 +21,7 @@ static void rawlog_safe_name(char *out, size_t cap, const char *tag) {
     if (!o) snprintf(out, cap, "port");
 }
 
-bool rawlog_open(rawlog *r, const wchar_t *dir, const char *tag, int index) {
+bool rawlog_open(rawlog *r, const wchar_t *dir, const char *tag) {
     if (!r) return false;
     if (r->file) rawlog_close(r, false);
     r->error = 0;
@@ -49,19 +49,17 @@ bool rawlog_open(rawlog *r, const wchar_t *dir, const char *tag, int index) {
     rawlog_safe_name(safe, sizeof safe, tag && tag[0] ? tag : "port");
     SYSTEMTIME t;
     GetLocalTime(&t);
-    /* 文件名到秒。同一秒内重开同一路（尤其"清理"后立刻换文件）会算出同一个
-     * 名字，而 CREATE_ALWAYS 会把**已经在写的那份**截成 0——那份数据就没了。
-     * 撞名时依次加 _2、_3…，旧日志一份都不覆盖。 */
-    char stem[128];
-    snprintf(stem, sizeof stem, "%s_%04d%02d%02d_%02d%02d%02d_%lu_p%d",
-             safe, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond,
-             (unsigned long)GetCurrentProcessId(), index);
-
-    char name[160];
-    wchar_t wname[160];
-    for (int copy = 1; copy <= 999; copy++) {
-        if (copy == 1) snprintf(name, sizeof name, "%s.log", stem);
-        else           snprintf(name, sizeof name, "%s_%d.log", stem, copy);
+    /* 文件名：`COM3_20261224_172429_4404.log`（端口_日期_时间_PID，不带 _p0）。
+     * 同一秒撞名（如清理/另存换文件极快，或两个标签同时写同一端口）时把最后
+     * 一个数字（PID 段）加 1 规避：4404 → 4405 → 4406…。CREATE_ALWAYS 不能
+     * 覆盖已有文件，100000 次都找不到空位才报错返回。 */
+    char name[192];
+    wchar_t wname[192];
+    unsigned long long last_num = (unsigned long long)GetCurrentProcessId();
+    bool found = false;
+    for (unsigned attempt = 0; attempt < 100000u; attempt++, last_num++) {
+        snprintf(name, sizeof name, "%s_%04d%02d%02d_%02d%02d%02d_%llu.log",
+                 safe, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, last_num);
         if (!MultiByteToWideChar(CP_UTF8, 0, name, -1, wname, (int)(sizeof wname / sizeof wname[0]))) {
             r->error = GetLastError();
             return false;
@@ -72,7 +70,15 @@ bool rawlog_open(rawlog *r, const wchar_t *dir, const char *tag, int index) {
             r->error = ERROR_BUFFER_OVERFLOW;
             return false;
         }
-        if (GetFileAttributesW(r->path_w) == INVALID_FILE_ATTRIBUTES) break;
+        if (GetFileAttributesW(r->path_w) == INVALID_FILE_ATTRIBUTES) {
+            found = true;
+            break;
+        }
+    }
+    if (!found) {
+        r->path_w[0] = 0;
+        r->error = ERROR_FILE_EXISTS;
+        return false;
     }
     if (!WideCharToMultiByte(CP_UTF8, 0, r->path_w, -1, r->path,
                              (int)sizeof r->path, NULL, NULL))

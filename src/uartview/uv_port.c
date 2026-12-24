@@ -8,7 +8,8 @@
  * ============================================================================*/
 
 #include "uartview_internal.h"
-#include "serial_log.h"    /* 可配置的原始串口日志写入目录与目录准备 */
+#include "serial_log.h"
+#include <wchar.h>    /* 可配置的原始串口日志写入目录与目录准备 */
 
 /* ------------------------------------------------------------------------ */
 /* 槽位与日志视图                                                            */
@@ -53,6 +54,9 @@ uv_port *uv_slot_alloc(uv_page *p) {
         if (!a->wake_evt) a->wake_evt = CreateEventW(NULL, FALSE, FALSE, NULL);
         InterlockedExchange(&a->raw_reset, 0);
         InterlockedExchange(&a->raw_reset_ack, 0);
+        InterlockedExchange(&a->raw_reopen, 0);
+        InterlockedExchange(&a->raw_reopen_ack, 0);
+        a->save_move_pending = false;
         a->clear_pending = false;
         rawlog_close(&a->raw, false);   /* 槽位上次用过的文件先收干净（buf 保留复用） */
         a->raw.len = 0;
@@ -190,6 +194,15 @@ DWORD WINAPI uv_reader_main(LPVOID user) {
             InterlockedExchange(&a->raw_reset_ack, 1);
         }
 
+        /* 「日志文件另存为」只换落盘文件：把旧文件缓冲全部落盘并关闭，立刻开新
+         * 文件接着写。**不碰显示环**——显示环里攒着的字节是要给界面看的，不归
+         * 这次另存为清掉；界面拿到 ack 后去 MoveFile 旧文件（写者约定不冲突）。 */
+        if (InterlockedExchange(&a->raw_reopen, 0)) {
+            rawlog_close(&a->raw, false);
+            uv_raw_open(a);
+            InterlockedExchange(&a->raw_reopen_ack, 1);
+        }
+
         /* 阻塞等"有数据可读"：驱动在收到首字节时唤醒这个线程，没有数据就一个
          * 唤醒都不产生。**不要改成 Sleep(10) + 轮询 in_waiting**——那样开着串口
          * 一个字节不收，收包线程也每秒醒 100 次（实测静置 0.31% 单核）。
@@ -272,7 +285,22 @@ void uv_port_stop_serial(uv_port *a) {
      * 下一次打开的收包线程——新的打开本来就会建一份新文件。 */
     InterlockedExchange(&a->raw_reset, 0);
     InterlockedExchange(&a->raw_reset_ack, 0);
+    InterlockedExchange(&a->raw_reopen, 0);
+    InterlockedExchange(&a->raw_reopen_ack, 0);
     InterlockedExchange(&a->stop_reader, 0);
+    /* 如果另存为的换句柄请求已经发出但还没完成，现在读线程已退出、文件句柄已关，
+     * 直接在这里把旧文件移到用户选好的目标，绝不让另存为请求悬着丢文件。 */
+    if (a->save_move_pending) {
+        if (MoveFileExW(a->save_move_src_w, a->save_move_dst_w,
+                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) {
+            wcsncpy(a->raw.path_w, a->save_move_dst_w,
+                    sizeof a->raw.path_w / sizeof a->raw.path_w[0] - 1);
+            a->raw.path_w[sizeof a->raw.path_w / sizeof a->raw.path_w[0] - 1] = 0;
+            WideCharToMultiByte(CP_UTF8, 0, a->raw.path_w, -1, a->raw.path,
+                                (int)sizeof a->raw.path, NULL, NULL);
+        }
+        a->save_move_pending = false;
+    }
 }
 
 /* 系统错误的可读文本：FormatMessage 给的是本地化句子，末尾带换行，这里去掉，
@@ -319,7 +347,7 @@ bool uv_raw_open(uv_port *a) {
         a->raw.error = (LONG)(e ? e : ERROR_PATH_NOT_FOUND);
         return false;
     }
-    return rawlog_open(&a->raw, dir, a->name[0] ? a->name : "port", a->slot);
+    return rawlog_open(&a->raw, dir, a->name[0] ? a->name : "port");
 }
 
 /* ------------------------------------------------------------------------ */
@@ -329,8 +357,159 @@ bool uv_raw_open(uv_port *a) {
 /* 状态栏点了清理图标：只挂请求，真正的换文件在收包线程里做（见 uv_reader_main）。
  * 视图要等文件换完再清——那条 ack 是两边共同的"从这一刻起算 0"的分界线。
  * 串口关着（没有写者）就不必绕这一圈，下一帧 tick 直接清视图。 */
+/* ------------------------------------------------------------------------ */
+/* 状态栏「文件 → 日志文件另存为」：弹保存框后把原始日志移动并重命名             */
+/* ------------------------------------------------------------------------ */
+
+static void s_raw_set_path_w(rawlog *r, const wchar_t *w) {
+    if (!r || !w) return;
+    wcsncpy(r->path_w, w, sizeof r->path_w / sizeof r->path_w[0] - 1);
+    r->path_w[sizeof r->path_w / sizeof r->path_w[0] - 1] = 0;
+    WideCharToMultiByte(CP_UTF8, 0, r->path_w, -1, r->path, (int)sizeof r->path, NULL, NULL);
+}
+
+/* 执行一次物理移动。返回 true 表示已完成（save_move_pending 也会清掉）。
+ * 调用前必须保证源文件句柄已关闭（读线程 ack 或读线程已停/未开）。 */
+static bool s_do_save_move(cui_ctx *ui, uv_page *p, uv_port *a) {
+    if (!a || !a->save_move_pending) return false;
+    /* 调用前已保证旧文件句柄关闭（raw_reopen_ack 或读线程已停）；此时若
+     * a->raw.file 非空，那是收包线程刚换开的**新**文件句柄，不要碰它。 */
+    wchar_t src_w[1024], dst_w[1024];
+    wcsncpy(src_w, a->save_move_src_w, 1023); src_w[1023] = 0;
+    wcsncpy(dst_w, a->save_move_dst_w, 1023); dst_w[1023] = 0;
+    bool update_status_path = !a->reader;
+
+    a->save_move_pending = false;
+    InterlockedExchange(&a->raw_reopen_ack, 0);
+
+    if (MoveFileExW(src_w, dst_w, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) {
+        /* 串口仍开着时，状态栏「文件」指正在写的新日志；串口已关闭时指向刚移动过去的文件，
+         * 这样左键定位、右键复制都还能找到用户刚另存的那份。 */
+        if (update_status_path) s_raw_set_path_w(&a->raw, dst_w);
+        char dst_u8[1200];
+        WideCharToMultiByte(CP_UTF8, 0, dst_w, -1, dst_u8, (int)sizeof dst_u8, NULL, NULL);
+        if (ui) {
+            cui_toast(ui, "日志文件已另存为", .description = dst_u8,
+                      .tone = CUI_TONE_SUCCESS, .duration = 5);
+        }
+        if (p && a->used) {
+            uv_msg_at(p, a->slot, "日志文件已另存为");
+            uv_evt(a, UV_LVL_INFO, UV_CAT_APP, "原始日志已移动另存为：%s", dst_u8);
+        }
+        return true;
+    }
+
+    DWORD err = GetLastError();
+    char src_u8[1200], desc[1500];
+    WideCharToMultiByte(CP_UTF8, 0, src_w, -1, src_u8, (int)sizeof src_u8, NULL, NULL);
+    snprintf(desc, sizeof desc, "系统错误 %lu，原文件仍保留在：\n%s", (unsigned long)err, src_u8);
+    if (ui) {
+        cui_toast(ui, "日志文件另存为失败", .description = desc,
+                  .tone = CUI_TONE_DANGER, .duration = 8);
+    }
+    if (p && a->used)
+        uv_msg_at(p, a->slot, "日志文件另存为失败（系统错误 %lu），原文件保留", (unsigned long)err);
+    return false;
+}
+
+void uv_raw_save_move_step(cui_ctx *ui, uv_page *p, uv_port *a) {
+    if (!a || !a->save_move_pending) return;
+    /* 旧句柄已关的两种情形：① 收包线程换好新文件并置 ack（此时 a->raw.file
+     * 是新句柄，非空属正常）；② 读线程已退出且句柄已收尾（期间关了串口）。 */
+    bool rotated = InterlockedCompareExchange(&a->raw_reopen_ack, 0, 0) != 0;
+    bool closed_by_stop = !a->reader && !a->raw.file;
+    if (!rotated && !closed_by_stop) {
+        /* 收包线程还没换完句柄：超时就放弃本次移动，旧文件原样留在盘上（安全）。 */
+        if (GetTickCount64() - a->save_move_since > 5000) {
+            a->save_move_pending = false;
+            InterlockedExchange(&a->raw_reopen, 0);   /* 尚未消费的请求撤掉 */
+            if (ui) {
+                cui_toast(ui, "日志另存为未执行", .description = "等待换日志句柄超时，原文件未移动。",
+                          .tone = CUI_TONE_WARNING);
+            }
+        }
+        return;
+    }
+    s_do_save_move(ui, p, a);
+}
+
+bool uv_raw_save_as(cui_ctx *ui, uv_port *a) {
+    if (!ui || !a || !a->raw.path_w[0]) return false;
+    DWORD attr = GetFileAttributesW(a->raw.path_w);
+    if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY)) {
+        cui_toast(ui, "当前没有可另存的日志文件", .tone = CUI_TONE_WARNING);
+        return false;
+    }
+    if (a->save_move_pending) {
+        cui_toast(ui, "上一笔日志另存为正在处理中，请稍候", .tone = CUI_TONE_INFO);
+        return false;
+    }
+
+    /* 默认位置与文件名都用当前这份日志：系统保存框会直接开在源文件所在目录并选中文件名。 */
+    char default_name[1024];
+    default_name[0] = 0;
+    WideCharToMultiByte(CP_UTF8, 0, a->raw.path_w, -1, default_name,
+                        (int)sizeof default_name, NULL, NULL);
+    char dst_u8[1200] = {0};
+    cui_file_dialog_opts o;
+    memset(&o, 0, sizeof o);
+    o.kind = CUI_FILE_SAVE;
+    o.title = "日志文件另存为";
+    o.filter_name = "日志文件";
+    o.filter = "log";
+    o.default_name = default_name;
+    if (!cui_app_file_dialog(NULL, &o, dst_u8, sizeof dst_u8) || !dst_u8[0]) return false;
+
+    /* 用户没敲扩展名时补 .log */
+    char *leaf = dst_u8;
+    for (char *q = dst_u8; *q; q++) {
+        if (*q == '\\' || *q == '/') leaf = q + 1;
+    }
+    if (!strchr(leaf, '.') && strlen(dst_u8) + 4 < sizeof dst_u8)
+        strcat(dst_u8, ".log");
+
+    wchar_t dst_w[1024];
+    if (!MultiByteToWideChar(CP_UTF8, 0, dst_u8, -1, dst_w, (int)(sizeof dst_w / sizeof dst_w[0]))) {
+        cui_toast(ui, "保存路径无效", .tone = CUI_TONE_DANGER);
+        return false;
+    }
+    if (_wcsicmp(dst_w, a->raw.path_w) == 0) {
+        cui_toast(ui, "保存位置与原日志文件相同，无需移动", .tone = CUI_TONE_INFO);
+        return false;
+    }
+
+    if (a->clear_pending || InterlockedCompareExchange(&a->raw_reset, 0, 0) != 0) {
+        cui_toast(ui, "正在切换日志文件，请稍候再试", .tone = CUI_TONE_WARNING);
+        return false;
+    }
+
+    wcsncpy(a->save_move_src_w, a->raw.path_w,
+            sizeof a->save_move_src_w / sizeof a->save_move_src_w[0] - 1);
+    a->save_move_src_w[sizeof a->save_move_src_w / sizeof a->save_move_src_w[0] - 1] = 0;
+    wcsncpy(a->save_move_dst_w, dst_w,
+            sizeof a->save_move_dst_w / sizeof a->save_move_dst_w[0] - 1);
+    a->save_move_dst_w[sizeof a->save_move_dst_w / sizeof a->save_move_dst_w[0] - 1] = 0;
+
+    if (a->raw.file && a->reader) {
+        /* 收包线程正在写：交给它 flush+close 旧文件并开新文件（不清界面日志） */
+        a->save_move_since = GetTickCount64();
+        a->save_move_pending = true;
+        InterlockedExchange(&a->raw_reopen_ack, 0);
+        InterlockedExchange(&a->raw_reopen, 1);
+        if (a->wake_evt) SetEvent(a->wake_evt);
+        uv_raw_save_move_step(ui, a->owner, a);
+        return true;
+    }
+
+    /* 串口已关闭 / 句柄未开：直接同步移动 */
+    if (a->raw.file) rawlog_close(&a->raw, false);
+    a->save_move_pending = true;
+    s_do_save_move(ui, a->owner, a);
+    return true;
+}
+
 void uv_clear_request(uv_port *a) {
-    if (a->clear_pending) return;
+    if (a->clear_pending || a->save_move_pending) return;
     a->clear_pending = true;
     if (a->reader) {
         InterlockedExchange(&a->raw_reset_ack, 0);

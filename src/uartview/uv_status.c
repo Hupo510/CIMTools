@@ -230,52 +230,79 @@ void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
                                        "原始字节已单独落盘，文件里是完整的");
     }
 
-    /* 落盘是硬性要求，但"落盘多少 / 界面这份日志多长"本来就是同一个问题，
-     * 拆成两格既占地方又容易读错，所以合并成一格：`文件: 落盘/字节 单位`。
-     * 两个数用同一单位（按较大的那个定），才能一眼看出差多少。
-     * 点击这一格在资源管理器里定位这份原始日志。 */
+    /* 落盘与显示的字节数合在 `文件:` 一格；左键在资源管理器中定位该文件，
+     * 右键弹出「复制日志文件路径」（带双引号）与「日志文件另存为」。 */
     {
         long long raw_failed = (long long)a->raw.failed;
-        char pair[64];
+        char pair[64], base_tip[1024];
         uv_fmt_bytes_pair((unsigned long long)a->raw.bytes, (unsigned long long)st.size,
                           pair, sizeof pair);
         snprintf(p->stat[6], sizeof p->stat[6], "文件: %s###uart.bar.file", pair);
+        cui_tone ftone = CUI_TONE_NEUTRAL;
+
         if (raw_failed > 0) {
-            /* 写失败必须一眼看见：红字 + 提示里给出失败字节与错误码 */
-            snprintf(p->stat[1], sizeof p->stat[1],
+            snprintf(base_tip, sizeof base_tip,
                      "写盘失败 %lld 字节（系统错误 %ld），未写入的部分只在界面缓冲里",
                      raw_failed, (long)a->raw.error);
-            if (cui_status_bar_item(ui, p->stat[6], .tone = CUI_TONE_DANGER,
-                                    .tooltip = p->stat[1]))
-                uv_reveal_path(a->raw.path_w);
+            ftone = CUI_TONE_DANGER;
         } else if (a->raw.file) {
-            snprintf(p->stat[1], sizeof p->stat[1], "%s\n点击在资源管理器中显示",
+            snprintf(base_tip, sizeof base_tip, "%s\n正在写入原始日志",
                      a->raw.path[0] ? a->raw.path : "原始字节已写入日志文件");
-            if (cui_status_bar_item(ui, p->stat[6], .tooltip = p->stat[1]))
-                uv_reveal_path(a->raw.path_w);
         } else if (a->serial) {
-            /* 串口开着却没有文件：rawlog_open 失败，硬性要求没做到，必须红着 */
             uv_fmt_bytes_pair(0, (unsigned long long)st.size, pair, sizeof pair);
             snprintf(p->stat[6], sizeof p->stat[6], "无文件 %s###uart.bar.file", pair);
-            if (cui_status_bar_item(ui, p->stat[6], .tone = CUI_TONE_DANGER,
-                                    .tooltip = "原始日志文件创建失败，这路数据只存在于界面缓冲中"))
-                uv_reveal_path(a->raw.path_w);
+            snprintf(base_tip, sizeof base_tip,
+                     "原始日志文件创建失败，这路数据只存在于界面缓冲中");
+            ftone = CUI_TONE_DANGER;
         } else if (a->raw.path[0]) {
-            /* 串口临时关掉了：rawlog 已经收尾（句柄关了，字节数定格在关闭那一刻），
-             * 但这一格是"这一路数据去哪儿了"的交代，不能跟着串口一起消失 ——
-             * 日志、面板都还在，读数凭什么没了。文件还在盘上，点开照样能定位。 */
-            snprintf(p->stat[1], sizeof p->stat[1],
-                     "%s\n串口已关闭，文件已收尾保存\n点击在资源管理器中显示", a->raw.path);
-            if (cui_status_bar_item(ui, p->stat[6], .tooltip = p->stat[1]))
-                uv_reveal_path(a->raw.path_w);
+            snprintf(base_tip, sizeof base_tip, "%s\n串口已关闭，文件已收尾保存", a->raw.path);
         } else {
-            /* 关着、而且从来没有文件（一个字节都没收到，空文件按约定删掉了）：
-             * 仍然留着这一格，用 0 和说明交代清楚。整条消失会让人以为界面漏了
-             * 东西，也不知道这一路到底有没有落盘。 */
             uv_fmt_bytes_pair(0, (unsigned long long)st.size, pair, sizeof pair);
             snprintf(p->stat[6], sizeof p->stat[6], "文件: %s###uart.bar.file", pair);
-            cui_status_bar_item(ui, p->stat[6],
-                                .tooltip = "本次没有收到数据，未生成原始日志文件");
+            snprintf(base_tip, sizeof base_tip, "本次没有收到数据，未生成原始日志文件");
+        }
+        snprintf(p->stat[3], sizeof p->stat[3],
+                 "%s\n左键在资源管理器中显示\n右键：复制日志文件路径 / 日志文件另存为", base_tip);
+
+        if (cui_status_bar_item(ui, p->stat[6], .tone = ftone, .tooltip = p->stat[3]))
+            uv_reveal_path(a->raw.path_w);
+
+        /* 右键命中本格时记下是哪一路，供下面的菜单项复制/另存对应的那份日志。
+         * cui_context_menu_begin 判定"上一个组件右键"（同一帧 mpressed），
+         * 与这里的 cui_mouse_clicked(CUI_MOUSE_RIGHT) 同帧一致。 */
+        cui_rect fr = cui_last_rect(ui);
+        cui_vec2 mp = cui_mouse_pos(ui);
+        if (cui_mouse_clicked(ui, CUI_MOUSE_RIGHT) &&
+            mp.x >= fr.x && mp.x < fr.x + fr.w &&
+            mp.y >= fr.y && mp.y < fr.y + fr.h)
+            p->file_menu_port = a;
+
+        if (cui_context_menu_begin(ui, "uart.bar.file.ctx")) {
+            uv_port *fm = (p->file_menu_port && p->file_menu_port->used)
+                          ? p->file_menu_port : a;
+            DWORD fa = (fm && fm->raw.path_w[0]) ? GetFileAttributesW(fm->raw.path_w)
+                                                : INVALID_FILE_ATTRIBUTES;
+            bool has_file = fa != INVALID_FILE_ATTRIBUTES && !(fa & FILE_ATTRIBUTE_DIRECTORY);
+
+            if (cui_menu_item(ui, "复制日志文件路径", .icon = CUI_CODICON_COPY,
+                              .disabled = !has_file)) {
+                char u8[3200], quoted[3212];
+                int nbytes = WideCharToMultiByte(CP_UTF8, 0, fm->raw.path_w, -1, u8,
+                                                 (int)sizeof u8, NULL, NULL);
+                if (nbytes > 0) {
+                    snprintf(quoted, sizeof quoted, "\"%s\"", u8);
+                    cui_set_clipboard_text(ui, quoted);
+                    cui_toast(ui, "已复制日志文件路径", .description = quoted,
+                              .tone = CUI_TONE_SUCCESS);
+                    uv_msg_at(p, fm->slot, "已复制日志文件路径到剪贴板");
+                } else {
+                    cui_toast(ui, "复制失败：路径编码转换失败", .tone = CUI_TONE_DANGER);
+                }
+            }
+            if (cui_menu_item(ui, "日志文件另存为", .icon = CUI_ICON_SAVE,
+                              .disabled = !has_file)) {
+                uv_raw_save_as(ui, fm);
+            }
         }
     }
 }

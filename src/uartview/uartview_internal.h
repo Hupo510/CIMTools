@@ -319,6 +319,16 @@ typedef struct uv_port {
     volatile LONG raw_reset_ack;     /* 1 = 换好了 */
     bool clear_pending;              /* UI 线程：清理请求还没落地 */
 
+    /* 状态栏「文件 → 日志文件另存为」：与「清理」不同，**保留界面日志与显示环**，
+     * 只让收包线程把当前原始文件 flush/close 并换开一份新文件继续落盘，置
+     * raw_reopen_ack 后由界面线程把旧文件移动/重命名到用户选的保存路径。 */
+    volatile LONG raw_reopen;        /* 1 = 收包线程请换原始文件（不动显示） */
+    volatile LONG raw_reopen_ack;    /* 1 = 已换完并关掉旧句柄 */
+    bool save_move_pending;          /* UI 线程：有一笔另存为在等换句柄/完成 */
+    unsigned long long save_move_since; /* GetTickCount64()，5 秒超时保护 */
+    wchar_t save_move_src_w[1024];   /* 请求时备份的旧文件路径 */
+    wchar_t save_move_dst_w[1024];   /* 用户在保存对话框里选的完整目标路径 */
+
     CRITICAL_SECTION rx_lock;
     bool rx_lock_ready;
     unsigned char *rx;
@@ -494,6 +504,7 @@ struct uv_page {
      *   ctx_view      菜单当前绑定的视图：面板关掉、或换了一路日志时收起来 */
     int ctx_hit_slot;
     cui_logview_view *ctx_view;
+    uv_port *file_menu_port;             /* 状态栏「文件」右键菜单当前绑定的那一路（槽位指针固定） */
 
     /* 标注会话（菜单/参数或手写输入对话框/异步调用）。view 指向当前绑定视图，
      * 视图销毁前必须 annot_session_detach。 */
@@ -504,7 +515,7 @@ struct uv_page {
     /* 消息的显示期限：到点就不在状态栏里占了。发送成功、编码报错这类事都是
      * "刚才那一下"的反馈，留着不走会让状态栏永远停在一句旧话上。 */
     ULONGLONG msg_until;
-    char stat[11][256];
+    char stat[11][1024];
     /* 下拉里显示的是 "COM3:设备描述"：描述有时很长，缓冲按名字 + 描述的最大长度定 */
     char choice_text[UV_PORT_CHOICE_CAP][UV_PORT_NAME_CAP + UV_PORT_DESC_CAP + 4];
     const char *choices[UV_PORT_CHOICE_CAP];
@@ -619,6 +630,11 @@ void uv_port_stop_serial(uv_port *a);
 void uv_sys_error_text(DWORD error, char *out, size_t cap);
 void uv_toast_open_failed(cui_ctx *ui, const uv_port *a, const char *line, DWORD error);
 bool uv_raw_open(uv_port *a);
+/* 状态栏「文件 → 日志文件另存为」：弹系统保存框，随后把当前原始日志移动并重命名到所选路径。
+ * 串口正在写时由收包线程先换开新句柄（不清界面日志），在 tick 里异步完成移动。 */
+bool uv_raw_save_as(cui_ctx *ui, uv_port *a);
+void uv_raw_save_move_step(cui_ctx *ui, uv_page *p, uv_port *a);
+
 void uv_clear_request(uv_port *a);
 bool uv_view_reset(cui_ctx *ui, uv_port *a, bool light);
 void uv_clear_step(cui_ctx *ui, uv_page *p, uv_port *a);
