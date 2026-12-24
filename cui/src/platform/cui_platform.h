@@ -44,6 +44,7 @@ struct cui_app {
     int screenshot_frames;
     int frames;
     bool bench;
+    unsigned bench_warmup;    /* 正式计数前跳过的帧数（日志索引、首帧字形准备等） */
     double bench_start;
     double bench_render;
     unsigned bench_frames;

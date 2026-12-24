@@ -78,6 +78,8 @@ cui_app *cui_app_create(const cui_app_desc *desc) {
     for (int i = 0; i < CUI_ACCENT_COUNT; i++)
         if (cui__env_is("CUI_ACCENT", accents[i])) d->accent = (cui_accent)i;
     d->theme = mode;
+    /* CUI_NO_VSYNC=1：关闭垂直同步（性能测试对比 CPU/GPU 渲染开销；正式交互不设） */
+    if (cui__env_is("CUI_NO_VSYNC", "1")) d->no_vsync = true;
     cui_ctx_desc cd;
     memset(&cd, 0, sizeof cd);
     cd.theme = mode;
@@ -149,6 +151,10 @@ cui_app *cui_app_create(const cui_app_desc *desc) {
     app->running = true;
     app->last_time = cui__plat_now();
     app->bench = getenv("CUI_RENDER_BENCH") && getenv("CUI_RENDER_BENCH")[0] == '1';
+    if (app->bench) {
+        const char *warm = getenv("CUI_RENDER_BENCH_WARMUP");
+        app->bench_warmup = warm ? (unsigned)atoi(warm) : 0;
+    }
     app->bench_start = app->last_time;
     app->screenshot_path = getenv("CUI_SCREENSHOT");
     if (app->screenshot_path) {
@@ -349,7 +355,19 @@ void cui__app_render(cui_app *app) {
         app->force_present = false;
     }
     app->presented_once = true;
-    if (app->bench) { app->bench_render += cui__plat_now() - render_start; app->bench_frames++; }
+    if (app->bench) {
+        double render_end = cui__plat_now();
+        if (app->bench_warmup > 0) {
+            if (--app->bench_warmup == 0) {   /* 预热结束：从这里开始统计帧数与耗时 */
+                app->bench_start = render_end;
+                app->bench_render = 0;
+                app->bench_frames = 0;
+            }
+        } else {
+            app->bench_render += render_end - render_start;
+            app->bench_frames++;
+        }
+    }
     app->last_present = cui__plat_now();
     /* 非客户区（Windows 的标题栏与边框）由系统画，框内的主题管不到它：这里每帧
      * 比一次明暗，变了才通知后端。放在渲染之后，用户这一帧在 draw 里切了主题，
@@ -410,7 +428,10 @@ bool cui_app_frame(cui_app *app) {
                 app->pace_frames = 0;
             }
         }
-        if ((!app->gl && !app->gpu) || app->desc.no_vsync || app->vsync_off || app->present_fast) {
+        /* 基准测试（CUI_RENDER_BENCH=1 + CUI_NO_VSYNC=1）按实际最大吞吐连续跑，
+         * 不套 120 Hz 的帧率帽，便于比较两种后端的纯渲染/整帧耗时。 */
+        bool bench_free = app->bench && app->desc.no_vsync;
+        if (!bench_free && ((!app->gl && !app->gpu) || app->desc.no_vsync || app->vsync_off || app->present_fast)) {
             /* 每个周期一帧，从上一帧开始时计时；期间到来的事件会被处理，但不会
              * 让帧提前开始 */
             double until = app->last_time + 1.0 / (app->desc.no_vsync && app->hz < 120 ? 120 : app->hz);

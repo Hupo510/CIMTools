@@ -224,10 +224,33 @@ main()
   `tools/build_app.sh`、`cui/hello.vcxproj`（含新 `.c` 进工程与 filters）。`d3dcompiler.h`
   在 `/W4` 下的 C4115 用局部 `#pragma warning(push/disable/pop)` 抑制，不关全局。
 - 调试/性能脚本：`CUI_RENDER_BENCH=1`（+`CUI_RENDER_BENCH_FILE`）在 `cui_app.c` 销毁时输出
-  `renderer=… frames=… render_ms=… frame_ms=…`；`tools/benchmark_renderers.ps1` 用隔离的
-  `build/bench_cfg` 配置目录与 `CUI_RENDERER=opengl|d3d12` 依次跑 Release exe、对比两者
-  （`CUI_RENDERER` 是 CUI 的启动时覆盖，会先于配置生效；脚本用 `Start-Process -Wait`
-  等每个进程结束）。
+  `renderer=… frames=… render_ms=… frame_ms=…`；`CUI_RENDER_BENCH_WARMUP=N` 跳过前 N 帧
+  （日志索引/首帧字形等预热）后才开始计数；`CUI_NO_VSYNC=1` 关垂直同步，且同时开启
+  `CUI_RENDER_BENCH` 时基准循环不套 120 Hz 帧率帽，直接测最大吞吐（正式交互不设）。
+  `tools/benchmark_renderers.ps1` 用隔离的 `build/bench_cfg` 配置目录与
+  `CUI_RENDERER=opengl|d3d12` 跑 Release exe、对比两者（`CUI_RENDERER` 是 CUI 的启动时
+  覆盖，会先于配置生效；用 `Start-Process -Wait` 等每个进程结束）；参数：
+  `-Frames N`、`-Warmup N`、`-NoVSync`、`-Runs N`、`-LogFile <路径>`、`-Exe <路径>`；
+  输出每次 `render_ms/frame_ms` 及平均值与相对变化。
+- 渲染器性能对比（本机 Release，默认 1200×800；数据为生成合成日志，含时间戳/级别/HEX/
+  IP/浮点等触发默认 11 条高亮规则）：
+  - 84 MB / 50 万行大日志静态重绘、`-NoVSync -Warmup 300 -Frames 1000 -Runs 5`：
+    OpenGL 平均 `render_ms=1.010`、`frame_ms=2.095`（477.4 FPS）；D3D12 `0.674` / `1.947`
+    （513.7 FPS）→ render 耗时约 -33%，整帧约 -7%，FPS +7.6%（有一次 D3D12 偏高离群；
+    取中位数则 render -33.6%、整帧 -11.8%、FPS +13.4%）。
+  - 同一 84 MB 大日志开启垂直同步（`-Warmup 120 -Frames 300 -Runs 3`）：OpenGL
+    `render=15.648ms / frame=17.569ms / 56.9 FPS`，D3D12 `14.055 / 17.038 / 58.7 FPS`
+    （render 调用约 -10%；两者都被 60 Hz 垂直同步封顶，整帧差约 3%）。
+  - 252 MB / 150 万行超大日志（`-NoVSync -Warmup 600 -Frames 800 -Runs 3`）：OpenGL
+    `render=0.896ms / frame=1.940ms`（515.5 FPS），D3D12 `0.646 / 1.818`（550.0 FPS）→
+    render -28%、整帧 -6%、FPS +7%；与 84 MB 日志同量级，说明日志组件虚拟化后每帧成本
+    不随文件大小增长，渲染器差异随每帧绘制命令/文字量显现。
+  - 84 MB 日志滚轮连续滚动（harness 1280×900，300 次滚轮穿插 1300 测量帧，`-NoVSync`）：
+    OpenGL 中位 `render_ms=1.020 / frame_ms=2.244`（445.6 FPS），D3D12 `0.450 / 1.845`
+    （542.0 FPS）→ render -56%、整帧 -18%、FPS +22%。
+  - 串口首页轻量界面（无日志，`-NoVSync -Warmup 300 -Frames 1200 -Runs 5`）：两者
+    `frame_ms` 约 1.2~1.3 ms（~800 FPS），差异在测量噪声内且 GL 略低（D3D12 没有优势）；
+    大日志/重绘制场景下 D3D12 的固定/逐命令开销更低，才有明显收益。
 
 ### 日志视图
 
