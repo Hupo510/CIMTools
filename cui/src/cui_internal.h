@@ -553,7 +553,7 @@ typedef struct cui_toast_item {
     double last_tick;
     int handle;
     char title[128];
-    char desc[256];
+    char desc[1024];
     char action[48];
     cui_tone tone;
     float duration, age;

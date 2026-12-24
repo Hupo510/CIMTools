@@ -1149,6 +1149,20 @@ void cui_sheet_end(cui_ctx *ui) { cui__modal_end(ui, 1); }
 /* 临时通知 */
 /* ------------------------------------------------------------------------ */
 
+/** 拷贝字符串到定长缓冲，截断时回退到完整 UTF-8 码点边界，避免末尾留下半个汉字。 */
+static void cui__toast_copy_str(char *dst, size_t cap, const char *src) {
+    if (!cap) return;
+    snprintf(dst, cap, "%s", src ? src : "");
+    size_t n = strlen(dst);
+    if (n == 0 || ((unsigned char)dst[n - 1] & 0x80) == 0) return;
+    size_t pos = n;
+    while (pos > 0 && ((unsigned char)dst[pos - 1] & 0xC0) == 0x80) pos--;
+    if (pos == 0) { dst[0] = '\0'; return; }
+    unsigned char lead = (unsigned char)dst[pos - 1];
+    size_t need = lead < 0x80 ? 1 : (lead & 0xE0) == 0xC0 ? 2 : (lead & 0xF0) == 0xE0 ? 3 : (lead & 0xF8) == 0xF0 ? 4 : 1;
+    if (n - (pos - 1) < need) dst[pos - 1] = '\0';
+}
+
 /** 创建时即启动计时，使空闲间隔不会让新的临时通知提前老化。 */
 int cui_toast_ex(cui_ctx *ui, const char *title, const cui_toast_opts *o) {
     cui_toast_opts d;
@@ -1162,9 +1176,9 @@ int cui_toast_ex(cui_ctx *ui, const char *title, const cui_toast_opts *o) {
     memset(t, 0, sizeof *t);
     t->handle = ui->toast_next_handle++;
     t->last_tick = ui->time;
-    snprintf(t->title, sizeof t->title, "%s", title ? title : "");
-    if (o->description) snprintf(t->desc, sizeof t->desc, "%s", o->description);
-    if (o->action) snprintf(t->action, sizeof t->action, "%s", o->action);
+    cui__toast_copy_str(t->title, sizeof t->title, title);
+    if (o->description) cui__toast_copy_str(t->desc, sizeof t->desc, o->description);
+    if (o->action) cui__toast_copy_str(t->action, sizeof t->action, o->action);
     t->tone = o->tone;
     t->show_timer = o->show_timer;
     t->duration = o->duration != 0 ? o->duration : (o->show_timer ? 6.0f : 4.0f);
@@ -1312,6 +1326,8 @@ static void cui__toasts_render(cui_ctx *ui) {
         n->radius = CUI_CORNERS(ui->theme.radius_control);
         n->elevation = CUI_ELEVATION_FLOATING;
         n->elevation_alpha = 0.8f;
+        /* 裁剪子内容到卡片内沿；卡片自身的阴影、背景、描边与底部计时条不受裁剪影响 */
+        n->flags |= CUI_NF_CLIP;
         n->opacity = (t->sx.x > 0.5f && t->dismissed ? 1.0f : e) * alpha * swipe_fade;
         n->scale = sc;
         if (t->show_timer && t->duration > 0) {
@@ -1344,6 +1360,10 @@ static void cui__toasts_render(cui_ctx *ui) {
         }
         int col = cui__node_new(ui, 0);
         ui->nodes[col].gap = 2; ui->nodes[col].w = CUI_FILL;
+        /* 文本列自身会折行，最小宽由卡片剩余空间决定（min_w = 0），而非最长不可断词宽：
+         * 否则无空格的长路径 / URL / Base64 会把 CUI_FILL 冻结在 minc_w 上，把文字和按钮顶出卡片。 */
+        ui->nodes[col].flags |= CUI_NF_ADAPTIVE;
+        ui->nodes[col].min_w = 0;
         cui__open(ui, col);
         int tt = cui__text_node(ui, t->title, -1, CUI_FONT_MEDIUM, cui__fs(ui, ui->theme.text_body), CUI_C(ui, FOREGROUND), true);
         ui->nodes[tt].line_height = 1.4f;
