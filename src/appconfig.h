@@ -18,6 +18,8 @@
  *      查找历史          Ctrl+F 下拉里的历史（全程序共用一套，最多 100 条）
  *      自定义波特率      用户在波特率下拉里输入并成功生效的速率
  *      串口参数收藏      主页下面那排卡片：描述 + 波特率/数据位/停止位/校验位
+ *      Python 运行环境   选中的 Python DLL 路径（python.dll），虚拟环境按版本建在
+ *                        %LOCALAPPDATA%\CIMTools\script\.venv\<版本>\ 下
  *
  *  state.json —— 只在本进程启动时读一次
  *      默认波特率        上次真正用过的速率：主页"打开串口"预填它
@@ -96,6 +98,8 @@ extern "C" {
  * 每条规则占一个样式槽，组件那边 1..64 都可用。 */
 #define CIM_CONFIG_RULE_MAX 64
 #define CIM_CONFIG_PATTERN_CAP 256
+/* Python DLL 路径上限（config.json 的 python.dll）。 */
+#define CIM_CONFIG_PYTHON_DLL_CAP 768
 
 /* 读取配置。两份文件分别读：不存在、解析失败、字段类型不对都只是"用默认值"，
  * 绝不失败退出。返回 false 表示这次连一份可用文件都没读到（用的全是默认值）。幂等。
@@ -138,6 +142,7 @@ void cim_config_save(void);
 typedef struct {
     bool theme;      /* 主题或强调色 */
     bool renderer;   /* 图形渲染器 */
+    bool python;     /* Python 运行环境（选中的 DLL 路径） */
     bool lexer;      /* 词法规则表：要重新编译并换到所有视图上 */
     bool history;    /* 查找历史（对象是共享的，一般不用管） */
     bool bauds;      /* 自定义波特率表：要补进候选表 */
@@ -161,6 +166,10 @@ void cim_config_set_accent(int accent);
 /* 0 = OpenGL，1 = Direct3D 12。默认 OpenGL。 */
 int cim_config_renderer(void);
 bool cim_config_set_renderer(int renderer);
+/* 选中的 Python DLL 路径（UTF-8，空串表示未选择）。写在 config.json 的
+ * python.dll，随共享设置同步；虚拟环境由 src/python_env.c 按版本创建。 */
+const char *cim_config_python_dll(void);
+bool cim_config_set_python_dll(const char *dll);
 
 /* ---- 词法渲染规则（全局共用一套）----
  * 返回的表在进程生命周期内有效，`pattern` 指向模块内部存储；没有配置时是

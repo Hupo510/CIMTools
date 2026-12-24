@@ -246,6 +246,12 @@
     <ClCompile Include="..\src\plugin_settings.c">
       <Filter>源文件\src</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\python_env.c">
+      <Filter>源文件\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\python_settings.c">
+      <Filter>源文件\src</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\logview.c">
       <Filter>源文件\src</Filter>
     </ClCompile>
@@ -543,6 +549,9 @@
     <ClCompile Include="..\lua\ext\lua_mqtt.c">
       <Filter>源文件\lua</Filter>
     </ClCompile>
+    <ClCompile Include="..\lua\ext\lua_python.c">
+      <Filter>源文件\lua</Filter>
+    </ClCompile>
     <ClCompile Include="..\lua\src\lapi.c">
       <Filter>源文件\lua</Filter>
     </ClCompile>
@@ -716,6 +725,12 @@
     <ClInclude Include="..\src\plugin_settings.h">
       <Filter>头文件\src</Filter>
     </ClInclude>
+    <ClInclude Include="..\src\python_env.h">
+      <Filter>头文件\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\python_settings.h">
+      <Filter>头文件\src</Filter>
+    </ClInclude>
     <ClInclude Include="..\src\uartview\uartview.h">
       <Filter>头文件\src\uartview</Filter>
     </ClInclude>
@@ -807,6 +822,9 @@
       <Filter>头文件\lua</Filter>
     </ClInclude>
     <ClInclude Include="..\lua\ext\lua_ext_internal.h">
+      <Filter>头文件\lua</Filter>
+    </ClInclude>
+    <ClInclude Include="..\lua\ext\lua_python.h">
       <Filter>头文件\lua</Filter>
     </ClInclude>
     <ClInclude Include="..\lua\src\lapi.h">

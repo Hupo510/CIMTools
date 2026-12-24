@@ -166,7 +166,8 @@ static const char *const k_accent_names[] = {
 #define CFG_DIRTY_FAV      0x010u
 #define CFG_DIRTY_PRUNE    0x020u   /* 只是把老的单文件字段从 config.json 里删掉 */
 #define CFG_DIRTY_RENDERER 0x040u
-#define CFG_DIRTY_ALL      0x07Fu
+#define CFG_DIRTY_PYTHON   0x080u
+#define CFG_DIRTY_ALL      0x0FFu
 
 /* state.json 是整份覆盖写的，所以这几位**只表示"有东西变了、该写一次"**，
  * 具体哪一位并没有分别（不会按位补丁）。留着分开写是为了改代码时一眼看出
@@ -203,6 +204,7 @@ typedef struct {
     bool light;                 /* false = 深色（与旧版默认一致） */
     int accent;                 /* cui_accent，默认 CUI_ACCENT_BLUE */
     int renderer;               /* 0=OpenGL，1=Direct3D 12 */
+    char python_dll[CIM_CONFIG_PYTHON_DLL_CAP];  /* Python DLL 路径（UTF-8） */
 
     wchar_t dir_w[512];
     wchar_t path_w[640];        /* config.json（共享） */
@@ -698,6 +700,7 @@ static void cfg_apply_shared(const json_t *root) {
     g.light = false;                         /* 深色优先，见 main.c 的注释 */
     g.accent = CUI_ACCENT_BLUE;
     g.renderer = 0;
+    g.python_dll[0] = 0;
 
     json_t *theme = json_object_get(root, "theme");
     if (json_is_string(theme)) {
@@ -715,6 +718,14 @@ static void cfg_apply_shared(const json_t *root) {
     if (json_is_string(renderer)) {
         const char *v = json_string_value(renderer);
         if (v && (!strcmp(v, "d3d12") || !strcmp(v, "d3d"))) g.renderer = 1;
+    }
+    json_t *py = json_object_get(root, "python");
+    if (json_is_object(py)) {
+        json_t *dll = json_object_get(py, "dll");
+        if (json_is_string(dll)) {
+            const char *v = json_string_value(dll);
+            if (v) snprintf(g.python_dll, sizeof g.python_dll, "%s", v);
+        }
     }
     cfg_apply_rules(root);
     cfg_apply_history(root);
@@ -813,6 +824,15 @@ static unsigned long long cfg_sig_favorites(void) {
 
 static unsigned long long cfg_sig_renderer(void) {
     return (unsigned long long)(unsigned)g.renderer;
+}
+
+static unsigned long long cfg_sig_python(void) {
+    unsigned long long h = 1469598103934665603ULL;
+    for (const char *c = g.python_dll; *c; c++) {
+        h ^= (unsigned char)*c;
+        h *= 1099511628211ULL;
+    }
+    return h;
 }
 
 /* ============================================================================
@@ -1363,6 +1383,14 @@ static void cfg_patch_shared(json_t *root, unsigned dirty) {
     }
     if (dirty & CFG_DIRTY_RENDERER)
         json_object_set_new(root, "renderer", json_string(g.renderer ? "d3d12" : "opengl"));
+    if (dirty & CFG_DIRTY_PYTHON) {
+        json_t *py = json_object_get(root, "python");
+        if (!json_is_object(py)) {
+            py = json_object();
+            json_object_set_new(root, "python", py);
+        }
+        json_object_set_new(py, "dll", json_string(g.python_dll));
+    }
     if (dirty & CFG_DIRTY_LEXER) {
         /* lexer 目前只有 rules 一个字段，整棵替换即可；将来加字段时改成逐键覆盖。 */
         json_t *lexer = json_object();
@@ -1578,10 +1606,11 @@ static cim_config_changes cfg_reload_shared(void) {
     g.disk_hash = h;
 
     unsigned long long t0 = cfg_sig_theme(), l0 = cfg_sig_lexer(), h0 = cfg_sig_history(), r0 = cfg_sig_renderer();
-    unsigned long long b0 = cfg_sig_bauds(), f0 = cfg_sig_favorites();
+    unsigned long long b0 = cfg_sig_bauds(), f0 = cfg_sig_favorites(), p0 = cfg_sig_python();
     cfg_apply_shared(root);
     chg.theme   = cfg_sig_theme() != t0;
     chg.renderer = cfg_sig_renderer() != r0;
+    chg.python  = cfg_sig_python() != p0;
     chg.lexer   = cfg_sig_lexer() != l0;
     chg.history = cfg_sig_history() != h0;
     chg.bauds   = cfg_sig_bauds() != b0;
@@ -1814,6 +1843,22 @@ bool cim_config_set_renderer(int renderer) {
     if (g.renderer == renderer) return false;
     g.renderer = renderer;
     g.dirty |= CFG_DIRTY_RENDERER;
+    cfg_commit_shared();
+    return true;
+}
+
+const char *cim_config_python_dll(void) {
+    cim_config_load();
+    return g.python_dll;
+}
+
+bool cim_config_set_python_dll(const char *dll) {
+    cim_config_load();
+    const char *v = dll ? dll : "";
+    if (strlen(v) >= sizeof g.python_dll) return false;
+    if (strcmp(g.python_dll, v) == 0) return false;
+    snprintf(g.python_dll, sizeof g.python_dll, "%s", v);
+    g.dirty |= CFG_DIRTY_PYTHON;
     cfg_commit_shared();
     return true;
 }

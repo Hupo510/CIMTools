@@ -58,7 +58,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | 路径 | 职责 |
 |---|---|
 | `src/main.c` | 应用外壳、侧栏导航、页面路由、主题同步、页面生命周期 |
-| `src/appconfig.c/.h` | **全部程序配置**的读写与多实例同步，分两份文件：`config.json`（共享设置：主题/强调色、渲染器 OpenGL/D3D12、词法规则、查找历史、自定义波特率、串口参数收藏）实时同步；`state.json`（本机状态：分栏比例、默认波特率、最近串口、单条发送、多条发送、Lua 上次脚本）只在启动读一次 |
+| `src/appconfig.c/.h` | **全部程序配置**的读写与多实例同步，分两份文件：`config.json`（共享设置：主题/强调色、渲染器 OpenGL/D3D12、Python DLL（`python.dll`）、词法规则、查找历史、自定义波特率、串口参数收藏）实时同步；`state.json`（本机状态：分栏比例、默认波特率、最近串口、单条发送、多条发送、Lua 上次脚本）只在启动读一次 |
 | `src/logview.c/.h` | 日志查看器页面、多标签、文件操作、共享规则入口 |
 | `src/annotate.c/.h` | **标注菜单与标注会话**（串口页 / 日志页共用）：每页内嵌一份 `annot_session`；按 `lua_plugin` 注册表里 `type=annotate` 的菜单建多级菜单树（`cui_context_menu` + `cui_menu_submenu`，内置「手写标注」永远排在第一项，其余菜单全部来自插件；插件菜单项图标用 `CUI_ICON_PACKAGE`，只能展开子项的父菜单用 `CUI_ICON_FOLDER`，内置「手写标注」用 `CUI_ICON_PENCIL`），点击后按插件 `@param` 弹参数对话框（str/int/float/bool/enum + 范围校验）或内置多行输入对话框（`cui_dialog` + `cui_textarea_ex`），再经 `cui_logview_view_read_range` 异步读取选中原文 → `lua_plugin_call_async` 调用插件函数 → 按三种返回（nil 失败 / 字符串整段 / 字符串+区间数组）建卡片并归还请求槽位；等待期间显示取消对话框，失败弹「标注失败」 |
 | `src/lua_plugin.c/.h` | **Lua 插件注册表与异步运行宿主**（独立于串口脚本 VM）：启动时后台线程递归扫描 `%LOCALAPPDATA%\CIMTools\script\plugins\` 下所有 `.lua`（≤8 层、≤128 个、只读文件前 32 KiB），解析首行 `-- ==LuaPlugin==` 头部（`@name/@version/@author/@description/@namespace/@type`、`@menu[:类型] "菜单/路径":"函数名"`、`@param[:名] 类型[:约束] [default=值] 说明`），扫描完成经 waker 唤醒界面；调用时懒加载插件脚本（模块返回表或全局函数，按 `.` 查表，≤32 个模块缓存），在 `sys.task` 协程里 `pcall` 执行并推进 `lua_ext_pump`，宿主屏蔽插件输出、指令守卫 2000 条/次、`host.wake` 唤醒帧循环；`lua_plugin_tick` 每帧推进，结果经 `lua_plugin_call_poll` 交回（nil / 字符串 / 字符串+最多 256 个 `[offset,len]` 区间）。格式说明见 `lua/Plugin.md` |
@@ -66,10 +66,12 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `src/lexer_settings.c/.h` | 设置菜单里的「词法渲染规则」抽屉：草稿列表、拖动排序、试编译后才落盘 |
 | `src/char_encoding.c/.h` | **共享字符编码模块**（HEX/ASCII 与 Base64 工具共用）：48 项 VSCode 编码列表（`ce_encodings`，编码名 + libiconv 规范名）、`ce_encoding_select` 下拉封装（默认 UTF-8）、`ce_decode_bytes` / `ce_encode_text`（libiconv 1.19 流式编解码，返回 `CE_ERR_ENCODING/INVALID/OVERFLOW/OTHER`）、`ce_hex_parse` / `ce_hex_format` / `ce_looks_like_hex` / `ce_is_blank` / `ce_is_space`、`ce_base64_encode` / `ce_base64_decode` / `ce_looks_like_base64`（去空白、可省填充；自动识别时无显式 `=` 要求含数字或 `+ /` 以免把 `Hello AES` 这类英文误判为 Base64）、`ce_render_ascii`（转义控制字符、保留 tab/LF/CR、其余「·」并统计可打印数）。HEX/ASCII、Base64、AES 三个 UI 页面通过 `#include "char_encoding.h"` 复用，不再各自维护编码表与编解码逻辑 |
 | `src/plugin_settings.c/.h` | 设置菜单里的「插件参数…」抽屉（720 宽）+ 持久参数存储：抽屉内左右分栏——左侧 `cui_nav_item`（`cui_scroll` id `ps.nav`，宽 190，同组 `ps.nav` 共享滑动高亮）列出"声明过 `@param` 的插件"，点击切换 `sel_plugin` 并把右侧 `cui_scroll`（id `ps.detail`）滚回顶部；右侧显示选中插件的名称/相对路径·版本/描述与普通参数控件（输入框/数字/开关/下拉，id `ps.<插件下标>.<参数下标>`），临时参数（`@param` 带 `temp`）只列灰字"（临时参数，首次调用时询问）"。修改只写草稿并去抖 250 ms 落盘，关闭抽屉立即补写，写到 `%LOCALAPPDATA%\CIMTools\plugins.json`（`{"version":1,"plugins":{"<@namespace|相对路径>":{"<参数>":<按类型存的值>}}}`，写临时文件再原子替换）；插件目录后台扫描完成后自动同步（扫描中显示 spinner 占位），无任何参数插件时显示空提示 |
+| `src/python_env.c/.h` | **Python 运行环境管理**：扫描本机 Python DLL 候选（PEP 514 注册表 32/64 位、App Paths、`py.exe -0p`、常见安装目录、PATH）；按所选 DLL 文件名解析版本（`python314.dll` → 3.14），在 `%LOCALAPPDATA%\CIMTools\script\.venv\<版本>\` 下用对应 `python.exe -m venv` 创建虚拟环境（目录无效时 `--clear` 重建）；后台线程通过子进程检查/安装 pip（`ensurepip --upgrade`，离线）并执行 `python -X utf8 -m pip list --format=json` 解析已安装库及版本（jansson）；输出上限/轮询读取/关闭时终止子进程避免退出卡死；对外提供锁保护的快照、库列表拷贝、候选列表与同步路径推导（`venv_dir`/`venv_python`/`venv_usable`）。目录布局与 `%LOCALAPPDATA%` 见本文件「Python 运行环境与 Lua↔Python 桥」 |
+| `src/python_settings.c/.h` | 设置菜单里的「Python 运行环境…」抽屉（`cui_sheet`，宽 700）：Python DLL 候选 `cui_select`（可搜索）+「浏览 DLL…」（`cui_app_file_dialog` 过滤 `.dll`）+「重新扫描」；虚拟环境状态（未配置/准备中/就绪/失败、消息、venv 目录与版本、已加载运行时与所选 DLL 不一致时的重启提示）；已安装第三方库表格（库/版本，`cui_table` 独立滚动，带数量徽章、刷新按钮、准备中 spinner）。选中 DLL 即写 `config.json` 的 `python.dll` 并调用 `python_env_set_dll` 触发后台准备；抽屉只读 `python_env_snapshot` / `python_env_copy_packages` 按 `revision` 刷新，后台完成时经 `python_env_set_waker` 叫醒界面 |
 | `src/httpview/` | **HTTP 接口调试工作台**（导航第四项，短名「HTTP」）。`hv_page.c`（doc_tabs 骨架：固定首页 + 最多 12 个请求槽位、httpx 回调与槽位生命周期）、`hv_home.c`（首页 API Explorer：收藏列表、Try it 克隆请求、删除选中、新建请求）、`hv_request.c`（请求页上段 request_bar + 收藏星标、中段 Params/Authorization/Headers/Body/Options 页签、发送与取消）、`hv_response.c`（下段 Body/Headers/Content 页签 + WebSocket 成功后的 Frame 页签、状态/耗时/大小、自动响应格式检测与 JSON/Markdown/代码/HEX/图片/文本查看器）、`hv_ws.c`（WebSocket 前端：`hv_ws_prepare` 握手参数/认证、`hv_ws_connect/disconnect`、`hv_ws_on_event` 维护会话与消息聚合、Frame 对话气泡列表/发送条、Body 单帧详情文本/HEX）、`hv_store.c`（`hv_spec` 与 `%LOCALAPPDATA%\CIMTools\request.json` 收藏持久化）、`hv_common.c`（Base64/URL 编码/字节格式化/标签名推导）；底层请求用 `curl/ext/httpx.h`（libuv + libcurl multi 异步；`httpx_ws.c` 提供持久 WebSocket 会话） |
 | `src/mqttview/` | **MQTT 客户端调试工作台**（导航第五项，短名「MQTT」）。`mqttview.h` / `mqttview_internal.h`（对外头与内部共享：`mv_cfg` / `mv_session` / `mqtt_page` 结构、枚举与上限）、`mv_page.c`（doc_tabs 外壳：固定首页 + 最多 12 个会话页、事件泵、自动重连调度）、`mv_home.c`（首页收藏列表：单击选中、双击打开、删除、新建）、`mv_session.c`（会话页连接行、订阅面板自绘标签与悬停卡片/红叉退订/计数、`cui_chat_message` 消息列表、发送窗口、mqttx 事件处理与重连状态机）、`mv_params.c`（`cui_expandable_card` 四页签参数卡片：基础/高级/用户属性/遗嘱消息；左标题（按文案实测最小宽）+ 右控件的紧凑行、按内容自适应高度（上限半窗、超出滚动）；卡片标题栏用 `.header` 回调内嵌连接行，与齿轮/箭头同一行）、`mv_store.c`（`%LOCALAPPDATA%\CIMTools\mqtt_sessions.json` 读写与按协议+地址+Client ID 去重）、`mv_common.c`（地址解析/主题通配符/预览/状态文案）、`mv_codec.c`（发布负载 6 种格式编解码：Plaintext/JSON/Base64/Hex/CBOR/MsgPack，含接收多格式解码与格式切换转换）；底层用 `mosquitto/ext/mqttx.h`（MQTT 3.1/3.1.1/5.0、TLS/ALPN/客户端证书、内置 WebSocket ws/wss、CONNECT 属性与用户属性、PUBLISH 属性 `mqttx_publish_v5`、遗嘱） |
 | `src/toolview/` | **开发小工具页面**（导航第六项，短名「工具」）。`toolview.h` / `toolview_internal.h`（对外 API `toolview_page_*` 与内部状态）、`tv_page.c`（doc_tabs 外壳：固定首页 + 9 个工具页签（同一工具只开一个，可关闭/拖动排序）、Win32 RCDATA 读取 PNG 资源（9 个工具图标 101..106/108/109/110 + 分压器电路图背景 107）并解码为 CUI 纹理、公共工具标题行）、`tv_home.c`（首页：`cui_image_card` 定宽卡片 280×78、可折行行容器居中排列）、`tv_tables.c`（由 tktools 的 Python 数据生成的 ASCII 0..255 全表、标准电容/耐压表、E6/E12/E24/E48/E96/E192 系列、电阻表 378 个合并单元格、`tv_vol_serie` 分压器原脚本 ResSerie.SERIE）、`tv_ref.c`（ASCII表可筛选 + 标准电容表两个表 + 标准电阻表六列合并单元格对照表（canvas 自绘、192 行滚动、表头固定））、`tv_crc.c`（15 种预置 CRC（下拉标签保留多项式公式）+ 自定义模型、ASCII/HEX/原生文件导入、HEX/BIN 结果与复制）、`tv_time.c`（Unix 秒/毫秒时间戳 ⇄ 日期时间、16 个固定偏移时区、当前秒/毫秒/所选时区时间每秒刷新、结果复制）、`tv_voltage.c`（按 tktools 画布坐标叠加在电路图 PNG 上的 Vin/R1/R2/Vout/RL 输入框与复选框、R1/R2、Vout/Vin、功率；Enter/离开输入框触发计算；右侧与画布等高结果面板列出全部标准电阻匹配结果与误差（序号/R1/R2/实际比例/相对误差，表内滚动，点击行应用或「下一组」））、`tv_hex.c`（HEX/ASCII 互转，仿 `hex_ascii.html`：智能识别/HEX→ASCII/ASCII→HEX 三模式、输入即转换、大小写/空格/转义选项、清空/粘贴/复制与状态行）、`tv_base64.c`（Base64 编解码：输入自动/ASCII/Hex/Base64（Base64 自动忽略空白），输出自动/ASCII/Hex/Base64（Hex 直接用 `cui_hex_view` 显示），共享字符编码；自动输出：输入 Base64 时解码显示 ASCII（不可打印回退 Hex），输入 ASCII/Hex 时编码为 Base64）、`tv_aes.c`（AES 加解密，Mbed TLS 4.3.0 Aes：AES-128/192/256 × CBC/ECB/CTR/CFB/OFB，CBC/ECB 可选 PKCS7、流模式不填充；密钥/IV 为 HEX；输入自动/ASCII/Hex/Base64、输出自动/ASCII/Hex/Base64，Hex 用 `cui_hex_view`；自动输出加密优先 Hex 视图、解密 ASCII/回退 Hex） |
-| `src/term/` | **lua 终端页**（导航第三项，短名「终端」）。`term_page.c`（页面：doc_tabs 多标签 + `cui_terminal` 输出区 + 命令分派 + Tab 补全 + 状态栏）、`term_fs.c`（**虚拟工作目录**：`cd` 只改自己那份字符串，绝不调 `_chdir`/`SetCurrentDirectory`；路径归一化、列目录、读写、建/删/改/复制、补全、`rm` 护栏）、`term_vm.c`（一条标签一个 Lua 线程：作业队列 + 输出环形缓冲 + 中断）。三条约束写在各自文件头：① 命令只改虚拟机的执行环境，不改进程环境；② 虚拟机"谁建谁用"，界面线程只做 submit/interrupt/drain；③ Ctrl+C 有选区=复制、无选区=中断。**命令串行**：脚本没结束（`term_vm_alive`：正在跑、排队、还有没跑完的 `sys.task`）时输入行用 `cui_terminal` 的 `input_locked` 锁住，并以灰字显示正在跑的那条命令（`locked_text`）——不接受键入/Enter/Tab、不闪插入符，但仍可聚焦，Ctrl+C 照样能中断。**只挂 `sys.subscribe` 不锁输入**（脚本已结束，`term_vm_watching` 单独给状态栏显示"监听中"）。**输出实时刷新靠唤醒**：`term_page_set_waker` 把 `cui_app_wake` 挂到每条标签的 `term_vm` 上，终端线程每次写输出/推进协程/作业结束都投一条空消息叫醒帧循环——不挂的话界面静止时不出帧，`progress.lua` 这种 `sys.write` + `'\r'` 原地重画就只在光标闪烁（0.53 s）时跳一下，看着像"一秒才刷新一次"。投递是**合并**的（缓冲没被取空之前不重投），狂打印也灌不满消息队列。**每条命令结束补一个空行**：`term_exec` 返回"要不要补"，`term_page_tick` 在下一帧（脚本还要等 `term_vm_alive` 变假 + 输出搬干净）调 `term_gap`，让下一条命令的回显不会贴着上一条的输出 |
+| `src/term/` | **lua 终端页**（导航第三项，短名「终端」）。`term_page.c`（页面：doc_tabs 多标签 + `cui_terminal` 输出区 + 命令分派 + Tab 补全 + 状态栏）、`term_fs.c`（**虚拟工作目录**：`cd` 只改自己那份字符串，绝不调 `_chdir`/`SetCurrentDirectory`；路径归一化、列目录、读写、建/删/改/复制、补全、`rm` 护栏）、`term_vm.c`（一条标签一个执行线程：Lua 作业队列 + Python 子进程作业队列 + 输出环形缓冲 + 中断；Python 作业自动加 `-X utf8 -u`，stdout/stderr 经管道实时流回终端，Ctrl+C 用 `TerminateProcess` 中断子进程）。三条约束写在各自文件头：① 命令只改虚拟机的执行环境，不改进程环境；② 虚拟机"谁建谁用"，界面线程只做 submit/interrupt/drain；③ Ctrl+C 有选区=复制、无选区=中断。**命令串行**：脚本没结束（`term_vm_alive`：正在跑、排队、还有没跑完的 `sys.task`）时输入行用 `cui_terminal` 的 `input_locked` 锁住，并以灰字显示正在跑的那条命令（`locked_text`）——不接受键入/Enter/Tab、不闪插入符，但仍可聚焦，Ctrl+C 照样能中断。**只挂 `sys.subscribe` 不锁输入**（脚本已结束，`term_vm_watching` 单独给状态栏显示"监听中"）。**输出实时刷新靠唤醒**：`term_page_set_waker` 把 `cui_app_wake` 挂到每条标签的 `term_vm` 上，终端线程每次写输出/推进协程/作业结束都投一条空消息叫醒帧循环——不挂的话界面静止时不出帧，`progress.lua` 这种 `sys.write` + `'\r'` 原地重画就只在光标闪烁（0.53 s）时跳一下，看着像"一秒才刷新一次"。投递是**合并**的（缓冲没被取空之前不重投），狂打印也灌不满消息队列。**每条命令结束补一个空行**：`term_exec` 返回"要不要补"，`term_page_tick` 在下一帧（脚本还要等 `term_vm_alive` 变假 + 输出搬干净）调 `term_gap`，让下一条命令的回显不会贴着上一条的输出 |
 | `widget/` | 可复用 CUI 组件；`cui_image_card.c/.h`（左侧 PNG 图标 `cui_texture` + 右侧大字标题/小字说明的圆角卡片，基于 `cui_card` 悬停/点击/焦点，返回点击；工具首页用），`cui_select_input.c/.h`（可输入 + 选项下拉选择的单行输入框：输入框内嵌箭头、选项弹层、聚焦边框高亮与四角完整、四周统一 `pad` 内边距默认 4、支持多实例 ID 隔离；MQTT 发布主题复用），`cui_logview*` 是日志引擎，`cui_status_ext` 是状态栏紧凑控件，`cui_path_select` 是路径栏式的文件选择器（`cui_path_bar` 的皮 + `cui_tree_table` 的列表，支持多级目录与「大小/修改时间/类型」详情列） |
 | `serial/` | Windows SetupAPI 串口枚举、重叠 I/O 读写、设备通知 |
 | `cui/` | CUI 框架、Win32 平台、DirectWrite、示例和组件参考。**`cui/src` 是按需裁剪的**：`vcxproj` 只列用到的组件，用到新产品（例如 `cui_code_editor` 要 `cui_editor.c`、它依赖的语法表在 `cui_code.c`；`cui_tree_table` 要 `cui_treetable.c`，它建在数据网格上，所以还要 `cui_grid.c`）时，两处都得手动加进 `ClCompile`，否则 `--check` 单个文件能过、链接时才报 `LNK2019` |
@@ -80,8 +82,8 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `mosquitto/` | **从 Mosquitto 2.1.4 移植的 MQTT 客户端库**（只客户端+`libcommon`，去掉 broker/WebSocket/SOCKS/SRV/OpenSSL；TLS 改接 `mbedtls/`，`random_common` 改 `BCryptGenRandom`）。`include/` 是对外头、`lib/` 客户端核心、`config.h` 本工程配置、`ext/mqttx.c/.h` 是 **libuv 后台线程封装**（一个 client 一个线程 + uv_async 作业队列 + 每会话 uv_poll/uv_timer 200 ms 驱动 mosquitto 非阻塞 socket 与 mbedTLS 握手，事件经线程安全队列回前台 `mqttx_client_pump`；回调只在后台线程调 mosquitto，Lua/UI 只在前台线程）。`net__try_connect_tcp` 非阻塞连接改为多地址并发探测（解决 `localhost` 先解析出 `::1`、服务只监听 IPv4 时连不上的问题）。构建：`vcxproj` / `build_app.sh` include 路径放最前（优先于 `pcre2/src/config.h`）、`/DLIBMOSQUITTO_STATIC`、通配 `lib/*.c`、`libcommon/*.c`、`ext/*.c`（前两组 obj 分目录），链接用 `build/obj/app/link.rsp` 响应文件避开 32K 命令行上限。详见 `mosquitto/README.md` |
 | `mosquitto/ext/` | `mqttx.h` / `mqttx.c`：MQTT 的 libuv 线程模型封装（`mqttx_client_new/pump/free`、`mqttx_connect/publish/subscribe/unsubscribe/disconnect/conn_destroy`，事件 `MQTX_EV_CONNECTED/DISCONNECTED/MESSAGE/PUBLISHED/SUBSCRIBED/UNSUBSCRIBED`）。**所有 mosquitto/mbedtls 调用只在后台线程，所有用户回调只在前台线程**（同 `curl/ext/httpx` 的铁律） |
 | `lua/` | 静态 Lua 5.5.1 源码（`src/`）。**只编 32 个文件，`lua.c` / `luac.c` 必须排除**——那两个是解释器与编译器的 `main()`，链进 GUI 会撞 `mainCRTStartup`。运行时已链进 exe，调用点是串口页的「Lua脚本」页签（经 `lua/ext/`，见下） |
-| `lua/ext/` | 脚本扩展：`lua_sys.c`（`sys` 模块 + MQTT 风格主题总线 + 协程调度，含 `LEX_TASK_WAIT_MQTT` 超时与 `lua_ext_alive` 的 `mq_busy`）、`lua_serial.c`（`serial` 模块：`serial/win_serial.h` 与 `win_listports.h` 的封装——线路参数、状态线、收发、端口枚举——外加 `serial/tx`、`serial/rx`、`serial/rts/*`、`serial/dtr/*` 主题通道）、`lua_bytes.c`（`bytes` 模块：可写字节缓冲 + 二进制 pack/unpack + hex/base64）、`lua_json.c`（`json` 模块：jansson 包装的编码/解码/校验）、`lua_regex.c`（`regex` 模块：pcre2 包装，编译一次反复匹配）、`lua_http.c`（`http` 模块：`curl/ext/httpx` 包装，协程里同步写、后台异步跑，等网络时 `yield` 出让；含 `http.websocket(url, opts)` 持久 WebSocket 会话与 `ws:send/send_binary/recv/ping/close/state/headers`，复用 `httpx_ws`，`LEX_TASK_WAIT_WS` 等待握手/帧，`stop_all` 关闭所有连接）、`lua_mqtt.c`（`mqtt` 模块：`mosquitto/ext/mqttx` 包装，`mqtt.connect` 返回 `conn`，支持 `publish/subscribe/unsubscribe/recv/disconnect/state`、QoS 0/1/2、retain、通配符、will、TLS（`ca_file/ca_path/cert_file/key_file/verify/insecure/tls_version`）、MQTT 3.1/3.1.1/5.0；`LEX_TASK_WAIT_MQTT` 挂起协程，事件由 `lex_mqtt_pump` 派发，`stop_all`/`shutdown` 收尾）、`lua_crypto.c`（`crypto` 模块：mbedtls 的 md5 / sha1 / sha256 / sha512 / base64 / AES-ECB·CBC·CTR·CFB·OFB + PKCS7）、`lua_ext.h`（宿主接口）、`README.md`（接口与主题的完整说明）。**一个串口一个虚拟机**；lua 终端页每条标签也各有一个（跑在标签自己的线程里，见 `src/term/`） |
-| `lua/api/` | **C 侧 Lua 接口的声明存根**（LuaLS `---@meta` 格式：`---@class` + `---@param` + `---@return` + 结尾 `return`）。一个 C 模块一个文件（`sys.lua` / `serial.lua` / `bytes.lua` / `json.lua` / `regex.lua` / `http.lua` / `mqtt.lua` / `crypto.lua` / `globals.lua`）。**每新增一个 C 实现的 Lua 接口，必须在对应文件里补声明**，否则外部编辑器里全是红线。标注插件不走 `annot.register` 注入（`lua/api/annot.lua` 已删），改由脚本头部 `-- ==LuaPlugin==` 声明，见 `lua/Plugin.md` |
+| `lua/ext/` | 脚本扩展：`lua_sys.c`（`sys` 模块 + MQTT 风格主题总线 + 协程调度，含 `LEX_TASK_WAIT_MQTT` 超时与 `lua_ext_alive` 的 `mq_busy`）、`lua_serial.c`（`serial` 模块：`serial/win_serial.h` 与 `win_listports.h` 的封装——线路参数、状态线、收发、端口枚举——外加 `serial/tx`、`serial/rx`、`serial/rts/*`、`serial/dtr/*` 主题通道）、`lua_bytes.c`（`bytes` 模块：可写字节缓冲 + 二进制 pack/unpack + hex/base64）、`lua_json.c`（`json` 模块：jansson 包装的编码/解码/校验）、`lua_regex.c`（`regex` 模块：pcre2 包装，编译一次反复匹配）、`lua_http.c`（`http` 模块：`curl/ext/httpx` 包装，协程里同步写、后台异步跑，等网络时 `yield` 出让；含 `http.websocket(url, opts)` 持久 WebSocket 会话与 `ws:send/send_binary/recv/ping/close/state/headers`，复用 `httpx_ws`，`LEX_TASK_WAIT_WS` 等待握手/帧，`stop_all` 关闭所有连接）、`lua_mqtt.c`（`mqtt` 模块：`mosquitto/ext/mqttx` 包装，`mqtt.connect` 返回 `conn`，支持 `publish/subscribe/unsubscribe/recv/disconnect/state`、QoS 0/1/2、retain、通配符、will、TLS（`ca_file/ca_path/cert_file/key_file/verify/insecure/tls_version`）、MQTT 3.1/3.1.1/5.0；`LEX_TASK_WAIT_MQTT` 挂起协程，事件由 `lex_mqtt_pump` 派发，`stop_all`/`shutdown` 收尾）、`lua_crypto.c`（`crypto` 模块：mbedtls 的 md5 / sha1 / sha256 / sha512 / base64 / AES-ECB·CBC·CTR·CFB·OFB + PKCS7）、`lua_python.c/.h`（`python` 模块：内嵌 CPython 稳定 ABI 桥，动态加载所选 Python DLL；多 Lua 虚拟机/多线程 GIL、venv 自动进入、Python stdout/stderr 路由到 Lua 宿主 print，以及属性名驻留/模块导入缓存/operator 缓存/64 位整数/递归 GIL 等优化；详见「Python 运行环境与 Lua↔Python 桥」）、`lua_ext.h`（宿主接口）、`README.md`（接口与主题的完整说明）。**一个串口一个虚拟机**；lua 终端页每条标签也各有一个（跑在标签自己的线程里，见 `src/term/`） |
+| `lua/api/` | **C 侧 Lua 接口的声明存根**（LuaLS `---@meta` 格式：`---@class` + `---@param` + `---@return` + 结尾 `return`）。一个 C 模块一个文件（`sys.lua` / `serial.lua` / `bytes.lua` / `json.lua` / `regex.lua` / `http.lua` / `mqtt.lua` / `crypto.lua` / `python.lua` / `globals.lua`）。**每新增一个 C 实现的 Lua 接口，必须在对应文件里补声明**，否则外部编辑器里全是红线。标注插件不走 `annot.register` 注入（`lua/api/annot.lua` 已删），改由脚本头部 `-- ==LuaPlugin==` 声明，见 `lua/Plugin.md` |
 | `lua/examples/` | **接口说明对应的示例脚本**，一个主题一个文件（回显、总线、request 超时、RTS/DTR、发字节帧、JSON 报文、正则解析日志、HTTP 拉取与 POST、WebSocket 双向通信、MQTT 明文收发与 MQTT over TLS、进度条 + 命令行参数）。要求能独立跑、头注释写清用途与接口，新手直接打开就能学着用。写作约定见 `lua/api/README.md` |
 | `lua/plugins/` | **现成插件**（不是接口存根，也不是最小示例）：拿去就能解决一个具体问题的脚本，带命令行参数、能被别的脚本 `dofile` 当模块用。现有：`gagent/datapoint.lua`（按 pk 从云端拉数据点定义，把一帧数据点 Hex 解析成 `{name = 值}`，从 Gagent_Debugger 的 `datapointproess.cpp` 移植；同时是 `annotate` 插件「GAgent解析/解析数据点」入口 `annotate_datapoint`，经 plugins 根目录 `hexbase.lua` 从带日志前缀的选中文本提取 Hex 与合法区间再解析、返回 `JSON, 区间数组`，`api`（enum）/`pk` 声明为 `temp` 临时参数，首次调用弹框询问）、`gagent/`（GAgent 协议解析系列，从 NoteSerial `script/gagent/` 的 Python 实现翻译：`gagent/gatbase.lua` 公共模块 `GType`/`GDir`/`GData`/`GCmd` 字段与命令解析、`from_hex`/`to_hex`/`utf8_clean`；`gagent/gatp0.lua` P0 协议命令表 45 条 + `GatP0.parse`/`parse_p0`，同时是 `annotate` 插件「GAgent解析/P0协议解析」入口 `annotate_p0`（`@namespace gagent.p0.plugin`）；`gagent/gatmcu.lua` MCU 协议命令表 104 条 + `GatMCU.parse`/`parse_mcu`（FF FF 帧头、FF55 去转义、校验和），同时是 `annotate` 插件「GAgent解析/MCU协议解析」入口 `annotate_mcu`（`@namespace gagent.mcu.plugin`）；两者经 `hexbase.decode` 从带前缀选中文本提取 Hex 并返回 `解析文本, 区间数组`）、`translate.lua`（5 家在线翻译——alibaba / bing / caiyun / iciba / iflyrec，从 NoteSerial 的 `lite_translators.py` 移植；爱词霸要 MD5 + AES-128-ECB，走 C 侧的 `crypto` 模块（原先自带纯 Lua 实现，已删）；同时是标准 `annotate` 插件，头部 `-- ==LuaPlugin==` 声明「翻译/翻译选中文本」菜单与 `translator/from/to` 参数，默认必应英译中）。`lua/plugins/` 下的 `*.lua` 只要带 `-- ==LuaPlugin==` 头部就会随资源包部署到 `script\plugins\` 并被登记（普通 `@param` 在设置抽屉里配置并存进 `plugins.json`，带 `temp` 的临时参数按 Lua 虚拟机首次调用时弹框询问）；`hexbase.lua` 既是普通模块也是 `annotate` 插件（`@namespace hexbase.plugin`，菜单「字符串格式转换/HEX转ASCII」→ `annotate_ascii`；模块接口 `decode(text)` → 字节串, `[[offset,len],...]` 区间, 错误；空白/逗号/分号切字段，跳过任意每行前缀/时间戳/非 Hex 文本，只收整段合法 Hex：两位、偶数位连续、可带 `0x`，同行相邻字段合并区间、换行/非 Hex 断开、超 256 段自动合并，供 `datapoint.annotate_datapoint` 等标注插件解带前缀的 Hex 流并让波浪线只画 Hex 部分；`format_ascii(raw)` / 标注入口 `annotate_ascii(input, params)` 把 Hex 字节格式化为 ASCII：`0x20~0x7E` 原样、其余含 NUL `0x00` 写成 `\xHH`（大写两位），遇 NUL 不中止继续转换，返回 `文本, 区间`；`gagent/datapoint.lua` 改用 `require("hexbase")` 加载，插件 VM 与终端 VM 的 `package.path` 已补上 `script\plugins\?.lua` 等路径）、`timestamp.lua`（Unix 时间戳转日期 `annotate` 插件，`@namespace timestamp.plugin`，菜单「字符串格式转换/时间戳转日期」→ `annotate_timestamp`；9~10 位按秒、11~13 位按毫秒自动判断，秒输出 `%Y-%m-%d %H:%M:%S`、毫秒追加 `.mmm`，保留其他文本并返回时间戳数字区间；普通参数 `timezone` 默认 `Asia/Shanghai`，另有 `Asia/Tokyo`、`Asia/Singapore`、`Europe/London`、`America/New_York`、`America/Los_Angeles`、`UTC`，欧美时区按 IANA 夏令时规则换算；模块接口 `format(value, timezone)`、`convert_text(text, timezone)`）、`modbus.lua`（Modbus RTU / TCP 协议解析 `annotate` 插件，`@namespace modbus.plugin`，菜单「通用协议解析/Modbus解析」→ `annotate_modbus`；RTU 按 CRC16 定位帧边界并校验、TCP 按 MBAP 长度切帧，均支持选中多帧连续解析；功能码 0x01~0x18 与 0x2B/MEI 0x0E 的请求/响应自动判断，异常响应 0x81~0xAB 显示异常码说明，输出操作命令、起始地址/数量、寄存器偏移或绝对地址与十六进制/十进制/有符号值、线圈位值与置位地址、文件记录、FIFO、读设备标识对象等；模块接口 `crc16`、`parse`、`format`、`parse_hex`）；`lua/plugins/annotate/` 已删除，内置「手写标注」由宿主提供，不再需要插件文件。插件格式规范与完整示例见 `lua/Plugin.md`，各脚本用法写在各自文件头 |
 | `lua/tests/` | **脚本侧自测**，一个模块一个文件（`bytes_test.lua` / `json_test.lua` / `regex_test.lua` / `sys_test.lua` / `serial_test.lua` / `http_test.lua` / `ws_test.lua` / `mqtt_test.lua`），各自打 `ALL OK` 或 `FAILS n`。**不进资源包**（只留在仓库）：要跑就手动拷到 `script\tests\` 在串口页选中，或按 `lua/tests/README.md` 里那几十行 `main` 拼一个控制台宿主（`lua_ext_open` → `lua_ext_run` → 循环 `lua_ext_pump`；`--harness` 是 GUI 注入版，不是这个用途）。改完 `lua/ext/` 里的实现就跑一遍对应文件；约定与统计见 `lua/tests/README.md` |
@@ -251,6 +253,83 @@ main()
   - 串口首页轻量界面（无日志，`-NoVSync -Warmup 300 -Frames 1200 -Runs 5`）：两者
     `frame_ms` 约 1.2~1.3 ms（~800 FPS），差异在测量噪声内且 GL 略低（D3D12 没有优势）；
     大日志/重绘制场景下 D3D12 的固定/逐命令开销更低，才有明显收益。
+
+### Python 运行环境与 Lua↔Python 桥
+
+- **组成**：`lua/ext/lua_python.c/.h`（Lua 侧 `python` 模块 + Python 侧 `lua` 模块，移植自
+  `D:/Hupo/NoteSerial/luaiup/luapython.c`）、`src/python_env.c/.h`（DLL 扫描 / venv / pip /
+  库列表）、`src/python_settings.c/.h`（设置抽屉）、`src/appconfig.c/.h`（`python.dll` 配置）、
+  `src/term/term_vm.c` + `term_page.c`（终端 `python` 命令子进程作业）。
+- **首次使用 / 虚拟环境**：`%LOCALAPPDATA%\CIMTools\script\.venv\<版本>\`，每个 Python
+  版本（`python314.dll` → `3.14`，`python38.dll` → `3.8`）独立目录，由该版本
+  `python.exe -m venv <目录>` 创建（等同手工命令；无效目录会 `--clear` 重建）；随后检查
+  `<venv>\Scripts\python.exe -m pip --version`，不可用则执行 `-m ensurepip --upgrade`
+  （离线，不联网），再执行 `-X utf8 -m pip list --format=json` 取已安装库与版本。
+  目录/状态/库列表都在后台线程完成，界面只读快照；关闭程序时用 `g_abort` 终止在途子进程。
+- **自动进入环境**：首次初始化 Python（主线程 `lex_python_prewarm`，所有 Lua 虚拟机在
+  任何 Python 调用前都先走这一步）时由 `lua_python.c` 的引导脚本把
+  `<venv>\Lib\site-packages` 通过 `site.addsitedir` 加入 `sys.path`（处理 `.pth`）、设置
+  `sys.prefix = sys.exec_prefix = venv`、`sys.executable = venv\Scripts\python.exe`、
+  `VIRTUAL_ENV` 与 `PATH`；并把脚本根目录 `%LOCALAPPDATA%\CIMTools\script` 追加进
+  `sys.path`。首帧初始化时若 venv 尚在后台创建，路径由所选 DLL 同步推导，venv 就绪后
+  `lex_python_refresh_paths` 再补一次 `addsitedir`/prefix/executable。Python 的
+  `stdout`/`stderr` 替换为写入当前 Lua 宿主 `host.print` 的 writer（`lua._write`）。
+- **配置**：`config.json` 新增 `{"python":{"dll":"<UTF-8 路径>"}}`，
+  `cim_config_python_dll()` / `cim_config_set_python_dll()`、dirty 位 `CFG_DIRTY_PYTHON`、
+  `cim_config_changes::python`（共享设置，多实例同步；另一实例改了会触发本进程重建环境）。
+- **设置抽屉**：侧栏「设置」→「Python 运行环境…」打开 `cui_sheet`（宽 700）：自动检测
+  候选 DLL（注册表 PEP 514 32/64 位、App Paths、`py.exe -0p`、常见目录、PATH）以下拉选择，
+  支持搜索、浏览 `.dll`、重新扫描；展示当前虚拟环境状态（准备中 spinner / 就绪 / 失败原因、
+  venv 目录与版本）以及已安装库表格（库/版本，`cui_table` 独立滚动、数量徽章、刷新）。
+  选中 DLL 立即写 `config.json` 并触发后台建环境。已初始化 Python 后切换 DLL 不热切换，
+  抽屉提示「Lua 内置 Python 当前已加载 …（切换 DLL 需重启生效）」；终端 `python` 命令直接
+  启动所选版本的 venv 解释器，不需重启。
+- **Lua 调用接口**：`python.import(name)`（按 Lua VM 缓存模块 userdata）、`python.execute(code)`、
+  `python.eval(expr)`、`python.asindx(obj)`、`python.asattr(obj)`、`python.asfunc(fn)`、
+  `python.locals()/globals()/builtins()`；Python 包装对象支持 `obj.attr` / `obj[k]` /
+  `obj[k]=v` / `obj(...)`（`{x, y, key=val}` 关键字风格）/ `tostring` 与 `+ - * / ^`
+  运算符。Python 侧 `import lua` 后 `lua.execute(code)` / `lua.eval(expr)` 可回调当前 Lua
+  虚拟机（错误抛 `RuntimeError` 带 traceback）。Lua API 存根见 `lua/api/python.lua`。
+- **终端 `python` 命令**：`python <脚本.py> [参数...]`、`python -c "代码"`、`python -V`、
+  裸 `.py` 文件直接执行。使用当前版本的 `<venv>\Scripts\python.exe`，子进程工作目录沿用
+  终端虚拟 cwd，参数加 `-X utf8 -u` 保证流式 UTF-8 输出，stdin 接 NUL；`term_vm.c` 在
+  终端线程轮询管道并用 `PeekNamedPipe` 流式输出，`Ctrl+C` 通过 `TerminateProcess` 终止
+  子进程；完成/非零退出码/中断提示与 Lua 作业一致，输入行同样在运行期间锁定。
+- **正确性与线程模型（相对原实现的修正）**：
+  - 原实现把 `lua` 回调模块绑死在一个 `lua_State` 上，且 `pyLua_run` 回调时
+    `lua_settop(L, 0)` 会清掉外层 C 函数的参数栈。这里用线程局部 `t_active_L` 记录
+    当前 Lua 虚拟机（支持多个终端/插件/串口 VM 并发），`pyLua_run` 保存并恢复栈顶。
+  - 全局唯一 CPython 解释器 + GIL；线程局部递归计数避免同一线程嵌套 Ensure/Release；
+    所有 Python C API 在 GIL 内调用，`luaL_error` 都在释放 GIL 后抛出，避免 longjmp 泄漏 GIL。
+  - 初始化在界面主线程预热并 `PyEval_SaveThread`，退出时在所有 Lua VM 与终端线程销毁后
+    `lex_python_shutdown` 恢复主线程状态并 `Py_FinalizeEx`/`FreeLibrary`。
+  - 异常统一抓取为带 Python traceback 的中文错误（`PyErr_GetRaisedException` 3.12+ 优先，
+    旧版回退 `PyErr_Fetch/Normalize`）；修正多处引用泄漏；lazy import 改为直接导入 + 缓存。
+- **调用性能优化**：
+  - 属性名驻留缓存（最多 128 个名字，缓存 `PyUnicode` key，命中时用 `PyObject_GetAttr`
+    避免每次分配字符串对象）；
+  - 模块导入按 Lua VM 在 registry 缓存，重复 `python.import` 直接复用同一 userdata；
+  - 运算符改为调用初始化时缓存的 `operator.add/sub/mul/truediv/pow`，不再每次编译 lambda，
+    也不再有原实现静态 registry ref 跨 Lua 状态串号问题；
+  - 整数用 `PyLong_AsLongLong` / `PyLong_FromLongLong`（原 32 位 `long` 在 Windows 会溢出）；
+  - 字符串参数直接从 `PyTuple_GetItem` + `PyUnicode_AsUTF8AndSize` 取，绕开
+    `PyArg_ParseTuple("s#")` 的 `Py_ssize_t`/int 格式差异；
+  - 实测（Release harness，Python 3.14 venv）：`m.sqrt(i)` 属性调用 20000 次约 18.0 ms
+    （0.9 µs/次），`python.asfunc(m.sqrt)` 闭包 20000 次约 6.0 ms（0.3 µs/次），
+    `python.eval` 2000 次约 28.0 ms（14 µs/次）。
+- **验证**：
+  - 首次选 `python314.dll` 后后台创建 `.venv\3.14`（`pyvenv.cfg`、Scripts、pip 26.2.1），
+    抽屉显示就绪及库列表；`python38.dll` 独立创建 `.venv\3.8`（pip 21.1.1 + setuptools 56.0.0）；
+  - 终端 `python hello.py a "b c"` 输出 argv（含 `b c`）、prefix 为 `.venv\3.14`、
+    cwd 为 script 根、stdin EOF；`python -V` → `Python 3.14.7`；`python -c "print(6*7)"` → `42`；
+    `sleep_long.py` 运行中 Ctrl+C → `^C 已中断` 并解锁输入；创建中退出程序约 2.8 s 返回；
+  - Lua 冒烟（Python 3.14 与 3.8）：`python.import/eval/execute/asindx/asfunc`、关键字参数、
+    索引赋值、缺失属性 nil、异常捕获、`import lua` 回调 `lua.eval` / `lua.execute`（含嵌套）、
+    脚本根 `pyhelper` 导入、`site-packages` `.pth` 注入、Python `print` 进入终端输出全部通过；
+    首次启动 venv 不存在（预热在创建前）待 venv 就绪后 `prefix/executable/site-packages`
+    自动切换正确；
+  - 截图核对抽屉/候选下拉/库表格布局无截断；构建 Release 4,706,816 字节、harness 4,714,496 字节、
+    0 错误（仅 11 条既有 pcre2 警告）。
 
 ### 日志视图
 
@@ -1391,7 +1470,7 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
     可打印则 `ASCII（自动）`，否则回退 `Hex（自动回退）`。显式 Base64 输出用 `ce_base64_encode`，
     显式 ASCII 输出用 `ce_decode_bytes` + `ce_render_ascii`，显式 Hex 同 Hex 视图。复用
     `tv_page.aes` 状态（输入 16 KiB、字节 ~32 KiB，work/cipher/text/output 各缓冲）。
-- 验证：Release 4,640,768 字节、`--harness` 构建 0 错误（仅 11 条既有 pcre2 警告）；渲染器：默认 GL 启动（`renderer=opengl`），设置→渲染器二级面板为 OpenGL/D3D12 二选一分段（无截断），选 D3D12 写 `config.json`「"renderer":"d3d12"」且当前进程仍 GL（toast「渲染器已保存，重启后生效」、面板提示「重启后生效（当前：OpenGL）」），重启后实际 `renderer=d3d12` 且工具页 9 个 PNG 图标正常；从 D3D12 选 OpenGL 写回 `opengl`、进程仍 `d3d12`，重启后 `renderer=opengl`；D3D12 下窗口 900×600→1280×900 缩放渲染正常；`tools/benchmark_renderers.ps1 -Frames 20` 两侧均产出 bench 文件并对比（opengl/d3d12）；
+- 验证：Release 4,706,816 字节、`--harness` 构建 0 错误（仅 11 条既有 pcre2 警告）；渲染器：默认 GL 启动（`renderer=opengl`），设置→渲染器二级面板为 OpenGL/D3D12 二选一分段（无截断），选 D3D12 写 `config.json`「"renderer":"d3d12"」且当前进程仍 GL（toast「渲染器已保存，重启后生效」、面板提示「重启后生效（当前：OpenGL）」），重启后实际 `renderer=d3d12` 且工具页 9 个 PNG 图标正常；从 D3D12 选 OpenGL 写回 `opengl`、进程仍 `d3d12`，重启后 `renderer=opengl`；D3D12 下窗口 900×600→1280×900 缩放渲染正常；`tools/benchmark_renderers.ps1 -Frames 20` 两侧均产出 bench 文件并对比（opengl/d3d12）；Python 运行环境（见上节）：3.14/3.8 venv 创建与库列表、设置抽屉 DLL 选择/浏览、`python` 终端命令（脚本/`-c`/`-V`/Ctrl+C）、Lua↔Python 调用与嵌套回调、venv 自动进入与 `.pth`、关闭时中断创建全部通过；
   harness 截图核对首页 9 卡片（1280 宽 4+4+1 居中、HEX/Base64/AES 图标透明底正常）、ASCII 表、电容表、电阻表 6 列合并单元格
   对照表（E6/E12/E24/E48/E96/E192 对齐）、CRC 下拉标签含多项式公式、CRC-16/MODBUS 计算
   （`123456789` → `4B37`）、HEX 模式；时间戳 1700000000123 ms → `2023-11-15 06:13:20.123`
@@ -1423,7 +1502,7 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
 - **配置分成两份文件，按"要不要多开同步"划分**（这是最容易加错的地方）：
   | 文件 | 语义 | 存什么 |
   |---|---|---|
-  | `config.json` | 共享设置，**实时同步** | theme、accent、renderer、lexer.rules、find.history、uart.bauds、uart.favorites |
+  | `config.json` | 共享设置，**实时同步** | theme、accent、renderer、python.dll、lexer.rules、find.history、uart.bauds、uart.favorites |
   | `state.json` | 本机状态，**只启动时读一次** | uart.fn_split、uart.last_baud、uart.ports、uart.lua_script、send.single（文本/编码/追加/RTS/DTR）、send.multi（指令表 + period_ms） |
   判据是"另一个窗口改了，这边该不该跟着变"：主题、规则、收藏是用户对这台机器的偏好，
   必须一致；"上次开哪个串口""输入框里那段命令""这屏摆着哪些指令条"只是上一个动作的
@@ -2004,7 +2083,7 @@ git -c user.name="DeepSeek-V4.1-Flash" \
 
 - 侧栏顺序为「串口」「日志」「终端」「HTTP」「MQTT」在上、「设置」钉在底部，启动默认停在串口页；
   长名称「串口调试器/日志查看器/lua终端/HTTP接口调试/MQTT客户端」，短名称「串口/日志/终端/HTTP/MQTT」。
-- 侧栏「设置」弹出的一级菜单只有「主题」和「词法渲染规则…」。指针落在「主题」
+- 侧栏「设置」弹出的一级菜单包含「主题」「渲染器」两个二级面板，以及「插件参数…」「词法渲染规则…」「Python 运行环境…」三个抽屉入口。指针落在「主题」
   上自动展开右侧二级面板（`cui_menu_submenu`，右方向键同样展开，Esc 只收二级），
   面板里是明暗分段控件 + 8 个强调色色点；点色点/分段不关菜单，可以连着试。
   强调色与主题一样写进配置，多开同步走 `chg.theme`。
@@ -2040,7 +2119,8 @@ git -c user.name="DeepSeek-V4.1-Flash" \
 - 状态栏的串口选择与主页卡片同格式 `COMx:设备描述`，切换串口时按冒号取端口名。
 - 配置持久化到 `%LOCALAPPDATA%\CIMTools\`，**两份文件**（宏 `CIMTOOLS_APP_NAME`）：
   - `config.json`（共享、实时同步）：主题/强调色、11 条高亮规则、查找历史
-    （全局共用，100 条 MRU）、自定义波特率、串口参数收藏；
+    （全局共用，100 条 MRU）、自定义波特率、串口参数收藏、渲染器（opengl/d3d12）、
+    Python 运行环境（`python.dll`）；
   - `state.json`（本机状态、只在启动时读）：默认波特率（`uart.last_baud`）、最近打开
     过的串口（`uart.ports`）、功能区分栏比例（`uart.fn_split`）、Lua 页签上次打开的
     文件（`uart.lua_script`，相对 script 根）、单条发送面板（`send.single`）、

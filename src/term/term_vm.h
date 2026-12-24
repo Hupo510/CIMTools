@@ -92,6 +92,14 @@ bool term_vm_watching(term_vm *vm);
 bool term_vm_submit(term_vm *vm, const char *chunkname, const char *src,
                     int argc, const char *const *argv);
 
+/* 排队运行一条 Python 命令（终端里的 `python` 命令 / 直接输入 .py 文件）。
+ * python_exe 是虚拟环境里的 python.exe；args 是传给 python.exe 的参数
+ * （args[0] 通常是脚本绝对路径，或 "-c"）。内部自动加 `-X utf8 -u`，把
+ * stdout/stderr 实时流回终端，Ctrl+C 通过 TerminateProcess 中断子进程。
+ * 与 Lua 作业共享同一个 FIFO 队列：同一标签里的命令仍按顺序执行。 */
+bool term_vm_submit_python(term_vm *vm, const char *python_exe, const char *cwd,
+                           int argc, const char *const *args);
+
 /* 请求中断正在跑的 chunk。任意线程可调；没有脚本在跑时是空操作。
  * 返回 true 表示确实有东西被要求停下。
  *

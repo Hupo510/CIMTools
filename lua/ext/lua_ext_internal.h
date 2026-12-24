@@ -166,6 +166,9 @@ void lex_regex_register(lua_ext_vm *vm);
 /* ---- crypto 模块（lua_crypto.c，包装 mbedtls 的 md5/sha/aes/base64 + 自带 CRC） ---- */
 void lex_crypto_register(lua_ext_vm *vm);
 
+/* ---- python 模块（lua_python.c，内嵌 CPython 解释器供 Lua 调用） ---- */
+void lex_python_register(lua_ext_vm *vm);
+
 /* ---- mqtt 模块（lua_mqtt.c，包装 mosquitto/ext/mqttx） ---- */
 void lex_mqtt_register(lua_ext_vm *vm);
 void lex_mqtt_pump(lua_ext_vm *vm);

@@ -91,6 +91,9 @@
 #include "lua_plugin.h"  /* 插件框架：后台扫描 script\plugins 并执行 annotate 插件 */
 #include "lexer_settings.h"   /* 设置菜单里的词法渲染规则抽屉 */
 #include "plugin_settings.h"   /* 设置菜单里的插件参数抽屉 + plugins.json 持久参数 */
+#include "python_env.h"       /* Python 运行环境：按版本建 venv、pip 检查与库列表 */
+#include "python_settings.h"  /* 设置菜单里的 Python 运行环境抽屉 */
+#include "lua_python.h"       /* Lua↔Python 桥的预热/刷新/回收 */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -180,6 +183,9 @@ typedef struct {
     bool lexer_open;                    /* 抽屉的开合意图（关闭动画期间仍为 true） */
     plugin_panel *plugin_settings;      /* 插件参数抽屉：持久参数保存到 plugins.json */
     bool plugin_settings_open;          /* 插件参数抽屉的开合意图 */
+    python_panel *python_settings;      /* Python 运行环境抽屉：DLL/venv/库列表 */
+    bool python_settings_open;          /* Python 抽屉的开合意图 */
+    bool py_venv_was_ready;             /* venv 就绪状态翻转：补一次 sys.path 刷新 */
 
     int page;                           /* 当前页面下标，双向绑定到 sidenav */
     int nav_mode;                       /* 侧边栏形态 CUI_SIDENAV_*，双向绑定 */
@@ -352,6 +358,8 @@ static void draw_settings_menu(app_state *s, cui_ctx *ui) {
         /* 规则是全局的：抽屉里改完，日志页与串口页同时换新规则（见 draw 末尾）。 */
         if (cui_menu_item(ui, "词法渲染规则…", .icon = CUI_CODICON_REGEX))
             s->lexer_open = true;
+        if (cui_menu_item(ui, "Python 运行环境…", .icon = CUI_CODICON_CODE))
+            s->python_settings_open = true;
     }
 }
 
@@ -391,6 +399,23 @@ static void draw(app_state *s, cui_ctx *ui) {
         /* 别的实例/手工改了 config.json：只同步选择项（同样重启后生效），不热切换 */
         int wanted = cim_config_renderer();
         if (wanted != s->renderer) s->renderer = wanted;
+    }
+    if (chg.python) {
+        /* 别的实例/手工改了 config.json 里的 python.dll：同步选择并重建对应环境 */
+        python_env_set_dll(cim_config_python_dll());
+    }
+    /* Python 运行时预热：首帧在界面主线程完成加载/初始化，保证退出时能在同一
+     * 线程 Finalize；venv 从"未就绪"变"就绪"时补一次 site.addsitedir（处理 .pth）。 */
+    {
+        char py_dll[PY_ENV_PATH_CAP];
+        python_env_selected_dll(py_dll, sizeof py_dll);
+        if (py_dll[0] && !lex_python_initialized()) {
+            char py_err[512];
+            (void)lex_python_prewarm(py_err, sizeof py_err);
+        }
+        bool ready = python_env_venv_ready();
+        if (ready && !s->py_venv_was_ready) lex_python_refresh_paths();
+        s->py_venv_was_ready = ready;
     }
     if (chg.lexer) {
         /* 规则表整张换了：两边各自重新编译并换到已打开的视图上 */
@@ -465,6 +490,10 @@ static void draw(app_state *s, cui_ctx *ui) {
     /* ---- ③·补 插件参数抽屉（导航栏"设置"菜单 → 插件参数…）----
      * 只编辑 plugins.json 里的持久参数；调用插件时按需读取，不需要通知页面。 */
     plugin_panel_draw(ui, s->plugin_settings, &s->plugin_settings_open);
+
+    /* ---- ③·再补 Python 运行环境抽屉（设置菜单 → Python 运行环境…）----
+     * 选择 DLL 后由后台线程创建 .venv 并刷新库列表；抽屉里只读快照。 */
+    python_panel_draw(ui, s->python_settings, &s->python_settings_open);
 
     /* ---- ④ 收尾 ----
      * 查找历史与跨实例同步都在帧首的 cim_config_tick() 里做（见 ⓪），这里不再重复。
@@ -591,6 +620,11 @@ int main(void) {
     lua_plugin_registry_set_waker(app_wake, s.app);
     lua_plugin_registry_start();
 
+    /* Python 运行环境：读 config.json 的 python.dll，后台检查/创建对应版本的
+     * 虚拟环境并读取已安装库；工作线程完成时通过 waker 叫醒界面刷新抽屉。 */
+    python_env_init(cim_config_python_dll());
+    python_env_set_waker(app_wake, s.app);
+
     /* 页面：内部编译高亮规则，并自带一个空标签页，等用户点开或拖入文件 */
     s.logview = logview_page_create(s.light);
     if (!s.logview) {
@@ -674,6 +708,19 @@ int main(void) {
         cui_app_destroy(s.app);
         return 6;
     }
+    s.python_settings = python_panel_create();
+    if (!s.python_settings) {
+        plugin_panel_destroy(s.plugin_settings);
+        lexer_panel_destroy(s.lexer);
+        toolview_page_destroy(s.tools);
+        mqttview_page_destroy(s.mqtt);
+        httpview_page_destroy(s.http);
+        term_page_destroy(s.term);
+        uartview_page_destroy(s.uartview);
+        logview_page_destroy(s.logview);
+        cui_app_destroy(s.app);
+        return 6;
+    }
     /* 命令行给了路径就直接打开（走页面的排队机制，第一帧生效），并切到日志页：
      * 默认页是串口，用户显式给了一个日志文件，就该落在能看见它的那一页 */
     if (initial_path[0]) {
@@ -699,6 +746,7 @@ int main(void) {
      * 页面内部会把日志视图、标签、高亮规则一起收掉。 */
     lexer_panel_destroy(s.lexer);
     plugin_panel_destroy(s.plugin_settings);
+    python_panel_destroy(s.python_settings);
     term_page_destroy(s.term);
     toolview_page_destroy(s.tools);
     mqttview_page_destroy(s.mqtt);
@@ -709,6 +757,9 @@ int main(void) {
     plugin_settings_shutdown();
     lua_plugin_registry_shutdown();
     lua_plugin_runtime_shutdown();
+    /* 所有 Lua 虚拟机（终端/串口/插件）都已销毁，再回收内嵌 Python 与工作线程。 */
+    lex_python_shutdown();
+    python_env_shutdown();
     cui_app_destroy(s.app);
     cim_config_shutdown();
     return 0;

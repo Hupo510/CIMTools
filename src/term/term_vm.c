@@ -26,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 /* 输出缓冲上限。终端里 `for i=1,1e6 do print(i) end` 一次能刷出几十 MB，
  * 而屏幕上只有几十行——留 1 MB 足够覆盖"往上翻一屏"，再多就是白占内存。
@@ -39,10 +40,11 @@
 typedef struct term_vm_job {
     char *name;
     char *src;
-    /* 这次运行的 sys.argv（argv[0] 是脚本名）。深拷贝：界面线程提交完就回去
-     * 画界面了，它的栈上那份随时会没。argc 为 0 时 argv 是 NULL。 */
+    /* Lua：sys.argv（argv[0] 是脚本名）；Python：name=解释器路径、src=工作目录、
+     * argv=传给解释器的实参。深拷贝：界面线程提交完就回去画界面了。 */
     int argc;
     char **argv;
+    bool is_python;
 } term_vm_job;
 
 struct term_vm {
@@ -167,7 +169,7 @@ static bool term_vm_guard(void *user) {
 static bool term_vm_take_locked(term_vm *vm, term_vm_job *out) {
     if (vm->job_count == 0) return false;
     *out = vm->jobs[vm->job_head];
-    vm->jobs[vm->job_head] = (term_vm_job){ NULL, NULL, 0, NULL };
+    vm->jobs[vm->job_head] = (term_vm_job){ NULL, NULL, 0, NULL, false };
     vm->job_head = (vm->job_head + 1) % TERM_VM_JOB_MAX;
     vm->job_count--;
     return true;
@@ -182,9 +184,192 @@ static void term_vm_job_clear(term_vm_job *job) {
     job->name = job->src = NULL;
     job->argv = NULL;
     job->argc = 0;
+    job->is_python = false;
+}
+
+/* ---- Python 子进程作业：构建命令行、流式转发输出、Ctrl+C 终止 ---- */
+typedef struct tv_wb {
+    wchar_t *p;
+    size_t len, cap;
+    bool overflow;
+} tv_wb;
+
+static void tv_wb_init(tv_wb *b, wchar_t *buf, size_t cap) {
+    b->p = buf; b->len = 0; b->cap = cap; b->overflow = false;
+    if (cap) buf[0] = 0;
+}
+
+static void tv_wb_putc(tv_wb *b, wchar_t c) {
+    if (!b || !b->p || !b->cap) return;
+    if (b->len + 1 >= b->cap) { b->overflow = true; return; }
+    b->p[b->len++] = c;
+    b->p[b->len] = 0;
+}
+
+static void tv_wb_puts(tv_wb *b, const wchar_t *s) {
+    while (s && *s) tv_wb_putc(b, *s++);
+}
+
+/* Windows 命令行参数引号规则（反斜杠在引号前成对转义）。 */
+static void tv_wb_quoted(tv_wb *b, const wchar_t *arg) {
+    tv_wb_putc(b, L'"');
+    if (arg) {
+        size_t bs = 0;
+        for (const wchar_t *p = arg; *p; p++) {
+            if (*p == L'\\') {
+                bs++;
+            } else if (*p == L'"') {
+                for (size_t i = 0; i < bs * 2 + 1; i++) tv_wb_putc(b, L'\\');
+                tv_wb_putc(b, L'"');
+                bs = 0;
+            } else {
+                for (size_t i = 0; i < bs; i++) tv_wb_putc(b, L'\\');
+                tv_wb_putc(b, *p);
+                bs = 0;
+            }
+        }
+        for (size_t i = 0; i < bs * 2; i++) tv_wb_putc(b, L'\\');
+    }
+    tv_wb_putc(b, L'"');
+}
+
+static bool tv_to_w(const char *s, wchar_t *out, int cap) {
+    if (!out || cap <= 0) return false;
+    out[0] = 0;
+    if (!s || !s[0]) return true;
+    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, out, cap);
+    if (n <= 0) { out[0] = 0; return false; }
+    out[cap - 1] = 0;
+    return true;
+}
+
+static void term_vm_run_python(term_vm *vm, term_vm_job *job) {
+    uint64_t started = GetTickCount64();
+    InterlockedExchange(&vm->stop, 0);
+    InterlockedExchange(&vm->hit, 0);
+
+    wchar_t exe_w[1024], cwd_w[1024];
+    if (!tv_to_w(job->name, exe_w, (int)(sizeof exe_w / sizeof exe_w[0])) || !exe_w[0]) {
+        term_vm_puts(vm, "\x1b[31mPython 解释器路径无效\x1b[0m\n");
+        return;
+    }
+    tv_to_w(job->src, cwd_w, (int)(sizeof cwd_w / sizeof cwd_w[0]));
+
+    wchar_t cmd[8192];
+    tv_wb wb;
+    tv_wb_init(&wb, cmd, sizeof cmd / sizeof cmd[0]);
+    tv_wb_quoted(&wb, exe_w);
+    tv_wb_puts(&wb, L" -X utf8 -u");
+    for (int i = 0; i < job->argc; i++) {
+        wchar_t arg_w[2048];
+        if (!tv_to_w(job->argv[i], arg_w, (int)(sizeof arg_w / sizeof arg_w[0]))) {
+            term_vm_puts(vm, "\x1b[31mPython 参数编码无效\x1b[0m\n");
+            return;
+        }
+        tv_wb_putc(&wb, L' ');
+        tv_wb_quoted(&wb, arg_w);
+    }
+    if (wb.overflow) {
+        term_vm_puts(vm, "\x1b[31mPython 命令行过长\x1b[0m\n");
+        return;
+    }
+
+    SECURITY_ATTRIBUTES sa;
+    memset(&sa, 0, sizeof sa);
+    sa.nLength = sizeof sa;
+    sa.bInheritHandle = TRUE;
+    HANDLE hRead = NULL, hWrite = NULL;
+    if (!CreatePipe(&hRead, &hWrite, &sa, 0)) {
+        term_vm_puts(vm, "\x1b[31m创建输出管道失败\x1b[0m\n");
+        return;
+    }
+    SetHandleInformation(hRead, HANDLE_FLAG_INHERIT, 0);
+    HANDLE hNul = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                              &sa, OPEN_EXISTING, 0, NULL);
+    STARTUPINFOW si;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+    si.hStdInput = hNul;
+    si.hStdOutput = hWrite;
+    si.hStdError = hWrite;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi;
+    memset(&pi, 0, sizeof pi);
+    BOOL ok = CreateProcessW(exe_w, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL,
+                             cwd_w[0] ? cwd_w : NULL, &si, &pi);
+    DWORD create_err = GetLastError();
+    CloseHandle(hWrite);
+    if (hNul != INVALID_HANDLE_VALUE) CloseHandle(hNul);
+    if (!ok) {
+        CloseHandle(hRead);
+        char line[160];
+        snprintf(line, sizeof line, "\x1b[31m启动 Python 失败（错误 %lu）\x1b[0m\n", create_err);
+        term_vm_puts(vm, line);
+        return;
+    }
+
+    char buf[4096];
+    bool stopped = false;
+    for (;;) {
+        if (InterlockedCompareExchange(&vm->stop, 0, 0) != 0) {
+            InterlockedExchange(&vm->stop, 0);
+            InterlockedExchange(&vm->hit, 1);
+            stopped = true;
+            TerminateProcess(pi.hProcess, 1);
+            break;
+        }
+        DWORD avail = 0;
+        if (PeekNamedPipe(hRead, NULL, 0, NULL, &avail, NULL)) {
+            while (avail > 0) {
+                DWORD want = avail > sizeof buf ? (DWORD)sizeof buf : avail;
+                DWORD got = 0;
+                if (!ReadFile(hRead, buf, want, &got, NULL) || got == 0) break;
+                term_vm_out(vm, buf, got);
+                avail -= got;
+            }
+        }
+        if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) break;
+        Sleep(10);
+    }
+    /* 子进程已退出：把管道里剩余的输出读干净。 */
+    for (;;) {
+        DWORD avail = 0;
+        if (!PeekNamedPipe(hRead, NULL, 0, NULL, &avail, NULL) || avail == 0) break;
+        DWORD want = avail > sizeof buf ? (DWORD)sizeof buf : avail;
+        DWORD got = 0;
+        if (!ReadFile(hRead, buf, want, &got, NULL) || got == 0) break;
+        term_vm_out(vm, buf, got);
+    }
+    CloseHandle(hRead);
+    WaitForSingleObject(pi.hProcess, 2000);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess);
+    CloseHandle(pi.hThread);
+
+    if (stopped) {
+        term_vm_puts(vm, "\x1b[33m^C 已中断\x1b[0m\n");
+    } else if (code != 0) {
+        char line[128];
+        snprintf(line, sizeof line, "\x1b[31m进程退出，代码 %lu\x1b[0m\n", (unsigned long)code);
+        term_vm_puts(vm, line);
+    } else if (GetTickCount64() - started > 200) {
+        char line[96];
+        snprintf(line, sizeof line, "\x1b[2m完成，用时 %llu ms\x1b[0m\n",
+                 (unsigned long long)(GetTickCount64() - started));
+        term_vm_puts(vm, line);
+    }
+    InterlockedExchange(&vm->stop, 0);
 }
 
 static void term_vm_run_job(term_vm *vm, term_vm_job *job) {
+    if (job->is_python) {
+        term_vm_run_python(vm, job);
+        term_vm_job_clear(job);
+        return;
+    }
+
     char err[512] = "";
     uint64_t started = GetTickCount64();
     /* 新命令不该被上一轮遗留的中断杀掉（用户按完 Ctrl+C 紧接着敲下一条，
@@ -239,7 +424,7 @@ static DWORD WINAPI term_vm_proc(void *arg) {
     else lua_ext_set_guard(vm->lua, term_vm_guard, vm, 2000);
 
     for (;;) {
-        term_vm_job job = { NULL, NULL, 0, NULL };
+        term_vm_job job = { NULL, NULL, 0, NULL, false };
         bool has = false;
 
         EnterCriticalSection(&vm->lock);
@@ -440,6 +625,44 @@ bool term_vm_submit(term_vm *vm, const char *chunkname, const char *src,
     /* 顺手叫醒界面：输入行要在这一帧就锁上、显示灰色的命令行。不叫的话，
      * 静默脚本（`lua local x=1`）一个字节都不输出，界面可能迟迟不重画，
      * 用户会以为命令没被接受。 */
+    bool wake = vm->wake && InterlockedCompareExchange(&vm->wake_posted, 1, 0) == 0;
+    LeaveCriticalSection(&vm->lock);
+    if (wake) vm->wake(vm->wake_user);
+    return true;
+}
+
+bool term_vm_submit_python(term_vm *vm, const char *python_exe, const char *cwd,
+                           int argc, const char *const *args) {
+    if (!vm || !python_exe || !python_exe[0]) return false;
+    term_vm_job nb;
+    memset(&nb, 0, sizeof nb);
+    nb.is_python = true;
+    nb.name = _strdup(python_exe);
+    nb.src = _strdup(cwd && cwd[0] ? cwd : "");
+    if (!nb.name || !nb.src) {
+        term_vm_job_clear(&nb);
+        return false;
+    }
+    if (argc > 0) {
+        nb.argv = (char **)calloc((size_t)argc, sizeof *nb.argv);
+        if (!nb.argv) { term_vm_job_clear(&nb); return false; }
+        for (int i = 0; i < argc; i++) {
+            nb.argv[i] = _strdup(args && args[i] ? args[i] : "");
+            if (!nb.argv[i]) { nb.argc = i; term_vm_job_clear(&nb); return false; }
+            nb.argc = i + 1;
+        }
+    }
+    EnterCriticalSection(&vm->lock);
+    if (vm->quit || vm->job_count == TERM_VM_JOB_MAX) {
+        LeaveCriticalSection(&vm->lock);
+        term_vm_job_clear(&nb);
+        return false;
+    }
+    int slot = (vm->job_head + vm->job_count) % TERM_VM_JOB_MAX;
+    vm->jobs[slot] = nb;
+    vm->job_count++;
+    vm->live = true;
+    WakeAllConditionVariable(&vm->cv);
     bool wake = vm->wake && InterlockedCompareExchange(&vm->wake_posted, 1, 0) == 0;
     LeaveCriticalSection(&vm->lock);
     if (wake) vm->wake(vm->wake_user);

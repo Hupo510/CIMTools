@@ -137,6 +137,8 @@
     <ClCompile Include="..\src\char_encoding.c" />
     <ClCompile Include="..\src\lexer_settings.c" />
     <ClCompile Include="..\src\plugin_settings.c" />
+    <ClCompile Include="..\src\python_env.c" />
+    <ClCompile Include="..\src\python_settings.c" />
     <ClCompile Include="..\src\main.c" />
     <ClCompile Include="..\src\rawlog.c" />
     <ClCompile Include="..\src\uartview\uartview.c" />
@@ -198,6 +200,7 @@
     <ClCompile Include="..\lua\ext\lua_json.c" />
     <ClCompile Include="..\lua\ext\lua_regex.c" />
     <ClCompile Include="..\lua\ext\lua_crypto.c" />
+    <ClCompile Include="..\lua\ext\lua_python.c" />
     <ClCompile Include="..\lua\ext\lua_http.c" />
     <ClCompile Include="..\lua\ext\lua_mqtt.c" />
     <!-- 第三方静态库：libuv（Windows 后端）与 libcurl（HTTP/HTTPS + Schannel）。
@@ -423,6 +426,8 @@
     <ClInclude Include="..\src\char_encoding.h" />
     <ClInclude Include="..\src\lexer_settings.h" />
     <ClInclude Include="..\src\plugin_settings.h" />
+    <ClInclude Include="..\src\python_env.h" />
+    <ClInclude Include="..\src\python_settings.h" />
     <ClInclude Include="..\src\uartview\uartview.h" />
     <ClInclude Include="..\src\httpview\httpview.h" />
     <ClInclude Include="..\src\httpview\httpview_internal.h" />
@@ -456,6 +461,7 @@
     <ClInclude Include="..\lua\ext\lua_ext.h" />
     <ClInclude Include="..\lua\resource\lua_pack.h" />
     <ClInclude Include="..\lua\ext\lua_ext_internal.h" />
+    <ClInclude Include="..\lua\ext\lua_python.h" />
     <ClInclude Include="..\lua\src\lauxlib.h" />
     <ClInclude Include="..\lua\src\lcode.h" />
     <ClInclude Include="..\lua\src\lctype.h" />
