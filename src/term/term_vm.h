@@ -94,8 +94,11 @@ bool term_vm_submit(term_vm *vm, const char *chunkname, const char *src,
 
 /* 排队运行一条 Python 命令（终端里的 `python` 命令 / 直接输入 .py 文件）。
  * python_exe 是虚拟环境里的 python.exe；args 是传给 python.exe 的参数
- * （args[0] 通常是脚本绝对路径，或 "-c"）。内部自动加 `-X utf8 -u`，把
- * stdout/stderr 实时流回终端，Ctrl+C 通过 TerminateProcess 中断子进程。
+ * （args[0] 通常是脚本绝对路径，或 "-m" / "-c"）。内部自动加 `-X utf8 -u`，
+ * 并在子进程环境里设置 VIRTUAL_ENV、把 venv\Scripts 加到 PATH 前面、把脚本
+ * 根目录加到 PYTHONPATH 前面（`python -m` / `-c` 在任何 cwd 都能导入 script 下
+ * 的模块）、设 PYTHONUTF8=1（不改本进程环境）。stdout/stderr 实时流回终端，
+ * Ctrl+C 通过 TerminateProcess 中断子进程。
  * 与 Lua 作业共享同一个 FIFO 队列：同一标签里的命令仍按顺序执行。 */
 bool term_vm_submit_python(term_vm *vm, const char *python_exe, const char *cwd,
                            int argc, const char *const *args);

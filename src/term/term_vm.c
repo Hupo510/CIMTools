@@ -22,6 +22,7 @@
 #include <windows.h>
 
 #include "lua_ext.h"
+#include "python_env.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -243,6 +244,154 @@ static bool tv_to_w(const char *s, wchar_t *out, int cap) {
     return true;
 }
 
+/* ---- 子进程环境：虚拟环境与脚本根目录 ------------------------------------
+ * 终端的 python 命令直接启动 venv 的 python.exe，venv 自己能从 pyvenv.cfg
+ * 识别环境；但脚本里起的子进程、以及 `cd` 到别处后的 `python -m 模块` 还需要
+ * 环境变量配合：VIRTUAL_ENV 指向当前 venv、PATH 前面加 venv\Scripts、
+ * PYTHONPATH 前面加脚本根目录（与嵌入的 python 模块一致）、PYTHONUTF8=1
+ * 让子进程也保持 UTF-8。只构造子进程环境块，不改本进程的环境变量。 */
+typedef struct tv_ws {
+    wchar_t *p;
+    size_t len, cap;
+    bool oom;
+} tv_ws;
+
+static void tv_ws_free(tv_ws *s) {
+    free(s->p);
+    s->p = NULL;
+    s->len = s->cap = 0;
+}
+
+static bool tv_ws_reserve(tv_ws *s, size_t extra) {
+    if (s->oom) return false;
+    if (s->len + extra + 1 <= s->cap) return true;
+    size_t ncap = s->cap ? s->cap : 256;
+    while (ncap < s->len + extra + 1) ncap *= 2;
+    wchar_t *np = (wchar_t *)realloc(s->p, ncap * sizeof(wchar_t));
+    if (!np) { s->oom = true; return false; }
+    s->p = np;
+    s->cap = ncap;
+    return true;
+}
+
+static void tv_ws_addn(tv_ws *s, const wchar_t *text, size_t n) {
+    if (!tv_ws_reserve(s, n)) return;
+    if (n) memcpy(s->p + s->len, text, n * sizeof(wchar_t));
+    s->len += n;
+    s->p[s->len] = 0;
+}
+
+static void tv_ws_adds(tv_ws *s, const wchar_t *text) {
+    if (text) tv_ws_addn(s, text, wcslen(text));
+}
+
+static void tv_ws_addc(tv_ws *s, wchar_t c) { tv_ws_addn(s, &c, 1); }
+
+static wchar_t *tv_dup_wide(const wchar_t *s) {
+    if (!s) return NULL;
+    size_t n = wcslen(s);
+    wchar_t *r = (wchar_t *)malloc((n + 1) * sizeof(wchar_t));
+    if (!r) return NULL;
+    memcpy(r, s, (n + 1) * sizeof(wchar_t));
+    return r;
+}
+
+/* prefix 拼到 old_val 前面（分号分隔）；old_val 为空就只放 prefix。 */
+static wchar_t *tv_path_prepend(const wchar_t *prefix, const wchar_t *old_val) {
+    if (!prefix || !prefix[0]) return NULL;
+    size_t n1 = wcslen(prefix);
+    size_t n2 = (old_val && old_val[0]) ? wcslen(old_val) : 0;
+    size_t total = n1 + (n2 ? 1 + n2 : 0);
+    wchar_t *r = (wchar_t *)malloc((total + 1) * sizeof(wchar_t));
+    if (!r) return NULL;
+    memcpy(r, prefix, n1 * sizeof(wchar_t));
+    if (n2) {
+        r[n1] = L';';
+        memcpy(r + n1 + 1, old_val, n2 * sizeof(wchar_t));
+    }
+    r[total] = 0;
+    return r;
+}
+
+static wchar_t *tv_build_python_env(const wchar_t *venv_w, const char *script_u8) {
+    wchar_t script_w[PY_ENV_PATH_CAP] = {0};
+    if (script_u8 && script_u8[0])
+        tv_to_w(script_u8, script_w, PY_ENV_PATH_CAP);
+    wchar_t scripts_w[PY_ENV_PATH_CAP] = {0};
+    if (venv_w && venv_w[0]) {
+        _snwprintf(scripts_w, PY_ENV_PATH_CAP, L"%ls\\Scripts", venv_w);
+        scripts_w[PY_ENV_PATH_CAP - 1] = 0;
+    }
+
+    LPWCH env = GetEnvironmentStringsW();
+    const wchar_t *old_path = NULL, *old_pypath = NULL;
+    if (env) {
+        for (const wchar_t *p = env; *p; p += wcslen(p) + 1) {
+            if (_wcsnicmp(p, L"PATH=", 5) == 0) old_path = p + 5;
+            else if (_wcsnicmp(p, L"PYTHONPATH=", 11) == 0) old_pypath = p + 11;
+        }
+    }
+    wchar_t *new_path = scripts_w[0] ? tv_path_prepend(scripts_w, old_path) : NULL;
+    wchar_t *new_pypath = script_w[0] ? tv_path_prepend(script_w, old_pypath) : NULL;
+    wchar_t *new_venv = (venv_w && venv_w[0]) ? tv_dup_wide(venv_w) : NULL;
+
+    tv_ws out;
+    memset(&out, 0, sizeof out);
+    bool has_path = false, has_pypath = false, has_venv = false, has_utf8 = false;
+    if (env) {
+        for (const wchar_t *p = env; *p; p += wcslen(p) + 1) {
+            size_t len = wcslen(p);
+            if (new_path && _wcsnicmp(p, L"PATH=", 5) == 0) {
+                tv_ws_adds(&out, L"PATH=");
+                tv_ws_adds(&out, new_path);
+                tv_ws_addc(&out, L'\0');
+                has_path = true;
+            } else if (new_pypath && _wcsnicmp(p, L"PYTHONPATH=", 11) == 0) {
+                tv_ws_adds(&out, L"PYTHONPATH=");
+                tv_ws_adds(&out, new_pypath);
+                tv_ws_addc(&out, L'\0');
+                has_pypath = true;
+            } else if (new_venv && _wcsnicmp(p, L"VIRTUAL_ENV=", 12) == 0) {
+                tv_ws_adds(&out, L"VIRTUAL_ENV=");
+                tv_ws_adds(&out, new_venv);
+                tv_ws_addc(&out, L'\0');
+                has_venv = true;
+            } else if (_wcsnicmp(p, L"PYTHONUTF8=", 11) == 0) {
+                tv_ws_adds(&out, L"PYTHONUTF8=1");
+                tv_ws_addc(&out, L'\0');
+                has_utf8 = true;
+            } else {
+                tv_ws_addn(&out, p, len);
+                tv_ws_addc(&out, L'\0');
+            }
+        }
+        FreeEnvironmentStringsW(env);
+    }
+    if (new_path && !has_path) {
+        tv_ws_adds(&out, L"PATH="); tv_ws_adds(&out, new_path); tv_ws_addc(&out, L'\0');
+    }
+    if (new_pypath && !has_pypath) {
+        tv_ws_adds(&out, L"PYTHONPATH="); tv_ws_adds(&out, new_pypath); tv_ws_addc(&out, L'\0');
+    }
+    if (new_venv && !has_venv) {
+        tv_ws_adds(&out, L"VIRTUAL_ENV="); tv_ws_adds(&out, new_venv); tv_ws_addc(&out, L'\0');
+    }
+    if (!has_utf8) {
+        tv_ws_adds(&out, L"PYTHONUTF8=1"); tv_ws_addc(&out, L'\0');
+    }
+    tv_ws_addc(&out, L'\0');
+    free(new_path);
+    free(new_pypath);
+    free(new_venv);
+    /* Windows Unicode 环境块实测可远大于 32767 字符（WorkBuddy 父环境本身
+     * 就接近 3.3 万字符），这里不做人为 32K 截断，只防异常失控分配。 */
+    if (out.oom || out.len > 1048576) {
+        tv_ws_free(&out);
+        return NULL;
+    }
+    return out.p;
+}
+
 static void term_vm_run_python(term_vm *vm, term_vm_job *job) {
     uint64_t started = GetTickCount64();
     InterlockedExchange(&vm->stop, 0);
@@ -255,7 +404,7 @@ static void term_vm_run_python(term_vm *vm, term_vm_job *job) {
     }
     tv_to_w(job->src, cwd_w, (int)(sizeof cwd_w / sizeof cwd_w[0]));
 
-    wchar_t cmd[8192];
+    wchar_t cmd[16384];
     tv_wb wb;
     tv_wb_init(&wb, cmd, sizeof cmd / sizeof cmd[0]);
     tv_wb_quoted(&wb, exe_w);
@@ -296,9 +445,20 @@ static void term_vm_run_python(term_vm *vm, term_vm_job *job) {
     si.wShowWindow = SW_HIDE;
     PROCESS_INFORMATION pi;
     memset(&pi, 0, sizeof pi);
-    BOOL ok = CreateProcessW(exe_w, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL,
+    wchar_t *env_block = NULL;
+    {
+        char venv_u8[PY_ENV_PATH_CAP], script_u8[PY_ENV_PATH_CAP];
+        wchar_t venv_w[PY_ENV_PATH_CAP] = {0};
+        python_env_venv_dir(venv_u8, sizeof venv_u8);
+        python_env_script_dir(script_u8, sizeof script_u8);
+        if (venv_u8[0]) tv_to_w(venv_u8, venv_w, PY_ENV_PATH_CAP);
+        env_block = tv_build_python_env(venv_w, script_u8);
+    }
+    DWORD flags = CREATE_NO_WINDOW | (env_block ? CREATE_UNICODE_ENVIRONMENT : 0);
+    BOOL ok = CreateProcessW(exe_w, cmd, NULL, NULL, TRUE, flags, env_block,
                              cwd_w[0] ? cwd_w : NULL, &si, &pi);
     DWORD create_err = GetLastError();
+    free(env_block);
     CloseHandle(hWrite);
     if (hNul != INVALID_HANDLE_VALUE) CloseHandle(hNul);
     if (!ok) {

@@ -129,11 +129,16 @@ static const term_cmd k_cmds[] = {
     { "echo",  "<文本>",        "原样输出后面的文字" },
     { "lua",   "<代码|文件> [参数...]", "执行一段 Lua 代码；参数是文件时执行该文件并传参" },
     { "run",   "<文件.lua> [参数...]",  "执行 Lua 脚本（等价于直接输入文件名）" },
-    { "python", "<脚本.py> [参数...]", "用虚拟环境执行 Python 脚本（也支持 python -c / -V）" },
+    { "python", "<脚本.py>|-m <模块>|-c <代码>", "用虚拟环境执行 Python（-m / -c / -V 等原版选项透传）" },
     { "clear", "",              "清屏（Ctrl+L 也行）" },
     { "help",  "",              "这份说明" },
 };
 #define TERM_CMD_COUNT ((int)(sizeof k_cmds / sizeof k_cmds[0]))
+
+/* python 命令行按更大的上限拆分：`python -m pip install ...` 常常不止 8 个词。
+ * 只在界面线程的 term_exec 里使用，静态存放避免每次调用占 32 KB 栈。 */
+#define TERM_PY_MAX_ARGS 32
+static char s_py_argv[TERM_PY_MAX_ARGS][TERM_PATH_CAP];
 
 /* ============================================================================
  *  二、小工具
@@ -393,10 +398,14 @@ static void term_run_python_script(term_page *p, term_tab *t, const char *line,
         tab_error(t, "%s 是目录", name);
         return;
     }
-    const char *args[8];
+    if (argc > TERM_PY_MAX_ARGS) {
+        tab_error(t, "参数过多（最多 %d 个）", TERM_PY_MAX_ARGS - 1);
+        return;
+    }
+    const char *args[TERM_PY_MAX_ARGS];
     int n = 0;
     args[n++] = abs;
-    for (int i = 1; i < argc && n < 8; i++) args[n++] = argv[i];
+    for (int i = 1; i < argc && n < TERM_PY_MAX_ARGS; i++) args[n++] = argv[i];
     term_submit_python(p, t, line, venv_py, args, n);
 }
 
@@ -545,8 +554,10 @@ static void cmd_help(term_tab *t) {
             "\n\x1b[1m脚本\x1b[0m\n"
             "  直接输入文件名执行，例如 \x1b[36mexamples\\sys-bus.lua\x1b[0m；"
             "\x1b[36mlua <代码>\x1b[0m 直接跑一段代码。\n"
-            "  \x1b[36mpython <脚本.py> [参数...]\x1b[0m 在虚拟环境中运行 Python 脚本"
-            "（也支持 \x1b[36mpython -c \"代码\"\x1b[0m / \x1b[36mpython -V\x1b[0m ）。\n"
+            "  \x1b[36mpython <脚本.py> [参数...]\x1b[0m 在虚拟环境中运行 Python 脚本；\n"
+            "  也支持 \x1b[36mpython -m <模块> [参数...]\x1b[0m（如 python -m pip install requests）、\n"
+            "  \x1b[36mpython -c \"代码\"\x1b[0m、\x1b[36mpython -V\x1b[0m，以及 -B/-O/-X/-W/-I 等原版选项；\n"
+            "  不支持交互式 -i 与从 stdin 读代码（终端子进程没有交互 stdin）。\n"
             "  参数走 \x1b[36msys.argv\x1b[0m：\x1b[36mfoo.lua a b\x1b[0m 里 "
             "[1] 是脚本名、[2] 起是参数（下标从 1 起，顺序同 Python）。\n"
             "  脚本用 \x1b[36msys.exit(code)\x1b[0m 结束：数字当退出码，字符串当错误报。\n"
@@ -604,7 +615,8 @@ static bool term_exec(term_page *p, term_tab *t, const char *line) {
             else term_run_code(p, t, rest);
         }
     } else if (!strcmp(cmd, "python")) {
-        if (argc < 2) {
+        int py_argc = term_split(line, s_py_argv, TERM_PY_MAX_ARGS);
+        if (py_argc < 2) {
             char exe[PY_ENV_PATH_CAP];
             if (python_env_venv_ready()) {
                 python_env_venv_python(exe, sizeof exe);
@@ -612,24 +624,41 @@ static bool term_exec(term_page *p, term_tab *t, const char *line) {
             } else {
                 tab_out(t, "未配置 Python 或虚拟环境尚未就绪（设置 → Python 运行环境…）\n");
             }
-            tab_out(t, "用法：python <脚本.py> [参数...]　或 python -c \"<代码>\" / python -V\n");
+            tab_out(t, "用法：python <脚本.py> [参数...]\n"
+                       "      python -m <模块> [参数...]　例如 python -m pip install requests\n"
+                       "      python -c \"<代码>\"　/　python -V　/　其余 python.exe 选项原样透传\n");
         } else {
             char venv_py[PY_ENV_PATH_CAP];
             if (term_python_exe(t, venv_py, sizeof venv_py)) {
-                if (argv[1][0] == '-') {
-                    /* 选项直通：-c / -V / -m 等原样传给 python.exe。 */
-                    const char *args[8];
-                    int n = 0;
-                    for (int i = 1; i < argc && n < 8; i++) args[n++] = argv[i];
-                    term_submit_python(p, t, line, venv_py, args, n);
+                if (s_py_argv[1][0] == '-') {
+                    if (!strcmp(s_py_argv[1], "-m") && py_argc < 3) {
+                        tab_error(t, "用法：python -m <模块> [参数...]");
+                    } else if (!strcmp(s_py_argv[1], "-c") && py_argc < 3) {
+                        tab_error(t, "用法：python -c \"<代码>\"");
+                    } else if (!strcmp(s_py_argv[1], "-")) {
+                        tab_error(t, "不支持从标准输入读取代码（终端子进程没有交互 stdin），"
+                                     "请用 python -c 或脚本文件");
+                    } else if (s_py_argv[1][1] == 'i' && s_py_argv[1][2] == 0) {
+                        tab_error(t, "不支持交互式模式 -i（终端子进程没有交互 stdin）");
+                    } else {
+                        /* 其余选项（-m/-c/-V/-X/-W/-B/-O/-I/-s/-E/-P/-q/-h 等）原样
+                         * 传给 python.exe，由解释器自己解析；-m 的模块查找路径由
+                         * term_vm 注入的 PYTHONPATH（脚本根目录）保证。 */
+                        const char *args[TERM_PY_MAX_ARGS];
+                        int n = 0;
+                        for (int i = 1; i < py_argc && n < TERM_PY_MAX_ARGS; i++)
+                            args[n++] = s_py_argv[i];
+                        term_submit_python(p, t, line, venv_py, args, n);
+                    }
                 } else {
-                    term_run_python_script(p, t, line, argv + 1, argc - 1);
+                    term_run_python_script(p, t, line, s_py_argv + 1, py_argc - 1);
                 }
             }
         }
     } else if (term_ends_with_py(cmd)) {
         /* 裸 .py 文件直接运行，与裸 .lua 文件一致。 */
-        term_run_python_script(p, t, line, argv, argc);
+        int py_argc = term_split(line, s_py_argv, TERM_PY_MAX_ARGS);
+        term_run_python_script(p, t, line, s_py_argv, py_argc);
     } else if (term_ends_with_lua(cmd)) {
         term_note_running(t, line);
         /* 裸文件名直接执行，后面的词同样进 sys.argv。 */
