@@ -47,7 +47,7 @@
       <WarningLevel>Level4</WarningLevel>
       <DisableSpecificWarnings>4100;4201;4204;4221;4244;4267;4305;4996;%(DisableSpecificWarnings)</DisableSpecificWarnings>
       <AdditionalIncludeDirectories>include;src;third_party;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>WIN32;_WINDOWS;_DEBUG;_CRT_SECURE_NO_WARNINGS;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;_DEBUG;_CRT_SECURE_NO_WARNINGS;CUI_D3D12;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
       <AdditionalOptions>/utf-8 /MP %(AdditionalOptions)</AdditionalOptions>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
@@ -57,7 +57,7 @@
       <SubSystem>Windows</SubSystem>
       <EntryPointSymbol>mainCRTStartup</EntryPointSymbol>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <AdditionalDependencies>user32.lib;gdi32.lib;opengl32.lib;shell32.lib;imm32.lib;dwmapi.lib;comdlg32.lib;ole32.lib;advapi32.lib;dwrite.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>user32.lib;gdi32.lib;opengl32.lib;d3d12.lib;dxgi.lib;d3dcompiler.lib;dxguid.lib;shell32.lib;imm32.lib;dwmapi.lib;comdlg32.lib;ole32.lib;advapi32.lib;dwrite.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
 
@@ -70,7 +70,7 @@
       <WarningLevel>Level4</WarningLevel>
       <DisableSpecificWarnings>4100;4201;4204;4221;4244;4267;4305;4996;%(DisableSpecificWarnings)</DisableSpecificWarnings>
       <AdditionalIncludeDirectories>include;src;third_party;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <PreprocessorDefinitions>WIN32;_WINDOWS;NDEBUG;_CRT_SECURE_NO_WARNINGS;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;NDEBUG;_CRT_SECURE_NO_WARNINGS;CUI_D3D12;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
       <AdditionalOptions>/utf-8 /MP /Gy /Gw %(AdditionalOptions)</AdditionalOptions>
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
@@ -81,7 +81,7 @@
       <OptimizeReferences>true</OptimizeReferences>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <GenerateDebugInformation>false</GenerateDebugInformation>
-      <AdditionalDependencies>user32.lib;gdi32.lib;opengl32.lib;shell32.lib;imm32.lib;dwmapi.lib;comdlg32.lib;ole32.lib;advapi32.lib;dwrite.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>user32.lib;gdi32.lib;opengl32.lib;d3d12.lib;dxgi.lib;d3dcompiler.lib;dxguid.lib;shell32.lib;imm32.lib;comdlg32.lib;ole32.lib;advapi32.lib;dwrite.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
 
@@ -110,6 +110,7 @@
     </ClCompile>
     <ClCompile Include="src\render\cui_render_sw.c" />
     <ClCompile Include="src\render\cui_render_gl.c" />
+    <ClCompile Include="src\render\cui_render_d3d12.c" />
     <ClCompile Include="src\platform\cui_app.c" />
     <ClCompile Include="src\platform\cui_app_win32.c" />
     <ClCompile Include="src\platform\cui_dialogs.c" />

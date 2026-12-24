@@ -10,13 +10,14 @@
  *      │ 侧边栏   │                当前页面（由 sidenav 决定）           │
  *      │ (sidenav)│                                                     │
  *      │ ──────── │                                                     │
- *      │  ⚙ 设置  │  ← 钉在侧栏底部；右边弹出菜单，悬停「主题」再展开   │
+ *      │  ⚙ 设置  │  ← 钉在侧栏底部；右边弹出菜单，悬停「主题」/「渲染器」再展开 │
  *      └──────────┴─────────────────────────────────────────────────────┘
  *
  *      ① 建窗口、设主题与中文字体（CUI 内置 Inter 不含 CJK，不换字体全是方框）
  *      ② 用 cui_sidenav 做导航：条目 → 页面下标，点谁画谁
- *      ③ 侧栏底部的"设置"弹出浮层菜单：一级「主题」悬停展开二级面板
- *         （明暗 + 强调色），另有「插件参数…」（plugins.json）与「词法渲染规则…」
+ *      ③ 侧栏底部的"设置"弹出浮层菜单：两个二级面板——「主题」（明暗 + 强调色）
+ *         与「渲染器」（OpenGL / D3D12，写入 config.json，重启后生效）；
+ *         另有「插件参数…」（plugins.json）与「词法渲染规则…」
  *      ④ 每帧把主题意图统一施加给 CUI 与页面（两侧必须一起切）
  *
  *  业务规则（11 条日志高亮正则）、标签页、状态栏都在页面里，main 不碰。
@@ -184,6 +185,10 @@ typedef struct {
     int nav_mode;                       /* 侧边栏形态 CUI_SIDENAV_*，双向绑定 */
     bool light;                         /* 主题意图：true = 浅色 */
     bool light_push;                    /* 这个意图是设置菜单改的，帧首要推给页面 */
+    int renderer;                       /* 配置选中的渲染器（重启后生效）：0=OpenGL，1=Direct3D 12 */
+    int active_renderer;                /* 本进程实际使用的渲染器：0=OpenGL，1=Direct3D 12 */
+    bool d3d_checked;                   /* 是否已探测过 D3D12 运行环境 */
+    bool d3d_available;                 /* 最近一次探测结果 */
 } app_state;
 
 /* ============================================================================
@@ -219,9 +224,11 @@ static void draw_page(app_state *s, cui_ctx *ui, int page) {
 /* ============================================================================
  *  四、设置菜单
  * ----------------------------------------------------------------------------
- *  侧栏"设置"条目点开后从右缘弹出的浮层。一级只有"主题"一项，指针落上去就在
- *  右边自动展开二级面板（cui_menu_submenu 管展开/收起、右方向键与 Esc），面板
- *  里是明暗模式与强调色；"词法渲染规则…"仍然是一级项，点开抽屉。
+ *  侧栏"设置"条目点开后从右缘弹出的浮层。一级有"主题"与"渲染器"两个可展开项，
+ *  指针落上去就在右边自动展开二级面板（cui_menu_submenu 管展开/收起、右方向
+ *  键与 Esc）：主题面板里是明暗模式与强调色；渲染器面板是 OpenGL/D3D12 二选一
+ *  分段控件（与主题同样的二级面板样式），选择立即写入 config.json、重启生效。
+ *  "插件参数…"与"词法渲染规则…"仍然是一级项，点开抽屉。
  *
  *  二级面板照 gallery 侧栏的主题块做：一行分段控件（太阳/月亮）+ 一排色点。
  *  都是普通控件，点选只改状态、不会把菜单关掉，可以连着试几种配色。
@@ -242,6 +249,25 @@ static void want_light(app_state *s, bool light) {
 static void want_accent(cui_ctx *ui, int accent) {
     cim_config_set_accent(accent);
     cui_set_accent(ui, (cui_accent)accent);
+}
+
+/* 选择渲染器：写入 config.json，重启应用后生效。选 D3D12 前先真实探测一次运行环境
+ * （设备 + 交换链），不可用则拒绝且不改配置；当前进程的渲染器始终不变。 */
+static void want_renderer(app_state *s, cui_ctx *ui, int renderer) {
+    renderer = renderer == 1 ? 1 : 0;
+    if (renderer == s->renderer) return;
+    if (renderer == 1) {
+        s->d3d_checked = true;
+        s->d3d_available = cui_app_renderer_available(s->app, CUI_RENDERER_GPU);
+        if (!s->d3d_available) {
+            if (ui) cui_toast(ui, "当前环境不可用 D3D12，未保存切换", .tone = CUI_TONE_WARNING);
+            return;
+        }
+    }
+    s->renderer = renderer;
+    cim_config_set_renderer(renderer);
+    if (ui && renderer != s->active_renderer)
+        cui_toast(ui, "渲染器已保存，重启后生效", .tone = CUI_TONE_SUCCESS);
 }
 
 /* 色点：选中那个外面套一圈前景色描边，描边与色块之间留一圈底色再画色。 */
@@ -288,7 +314,28 @@ static void draw_theme_submenu(app_state *s, cui_ctx *ui) {
     }
 }
 
-/* 画主题菜单。**无条件调用**：浮层关闭时要靠它跑完退场动画（begin 返回
+/* 渲染器二级面板：与主题二级面板同为二选一分段控件。选择写入 config.json，重启后
+ * 生效；当前运行渲染器与配置不一致时在面板下方提示，D3D 探测失败也给出原因。 */
+static void draw_renderer_submenu(app_state *s, cui_ctx *ui) {
+    cui_column(ui, .gap = 8) {
+        const char *modes[2] = { "OpenGL", "D3D12" };
+        int mode = s->renderer ? 1 : 0;
+        if (cui_segmented(ui, "settings/renderer", modes, 2, &mode,
+                          .full_width = true, .size = CUI_SIZE_SM))
+            want_renderer(s, ui, mode);
+        if (s->renderer != s->active_renderer) {
+            char hint[64];
+            snprintf(hint, sizeof hint, "重启后生效（当前：%s）",
+                     s->active_renderer ? "D3D12" : "OpenGL");
+            cui_text(ui, hint, .size = 11.5f, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
+        }
+        if (s->d3d_checked && !s->d3d_available)
+            cui_text(ui, "当前环境不可用 D3D12", .size = 11.5f,
+                     .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
+    }
+}
+
+/* 画设置菜单。**无条件调用**：浮层关闭时要靠它跑完退场动画（begin 返回
  * false 就不进函数体，所以这里不需要 if (open)）。 */
 static void draw_settings_menu(app_state *s, cui_ctx *ui) {
     /* pad 6 与 cui_menu 一致：默认的 16 是给"内容型"气泡的，菜单用会把行缩得
@@ -296,6 +343,7 @@ static void draw_settings_menu(app_state *s, cui_ctx *ui) {
      * 以后加更长的项，面板自己会长。 */
     cui_popover(ui, SETTINGS_MENU, .placement = CUI_PLACE_RIGHT, .pad = 6, .menu = true, .min_width = 200) {
         cui_menu_submenu(ui, "主题") { draw_theme_submenu(s, ui); }
+        cui_menu_submenu(ui, "渲染器") { draw_renderer_submenu(s, ui); }
         cui_menu_separator(ui);
         /* 插件参数：普通 @param 在抽屉里设置并保存到 plugins.json；带 temp 标记的
          * 临时参数不在这里，首次调用插件时弹框询问并记在当前 Lua 虚拟机里。 */
@@ -338,6 +386,11 @@ static void draw(app_state *s, cui_ctx *ui) {
         s->light_push = true;
         cui_accent accent = (cui_accent)cim_config_accent();
         if (cui_get_accent(ui) != accent) cui_set_accent(ui, accent);
+    }
+    if (chg.renderer) {
+        /* 别的实例/手工改了 config.json：只同步选择项（同样重启后生效），不热切换 */
+        int wanted = cim_config_renderer();
+        if (wanted != s->renderer) s->renderer = wanted;
     }
     if (chg.lexer) {
         /* 规则表整张换了：两边各自重新编译并换到已打开的视图上 */
@@ -464,6 +517,7 @@ int main(void) {
      * 不会先闪一下深色再变浅）。读不到文件时全部走默认值，不算错误。 */
     cim_config_load();
     s.light = cim_config_light();
+    s.renderer = cim_config_renderer();
     /* 插件持久参数（plugins.json）与 config 同目录；文件不存在/损坏都按默认值。 */
     plugin_settings_load();
 
@@ -488,6 +542,7 @@ int main(void) {
     desc.min_height = 560;
     desc.accent = (cui_accent)cim_config_accent();
     desc.theme = s.light ? CUI_THEME_LIGHT : CUI_THEME_DARK;
+    desc.renderer = s.renderer ? CUI_RENDERER_GPU : CUI_RENDERER_OPENGL;
 
 #ifdef CIM_HARNESS
     /* 注入脚本按帧号推进，而界面静止时 cui_app_frame 会阻塞等事件——不强制连续
@@ -512,6 +567,18 @@ int main(void) {
 
     s.app = cui_app_create(&desc);
     if (!s.app) return 1;
+    s.active_renderer = cui_app_renderer(s.app) == CUI_RENDERER_GPU ? 1 : 0;
+    if (s.active_renderer == 1) {
+        s.d3d_checked = true;
+        s.d3d_available = true;
+    }
+    if (desc.renderer == CUI_RENDERER_GPU && !s.active_renderer) {
+        /* 配置要 D3D12 但当前环境起不来：本次回退 OpenGL，并把配置改回与实际一致 */
+        s.d3d_checked = true;
+        s.d3d_available = false;
+        s.renderer = 0;
+        cim_config_set_renderer(0);
+    }
 
     cui_ctx *ui = cui_app_ui(s.app);
 

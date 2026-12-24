@@ -58,7 +58,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | 路径 | 职责 |
 |---|---|
 | `src/main.c` | 应用外壳、侧栏导航、页面路由、主题同步、页面生命周期 |
-| `src/appconfig.c/.h` | **全部程序配置**的读写与多实例同步，分两份文件：`config.json`（共享设置：主题/强调色、词法规则、查找历史、自定义波特率、串口参数收藏）实时同步；`state.json`（本机状态：分栏比例、默认波特率、最近串口、单条发送、多条发送、Lua 上次脚本）只在启动读一次 |
+| `src/appconfig.c/.h` | **全部程序配置**的读写与多实例同步，分两份文件：`config.json`（共享设置：主题/强调色、渲染器 OpenGL/D3D12、词法规则、查找历史、自定义波特率、串口参数收藏）实时同步；`state.json`（本机状态：分栏比例、默认波特率、最近串口、单条发送、多条发送、Lua 上次脚本）只在启动读一次 |
 | `src/logview.c/.h` | 日志查看器页面、多标签、文件操作、共享规则入口 |
 | `src/annotate.c/.h` | **标注菜单与标注会话**（串口页 / 日志页共用）：每页内嵌一份 `annot_session`；按 `lua_plugin` 注册表里 `type=annotate` 的菜单建多级菜单树（`cui_context_menu` + `cui_menu_submenu`，内置「手写标注」永远排在第一项，其余菜单全部来自插件；插件菜单项图标用 `CUI_ICON_PACKAGE`，只能展开子项的父菜单用 `CUI_ICON_FOLDER`，内置「手写标注」用 `CUI_ICON_PENCIL`），点击后按插件 `@param` 弹参数对话框（str/int/float/bool/enum + 范围校验）或内置多行输入对话框（`cui_dialog` + `cui_textarea_ex`），再经 `cui_logview_view_read_range` 异步读取选中原文 → `lua_plugin_call_async` 调用插件函数 → 按三种返回（nil 失败 / 字符串整段 / 字符串+区间数组）建卡片并归还请求槽位；等待期间显示取消对话框，失败弹「标注失败」 |
 | `src/lua_plugin.c/.h` | **Lua 插件注册表与异步运行宿主**（独立于串口脚本 VM）：启动时后台线程递归扫描 `%LOCALAPPDATA%\CIMTools\script\plugins\` 下所有 `.lua`（≤8 层、≤128 个、只读文件前 32 KiB），解析首行 `-- ==LuaPlugin==` 头部（`@name/@version/@author/@description/@namespace/@type`、`@menu[:类型] "菜单/路径":"函数名"`、`@param[:名] 类型[:约束] [default=值] 说明`），扫描完成经 waker 唤醒界面；调用时懒加载插件脚本（模块返回表或全局函数，按 `.` 查表，≤32 个模块缓存），在 `sys.task` 协程里 `pcall` 执行并推进 `lua_ext_pump`，宿主屏蔽插件输出、指令守卫 2000 条/次、`host.wake` 唤醒帧循环；`lua_plugin_tick` 每帧推进，结果经 `lua_plugin_call_poll` 交回（nil / 字符串 / 字符串+最多 256 个 `[offset,len]` 区间）。格式说明见 `lua/Plugin.md` |
@@ -190,6 +190,44 @@ main()
   结束时调用，否则主题一改就是"客户区浅色、标题栏还是深色"。
 - 标题栏是浅色时用的是 Windows 的窗口颜色（个性化里的主题色），不是我们的
   `BACKGROUND`，所以它会带一点点系统色偏，这是系统行为，不要去追。
+
+### 渲染器（OpenGL / Direct3D 12）
+
+- 默认 OpenGL；`config.json` 的 `"renderer"` 取 `"opengl"`（默认/缺省）或 `"d3d12"`
+  （读取兼容 `"d3d"` 别名，写盘统一 `"d3d12"`）。配置 API 在 `appconfig.c`：
+  `cim_config_renderer()`（0=OpenGL，1=D3D12）与 `cim_config_set_renderer()`，dirty 位
+  `CFG_DIRTY_RENDERER`，`cim_config_changes::renderer` 只用于同步选择项。
+- 设置入口：侧栏「设置」→「渲染器」二级面板，`cui_menu_submenu` + `cui_segmented`
+  两选项 `OpenGL` / `D3D12`，与「主题」二级面板同样是 `full_width + CUI_SIZE_SM` 的
+  二选一分段样式（选项文字要短，「Direct3D 12」在 85 点宽里会被截断，所以用 `D3D12`）。
+- **选择只写配置、重启后生效，不做运行中热切换**：选 `D3D12` 时先调
+  `cui_app_renderer_available(app, CUI_RENDERER_GPU)` 真实建一次 D3D12 设备与交换链
+  再释放，不可用则 toast「当前环境不可用 D3D12，未保存切换」且不改配置；可用才
+  `cim_config_set_renderer(1)` 并 toast「渲染器已保存，重启后生效」。配置中的渲染器
+  与当前进程实际渲染器不一致时，二级面板下方显示 `重启后生效（当前：OpenGL/D3D12）`。
+  外部改了 `config.json` 的 `renderer` 也只同步菜单选择项，不热切换。
+- 启动：`main.c` 读 `cim_config_renderer()` 填 `desc.renderer`（`CUI_RENDERER_OPENGL` 或
+  `CUI_RENDERER_GPU`）；若配置要 D3D12 但启动时创建失败，CUI 回退 OpenGL，`main` 随即把
+  配置改回 `"opengl"` 并在菜单记下「当前环境不可用 D3D12」。`cui_app_renderer(app)` 返回
+  本进程实际渲染器（OpenGL / GPU / SOFTWARE），`main` 的 `active_renderer` 与实际一致。
+- 为什么不做热切换：GL/GPU 纹理句柄都是各自渲染器的槽位下标（`slot + 1`），换后端要
+  销毁/重建窗口上下文与设备，还要让所有宿主缓存纹理（工具页 10 张 PNG、HTTP 响应图片等）
+  重新加载并避免一帧旧句柄混用；对话框/导航状态虽能保留，但收益小、跨渲染器纹理生命
+  周期风险大（实测未重建纹理时会黑块/错用字体图集槽位）。重启生效把复杂度留在启动路径，
+  切换成本只是一次正常启动。
+- CUI 侧改动：`cui/src/render/cui_render_d3d12.c` 实现 `cui_gpu_*`（Direct3D 12：一个
+  HLSL 像素/顶点着色器对应 GL 着色器的各绘制模式、UNORM flip-model 交换链 3 缓冲、
+  waitable 帧延迟、每帧命令分配器/上传缓冲环、纹理槽与延迟释放）；`cui_app.c` 增加
+  `app->renderer`、公开 `cui_app_renderer()` 与 `cui_app_renderer_available()`（GPU 探测
+  先查当前是否已是 GPU，否则 `cui_gpu_create` 后立即 `cui_gpu_destroy`）。`CUI_D3D12`
+  定义与 `d3d12/dxgi/d3dcompiler/dxguid` 链接加入 `win32/CIMTools.vcxproj`、
+  `tools/build_app.sh`、`cui/hello.vcxproj`（含新 `.c` 进工程与 filters）。`d3dcompiler.h`
+  在 `/W4` 下的 C4115 用局部 `#pragma warning(push/disable/pop)` 抑制，不关全局。
+- 调试/性能脚本：`CUI_RENDER_BENCH=1`（+`CUI_RENDER_BENCH_FILE`）在 `cui_app.c` 销毁时输出
+  `renderer=… frames=… render_ms=… frame_ms=…`；`tools/benchmark_renderers.ps1` 用隔离的
+  `build/bench_cfg` 配置目录与 `CUI_RENDERER=opengl|d3d12` 依次跑 Release exe、对比两者
+  （`CUI_RENDERER` 是 CUI 的启动时覆盖，会先于配置生效；脚本用 `Start-Process -Wait`
+  等每个进程结束）。
 
 ### 日志视图
 
@@ -1330,7 +1368,7 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
     可打印则 `ASCII（自动）`，否则回退 `Hex（自动回退）`。显式 Base64 输出用 `ce_base64_encode`，
     显式 ASCII 输出用 `ce_decode_bytes` + `ce_render_ascii`，显式 Hex 同 Hex 视图。复用
     `tv_page.aes` 状态（输入 16 KiB、字节 ~32 KiB，work/cipher/text/output 各缓冲）。
-- 验证：Release 4,620,288 字节、`--harness` 构建 0 错误（仅 11 条既有 pcre2 警告）；
+- 验证：Release 4,640,768 字节、`--harness` 构建 0 错误（仅 11 条既有 pcre2 警告）；渲染器：默认 GL 启动（`renderer=opengl`），设置→渲染器二级面板为 OpenGL/D3D12 二选一分段（无截断），选 D3D12 写 `config.json`「"renderer":"d3d12"」且当前进程仍 GL（toast「渲染器已保存，重启后生效」、面板提示「重启后生效（当前：OpenGL）」），重启后实际 `renderer=d3d12` 且工具页 9 个 PNG 图标正常；从 D3D12 选 OpenGL 写回 `opengl`、进程仍 `d3d12`，重启后 `renderer=opengl`；D3D12 下窗口 900×600→1280×900 缩放渲染正常；`tools/benchmark_renderers.ps1 -Frames 20` 两侧均产出 bench 文件并对比（opengl/d3d12）；
   harness 截图核对首页 9 卡片（1280 宽 4+4+1 居中、HEX/Base64/AES 图标透明底正常）、ASCII 表、电容表、电阻表 6 列合并单元格
   对照表（E6/E12/E24/E48/E96/E192 对齐）、CRC 下拉标签含多项式公式、CRC-16/MODBUS 计算
   （`123456789` → `4B37`）、HEX 模式；时间戳 1700000000123 ms → `2023-11-15 06:13:20.123`
@@ -1362,7 +1400,7 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
 - **配置分成两份文件，按"要不要多开同步"划分**（这是最容易加错的地方）：
   | 文件 | 语义 | 存什么 |
   |---|---|---|
-  | `config.json` | 共享设置，**实时同步** | theme、accent、lexer.rules、find.history、uart.bauds、uart.favorites |
+  | `config.json` | 共享设置，**实时同步** | theme、accent、renderer、lexer.rules、find.history、uart.bauds、uart.favorites |
   | `state.json` | 本机状态，**只启动时读一次** | uart.fn_split、uart.last_baud、uart.ports、uart.lua_script、send.single（文本/编码/追加/RTS/DTR）、send.multi（指令表 + period_ms） |
   判据是"另一个窗口改了，这边该不该跟着变"：主题、规则、收藏是用户对这台机器的偏好，
   必须一致；"上次开哪个串口""输入框里那段命令""这屏摆着哪些指令条"只是上一个动作的
@@ -1479,10 +1517,10 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   历史落盘 → 盘上内容哈希与"自己上次写下的字节"不同就整份吸收，并返回
   `cim_config_changes`。
 - `cim_config_changes` 只报"真的变了的部分"，`main.c` 据此增量刷新：
-  `theme` → 改 `s->light` + `cui_set_accent`；`lexer` →
-  `logview_page_reload_rules()` + `uartview_page_reload_rules()`；
-  `bauds` → `uartview_page_sync_bauds()`。`history` 不用管（共享对象就地替换，
-  视图手里的指针一直有效）；`favorites` 由卡片区每帧从配置读。
+  `theme` → 改 `s->light` + `cui_set_accent`；`renderer` → 只同步 `s->renderer` 菜单选择项
+  （重启生效，不热切换）；`lexer` → `logview_page_reload_rules()` +
+  `uartview_page_reload_rules()`；`bauds` → `uartview_page_sync_bauds()`。`history` 不用管
+  （共享对象就地替换，视图手里的指针一直有效）；`favorites` 由卡片区每帧从配置读。
   **结构体里没有 `baud_last` / `ports` / `fn_split`**——它们在状态文件里，不会从
   别人的改动里来，`uartview_page_apply_fn_split` 就是为此删掉的。
 - 标量型配置（`theme`）没有并集语义：后写的就是最新值。别给它们套 MRU 那套合并

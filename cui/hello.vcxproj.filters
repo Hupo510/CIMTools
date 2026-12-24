@@ -50,6 +50,7 @@
     <ClCompile Include="src\cui_dw_bridge.cpp"><Filter>platform</Filter></ClCompile>
     <ClCompile Include="src\render\cui_render_sw.c"><Filter>render</Filter></ClCompile>
     <ClCompile Include="src\render\cui_render_gl.c"><Filter>render</Filter></ClCompile>
+    <ClCompile Include="src\render\cui_render_d3d12.c"><Filter>render</Filter></ClCompile>
     <ClCompile Include="src\platform\cui_app.c"><Filter>platform</Filter></ClCompile>
     <ClCompile Include="src\platform\cui_app_win32.c"><Filter>platform</Filter></ClCompile>
     <ClCompile Include="src\platform\cui_dialogs.c"><Filter>platform</Filter></ClCompile>

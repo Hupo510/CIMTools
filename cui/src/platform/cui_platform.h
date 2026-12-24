@@ -23,6 +23,7 @@ struct cui_app {
     uint8_t *sw_pixels;
     int sw_w, sw_h;
     bool software;
+    cui_renderer_kind renderer;
     bool running;
     bool in_frame;
     bool presented_once;
@@ -42,6 +43,10 @@ struct cui_app {
     const char *screenshot_path;  /* CUI_SCREENSHOT：保存 PNG 并退出 */
     int screenshot_frames;
     int frames;
+    bool bench;
+    double bench_start;
+    double bench_render;
+    unsigned bench_frames;
     cui_window_placement placement;   /* desc.placement 所指向的副本（当提供时） */
 
     /* 用户登记的原生窗口消息回调（cui_app_register_msg）。为空时消息循环只多

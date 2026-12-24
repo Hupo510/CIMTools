@@ -122,14 +122,17 @@ cui_app *cui_app_create(const cui_app_desc *desc) {
     if (app->gpu) {
         cui_renderer_iface iface = cui_gpu_iface(app->gpu);
         cui_set_renderer(app->ui, &iface);
+        app->renderer = CUI_RENDERER_GPU;
     } else
 #endif
     if (app->gl) {
         cui_renderer_iface iface = cui_gl_iface(app->gl);
         cui_set_renderer(app->ui, &iface);
+        app->renderer = CUI_RENDERER_OPENGL;
     } else {
         if (d->renderer == CUI_RENDERER_OPENGL) fprintf(stderr, "cui: OpenGL unavailable, using the software renderer\n");
         cui__app_make_software(app);
+        app->renderer = CUI_RENDERER_SOFTWARE;
     }
     cui_platform_iface pi;
     memset(&pi, 0, sizeof pi);
@@ -145,6 +148,8 @@ cui_app *cui_app_create(const cui_app_desc *desc) {
     cui_set_platform(ui, &pi);
     app->running = true;
     app->last_time = cui__plat_now();
+    app->bench = getenv("CUI_RENDER_BENCH") && getenv("CUI_RENDER_BENCH")[0] == '1';
+    app->bench_start = app->last_time;
     app->screenshot_path = getenv("CUI_SCREENSHOT");
     if (app->screenshot_path) {
         const char *f = getenv("CUI_SCREENSHOT_FRAMES");
@@ -158,6 +163,23 @@ cui_app *cui_app_create(const cui_app_desc *desc) {
 
 void cui_app_destroy(cui_app *app) {
     if (!app) return;
+    if (app->bench && app->bench_frames) {
+        double elapsed = cui__plat_now() - app->bench_start;
+        const char *name = app->renderer == CUI_RENDERER_GPU ? "d3d12" : app->renderer == CUI_RENDERER_OPENGL ? "opengl" : "software";
+        double render_ms = app->bench_render * 1000.0 / app->bench_frames;
+        double frame_ms = elapsed * 1000.0 / app->bench_frames;
+        fprintf(stderr, "cui: renderer=%s frames=%u render_ms=%.3f frame_ms=%.3f\n",
+                name, app->bench_frames, render_ms, frame_ms);
+        const char *path = getenv("CUI_RENDER_BENCH_FILE");
+        if (path && path[0]) {
+            FILE *f = fopen(path, "w");
+            if (f) {
+                fprintf(f, "renderer=%s frames=%u render_ms=%.3f frame_ms=%.3f\n",
+                        name, app->bench_frames, render_ms, frame_ms);
+                fclose(f);
+            }
+        }
+    }
     if (cui__current_app == app) cui__current_app = NULL;
     if (app->in_frame) { cui_end_frame(app->ui); app->in_frame = false; }
     /* 在 GL 上下文仍存在时释放纹理 */
@@ -187,6 +209,29 @@ bool cui_app_is_software(cui_app *app) { app = cui__app_or_current(app); return 
 void *cui_app_native_window(cui_app *app) { app = cui__app_or_current(app); return app ? cui__plat_native(app) : NULL; }
 void cui_app_wake(cui_app *app) { if (app && app->running) cui__plat_wake(app); }
 const char *cui_app_backend(cui_app *app) { (void)app; return cui__plat_name(); }
+
+bool cui_app_renderer_available(cui_app *app, cui_renderer_kind kind) {
+    app = cui__app_or_current(app);
+    if (!app) return false;
+    if (kind == CUI_RENDERER_OPENGL) return true;
+    if (kind != CUI_RENDERER_GPU) return false;
+#if CUI__APP_GPU
+    if (app->renderer == CUI_RENDERER_GPU && app->gpu) return true;
+    void *window = cui__plat_native(app);
+    if (!window) return false;
+    cui_gpu_renderer *probe = cui_gpu_create(window, !app->desc.no_vsync);
+    if (!probe) return false;
+    cui_gpu_destroy(probe);
+    return true;
+#else
+    return false;
+#endif
+}
+
+cui_renderer_kind cui_app_renderer(cui_app *app) {
+    app = cui__app_or_current(app);
+    return app ? app->renderer : CUI_RENDERER_AUTO;
+}
 
 /* ---- 原生窗口消息登记 ----------------------------------------------------------
  * 表很小（CUI_APP_MSG_MAX 条），登记与注销都不在热路径上；查找发生在窗口过程
@@ -275,6 +320,7 @@ void cui__app_render(cui_app *app) {
         app->in_frame = false;
     }
     const cui_draw_data *dd = cui_get_draw_data(app->ui);
+    double render_start = app->bench ? cui__plat_now() : 0;
     int w = dd->width_px, h = dd->height_px;
     if (w <= 0 || h <= 0) return;
 #if CUI__APP_GPU
@@ -303,6 +349,7 @@ void cui__app_render(cui_app *app) {
         app->force_present = false;
     }
     app->presented_once = true;
+    if (app->bench) { app->bench_render += cui__plat_now() - render_start; app->bench_frames++; }
     app->last_present = cui__plat_now();
     /* 非客户区（Windows 的标题栏与边框）由系统画，框内的主题管不到它：这里每帧
      * 比一次明暗，变了才通知后端。放在渲染之后，用户这一帧在 draw 里切了主题，

@@ -137,6 +137,7 @@ void cim_config_save(void);
  * 也不会变，所以这里没有"分栏比例""默认波特率""最近串口"的位。 */
 typedef struct {
     bool theme;      /* 主题或强调色 */
+    bool renderer;   /* 图形渲染器 */
     bool lexer;      /* 词法规则表：要重新编译并换到所有视图上 */
     bool history;    /* 查找历史（对象是共享的，一般不用管） */
     bool bauds;      /* 自定义波特率表：要补进候选表 */
@@ -157,6 +158,9 @@ bool cim_config_light(void);
 void cim_config_set_light(bool light);
 int cim_config_accent(void);              /* cui_accent */
 void cim_config_set_accent(int accent);
+/* 0 = OpenGL，1 = Direct3D 12。默认 OpenGL。 */
+int cim_config_renderer(void);
+bool cim_config_set_renderer(int renderer);
 
 /* ---- 词法渲染规则（全局共用一套）----
  * 返回的表在进程生命周期内有效，`pattern` 指向模块内部存储；没有配置时是

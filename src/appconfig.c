@@ -165,7 +165,8 @@ static const char *const k_accent_names[] = {
 #define CFG_DIRTY_BAUD     0x008u
 #define CFG_DIRTY_FAV      0x010u
 #define CFG_DIRTY_PRUNE    0x020u   /* 只是把老的单文件字段从 config.json 里删掉 */
-#define CFG_DIRTY_ALL      0x03Fu
+#define CFG_DIRTY_RENDERER 0x040u
+#define CFG_DIRTY_ALL      0x07Fu
 
 /* state.json 是整份覆盖写的，所以这几位**只表示"有东西变了、该写一次"**，
  * 具体哪一位并没有分别（不会按位补丁）。留着分开写是为了改代码时一眼看出
@@ -201,6 +202,7 @@ typedef struct {
 
     bool light;                 /* false = 深色（与旧版默认一致） */
     int accent;                 /* cui_accent，默认 CUI_ACCENT_BLUE */
+    int renderer;               /* 0=OpenGL，1=Direct3D 12 */
 
     wchar_t dir_w[512];
     wchar_t path_w[640];        /* config.json（共享） */
@@ -695,6 +697,7 @@ static void cfg_apply_send_state(const json_t *root) {
 static void cfg_apply_shared(const json_t *root) {
     g.light = false;                         /* 深色优先，见 main.c 的注释 */
     g.accent = CUI_ACCENT_BLUE;
+    g.renderer = 0;
 
     json_t *theme = json_object_get(root, "theme");
     if (json_is_string(theme)) {
@@ -707,6 +710,11 @@ static void cfg_apply_shared(const json_t *root) {
         const char *v = json_string_value(accent);
         for (int i = 0; i < CFG_ACCENT_COUNT; i++)
             if (!strcmp(v, k_accent_names[i])) g.accent = i;
+    }
+    json_t *renderer = json_object_get(root, "renderer");
+    if (json_is_string(renderer)) {
+        const char *v = json_string_value(renderer);
+        if (v && (!strcmp(v, "d3d12") || !strcmp(v, "d3d"))) g.renderer = 1;
     }
     cfg_apply_rules(root);
     cfg_apply_history(root);
@@ -801,6 +809,10 @@ static unsigned long long cfg_sig_favorites(void) {
         for (int k = 0; k < 4; k++) { h ^= v[k]; h *= 1099511628211ULL; }
     }
     return h;
+}
+
+static unsigned long long cfg_sig_renderer(void) {
+    return (unsigned long long)(unsigned)g.renderer;
 }
 
 /* ============================================================================
@@ -1349,6 +1361,8 @@ static void cfg_patch_shared(json_t *root, unsigned dirty) {
         int accent = (g.accent >= 0 && g.accent < CFG_ACCENT_COUNT) ? g.accent : CUI_ACCENT_BLUE;
         json_object_set_new(root, "accent", json_string(k_accent_names[accent]));
     }
+    if (dirty & CFG_DIRTY_RENDERER)
+        json_object_set_new(root, "renderer", json_string(g.renderer ? "d3d12" : "opengl"));
     if (dirty & CFG_DIRTY_LEXER) {
         /* lexer 目前只有 rules 一个字段，整棵替换即可；将来加字段时改成逐键覆盖。 */
         json_t *lexer = json_object();
@@ -1563,10 +1577,11 @@ static cim_config_changes cfg_reload_shared(void) {
     g.bad_hash = 0;
     g.disk_hash = h;
 
-    unsigned long long t0 = cfg_sig_theme(), l0 = cfg_sig_lexer(), h0 = cfg_sig_history();
+    unsigned long long t0 = cfg_sig_theme(), l0 = cfg_sig_lexer(), h0 = cfg_sig_history(), r0 = cfg_sig_renderer();
     unsigned long long b0 = cfg_sig_bauds(), f0 = cfg_sig_favorites();
     cfg_apply_shared(root);
     chg.theme   = cfg_sig_theme() != t0;
+    chg.renderer = cfg_sig_renderer() != r0;
     chg.lexer   = cfg_sig_lexer() != l0;
     chg.history = cfg_sig_history() != h0;
     chg.bauds   = cfg_sig_bauds() != b0;
@@ -1786,6 +1801,21 @@ void cim_config_set_accent(int accent) {
     g.accent = accent;
     g.dirty |= CFG_DIRTY_THEME;
     cfg_commit_shared();
+}
+
+int cim_config_renderer(void) {
+    cim_config_load();
+    return g.renderer == 1 ? 1 : 0;
+}
+
+bool cim_config_set_renderer(int renderer) {
+    cim_config_load();
+    renderer = renderer == 1 ? 1 : 0;
+    if (g.renderer == renderer) return false;
+    g.renderer = renderer;
+    g.dirty |= CFG_DIRTY_RENDERER;
+    cfg_commit_shared();
+    return true;
 }
 
 /* ---- 词法规则 ---- */

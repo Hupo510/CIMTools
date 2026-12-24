@@ -201,6 +201,9 @@
     <ClCompile Include="..\cui\src\render\cui_render_gl.c">
       <Filter>源文件\cui\render</Filter>
     </ClCompile>
+    <ClCompile Include="..\cui\src\render\cui_render_d3d12.c">
+      <Filter>源文件\cui\render</Filter>
+    </ClCompile>
     <ClCompile Include="..\cui\src\render\cui_render_sw.c">
       <Filter>源文件\cui\render</Filter>
     </ClCompile>
