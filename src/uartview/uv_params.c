@@ -73,6 +73,22 @@ void uv_baud_pool_init(void) {
     }
 }
 
+/* 完整重建候选池：内置档打头（有序），再把配置里的自定义档按数值大小插入。
+ * 与 uv_baud_pool_init 的区别是会清掉配置里已删除的自定义速率。 */
+void uv_baud_pool_rebuild(void) {
+    uv_baud_pool_init();
+    uv_baud_n = 0;
+    for (int i = 0; i < UV_BAUD_COUNT && uv_baud_n < UV_BAUD_POOL_MAX; i++) {
+        int rate = atoi(k_bauds[i]);
+        if (rate >= 50 && rate <= 4000000) uv_baud_intern(rate);
+    }
+    int saved = cim_config_baud_count();
+    for (int i = 0; i < saved; i++) {
+        int rate = cim_config_baud_at(i);
+        if (rate >= 50 && rate <= 4000000) uv_baud_intern(rate);
+    }
+}
+
 /* 速率在表里的位置；不在表里返回 -1 */
 int uv_baud_find(int rate) {
     uv_baud_pool_init();

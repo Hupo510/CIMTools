@@ -409,18 +409,18 @@ void uartview_page_destroy(uv_page *p) {
  * ----------------------------------------------------------------------------
  *  两个入口，都由 main 在 cim_config_tick() 报出"哪一块变了"之后调用：
  *      reload_rules  词法规则表换了 → 每个打开的面板重编一份
- *      sync_bauds    自定义波特率表换了 → 补进全局候选表
+ *      sync_bauds    自定义波特率表换了（新增或删除） → 重建全局候选表
  *
  *  候选表（uv_baud_rates）是排好序的静态表，下拉每帧按速率现算下标，所以
- *  中途往里插值不会让已有选择错位——插进去就多一个能选的档位。
+ *  重建不会让已有选择错位（下拉每帧按速率重新找下标）。内置表 + 当前配置
+ *  里的自定义速率完整重建，删掉的自定义档随即从下拉消失。
  * ==========================================================================*/
 void uartview_page_sync_bauds(void) {
-    int saved = cim_config_baud_count();
-    for (int i = 0; i < saved; i++) {
-        int rate = cim_config_baud_at(i);
-        if (rate < 50 || rate > 4000000) continue;
-        if (uv_baud_find(rate) < 0) uv_baud_intern(rate);
-    }
+    uv_baud_pool_rebuild();
+}
+
+bool uartview_baud_is_builtin(int rate) {
+    return uv_baud_is_builtin(rate);
 }
 
 void uartview_page_reload_rules(cui_ctx *ui, uv_page *p) {

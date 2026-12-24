@@ -167,7 +167,8 @@ static const char *const k_accent_names[] = {
 #define CFG_DIRTY_PRUNE    0x020u   /* 只是把老的单文件字段从 config.json 里删掉 */
 #define CFG_DIRTY_RENDERER 0x040u
 #define CFG_DIRTY_PYTHON   0x080u
-#define CFG_DIRTY_ALL      0x0FFu
+#define CFG_DIRTY_UARTLOG  0x100u   /* config.json 的 uart.log_dir */
+#define CFG_DIRTY_ALL      0x01FFu
 
 /* state.json 是整份覆盖写的，所以这几位**只表示"有东西变了、该写一次"**，
  * 具体哪一位并没有分别（不会按位补丁）。留着分开写是为了改代码时一眼看出
@@ -222,7 +223,12 @@ typedef struct {
 
     int baud[CIM_CONFIG_BAUD_MAX];   /* 最近添加的在前 */
     int baud_count;
+    /* 待落盘删除的波特率（墓碑）：多实例并集合并写盘时跳过盘上的这些旧项，
+     * 成功写入后清空；重新添加同一速率也会从墓碑里撤掉。 */
+    int baud_tomb[CIM_CONFIG_BAUD_MAX];
+    int baud_tomb_n;
     int baud_last;                   /* 上次真正用过的速率，0 = 还没记录 */
+    char uart_log_dir[CIM_CONFIG_LOG_DIR_CAP];  /* 串口日志目录，空串 = 默认 */
 
     char ports[CIM_CONFIG_PORT_MAX][CIM_CONFIG_PORT_CAP];  /* 最近打开的在前 */
     int port_count;
@@ -503,8 +509,19 @@ static void cfg_apply_history(const json_t *root) {
  * 拆两半是因为它们写进两个不同的文件，重载时也只该动属于自己的那一份。 */
 static void cfg_apply_uart_shared(const json_t *root) {
     g.baud_count = 0;
+    g.uart_log_dir[0] = 0;
     json_t *uart = json_object_get(root, "uart");
     if (!json_is_object(uart)) return;
+
+    json_t *ldir = json_object_get(uart, "log_dir");
+    if (json_is_string(ldir)) {
+        const char *v = json_string_value(ldir);
+        if (v) {
+            size_t n = json_string_length(ldir);
+            if (n < sizeof g.uart_log_dir)
+                memcpy(g.uart_log_dir, v, n + 1);   /* n 不含结尾 NUL，已从 jansson 验证 */
+        }
+    }
 
     json_t *list = json_object_get(uart, "bauds");
     if (json_is_array(list)) {
@@ -824,6 +841,15 @@ static unsigned long long cfg_sig_favorites(void) {
 
 static unsigned long long cfg_sig_renderer(void) {
     return (unsigned long long)(unsigned)g.renderer;
+}
+
+static unsigned long long cfg_sig_uart_log(void) {
+    unsigned long long h = 1469598103934665603ULL;
+    for (const char *c = g.uart_log_dir; *c; c++) {
+        h ^= (unsigned char)*c;
+        h *= 1099511628211ULL;
+    }
+    return h;
 }
 
 static unsigned long long cfg_sig_python(void) {
@@ -1217,6 +1243,11 @@ static void cfg_patch_bauds(json_t *root) {
             if (!json_is_integer(item)) continue;
             json_int_t v = json_integer_value(item);
             if (v < 50 || v > 4000000) continue;
+            /* 跳过本次尚未落盘的删除项（否则并集合并会把刚删的项复活） */
+            bool tomb = false;
+            for (int k = 0; k < g.baud_tomb_n; k++)
+                if (g.baud_tomb[k] == (int)v) { tomb = true; break; }
+            if (tomb) continue;
             bool dup = false;
             for (int k = 0; k < n; k++) if (merged[k] == (int)v) dup = true;
             if (!dup) merged[n++] = (int)v;
@@ -1400,6 +1431,17 @@ static void cfg_patch_shared(json_t *root, unsigned dirty) {
     if (dirty & CFG_DIRTY_HISTORY) cfg_patch_history(root);
     if (dirty & CFG_DIRTY_BAUD) cfg_patch_bauds(root);
     if (dirty & CFG_DIRTY_FAV) cfg_patch_favorites(root);
+    if (dirty & CFG_DIRTY_UARTLOG) {
+        json_t *uart = json_object_get(root, "uart");
+        if (!json_is_object(uart)) {
+            uart = json_object();
+            json_object_set_new(root, "uart", uart);
+        }
+        if (g.uart_log_dir[0])
+            json_object_set_new(uart, "log_dir", json_string(g.uart_log_dir));
+        else
+            json_object_del(uart, "log_dir");
+    }
 
     /* 老字段清理（见函数头）。state.json 里已有这些值时它们是多余的；
      * 没有时（用户刚升级、还没迁移）迁移那一步会先把值搬走再调这里。
@@ -1434,6 +1476,7 @@ static void cfg_commit_shared(void) {
         cfg_patch_shared(root, dirty);
         if (cfg_write_json(root, g.path_w, &g.disk_hash, &g.file_sig)) {
             g.dirty &= ~dirty;
+            if (dirty & CFG_DIRTY_BAUD) g.baud_tomb_n = 0;
             g.poll_at = GetTickCount64();
         }
         json_decref(root);
@@ -1607,10 +1650,12 @@ static cim_config_changes cfg_reload_shared(void) {
 
     unsigned long long t0 = cfg_sig_theme(), l0 = cfg_sig_lexer(), h0 = cfg_sig_history(), r0 = cfg_sig_renderer();
     unsigned long long b0 = cfg_sig_bauds(), f0 = cfg_sig_favorites(), p0 = cfg_sig_python();
+    unsigned long long u0 = cfg_sig_uart_log();
     cfg_apply_shared(root);
     chg.theme   = cfg_sig_theme() != t0;
     chg.renderer = cfg_sig_renderer() != r0;
     chg.python  = cfg_sig_python() != p0;
+    chg.uart_log = cfg_sig_uart_log() != u0;
     chg.lexer   = cfg_sig_lexer() != l0;
     chg.history = cfg_sig_history() != h0;
     chg.bauds   = cfg_sig_bauds() != b0;
@@ -1899,9 +1944,28 @@ int cim_config_baud_at(int index) {
     return (index >= 0 && index < g.baud_count) ? g.baud[index] : 0;
 }
 
+/* 把 rate 从墓碑列表撤掉（重新添加时调用）。 */
+static void cfg_baud_untomb(int rate) {
+    for (int i = 0; i < g.baud_tomb_n; i++) {
+        if (g.baud_tomb[i] == rate) {
+            memmove(g.baud_tomb + i, g.baud_tomb + i + 1,
+                    sizeof g.baud_tomb[0] * (size_t)(g.baud_tomb_n - i - 1));
+            g.baud_tomb_n--;
+            return;
+        }
+    }
+}
+
+static void cfg_baud_tomb(int rate) {
+    for (int i = 0; i < g.baud_tomb_n; i++) if (g.baud_tomb[i] == rate) return;
+    if (g.baud_tomb_n < CIM_CONFIG_BAUD_MAX)
+        g.baud_tomb[g.baud_tomb_n++] = rate;
+}
+
 bool cim_config_baud_add(int rate) {
     cim_config_load();
-    if (rate <= 0 || !g.path_w[0]) return false;
+    if (rate < 50 || rate > 4000000 || !g.path_w[0]) return false;
+    cfg_baud_untomb(rate);
     int at = -1;
     for (int i = 0; i < g.baud_count; i++) if (g.baud[i] == rate) { at = i; break; }
     if (at == 0) return false;                    /* 已经在最前，不用写盘 */
@@ -1914,6 +1978,60 @@ bool cim_config_baud_add(int rate) {
     }
     g.baud[0] = rate;
     g.dirty |= CFG_DIRTY_BAUD;
+    cfg_commit_shared();
+    return true;
+}
+
+bool cim_config_baud_remove(int rate) {
+    cim_config_load();
+    int at = -1;
+    for (int i = 0; i < g.baud_count; i++) if (g.baud[i] == rate) { at = i; break; }
+    if (at < 0) return false;
+    memmove(g.baud + at, g.baud + at + 1, sizeof g.baud[0] * (size_t)(g.baud_count - at - 1));
+    g.baud_count--;
+    cfg_baud_tomb(rate);
+    g.dirty |= CFG_DIRTY_BAUD;
+    cfg_commit_shared();
+    if (g.baud_last == rate) {
+        g.baud_last = 115200;
+        g.sdirty |= CFG_SDIRTY_DEFBAUD;
+        cfg_commit_state();
+    }
+    return true;
+}
+
+int cim_config_baud_clear(void) {
+    cim_config_load();
+    int n = g.baud_count;
+    if (n <= 0) return 0;
+    bool last_hit = false;
+    for (int i = 0; i < n; i++) {
+        if (g.baud[i] == g.baud_last) last_hit = true;
+        cfg_baud_tomb(g.baud[i]);
+    }
+    g.baud_count = 0;
+    g.dirty |= CFG_DIRTY_BAUD;
+    cfg_commit_shared();
+    if (last_hit) {
+        g.baud_last = 115200;
+        g.sdirty |= CFG_SDIRTY_DEFBAUD;
+        cfg_commit_state();
+    }
+    return n;
+}
+
+const char *cim_config_uart_log_dir(void) {
+    cim_config_load();
+    return g.uart_log_dir;
+}
+
+bool cim_config_set_uart_log_dir(const char *dir) {
+    cim_config_load();
+    const char *v = dir ? dir : "";
+    if (strlen(v) >= sizeof g.uart_log_dir) return false;
+    if (strcmp(g.uart_log_dir, v) == 0) return false;
+    snprintf(g.uart_log_dir, sizeof g.uart_log_dir, "%s", v);
+    g.dirty |= CFG_DIRTY_UARTLOG;
     cfg_commit_shared();
     return true;
 }

@@ -18,6 +18,7 @@
  *      查找历史          Ctrl+F 下拉里的历史（全程序共用一套，最多 100 条）
  *      自定义波特率      用户在波特率下拉里输入并成功生效的速率
  *      串口参数收藏      主页下面那排卡片：描述 + 波特率/数据位/停止位/校验位
+ *      串口日志目录      原始串口日志写入目录（uart.log_dir，空/缺省 = <配置目录>\logs）
  *      Python 运行环境   选中的 Python DLL 路径（python.dll），虚拟环境按版本建在
  *                        %LOCALAPPDATA%\CIMTools\script\.venv\<版本>\ 下
  *
@@ -100,6 +101,8 @@ extern "C" {
 #define CIM_CONFIG_PATTERN_CAP 256
 /* Python DLL 路径上限（config.json 的 python.dll）。 */
 #define CIM_CONFIG_PYTHON_DLL_CAP 768
+/* 串口日志目录路径上限（UTF-8 字节）。 */
+#define CIM_CONFIG_LOG_DIR_CAP 1024
 
 /* 读取配置。两份文件分别读：不存在、解析失败、字段类型不对都只是"用默认值"，
  * 绝不失败退出。返回 false 表示这次连一份可用文件都没读到（用的全是默认值）。幂等。
@@ -145,8 +148,9 @@ typedef struct {
     bool python;     /* Python 运行环境（选中的 DLL 路径） */
     bool lexer;      /* 词法规则表：要重新编译并换到所有视图上 */
     bool history;    /* 查找历史（对象是共享的，一般不用管） */
-    bool bauds;      /* 自定义波特率表：要补进候选表 */
+    bool bauds;      /* 自定义波特率表：要同步进候选表（新增或删除） */
     bool favorites;  /* 收藏卡：别的实例增删/重排了，卡片区要按新顺序铺 */
+    bool uart_log;   /* 串口日志写入目录 uart.log_dir */
 } cim_config_changes;
 
 /* 每帧调用一次（放在 draw 的最前面，本帧后面用的就是最新值）：
@@ -188,8 +192,20 @@ cui_logview_history *cim_config_history(void);
 /* ---- 自定义波特率（最近添加的在前）---- */
 int cim_config_baud_count(void);
 int cim_config_baud_at(int index);        /* 越界返回 0 */
-/* 记一条速率：已在表里就提前，表满挤掉最久不用的那条。返回是否真的变过。 */
+/* 记一条速率：已在表里就提前，表满挤掉最久不用的那条。返回是否真的变过。
+ * 合法范围 50..4000000。 */
 bool cim_config_baud_add(int rate);
+/* 从自定义波特率表删除一条（不影响内置波特率）。若它正好是默认波特率
+ * last_baud，则把 last_baud 回退到 115200。多实例并集合并会用墓碑排除它。
+ * 返回是否确实删掉了条目。 */
+bool cim_config_baud_remove(int rate);
+/* 清空全部自定义波特率（内置波特率不受影响）；返回清掉的条数。若默认
+ * last_baud 在被清的自定义项中，回退到 115200。 */
+int cim_config_baud_clear(void);
+/* 串口原始日志的自定义写入目录（UTF-8，空串 = 默认 <配置目录>\logs）。
+ * 写在 config.json 的 uart.log_dir，多实例共享同步。 */
+const char *cim_config_uart_log_dir(void);
+bool cim_config_set_uart_log_dir(const char *dir);
 
 /* ---- 默认波特率 ----
  * "上次真正用过的速率"。与上面的表不是一回事：表是候选（可能有一二十档），

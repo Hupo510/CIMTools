@@ -58,7 +58,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | 路径 | 职责 |
 |---|---|
 | `src/main.c` | 应用外壳、侧栏导航、页面路由、主题同步、页面生命周期 |
-| `src/appconfig.c/.h` | **全部程序配置**的读写与多实例同步，分两份文件：`config.json`（共享设置：主题/强调色、渲染器 OpenGL/D3D12、Python DLL（`python.dll`）、词法规则、查找历史、自定义波特率、串口参数收藏）实时同步；`state.json`（本机状态：分栏比例、默认波特率、最近串口、单条发送、多条发送、Lua 上次脚本）只在启动读一次 |
+| `src/appconfig.c/.h` | **全部程序配置**的读写与多实例同步，分两份文件：`config.json`（共享设置：主题/强调色、渲染器 OpenGL/D3D12、Python DLL（`python.dll`）、词法规则、查找历史、自定义波特率、串口参数收藏、串口日志目录 `uart.log_dir`）实时同步；`state.json`（本机状态：分栏比例、默认波特率、最近串口、单条发送、多条发送、Lua 上次脚本）只在启动读一次 |
 | `src/logview.c/.h` | 日志查看器页面、多标签、文件操作、共享规则入口 |
 | `src/annotate.c/.h` | **标注菜单与标注会话**（串口页 / 日志页共用）：每页内嵌一份 `annot_session`；按 `lua_plugin` 注册表里 `type=annotate` 的菜单建多级菜单树（`cui_context_menu` + `cui_menu_submenu`，内置「手写标注」永远排在第一项，其余菜单全部来自插件；插件菜单项图标用 `CUI_ICON_PACKAGE`，只能展开子项的父菜单用 `CUI_ICON_FOLDER`，内置「手写标注」用 `CUI_ICON_PENCIL`），点击后按插件 `@param` 弹参数对话框（str/int/float/bool/enum + 范围校验）或内置多行输入对话框（`cui_dialog` + `cui_textarea_ex`），再经 `cui_logview_view_read_range` 异步读取选中原文 → `lua_plugin_call_async` 调用插件函数 → 按三种返回（nil 失败 / 字符串整段 / 字符串+区间数组）建卡片并归还请求槽位；等待期间显示取消对话框，失败弹「标注失败」 |
 | `src/lua_plugin.c/.h` | **Lua 插件注册表与异步运行宿主**（独立于串口脚本 VM）：启动时后台线程递归扫描 `%LOCALAPPDATA%\CIMTools\script\plugins\` 下所有 `.lua`（≤8 层、≤128 个、只读文件前 32 KiB），解析首行 `-- ==LuaPlugin==` 头部（`@name/@version/@author/@description/@namespace/@type`、`@menu[:类型] "菜单/路径":"函数名"`、`@param[:名] 类型[:约束] [default=值] 说明`），扫描完成经 waker 唤醒界面；调用时懒加载插件脚本（模块返回表或全局函数，按 `.` 查表，≤32 个模块缓存），在 `sys.task` 协程里 `pcall` 执行并推进 `lua_ext_pump`，宿主屏蔽插件输出、指令守卫 2000 条/次、`host.wake` 唤醒帧循环；`lua_plugin_tick` 每帧推进，结果经 `lua_plugin_call_poll` 交回（nil / 字符串 / 字符串+最多 256 个 `[offset,len]` 区间）。格式说明见 `lua/Plugin.md` |
@@ -68,6 +68,8 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `src/plugin_settings.c/.h` | 设置菜单里的「插件参数…」抽屉（720 宽）+ 持久参数存储：抽屉内左右分栏——左侧 `cui_nav_item`（`cui_scroll` id `ps.nav`，宽 190，同组 `ps.nav` 共享滑动高亮）列出"声明过 `@param` 的插件"，点击切换 `sel_plugin` 并把右侧 `cui_scroll`（id `ps.detail`）滚回顶部；右侧显示选中插件的名称/相对路径·版本/描述与普通参数控件（输入框/数字/开关/下拉，id `ps.<插件下标>.<参数下标>`），临时参数（`@param` 带 `temp`）只列灰字"（临时参数，首次调用时询问）"。修改只写草稿并去抖 250 ms 落盘，关闭抽屉立即补写，写到 `%LOCALAPPDATA%\CIMTools\plugins.json`（`{"version":1,"plugins":{"<@namespace|相对路径>":{"<参数>":<按类型存的值>}}}`，写临时文件再原子替换）；插件目录后台扫描完成后自动同步（扫描中显示 spinner 占位），无任何参数插件时显示空提示 |
 | `src/python_env.c/.h` | **Python 运行环境管理**：扫描本机 Python DLL 候选（PEP 514 注册表 32/64 位、App Paths、`py.exe -0p`、常见安装目录、PATH）；按所选 DLL 文件名解析版本（`python314.dll` → 3.14），在 `%LOCALAPPDATA%\CIMTools\script\.venv\<版本>\` 下用对应 `python.exe -m venv` 创建虚拟环境（目录无效时 `--clear` 重建）；后台线程通过子进程检查/安装 pip（`ensurepip --upgrade`，离线）并执行 `python -X utf8 -m pip list --format=json` 解析已安装库及版本（jansson）；输出上限/轮询读取/关闭时终止子进程避免退出卡死；对外提供锁保护的快照、库列表拷贝、候选列表与同步路径推导（`venv_dir`/`venv_python`/`venv_usable`）。目录布局与 `%LOCALAPPDATA%` 见本文件「Python 运行环境与 Lua↔Python 桥」 |
 | `src/python_settings.c/.h` | 设置菜单里的「Python 运行环境…」抽屉（`cui_sheet`，宽 700）：Python DLL 候选 `cui_select`（可搜索）+「浏览 DLL…」（`cui_app_file_dialog` 过滤 `.dll`）+「重新扫描」；虚拟环境状态（未配置/准备中/就绪/失败、消息、venv 目录与版本、已加载运行时与所选 DLL 不一致时的重启提示）；已安装第三方库表格（库/版本，`cui_table` 独立滚动，带数量徽章、刷新按钮、准备中 spinner）。选中 DLL 即写 `config.json` 的 `python.dll` 并调用 `python_env_set_dll` 触发后台准备；抽屉只读 `python_env_snapshot` / `python_env_copy_packages` 按 `revision` 刷新，后台完成时经 `python_env_set_waker` 叫醒界面 |
+| `src/serial_log.c/.h` | **串口原始日志目录/统计/清理**（不依赖界面）：`serial_log_dir_default` / `resolve`（配置 `uart.log_dir` 为空时用默认 `<配置目录>\logs`，统一 `GetFullPathNameW` 规范化、去末尾反斜杠）、`serial_log_dir_ensure_w`（递归建目录，支持 UNC 前缀跳过 `\\server\share`）、`serial_log_dir_prepare`（要求盘符或 UNC 绝对路径、校验目标不是文件、建目录 + `FILE_FLAG_DELETE_ON_CLOSE` 临时文件写入测试，返回规范化 UTF-8 路径与错误说明）；`serial_log_stats_scan`（只统计目录直属 `*.log` 普通文件的数量/字节/最旧最新修改时间、用 `GENERIC_WRITE`+`FILE_SHARE_READ` 试开探测写占用并统计 7/30 天前未占用文件的体积）；`serial_log_clean(days)`（`days>0` 按最后修改时间早于 cutoff 删，`days<=0` 删全部未在写入的日志，失败计入 skipped；不递归子目录、跳过 reparse point、不动非 `.log` 文件） |
+| `src/serial_settings.c/.h` | 设置菜单里的「串口参数…」抽屉（`cui_sheet` 宽 700，内部 `cui_scroll`）：①自定义波特率卡片（计数徽章 `N / 24`、输入添加/回车、内置 11 档提示与去重、超 24 档提示、行内「设为默认」与垃圾桶删除、「清空自定义」用 `cui_confirm_button` 两步确认 + `cui_disabled_scope` 禁用）；②串口日志写入目录卡片（默认/自定义徽章、当前生效路径展示、输入框 +「保存路径」/Enter 提交、「浏览目录…」用 `cui_app_file_dialog` 的 `CUI_FILE_FOLDER`、「恢复默认」、「打开目录」用 `ShellExecuteW`，保存后对新打开的串口与「清理」新建文件生效）；③日志统计与清理卡片（累计大小/正在写入/7 天前可清/30 天前可清/修改时间范围、分段选 7 天/30 天/全部 + `cui_confirm_button` 确认清理，完成后立即重扫并显示结果 `cui_alert` 与 toast）。抽屉打开、应用路径、清理后都重扫统计；`uart.log_dir` 被其它实例改动时若输入框未聚焦自动刷新草稿与统计 |
 | `src/httpview/` | **HTTP 接口调试工作台**（导航第四项，短名「HTTP」）。`hv_page.c`（doc_tabs 骨架：固定首页 + 最多 12 个请求槽位、httpx 回调与槽位生命周期）、`hv_home.c`（首页 API Explorer：收藏列表、Try it 克隆请求、删除选中、新建请求）、`hv_request.c`（请求页上段 request_bar + 收藏星标、中段 Params/Authorization/Headers/Body/Options 页签、发送与取消）、`hv_response.c`（下段 Body/Headers/Content 页签 + WebSocket 成功后的 Frame 页签、状态/耗时/大小、自动响应格式检测与 JSON/Markdown/代码/HEX/图片/文本查看器）、`hv_ws.c`（WebSocket 前端：`hv_ws_prepare` 握手参数/认证、`hv_ws_connect/disconnect`、`hv_ws_on_event` 维护会话与消息聚合、Frame 对话气泡列表/发送条、Body 单帧详情文本/HEX）、`hv_store.c`（`hv_spec` 与 `%LOCALAPPDATA%\CIMTools\request.json` 收藏持久化）、`hv_common.c`（Base64/URL 编码/字节格式化/标签名推导）；底层请求用 `curl/ext/httpx.h`（libuv + libcurl multi 异步；`httpx_ws.c` 提供持久 WebSocket 会话） |
 | `src/mqttview/` | **MQTT 客户端调试工作台**（导航第五项，短名「MQTT」）。`mqttview.h` / `mqttview_internal.h`（对外头与内部共享：`mv_cfg` / `mv_session` / `mqtt_page` 结构、枚举与上限）、`mv_page.c`（doc_tabs 外壳：固定首页 + 最多 12 个会话页、事件泵、自动重连调度）、`mv_home.c`（首页收藏列表：单击选中、双击打开、删除、新建）、`mv_session.c`（会话页连接行、订阅面板自绘标签与悬停卡片/红叉退订/计数、`cui_chat_message` 消息列表、发送窗口、mqttx 事件处理与重连状态机）、`mv_params.c`（`cui_expandable_card` 四页签参数卡片：基础/高级/用户属性/遗嘱消息；左标题（按文案实测最小宽）+ 右控件的紧凑行、按内容自适应高度（上限半窗、超出滚动）；卡片标题栏用 `.header` 回调内嵌连接行，与齿轮/箭头同一行）、`mv_store.c`（`%LOCALAPPDATA%\CIMTools\mqtt_sessions.json` 读写与按协议+地址+Client ID 去重）、`mv_common.c`（地址解析/主题通配符/预览/状态文案）、`mv_codec.c`（发布负载 6 种格式编解码：Plaintext/JSON/Base64/Hex/CBOR/MsgPack，含接收多格式解码与格式切换转换）；底层用 `mosquitto/ext/mqttx.h`（MQTT 3.1/3.1.1/5.0、TLS/ALPN/客户端证书、内置 WebSocket ws/wss、CONNECT 属性与用户属性、PUBLISH 属性 `mqttx_publish_v5`、遗嘱） |
 | `src/toolview/` | **开发小工具页面**（导航第六项，短名「工具」）。`toolview.h` / `toolview_internal.h`（对外 API `toolview_page_*` 与内部状态）、`tv_page.c`（doc_tabs 外壳：固定首页 + 9 个工具页签（同一工具只开一个，可关闭/拖动排序）、Win32 RCDATA 读取 PNG 资源（9 个工具图标 101..106/108/109/110 + 分压器电路图背景 107）并解码为 CUI 纹理、公共工具标题行）、`tv_home.c`（首页：`cui_image_card` 定宽卡片 280×78、可折行行容器居中排列）、`tv_tables.c`（由 tktools 的 Python 数据生成的 ASCII 0..255 全表、标准电容/耐压表、E6/E12/E24/E48/E96/E192 系列、电阻表 378 个合并单元格、`tv_vol_serie` 分压器原脚本 ResSerie.SERIE）、`tv_ref.c`（ASCII表可筛选 + 标准电容表两个表 + 标准电阻表六列合并单元格对照表（canvas 自绘、192 行滚动、表头固定））、`tv_crc.c`（15 种预置 CRC（下拉标签保留多项式公式）+ 自定义模型、ASCII/HEX/原生文件导入、HEX/BIN 结果与复制）、`tv_time.c`（Unix 秒/毫秒时间戳 ⇄ 日期时间、16 个固定偏移时区、当前秒/毫秒/所选时区时间每秒刷新、结果复制）、`tv_voltage.c`（按 tktools 画布坐标叠加在电路图 PNG 上的 Vin/R1/R2/Vout/RL 输入框与复选框、R1/R2、Vout/Vin、功率；Enter/离开输入框触发计算；右侧与画布等高结果面板列出全部标准电阻匹配结果与误差（序号/R1/R2/实际比例/相对误差，表内滚动，点击行应用或「下一组」））、`tv_hex.c`（HEX/ASCII 互转，仿 `hex_ascii.html`：智能识别/HEX→ASCII/ASCII→HEX 三模式、输入即转换、大小写/空格/转义选项、清空/粘贴/复制与状态行）、`tv_base64.c`（Base64 编解码：输入自动/ASCII/Hex/Base64（Base64 自动忽略空白），输出自动/ASCII/Hex/Base64（Hex 直接用 `cui_hex_view` 显示），共享字符编码；自动输出：输入 Base64 时解码显示 ASCII（不可打印回退 Hex），输入 ASCII/Hex 时编码为 Base64）、`tv_aes.c`（AES 加解密，Mbed TLS 4.3.0 Aes：AES-128/192/256 × CBC/ECB/CTR/CFB/OFB，CBC/ECB 可选 PKCS7、流模式不填充；密钥/IV 为 HEX；输入自动/ASCII/Hex/Base64、输出自动/ASCII/Hex/Base64，Hex 用 `cui_hex_view`；自动输出加密优先 Hex 视图、解密 ASCII/回退 Hex） |
@@ -347,7 +349,7 @@ main()
     脚本根 `pyhelper` 导入、`site-packages` `.pth` 注入、Python `print` 进入终端输出全部通过；
     首次启动 venv 不存在（预热在创建前）待 venv 就绪后 `prefix/executable/site-packages`
     自动切换正确；
-  - 截图核对抽屉/候选下拉/库表格布局无截断；构建 Release 4,716,032 字节、harness 4,714,496 字节、
+  - 截图核对抽屉/候选下拉/库表格布局无截断；构建 Release 4,706,816 字节、harness 4,714,496 字节、
     0 错误（仅 11 条既有 pcre2 警告）。
 
 ### 日志视图
@@ -584,7 +586,8 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
 - 接收线程的硬错误（拔线、句柄失效）必须退一步 `Sleep(10)` 再重试：等
   `EV_RXCHAR` 会立刻失败，不退就是 100% CPU 的死循环（设备监视器随后收尾）。
 - **数据面与显示面必须分离（硬性要求）**：接收线程拿到字节后先写原始日志
-  （`rawlog_write`，文件在 `%LOCALAPPDATA%\CIMTools\logs\`），再进 1 MB 环形
+  （`rawlog_write`，目录由 `uv_raw_open` 经 `serial_log_dir_resolve_w` 解析：默认 `%LOCALAPPDATA%\CIMTools\logs\`，
+  若配置了 `uart.log_dir` 则用自定义目录），再进 1 MB 环形
   缓冲给界面。落盘路径上不允许出现"面板可见吗""视图队列满吗""这一帧画了吗"
   之类的条件 —— 显示可以滞后、可以少一段，原始数据一个字节都不能丢。
 - 原始日志每次打开串口新建一份，关串口只 flush 不删；文件名带端口、时间、
@@ -1489,7 +1492,7 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
     可打印则 `ASCII（自动）`，否则回退 `Hex（自动回退）`。显式 Base64 输出用 `ce_base64_encode`，
     显式 ASCII 输出用 `ce_decode_bytes` + `ce_render_ascii`，显式 Hex 同 Hex 视图。复用
     `tv_page.aes` 状态（输入 16 KiB、字节 ~32 KiB，work/cipher/text/output 各缓冲）。
-- 验证：Release 4,706,816 字节、`--harness` 构建 0 错误（仅 11 条既有 pcre2 警告）；渲染器：默认 GL 启动（`renderer=opengl`），设置→渲染器二级面板为 OpenGL/D3D12 二选一分段（无截断），选 D3D12 写 `config.json`「"renderer":"d3d12"」且当前进程仍 GL（toast「渲染器已保存，重启后生效」、面板提示「重启后生效（当前：OpenGL）」），重启后实际 `renderer=d3d12` 且工具页 9 个 PNG 图标正常；从 D3D12 选 OpenGL 写回 `opengl`、进程仍 `d3d12`，重启后 `renderer=opengl`；D3D12 下窗口 900×600→1280×900 缩放渲染正常；`tools/benchmark_renderers.ps1 -Frames 20` 两侧均产出 bench 文件并对比（opengl/d3d12）；Python 运行环境（见上节）：3.14/3.8 venv 创建与库列表、设置抽屉 DLL 选择/浏览、`python` 终端命令（脚本/`-c`/`-V`/Ctrl+C）、`-m`（`pip --version`、脚本根模块跨 cwd 查找、缺参/`-i` 提示）、两个 python 示例脚本、Lua↔Python 调用与嵌套回调、venv 自动进入与 `.pth`、关闭时中断创建全部通过；
+- 验证：Release 4,738,560 字节、`--harness` 4,745,728 字节，构建 0 错误（仅 11 条既有 pcre2 警告）；串口参数设置抽屉：手动添加 `256000/500000/3000000` 写 `uart.bauds`，非法 `10` 与内置 `9600` 被拒；设 `500000` 为默认（`state.json` `last_baud=500000`）后删除它，`config.json` 同步移除且 `last_baud` 回退 `115200`；两步确认清空后 `bauds=[]` 且主页下拉只剩 11 档内置；自定义波特率在下拉里按数值排序且内置 `921600` 不被挤掉；自定义日志目录写入 `uart.log_dir`、相对路径拒绝且配置不变；放入 40 天/10 天/新日志、非 `.log`、子目录 `.log` 与模拟占用（`FILE_APPEND_DATA`+`FILE_SHARE_READ` 持句柄且 mtime 40 天）的 `active.log`：统计准确报出 `1` 个正在写入，30 天清理删 `old40.log` 并报告跳过 1 个（错误码 32），全部清理在锁定期间只删未占用的 `.log`，释放句柄后再清全部才删掉 `active.log`，非 `.log` 与子目录始终保留；恢复默认清掉 `uart.log_dir`；渲染器：默认 GL 启动（`renderer=opengl`），设置→渲染器二级面板为 OpenGL/D3D12 二选一分段（无截断），选 D3D12 写 `config.json`「"renderer":"d3d12"」且当前进程仍 GL（toast「渲染器已保存，重启后生效」、面板提示「重启后生效（当前：OpenGL）」），重启后实际 `renderer=d3d12` 且工具页 9 个 PNG 图标正常；从 D3D12 选 OpenGL 写回 `opengl`、进程仍 `d3d12`，重启后 `renderer=opengl`；D3D12 下窗口 900×600→1280×900 缩放渲染正常；`tools/benchmark_renderers.ps1 -Frames 20` 两侧均产出 bench 文件并对比（opengl/d3d12）；Python 运行环境（见上节）：3.14/3.8 venv 创建与库列表、设置抽屉 DLL 选择/浏览、`python` 终端命令（脚本/`-c`/`-V`/Ctrl+C）、`-m`（`pip --version`、脚本根模块跨 cwd 查找、缺参/`-i` 提示）、两个 python 示例脚本、Lua↔Python 调用与嵌套回调、venv 自动进入与 `.pth`、关闭时中断创建全部通过；
   harness 截图核对首页 9 卡片（1280 宽 4+4+1 居中、HEX/Base64/AES 图标透明底正常）、ASCII 表、电容表、电阻表 6 列合并单元格
   对照表（E6/E12/E24/E48/E96/E192 对齐）、CRC 下拉标签含多项式公式、CRC-16/MODBUS 计算
   （`123456789` → `4B37`）、HEX 模式；时间戳 1700000000123 ms → `2023-11-15 06:13:20.123`
@@ -1521,7 +1524,7 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
 - **配置分成两份文件，按"要不要多开同步"划分**（这是最容易加错的地方）：
   | 文件 | 语义 | 存什么 |
   |---|---|---|
-  | `config.json` | 共享设置，**实时同步** | theme、accent、renderer、python.dll、lexer.rules、find.history、uart.bauds、uart.favorites |
+  | `config.json` | 共享设置，**实时同步** | theme、accent、renderer、python.dll、lexer.rules、find.history、uart.bauds、uart.favorites、uart.log_dir |
   | `state.json` | 本机状态，**只启动时读一次** | uart.fn_split、uart.last_baud、uart.ports、uart.lua_script、send.single（文本/编码/追加/RTS/DTR）、send.multi（指令表 + period_ms） |
   判据是"另一个窗口改了，这边该不该跟着变"：主题、规则、收藏是用户对这台机器的偏好，
   必须一致；"上次开哪个串口""输入框里那段命令""这屏摆着哪些指令条"只是上一个动作的
@@ -1588,6 +1591,12 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   每个视图用 `cui_logview_view_set_history()` 接上（borrowed，不转移所有权）。
 - 自定义波特率只在**设备接受之后**才记：`uv_port_open_serial()` 成功、
   或 `uv_apply_param(UV_PARAM_BAUD)` 成功时写 `cim_config_baud_add()`；内置档不入库。
+  设置抽屉也可手动增删。候选池容量 `UV_BAUD_POOL_MAX = 64`（内置 11 档 + 自定义最多
+  24 档，旧值 24 会把大内置档挤掉）；配置增删后 `uartview_page_sync_bauds()` 调
+  `uv_baud_pool_rebuild()` 按「内置表 + 当前自定义表」**完整重建**候选池，因此删掉的
+  自定义波特率会立刻从主页/状态栏下拉消失（正在打开的某一路当前速率仍由 `uv_baud_field`
+  补画出来）。删除的若是当前默认 `last_baud`，`appconfig` 会把 `last_baud` 回退到
+  `115200`（写 `state.json`），防止 `uv_setup_baud_sync()` 下一帧把它又插回候选池。
 - 默认波特率是另一个字段 `uart.last_baud`（`cim_config_baud_last()` /
   `cim_config_set_baud_last()`），与上面的候选表不是一回事：候选表是"能选的档"，
   这个只有一个值，是主页「打开串口」预填的那个。**每次成功打开/调整速率都写一次**
@@ -1599,6 +1608,34 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   首页在"当前没有选中项"时用它做默认值，设备不在了才退回列表第一项。同样在
   `state.json`，不同步。
 
+### 串口参数设置抽屉（波特率 / 日志目录 / 日志清理）
+
+- **入口**：侧栏「设置」→「串口参数…」（图标 `CUI_CODICON_PLUG`），打开 `src/serial_settings.c`
+  的 `serial_panel_draw`；`main.c` 持有 `serial_settings` 与 `serial_settings_open`，
+  抽屉内部用 `cui_scroll` 包裹三张 `cui_card`。
+- **自定义波特率**（存 `config.json` 的 `uart.bauds`，上限 `CIM_CONFIG_BAUD_MAX=24`，MRU 在前）：
+  支持手动输入添加（纯数字 50–4000000，内置 11 档去重提示不重复入库）、「设为默认」
+  （写 `state.json` 的 `uart.last_baud`）、单条删除、「清空自定义」（两步确认）。
+  单条/全部删除立即写盘并调 `uartview_page_sync_bauds()`。
+- **串口日志写入目录**（存 `config.json` 的 `uart.log_dir`；空串/缺省 = 默认目录
+  `<配置目录>\logs`）：`uv_port.c` 的 `uv_raw_open` 每次新建原始日志（打开串口、
+  点状态栏「清理」换文件）时调 `serial_log_dir_resolve_w` + `serial_log_dir_ensure_w`，
+  因此保存目录后**不需要重启**；已经打开的串口继续写自己手里已打开的句柄（抽屉里已写明）。
+  保存时做规范化（盘符或 UNC 绝对路径、去首尾空白、去末尾反斜杠）、递归建目录和写入测试；
+  与默认目录相同时写空串（`cfg_patch_shared` 从 `uart` 删掉 `log_dir` 键），保持「默认」语义。
+- **统计与安全清理**（`src/serial_log.c`）：
+  - 只统计/清理已生效目录**直属的 `*.log` 普通文件**：不递归子目录、跳过
+    `FILE_ATTRIBUTE_REPARSE_POINT`、不碰 `.txt` 等其它扩展名。
+  - 占用判断：用 `GENERIC_WRITE` + `FILE_SHARE_READ` 试开，失败码为 `ERROR_SHARING_VIOLATION`
+    或 `ERROR_LOCK_VIOLATION` 记为正在写入。**不要改用 `dwDesiredAccess=0`**——Windows
+    对 0 访问只查元数据、不做共享冲突检查，会误报空闲。
+  - 删除安全：统计与「可清体积」排除正在写入的文件；清理按文件**最后修改时间**
+    （7 天 / 30 天前，「全部日志」也始终排除正在写入的）执行 `DeleteFileW`。`rawlog_open`
+    只给 `FILE_SHARE_READ`（不给 `FILE_SHARE_DELETE`），因此本进程或其它实例正在写的日志
+    句柄在 Windows 层就删不掉，失败计入 `skipped_count`（通常错误码 32），删除结果通过
+    toast / `cui_alert` 报告删除数、释放字节数与跳过数。删除由 `cui_confirm_button` 二次点击确认。
+  - 文件 `rawlog` 里那个「打开串口失败无文件红字」逻辑不变；目录不可写时状态栏照样红显。
+
 ### 多开：同一台机器跑多个实例
 
 程序支持多开（没有单实例互斥）。**同一台机器上有两份文件，但只有 `config.json`
@@ -1607,7 +1644,7 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
 
 1. **共享配置的写盘是"读-改-写"，不是"整份倒出去"**。`cfg_commit_shared()` 的流程
    是：拿 `config.lock` → 重新读盘上的 JSON → 只覆盖本次 dirty 的那几个子树
-   （`theme`/`accent`、`lexer`、`find.history`、`uart.bauds`、`uart.favorites`）→
+   （`theme`/`accent`、`python.dll`、`renderer`、`lexer`、`find.history`、`uart.bauds`、`uart.favorites`、`uart.log_dir`）→
    临时文件 + 原子替换 → 放锁。所以另一个实例（或用户手工）写的
    字段、以及将来版本新增的未知字段都不会被抹掉。**新增共享项时要同时加一个
    `CFG_DIRTY_*` 位和对应的 `cfg_patch_*`**，不要图省事把整个 root 重新生成一遍。
@@ -1619,8 +1656,11 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
    一帧落地没关系，卡住界面才是大事。`state.lock` 同样存在，但它只解决"两个进程
    同时替换同一个文件"的竞争，不承担任何一致性职责。
 3. **列表型配置写入时做并集**（`cfg_patch_history/bauds`）：本地 MRU 顺序在前，
-   盘上有而本地没有的接在后面。并发下顺序只能近似，但一条都不能丢。
-   因此目前**没有删除操作**——真要支持"删掉某一档波特率"，得再加墓碑标记。
+   盘上有而本地没有的接在后面。并发下顺序只能近似；对**新增**而言一条都不能丢。
+   **波特率删除用墓碑**实现：`cim_config_baud_remove` / `cim_config_baud_clear` 把删掉
+   的速率记进 `g.baud_tomb[]`（同时从 `g.baud` 移除），`cfg_patch_bauds` 并集时跳过墓碑
+   里的速率；`cfg_write_json` 成功落盘后清空墓碑（写失败保留墓碑下次重试），重新添加
+   同一速率则经 `cfg_baud_untomb` 撤掉它的墓碑。查找历史仍只有并集/组件自管，无 tombstone。
    例外是**收藏**（`cfg_patch_favorites`，整表覆盖）：它有明确的删除动作，并集会让
    删掉的卡从盘上"复活"；写入又只发生在用户显式增删/置顶那一下，冲突窗口极小。
    别的实例改了收藏由 `cfg_reload_shared()` 整份吸收
@@ -1640,8 +1680,11 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
 - `cim_config_changes` 只报"真的变了的部分"，`main.c` 据此增量刷新：
   `theme` → 改 `s->light` + `cui_set_accent`；`renderer` → 只同步 `s->renderer` 菜单选择项
   （重启生效，不热切换）；`lexer` → `logview_page_reload_rules()` +
-  `uartview_page_reload_rules()`；`bauds` → `uartview_page_sync_bauds()`。`history` 不用管
-  （共享对象就地替换，视图手里的指针一直有效）；`favorites` 由卡片区每帧从配置读。
+  `uartview_page_reload_rules()`；`bauds` → `uartview_page_sync_bauds()`（完整重建候选池，
+  新增和外部删除都生效）；`uart_log`（`cfg_sig_uart_log` 哈希变化）→ `main` 不用额外动作，
+  `uv_raw_open` 每次开文件直接读最新配置，设置抽屉自己比对 `cim_config_uart_log_dir()`
+  同步草稿与统计。`history` 不用管（共享对象就地替换，视图手里的指针一直有效）；
+  `favorites` 由卡片区每帧从配置读。
   **结构体里没有 `baud_last` / `ports` / `fn_split`**——它们在状态文件里，不会从
   别人的改动里来，`uartview_page_apply_fn_split` 就是为此删掉的。
 - 标量型配置（`theme`）没有并集语义：后写的就是最新值。别给它们套 MRU 那套合并
@@ -2102,7 +2145,7 @@ git -c user.name="DeepSeek-V4.1-Flash" \
 
 - 侧栏顺序为「串口」「日志」「终端」「HTTP」「MQTT」在上、「设置」钉在底部，启动默认停在串口页；
   长名称「串口调试器/日志查看器/lua终端/HTTP接口调试/MQTT客户端」，短名称「串口/日志/终端/HTTP/MQTT」。
-- 侧栏「设置」弹出的一级菜单包含「主题」「渲染器」两个二级面板，以及「插件参数…」「词法渲染规则…」「Python 运行环境…」三个抽屉入口。指针落在「主题」
+- 侧栏「设置」弹出的一级菜单包含「主题」「渲染器」两个二级面板，以及「插件参数…」「词法渲染规则…」「Python 运行环境…」「串口参数…」四个抽屉入口。指针落在「主题」
   上自动展开右侧二级面板（`cui_menu_submenu`，右方向键同样展开，Esc 只收二级），
   面板里是明暗分段控件 + 8 个强调色色点；点色点/分段不关菜单，可以连着试。
   强调色与主题一样写进配置，多开同步走 `chg.theme`。
@@ -2139,7 +2182,7 @@ git -c user.name="DeepSeek-V4.1-Flash" \
 - 配置持久化到 `%LOCALAPPDATA%\CIMTools\`，**两份文件**（宏 `CIMTOOLS_APP_NAME`）：
   - `config.json`（共享、实时同步）：主题/强调色、11 条高亮规则、查找历史
     （全局共用，100 条 MRU）、自定义波特率、串口参数收藏、渲染器（opengl/d3d12）、
-    Python 运行环境（`python.dll`）；
+    Python 运行环境（`python.dll`）、串口日志目录（`uart.log_dir`，空/缺省用默认目录）；
   - `state.json`（本机状态、只在启动时读）：默认波特率（`uart.last_baud`）、最近打开
     过的串口（`uart.ports`）、功能区分栏比例（`uart.fn_split`）、Lua 页签上次打开的
     文件（`uart.lua_script`，相对 script 根）、单条发送面板（`send.single`）、

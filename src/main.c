@@ -93,6 +93,7 @@
 #include "plugin_settings.h"   /* 设置菜单里的插件参数抽屉 + plugins.json 持久参数 */
 #include "python_env.h"       /* Python 运行环境：按版本建 venv、pip 检查与库列表 */
 #include "python_settings.h"  /* 设置菜单里的 Python 运行环境抽屉 */
+#include "serial_settings.h"  /* 设置菜单里的串口参数设置抽屉（波特率/日志目录与清理） */
 #include "lua_python.h"       /* Lua↔Python 桥的预热/刷新/回收 */
 
 #include <stdio.h>
@@ -185,6 +186,8 @@ typedef struct {
     bool plugin_settings_open;          /* 插件参数抽屉的开合意图 */
     python_panel *python_settings;      /* Python 运行环境抽屉：DLL/venv/库列表 */
     bool python_settings_open;          /* Python 抽屉的开合意图 */
+    serial_panel *serial_settings;      /* 串口参数设置抽屉：自定义波特率、日志目录与清理 */
+    bool serial_settings_open;          /* 串口参数设置抽屉的开合意图 */
     bool py_venv_was_ready;             /* venv 就绪状态翻转：补一次 sys.path 刷新 */
 
     int page;                           /* 当前页面下标，双向绑定到 sidenav */
@@ -360,6 +363,8 @@ static void draw_settings_menu(app_state *s, cui_ctx *ui) {
             s->lexer_open = true;
         if (cui_menu_item(ui, "Python 运行环境…", .icon = CUI_CODICON_CODE))
             s->python_settings_open = true;
+        if (cui_menu_item(ui, "串口参数…", .icon = CUI_CODICON_PLUG))
+            s->serial_settings_open = true;
     }
 }
 
@@ -494,6 +499,9 @@ static void draw(app_state *s, cui_ctx *ui) {
     /* ---- ③·再补 Python 运行环境抽屉（设置菜单 → Python 运行环境…）----
      * 选择 DLL 后由后台线程创建 .venv 并刷新库列表；抽屉里只读快照。 */
     python_panel_draw(ui, s->python_settings, &s->python_settings_open);
+
+    /* ---- ③·再补串口参数设置抽屉（设置菜单 → 串口参数…）---- */
+    serial_panel_draw(ui, s->serial_settings, &s->serial_settings_open);
 
     /* ---- ④ 收尾 ----
      * 查找历史与跨实例同步都在帧首的 cim_config_tick() 里做（见 ⓪），这里不再重复。
@@ -721,6 +729,20 @@ int main(void) {
         cui_app_destroy(s.app);
         return 6;
     }
+    s.serial_settings = serial_panel_create();
+    if (!s.serial_settings) {
+        python_panel_destroy(s.python_settings);
+        plugin_panel_destroy(s.plugin_settings);
+        lexer_panel_destroy(s.lexer);
+        toolview_page_destroy(s.tools);
+        mqttview_page_destroy(s.mqtt);
+        httpview_page_destroy(s.http);
+        term_page_destroy(s.term);
+        uartview_page_destroy(s.uartview);
+        logview_page_destroy(s.logview);
+        cui_app_destroy(s.app);
+        return 6;
+    }
     /* 命令行给了路径就直接打开（走页面的排队机制，第一帧生效），并切到日志页：
      * 默认页是串口，用户显式给了一个日志文件，就该落在能看见它的那一页 */
     if (initial_path[0]) {
@@ -747,6 +769,7 @@ int main(void) {
     lexer_panel_destroy(s.lexer);
     plugin_panel_destroy(s.plugin_settings);
     python_panel_destroy(s.python_settings);
+    serial_panel_destroy(s.serial_settings);
     term_page_destroy(s.term);
     toolview_page_destroy(s.tools);
     mqttview_page_destroy(s.mqtt);

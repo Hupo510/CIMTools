@@ -139,6 +139,8 @@
     <ClCompile Include="..\src\plugin_settings.c" />
     <ClCompile Include="..\src\python_env.c" />
     <ClCompile Include="..\src\python_settings.c" />
+    <ClCompile Include="..\src\serial_log.c" />
+    <ClCompile Include="..\src\serial_settings.c" />
     <ClCompile Include="..\src\main.c" />
     <ClCompile Include="..\src\rawlog.c" />
     <ClCompile Include="..\src\uartview\uartview.c" />
@@ -428,6 +430,8 @@
     <ClInclude Include="..\src\plugin_settings.h" />
     <ClInclude Include="..\src\python_env.h" />
     <ClInclude Include="..\src\python_settings.h" />
+    <ClInclude Include="..\src\serial_log.h" />
+    <ClInclude Include="..\src\serial_settings.h" />
     <ClInclude Include="..\src\uartview\uartview.h" />
     <ClInclude Include="..\src\httpview\httpview.h" />
     <ClInclude Include="..\src\httpview\httpview_internal.h" />

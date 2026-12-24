@@ -8,6 +8,7 @@
  * ============================================================================*/
 
 #include "uartview_internal.h"
+#include "serial_log.h"    /* 可配置的原始串口日志写入目录与目录准备 */
 
 /* ------------------------------------------------------------------------ */
 /* 槽位与日志视图                                                            */
@@ -303,17 +304,19 @@ void uv_toast_open_failed(cui_ctx *ui, const uv_port *a, const char *line, DWORD
     cui_toast(ui, title, .description = detail, .tone = CUI_TONE_DANGER, .duration = 6);
 }
 
-/* 原始日志目录：<配置目录>\logs。和配置同生共死：安装到 Program Files 时
- * 程序目录通常不可写，LOCALAPPDATA 一定可写。 */
+/* 原始日志目录：配置 uart.log_dir 非空时用它，否则默认 <配置目录>\logs
+ * （在「设置 → 串口参数…」里修改）。目录不存在会递归创建；已打开的串口继续写
+ * 自己手里的句柄，新打开的串口与点「清理」换的新文件写到当前生效目录。 */
 bool uv_raw_open(uv_port *a) {
-    const wchar_t *base = cim_config_dir_w();
-    if (!base || !base[0]) {
+    wchar_t dir[1024];
+    serial_log_dir_resolve_w(dir, (int)(sizeof dir / sizeof dir[0]));
+    if (!dir[0]) {
         a->raw.error = ERROR_PATH_NOT_FOUND;
         return false;
     }
-    wchar_t dir[1024];
-    if (_snwprintf(dir, sizeof dir / sizeof dir[0], L"%ls\\logs", base) < 0) {
-        a->raw.error = ERROR_BUFFER_OVERFLOW;
+    if (!serial_log_dir_ensure_w(dir)) {
+        DWORD e = GetLastError();
+        a->raw.error = (LONG)(e ? e : ERROR_PATH_NOT_FOUND);
         return false;
     }
     return rawlog_open(&a->raw, dir, a->name[0] ? a->name : "port", a->slot);

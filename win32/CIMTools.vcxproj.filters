@@ -252,6 +252,12 @@
     <ClCompile Include="..\src\python_settings.c">
       <Filter>源文件\src</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\serial_log.c">
+      <Filter>源文件\src</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\serial_settings.c">
+      <Filter>源文件\src</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\logview.c">
       <Filter>源文件\src</Filter>
     </ClCompile>
@@ -729,6 +735,12 @@
       <Filter>头文件\src</Filter>
     </ClInclude>
     <ClInclude Include="..\src\python_settings.h">
+      <Filter>头文件\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\serial_log.h">
+      <Filter>头文件\src</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\serial_settings.h">
       <Filter>头文件\src</Filter>
     </ClInclude>
     <ClInclude Include="..\src\uartview\uartview.h">

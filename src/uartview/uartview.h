@@ -78,8 +78,8 @@ void uartview_page_destroy(uv_page *page);
  * 编译一份并换上。做法与 logview_page_reload_rules 一致：先接新表、后放旧表。 */
 void uartview_page_reload_rules(cui_ctx *ui, uv_page *page);
 
-/* 自定义波特率表变了：把配置里新出现的速率补进候选表（按数值大小插入）。
- * 主循环在 cim_config_tick() 报 bauds 变化时调一次。
+/* 自定义波特率表变了（新增或删除）：按「内置表 + 配置自定义表」重建候选池。
+ * 主循环在 cim_config_tick() 报 bauds 变化时调一次；设置抽屉里增删后也直接调。
  * 主页预填的那个波特率不用管：它每帧和配置里的"上次用过的速率"对齐
  * （见 uv_draw_setup 开头的 uv_setup_baud_sync）。
  *
@@ -87,6 +87,9 @@ void uartview_page_reload_rules(cui_ctx *ui, uv_page *page);
  * 最近串口在 state.json 里，别的实例改了不会推过来，所以没有对应的"同步"入口——
  * 以前那个 uartview_page_apply_fn_split 就是为此删掉的。 */
 void uartview_page_sync_bauds(void);
+
+/* 速率是否属于 11 档内置波特率（供设置抽屉判断内置/自定义）。 */
+bool uartview_baud_is_builtin(int rate);
 
 #ifdef __cplusplus
 }

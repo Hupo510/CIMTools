@@ -516,8 +516,9 @@ struct uv_page {
     int bar_index;
 };
 
-/* 波特率候选表的容量：定义 k_bauds / uv_baud_rates 的那一侧与 extern 都要用。 */
-#define UV_BAUD_POOL_MAX 24
+/* 波特率候选表的容量：11 档内置 + 最多 24 档自定义波特率都要放得下，
+ * 不能再用 24（否则自定义多了会把最大的内置档 921600 挤掉）。 */
+#define UV_BAUD_POOL_MAX 64
 /* 自定义波特率校验失败时的说明（主页卡片与状态栏两个下拉共用）。 */
 #define UV_BAUD_ERROR  "波特率应为 50 – 4000000 之间的整数。"
 
@@ -560,6 +561,8 @@ extern const char *const k_evt_cats[5];
 
 bool uv_baud_is_builtin(int rate);
 void uv_baud_pool_init(void);
+/* 按「内置表 + 配置里的自定义波特率」完整重建候选池（删除自定义档后下拉同步消失）。 */
+void uv_baud_pool_rebuild(void);
 int uv_baud_find(int rate);
 int uv_baud_intern(int rate);
 int uv_baud_items_build(const char **items);
