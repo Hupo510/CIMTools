@@ -1433,6 +1433,10 @@ void lv_find_draw(cui_ctx *ui, cui_logview_view *v, cui_id canvas_id) {
     node->w = CUI_PX(w); node->h = CUI_FIT; node->dir = CUI_COLUMN;
     node->bg = lf_color(ui, 0x181d22, 0xf3f3f3);
     node->radius = CUI_CORNERS(LV_FIND_RADIUS);
+    /* 浮在正文上方的查找栏给一层投影（与弹出面板同档 theme 阴影），
+     * 让面板和底下的日志正文拉开层次；暗色主题下同时带上顶部高光。 */
+    node->elevation = CUI_ELEVATION_FLOATING;
+    node->elevation_alpha = 1.0f;
     node->flags |= CUI_NF_HIT_OPAQUE | CUI_NF_CLIP;
     node->max_h = fmaxf(1, v->rect.h - py);
     cui__mark_interactive(ui, root, 0);
