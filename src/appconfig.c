@@ -1519,10 +1519,38 @@ static bool cfg_is_config_name(const wchar_t *name, DWORD bytes) {
     return true;
 }
 
+/* 目录监听线程的重叠 I/O 上下文（堆分配）：若取消失败进入异常兜底路径，内核可能仍会
+ * 写这份缓冲区/OVERLAPPED，所以它不能是线程栈上的局部变量（线程返回即失效）。 */
+typedef struct {
+    OVERLAPPED ov;
+    BYTE buffer[4096];
+} cfg_watch_io;
+
+/* 取消挂起的 ReadDirectoryChangesW 并有界等待它真正收尾。
+ * 返回 true 表示操作已结束（取消成功/出错都算结束）；false 表示超过 wait_ms 仍未完成，
+ * 此时该 OVERLAPPED、事件与目录句柄都不能关闭/释放（避免内核完成时写已释放内存）。 */
+static bool cfg_reap_overlapped(HANDLE dir, OVERLAPPED *ov, DWORD wait_ms) {
+    CancelIoEx(dir, ov);
+    ULONGLONG deadline = GetTickCount64() + wait_ms;
+    for (;;) {
+        DWORD got = 0;
+        if (GetOverlappedResult(dir, ov, &got, FALSE)) return true;
+        DWORD err = GetLastError();
+        if (err != ERROR_IO_INCOMPLETE) return true;   /* 以取消/出错完成：已收尾 */
+        ULONGLONG now = GetTickCount64();
+        if (now >= deadline) return false;
+        DWORD slice = (DWORD)(deadline - now);
+        if (slice > 15) slice = 15;
+        WaitForSingleObject(ov->hEvent, slice);
+    }
+}
+
 /* 目录监听线程。参考 `D:\Hupo\NoteSerial\storage\watchdog.c` 的做法，改了三处：
  *   ① 用重叠 I/O + 停止事件，进程退出时线程能立刻走（原版是死循环，只能靠进程结束）；
  *   ② 监听 LAST_WRITE / FILE_NAME / SIZE（原版监听的是 ATTRIBUTES，写文件内容不触发）；
- *   ③ 缓冲区溢出（dwBytesReturned == 0）当成"有变化"，不能当没看见。 */
+ *   ③ 缓冲区溢出（dwBytesReturned == 0）当成"有变化"，不能当没看见。
+ * 停止时不能直接 CloseHandle 走人：挂在 ReadDirectoryChangesW 上的重叠 I/O 还引用着
+ * 事件与缓冲区，必须先 CancelIoEx 并等待它真正收尾（有界等待，防止过滤驱动卡死退出）。 */
 static DWORD WINAPI cfg_watch_proc(LPVOID param) {
     (void)param;
     const DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
@@ -1530,28 +1558,39 @@ static DWORD WINAPI cfg_watch_proc(LPVOID param) {
                              FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OVERLAPPED, NULL);
     if (dir == INVALID_HANDLE_VALUE) return 1;
 
-    static BYTE buffer[4096];
-    OVERLAPPED ov;
-    memset(&ov, 0, sizeof ov);
-    ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
-    if (!ov.hEvent) { CloseHandle(dir); return 2; }
+    cfg_watch_io *io = (cfg_watch_io *)calloc(1, sizeof *io);
+    if (!io) { CloseHandle(dir); return 2; }
+    io->ov.hEvent = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!io->ov.hEvent) { free(io); CloseHandle(dir); return 2; }
 
     for (;;) {
         DWORD got = 0;
-        ResetEvent(ov.hEvent);
-        if (!ReadDirectoryChangesW(dir, buffer, sizeof buffer, FALSE,
+        ResetEvent(io->ov.hEvent);
+        if (!ReadDirectoryChangesW(dir, io->buffer, sizeof io->buffer, FALSE,
                                    FILE_NOTIFY_CHANGE_LAST_WRITE
                                        | FILE_NOTIFY_CHANGE_FILE_NAME
                                        | FILE_NOTIFY_CHANGE_SIZE,
-                                   NULL, &ov, NULL))
+                                   NULL, &io->ov, NULL)) {
+            /* 返回 FALSE 且不是 ERROR_IO_PENDING 说明没有挂起的重叠操作，可直接退出 */
+            if (GetLastError() != ERROR_IO_PENDING) break;
+        }
+        HANDLE waits[2] = { g.watch_stop, io->ov.hEvent };
+        DWORD wr = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+        if (wr != WAIT_OBJECT_0 + 1) {
+            /* 停止事件到达或等待失败：取消挂起的重叠 I/O 并等它真正收尾 */
+            if (!cfg_reap_overlapped(dir, &io->ov, 500)) {
+                /* 过滤驱动迟迟不完成取消：保留 io / 事件 / 目录句柄不关（故意不释放，
+                 * 进程退出时由系统回收），避免内核随后写入已释放内存或复用句柄。 */
+                fprintf(stderr, "[config] directory watch cancel timed out; keeping watcher handles\n");
+                return 3;
+            }
             break;
-        HANDLE waits[2] = { g.watch_stop, ov.hEvent };
-        if (WaitForMultipleObjects(2, waits, FALSE, INFINITE) != WAIT_OBJECT_0 + 1) break;
-        if (!GetOverlappedResult(dir, &ov, &got, FALSE)) break;
+        }
+        if (!GetOverlappedResult(dir, &io->ov, &got, FALSE)) break;   /* 已完成但查询失败 */
 
         bool hit = (got == 0);   /* 0 = 内核缓冲被塞爆，内容不可信：当成"有变化" */
-        BYTE *p = buffer;
-        BYTE *end = buffer + got;
+        BYTE *p = io->buffer;
+        BYTE *end = io->buffer + got;
         while (!hit && p < end) {
             const FILE_NOTIFY_INFORMATION *info = (const FILE_NOTIFY_INFORMATION *)p;
             if (cfg_is_config_name(info->FileName, info->FileNameLength)) hit = true;
@@ -1568,8 +1607,9 @@ static DWORD WINAPI cfg_watch_proc(LPVOID param) {
         if (w) PostMessageW(w, WM_NULL, 0, 0);
     }
 
-    CloseHandle(ov.hEvent);
+    CloseHandle(io->ov.hEvent);
     CloseHandle(dir);
+    free(io);
     return 0;
 }
 
@@ -1588,13 +1628,24 @@ static void cfg_watch_start(void) {
 }
 
 static void cfg_watch_stop(void) {
+    /* 先断开窗口回指：停止过程中即使还有一次在途的 PostMessageW，也只会落在窗口仍存活
+     * 的时段（main 已在 cui_app_destroy 之前调用 cim_config_shutdown）。 */
+    g.wake = NULL;
     if (g.watch_stop) SetEvent(g.watch_stop);
+    bool joined = true;
     if (g.watch_thread) {
-        WaitForSingleObject(g.watch_thread, 1000);
-        CloseHandle(g.watch_thread);
-        g.watch_thread = NULL;
+        DWORD wr = WaitForSingleObject(g.watch_thread, 1000);
+        if (wr == WAIT_OBJECT_0) {
+            CloseHandle(g.watch_thread);
+            g.watch_thread = NULL;
+        } else {
+            /* 等待超时：线程仍可能访问停止事件，不能关闭它；线程句柄也保留不关，
+             * 避免后续重复停止时丢跟踪（进程退出时由系统回收）。 */
+            fprintf(stderr, "[config] directory watch thread did not exit in time\n");
+            joined = false;
+        }
     }
-    if (g.watch_stop) {
+    if (g.watch_stop && joined) {
         CloseHandle(g.watch_stop);
         g.watch_stop = NULL;
     }
@@ -1760,6 +1811,8 @@ bool cim_config_load(void) {
 }
 
 void cim_config_shutdown(void) {
+    /* 先停监听线程：关窗/退出期间不再让后台线程看盘、PostMessageW 或触碰共享状态 */
+    cfg_watch_stop();
     /* 退出前补一次：用户可能"搜完立刻关窗"，那一帧的 tick 还没跑到，历史会丢。
      * 正常情况这里什么都不写。 */
     if (g.ready && g.history
@@ -1775,7 +1828,6 @@ void cim_config_shutdown(void) {
     }
     if (g.ready && g.dirty) cfg_commit_shared();
     if (g.ready && g.sdirty) cfg_commit_state();
-    cfg_watch_stop();
     if (g.history) cui_logview_history_destroy(g.history);
     g.history = NULL;
 }

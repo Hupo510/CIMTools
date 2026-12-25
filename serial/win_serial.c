@@ -11,6 +11,9 @@ static DWORD win_serial__read_modem_status(win_serial_handle serial);
 /** @brief 取消指定的重叠 I/O 请求。 */
 /** @brief 通过 Windows 取消接口终止指定的重叠 I/O。 */
 static BOOL win_serial__cancel_overlapped_io(win_serial_handle serial, LPOVERLAPPED overlapped);
+/** @brief 取消重叠 I/O 并有界等待其真正收尾（返回 FALSE 表示超时后仍被内核引用）。 */
+static BOOL win_serial__cancel_and_reap(win_serial_handle serial, LPOVERLAPPED overlapped,
+                                        DWORD *transferred, DWORD wait_ms);
 
 // 串口添加前缀
 /** @brief 将 COMn 转换为 Windows 设备路径 \\.\\COMn。 */
@@ -36,9 +39,18 @@ win_serial_handle win_serial_open(LPCSTR port_name, DWORD baud_rate, win_serial_
     char file_name[16];
     char *lp_port = win_serial__port_with_prefix(file_name, port_name);
     if (lp_port == NULL)
+    {
+        SetLastError(ERROR_INVALID_PARAMETER);
         return NULL;
+    }
     win_serial_handle serial = (win_serial_handle)malloc(sizeof(win_serial));
+    if (serial == NULL)
+    {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return NULL;
+    }
     memset(serial, 0, sizeof(win_serial));
+    serial->port_handle = INVALID_HANDLE_VALUE;
     serial->port_handle = CreateFileA(lp_port,
                                       GENERIC_READ | GENERIC_WRITE,
                                       0, 0,
@@ -58,8 +70,14 @@ win_serial_handle win_serial_open(LPCSTR port_name, DWORD baud_rate, win_serial_
     memset(&serial->write_overlapped, 0, sizeof(OVERLAPPED));
     memset(&serial->wait_overlapped, 0, sizeof(OVERLAPPED));
     serial->read_overlapped.hEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
+    if (!serial->read_overlapped.hEvent)
+        goto error;
     serial->write_overlapped.hEvent = CreateEventA(NULL, FALSE, FALSE, NULL);
+    if (!serial->write_overlapped.hEvent)
+        goto error;
     serial->wait_overlapped.hEvent = CreateEventA(NULL, TRUE, FALSE, NULL);
+    if (!serial->wait_overlapped.hEvent)
+        goto error;
     if (!SetupComm(serial->port_handle, 4096, 4096)) // 设置4K的缓存
         goto error;
     if (!GetCommTimeouts(serial->port_handle, &serial->original_timeouts)) // 保持原始的超时配置
@@ -74,30 +92,57 @@ win_serial_handle win_serial_open(LPCSTR port_name, DWORD baud_rate, win_serial_
         goto error;
     return serial;
 error:
-    if (serial->port_handle != INVALID_HANDLE_VALUE)
     {
-        CloseHandle(serial->port_handle);
-        serial->port_handle = INVALID_HANDLE_VALUE;
+        /* 保存失败原因：清理用的 CloseHandle 会把 GetLastError 改写掉 */
+        DWORD saved = GetLastError();
+        if (serial->wait_overlapped.hEvent != NULL)
+            CloseHandle(serial->wait_overlapped.hEvent);
+        if (serial->write_overlapped.hEvent != NULL)
+            CloseHandle(serial->write_overlapped.hEvent);
+        if (serial->read_overlapped.hEvent != NULL)
+            CloseHandle(serial->read_overlapped.hEvent);
+        if (serial->port_handle != INVALID_HANDLE_VALUE)
+            CloseHandle(serial->port_handle);
+        free(serial);
+        SetLastError(saved == ERROR_SUCCESS ? ERROR_GEN_FAILURE : saved);
     }
-    free(serial);
     return NULL;
 }
 
 // 关闭串口
 BOOL win_serial_close(win_serial_handle serial)
 {
-    if ((serial == NULL) || (serial->port_handle == INVALID_HANDLE_VALUE))
+    if (serial == NULL)
         return FALSE;
-    SetCommTimeouts(serial->port_handle, &serial->original_timeouts);
-    win_serial_cancel_read(serial);
-    win_serial_cancel_write(serial);
-    win_serial_cancel_wait(serial);
-    CloseHandle(serial->read_overlapped.hEvent);
-    CloseHandle(serial->write_overlapped.hEvent);
-    CloseHandle(serial->wait_overlapped.hEvent);
-    CloseHandle(serial->port_handle);
-    serial->port_handle = INVALID_HANDLE_VALUE;
-    return TRUE;
+    BOOL closed = FALSE;
+    if (serial->port_handle != INVALID_HANDLE_VALUE)
+    {
+        SetCommTimeouts(serial->port_handle, &serial->original_timeouts);
+        win_serial_cancel_read(serial);
+        win_serial_cancel_write(serial);
+        win_serial_cancel_wait(serial);
+        CloseHandle(serial->port_handle);
+        serial->port_handle = INVALID_HANDLE_VALUE;
+        closed = TRUE;
+    }
+    /* 被标记 abandoned 的重叠操作仍可能被内核引用：不能关闭它的事件（也不能释放对象），
+     * 否则驱动完成时可能写已释放/复用的句柄与内存。正常情况下三个事件在释放阶段成对关闭。 */
+    if (serial->read_overlapped.hEvent != NULL && !serial->read_abandoned)
+    {
+        CloseHandle(serial->read_overlapped.hEvent);
+        serial->read_overlapped.hEvent = NULL;
+    }
+    if (serial->write_overlapped.hEvent != NULL)
+    {
+        CloseHandle(serial->write_overlapped.hEvent);
+        serial->write_overlapped.hEvent = NULL;
+    }
+    if (serial->wait_overlapped.hEvent != NULL && !serial->wait_abandoned)
+    {
+        CloseHandle(serial->wait_overlapped.hEvent);
+        serial->wait_overlapped.hEvent = NULL;
+    }
+    return closed;
 }
 
 // 销毁串口
@@ -106,6 +151,10 @@ BOOL win_serial_destroy(win_serial_handle serial)
     if (serial == NULL)
         return FALSE;
     win_serial_close(serial); // 确保关闭
+    /* 极端情况下驱动没有按时完成取消：该对象仍被内核引用，故意不 free，
+     * 避免释放后使用；正常路径（两标志都为 FALSE）照常释放。 */
+    if (serial->read_abandoned || serial->wait_abandoned)
+        return TRUE;
     free(serial);
     return TRUE;
 }
@@ -138,6 +187,12 @@ BOOL win_serial_wait_rx(win_serial_handle serial, HANDLE kick, DWORD timeout)
 {
     if ((serial == NULL) || (serial->port_handle == INVALID_HANDLE_VALUE))
         return FALSE;
+    if (serial->wait_abandoned)
+    {
+        /* 上一次取消没能按时收尾，该 OVERLAPPED 仍被内核占用：不能再次发起 WaitCommEvent */
+        serial->last_error = ERROR_IO_DEVICE;
+        return FALSE;
+    }
     serial->last_error = ERROR_SUCCESS;
     serial->wait_mask = 0;
     ResetEvent(serial->wait_overlapped.hEvent);
@@ -155,11 +210,17 @@ BOOL win_serial_wait_rx(win_serial_handle serial, HANDLE kick, DWORD timeout)
                                                timeout == 0 ? INFINITE : timeout);
     if (wait_result != WAIT_OBJECT_0)
     {
-        // 超时 / 被宿主叫醒 / 等待出错：撤销这次等待并等它真正结束，否则下一次
-        // WaitCommEvent 会复用同一个还没收尾的 OVERLAPPED。
-        CancelIoEx(serial->port_handle, &serial->wait_overlapped);
+        /* 超时 / 被宿主叫醒 / 等待出错：撤销这次等待并有界等待它真正结束（不能用无上限的
+         * GetOverlappedResult(TRUE)，否则驱动不及时响应取消会把收包线程/关闭流程永远卡住）。
+         * 超时仍没收尾就标记 abandoned：绝不再复用这个 OVERLAPPED，也不再释放它。 */
         DWORD transferred = 0;
-        GetOverlappedResult(serial->port_handle, &serial->wait_overlapped, &transferred, TRUE);
+        if (!win_serial__cancel_and_reap(serial, &serial->wait_overlapped, &transferred,
+                                         WIN_SERIAL_CANCEL_WAIT_MS))
+        {
+            serial->wait_abandoned = TRUE;
+            serial->last_error = ERROR_IO_DEVICE;
+            return FALSE;
+        }
         serial->last_error = wait_result == WAIT_TIMEOUT ? WAIT_TIMEOUT : ERROR_OPERATION_ABORTED;
         return FALSE;
     }
@@ -201,6 +262,12 @@ LPVOID win_serial_read(win_serial_handle serial, LPVOID caller_buffer, DWORD siz
 {
     if ((serial == NULL) || (serial->port_handle == INVALID_HANDLE_VALUE) || size == 0)
         return NULL;
+    if (serial->read_abandoned)
+    {
+        /* 上一次取消没能按时收尾，read_overlapped 仍被内核引用：不能再次发起 ReadFile */
+        serial->last_error = ERROR_IO_DEVICE;
+        return NULL;
+    }
     serial->last_error = ERROR_SUCCESS;
     DWORD errors = 0, available = 0, transferred = 0;
     COMSTAT comstat = {0};
@@ -227,16 +294,34 @@ LPVOID win_serial_read(win_serial_handle serial, LPVOID caller_buffer, DWORD siz
         if (serial->last_error != ERROR_SUCCESS && serial->last_error != ERROR_IO_PENDING)
             goto fail;
     }
-    /* 使用事件等待重叠读取完成；有限超时到期后取消请求并保留已完成字节数。 */
+    /* 使用事件等待重叠读取完成；有限超时到期后取消请求并保留已完成字节数。
+     * 取消后的收尾改为有界等待（见 win_serial__cancel_and_reap）：超时仍没收尾就
+     * 标记 read_abandoned，既不复用也不释放这个 OVERLAPPED。 */
     DWORD wait_result = WaitForSingleObject(serial->read_overlapped.hEvent, timeout == 0 ? INFINITE : timeout);
-    if (wait_result == WAIT_TIMEOUT)
+    if (wait_result != WAIT_OBJECT_0)
     {
-        /* 取消指定文件句柄上的当前读取，随后查询实际完成的字节数。 */
-        CancelIoEx(serial->port_handle, &serial->read_overlapped);
-        GetOverlappedResult(serial->port_handle, &serial->read_overlapped, &transferred, TRUE);
-        serial->last_error = WAIT_TIMEOUT;
+        DWORD saved_wait_error = GetLastError();
+        if (!win_serial__cancel_and_reap(serial, &serial->read_overlapped, &transferred,
+                                         WIN_SERIAL_CANCEL_WAIT_MS))
+        {
+            serial->read_abandoned = TRUE;
+            serial->last_error = ERROR_IO_DEVICE;
+            if (read_length != NULL)
+                *read_length = 0;
+            goto fail;
+        }
+        if (wait_result == WAIT_TIMEOUT)
+        {
+            serial->last_error = WAIT_TIMEOUT;
+        }
+        else
+        {
+            serial->last_error = wait_result == WAIT_FAILED ? saved_wait_error : ERROR_OPERATION_ABORTED;
+            if (serial->last_error != ERROR_OPERATION_ABORTED)
+                goto fail;
+        }
     }
-    else if (wait_result != WAIT_OBJECT_0 || !GetOverlappedResult(serial->port_handle, &serial->read_overlapped, &transferred, FALSE))
+    else if (!GetOverlappedResult(serial->port_handle, &serial->read_overlapped, &transferred, FALSE))
     {
         serial->last_error = GetLastError();
         if (serial->last_error != ERROR_OPERATION_ABORTED)
@@ -598,6 +683,48 @@ static BOOL win_serial__cancel_overlapped_io(win_serial_handle serial, LPOVERLAP
     if ((serial == NULL) || (serial->port_handle == INVALID_HANDLE_VALUE))
         return FALSE;
     return CancelIoEx(serial->port_handle, overlapped);
+}
+
+/* 取消指定 OVERLAPPED 的重叠操作，并等待它真正结束：
+ *   - 返回 TRUE：操作已结束（成功、被取消或出错都算结束），*transferred 写完成字节数；
+ *   - 返回 FALSE：等待超过 wait_ms 仍未完成，该 OVERLAPPED 仍被内核引用（不可复用/释放）。
+ * 不用 GetOverlappedResult(..., TRUE) 是因为驱动/过滤驱动若迟迟不响应取消，会让调用线程
+ * 永久阻塞（进而拖死收包线程和关闭串口流程）；这里改成短切片轮询 + 有界总超时。 */
+static BOOL win_serial__cancel_and_reap(win_serial_handle serial, LPOVERLAPPED overlapped,
+                                        DWORD *transferred, DWORD wait_ms)
+{
+    if ((serial == NULL) || (serial->port_handle == INVALID_HANDLE_VALUE) || overlapped == NULL)
+        return FALSE;
+    CancelIoEx(serial->port_handle, overlapped);
+    ULONGLONG deadline = GetTickCount64() + wait_ms;
+    for (;;)
+    {
+        DWORD got = 0;
+        if (GetOverlappedResult(serial->port_handle, overlapped, &got, FALSE))
+        {
+            if (transferred != NULL)
+                *transferred = got;
+            return TRUE;
+        }
+        DWORD err = GetLastError();
+        if (err != ERROR_IO_INCOMPLETE)
+        {
+            if (transferred != NULL)
+                *transferred = got;
+            return TRUE;
+        }
+        ULONGLONG now = GetTickCount64();
+        if (now >= deadline)
+        {
+            if (transferred != NULL)
+                *transferred = got;
+            return FALSE;
+        }
+        DWORD slice = (DWORD)(deadline - now);
+        if (slice > 15)
+            slice = 15;
+        WaitForSingleObject(overlapped->hEvent, slice);
+    }
 }
 
 /** @brief 读取 Windows 调制解调器状态位。 */

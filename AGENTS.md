@@ -127,8 +127,8 @@ main()
   -> term_page_destroy()
   -> uartview_page_destroy()
   -> logview_page_destroy()
-  -> cui_app_destroy()
-  -> cim_config_shutdown()       停监听线程、释放共享历史对象
+  -> cim_config_shutdown()       先停监听线程（CancelIoEx+回收+join）并释放共享历史对象
+  -> cui_app_destroy()           后销毁窗口/渲染后端，避免监听线程再向已销毁 HWND 发消息
 ```
 
 `main.c` 只负责壳层。新增页面时需要同步：
@@ -604,6 +604,28 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   `COMMTIMEOUTS` 的 `ReadTotalTimeout` 会给每批数据平白加 100 ms 延迟。
 - 接收线程的硬错误（拔线、句柄失效）必须退一步 `Sleep(10)` 再重试：等
   `EV_RXCHAR` 会立刻失败，不退就是 100% CPU 的死循环（设备监视器随后收尾）。
+- **`win_serial_open()` 失败分支必须释放已建的 3 个重叠事件**（`read/write/wait_overlapped.hEvent`）：
+  `malloc` 与三次 `CreateEventA` 都要判空，`error:` 里保存 `GetLastError()` 后依次关闭非空事件、
+  关闭已打开的 `port_handle` 再 `free`（此前只关串口句柄，配置失败一次漏 3 个事件）。
+- **取消重叠 I/O 不能用无上限的 `GetOverlappedResult(..., TRUE)`**：`win_serial.c` 的
+  `win_serial__cancel_and_reap()` 在 `CancelIoEx` 后以短切片轮询 + 有界总超时
+  （`WIN_SERIAL_CANCEL_WAIT_MS=300ms`）确认操作收尾；超时仍没收尾就把对应 `wait_abandoned` /
+  `read_abandoned` 置位，之后 `win_serial_wait_rx/read` 直接返回 `ERROR_IO_DEVICE`
+  （收包线程据此退出），`win_serial_close/destroy` **不关闭被 abandon 的事件、也不 free 该
+  `win_serial` 对象**（内核可能仍引用其 OVERLAPPED，防释放后使用）。`win_serial_close` 可重入
+  （第二次调用时句柄已置 NULL/`INVALID_HANDLE_VALUE`）。
+- **reader 线程生命周期（`uv_port_stop_serial` / `uv_port_reap_reader` / `uv_port_stop_step`）**：
+  停止时 `stop_reader=1` + `SetEvent(wake_evt)` + `win_serial_cancel_wait/read`，再
+  `WaitForSingleObject(reader, 2000)`；**返回 true 才能销毁 `serial`/`rawlog`/复位 `stop_reader`**。
+  等待超时返回 false：保持 `serial`/`rawlog`/`wake_evt`/`rx`/`rx_lock`/`uv_port` 全部原样
+  （`reader_pending_stop=true`，`stop_reader` 保持 1），由 `uartview_page_tick` 每帧调
+  `uv_port_stop_step` 用 `WaitForSingleObject(reader, 0)` 轮询，线程退出后再补完清理：
+  `stop_deferred_full`（`uv_port_stop` 挂起，补完关虚拟机/视图/rules/log、`uv_tab_sync`、
+  `active_slot` 归主页）、`stop_deferred_power_off`（补"已临时关闭"公告）、`wait_insert`
+  （拔线重插态再 `uv_wait_resume_scan` 自动重连）。`uv_port_open_serial` 在
+  `reader_pending_stop` 为真时必须返回 false（不能把仍被旧线程用的 serial 当已打开，也不能重开）。
+  `uartview_page_destroy` 若发现某槽线程仍未退出：不销毁该槽资源也**不 free 整个 `uv_page`**
+  （进程即将退出，故意留给系统回收，避免释放后使用）。
 - **数据面与显示面必须分离（硬性要求）**：接收线程拿到字节后先写原始日志
   （`rawlog_write`，目录由 `uv_raw_open` 经 `serial_log_dir_resolve_w` 解析：默认 `%LOCALAPPDATA%\CIMTools\logs\`，
   若配置了 `uart.log_dir` 则用自定义目录），再进 1 MB 环形
@@ -1717,6 +1739,14 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   `config.json`（`state.json` / `.tmp` / `.lock` 一律不理，否则自己写状态会把自己
   叫醒）；命中就置标志并 `PostMessage(hwnd, WM_NULL)` 把睡在消息循环里的主循环
   叫醒。窗口句柄由 `cim_config_attach_window()` 在 `cui_app_create()` 之后交给它。
+- **监听线程停止必须取消并回收挂起的重叠 I/O**：`cfg_watch_proc` 的 `OVERLAPPED`/缓冲区
+  堆分配（`cfg_watch_io`），循环退出时若还在 `ReadDirectoryChangesW` 等待中，先
+  `CancelIoEx` + `cfg_reap_overlapped()` 有界等待其收尾（500ms 轮询），再关事件与目录句柄；
+  超时则故意保留 `io`/事件/目录句柄（防内核随后写已释放内存）。`cfg_watch_stop` 先清
+  `g.wake`，`WaitForSingleObject(watch_thread, 1000)` **必须检查是否 `WAIT_OBJECT_0`**：
+  超时时不能关线程仍可能访问的 `g.watch_stop` 事件（线程句柄也保留不关）。
+  `cim_config_shutdown()` 先 `cfg_watch_stop()` 再落盘/释放历史；`main()` 退出顺序是
+  **先 `cim_config_shutdown()` 后 `cui_app_destroy()`**（监听线程可能 PostMessage 到主窗口）。
 - 主循环在 `draw()` 的**最前面**调 `cim_config_tick()`（早于任何绘制，本帧就用
   最新值）。它按顺序做三件事：补写上一帧没写成的（两份都补）→ 把组件侧的新查找
   历史落盘 → 盘上内容哈希与"自己上次写下的字节"不同就整份吸收，并返回

@@ -49,6 +49,9 @@ typedef struct win_serial
      * 时写入，必须活到操作结束，所以放在对象里而不是栈上。 */
     OVERLAPPED wait_overlapped;
     DWORD wait_mask;
+    /* 取消等待超时后仍可能被内核引用的重叠操作标记：对应 OVERLAPPED 不可再复用，
+     * 其事件不可关闭、整个 win_serial 对象也不可释放（见 win_serial_close/destroy）。 */
+    BOOL wait_abandoned, read_abandoned;
 } win_serial;
 
 /** @brief 串口默认超时配置。 */
@@ -60,6 +63,10 @@ typedef struct win_serial_timeout
 typedef win_serial *win_serial_handle;
 
 #define SERIAL_DEFAULT_TIMEOUT (-1L)
+
+/* CancelIoEx 之后等待重叠操作真正收尾的上限（毫秒）。超过说明驱动/过滤驱动没有
+ * 及时完成取消；此时绝不能再复用或释放该 OVERLAPPED（见 win_serial_wait_rx / read）。 */
+#define WIN_SERIAL_CANCEL_WAIT_MS 300u
 
 /**
  * @brief 打开并初始化 Windows 串口，创建异步读写所需的事件对象。

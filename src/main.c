@@ -783,7 +783,9 @@ int main(void) {
     /* 所有 Lua 虚拟机（终端/串口/插件）都已销毁，再回收内嵌 Python 与工作线程。 */
     lex_python_shutdown();
     python_env_shutdown();
-    cui_app_destroy(s.app);
+    /* 先停配置目录监听（等待监听线程退出，期间它可能还会往主窗口 PostMessageW 叫醒），
+     * 再销毁窗口与渲染后端：顺序反了会把消息投给已销毁的 HWND。 */
     cim_config_shutdown();
+    cui_app_destroy(s.app);
     return 0;
 }

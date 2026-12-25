@@ -302,6 +302,13 @@ typedef struct uv_port {
     win_serial_handle serial;
     HANDLE reader;
     volatile LONG stop_reader;
+    /* 停止收尾：reader 线程未在超时内退出时，绝不能销毁它仍在读写的 serial / rawlog /
+     * wake_evt / rx_lock / rx / uv_port；保留一切资源并让 stop_reader 保持 1，由
+     * uartview_page_tick 里的 uv_port_stop_step 用 0 等待轮询，确认线程退出后再补完清理。 */
+    bool reader_pending_stop;        /* 已发停止信号，reader 线程尚未确认退出 */
+    bool stop_deferred_full;         /* uv_port_stop 因超时挂起：线程退出后补完关闭并置 used=false */
+    bool stop_deferred_announce;     /* 补完 uv_port_stop 时是否输出"已关闭"消息 */
+    bool stop_deferred_power_off;    /* 临时断电因超时挂起：线程退出后补公告与事件 */
     /* 收包线程"叫醒"事件：线程平时阻塞在"等数据"（EV_RXCHAR）上，清理/关闭时
      * 界面 SetEvent 一次就能把它叫回来，一个超时都不用等。自动复位事件，所以
      * 叫醒只生效一次；没人等的时候置上也不会丢，下次等待立刻返回。 */
@@ -626,7 +633,13 @@ void uv_rx_format(uv_port *a, const unsigned char *data, size_t len);
 void uv_log_text(uv_port *a, const char *text);
 void uv_logf(uv_port *a, const char *fmt, ...);
 DWORD WINAPI uv_reader_main(LPVOID user);
-void uv_port_stop_serial(uv_port *a);
+/* 停读线程与串口句柄（保留视图/参数/槽位）。返回 true = 已确认线程退出并收尾完毕；
+ * false = 等待超时，线程仍在运行，资源保持不动，稍后由 uv_port_reap_reader / tick 重试。 */
+bool uv_port_stop_serial(uv_port *a);
+/* 确认 reader 线程是否已退出并完成 serial / rawlog 收尾；wait_ms=0 只查询不阻塞（tick 用）。 */
+bool uv_port_reap_reader(uv_port *a, DWORD wait_ms);
+/* tick 用：处理因超时挂起的停止请求（线程退出后补完 uv_port_stop / 断电公告 / 重插恢复）。 */
+void uv_port_stop_step(cui_ctx *ui, uv_page *p, uv_port *a);
 void uv_sys_error_text(DWORD error, char *out, size_t cap);
 void uv_toast_open_failed(cui_ctx *ui, const uv_port *a, const char *line, DWORD error);
 bool uv_raw_open(uv_port *a);

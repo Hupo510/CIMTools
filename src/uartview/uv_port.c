@@ -51,6 +51,10 @@ uv_port *uv_slot_alloc(uv_page *p) {
         a->serial = NULL;
         a->reader = NULL;
         a->stop_reader = 0;
+        a->reader_pending_stop = false;
+        a->stop_deferred_full = false;
+        a->stop_deferred_announce = false;
+        a->stop_deferred_power_off = false;
         if (!a->wake_evt) a->wake_evt = CreateEventW(NULL, FALSE, FALSE, NULL);
         InterlockedExchange(&a->raw_reset, 0);
         InterlockedExchange(&a->raw_reset_ack, 0);
@@ -210,6 +214,9 @@ DWORD WINAPI uv_reader_main(LPVOID user) {
          * 否则每批数据会多背 100 ms 的延迟（COMMTIMEOUTS 的 ReadTotalTimeout）。 */
         if (!win_serial_wait_rx(a->serial, a->wake_evt, UV_READ_WAIT_MS)) {
             DWORD err = win_serial_get_last_error(a->serial);
+            /* 驱动未按时完成取消（OVERLAPPED 已被标记 abandoned，不可再复用）：
+             * 收包线程退出，交给串口关闭流程收尾，避免原地空转或踩已失效句柄。 */
+            if (err == ERROR_IO_DEVICE) break;
             /* 超时 / 被取消是正常空返回，直接再来一轮。真正的硬错误（拔线、
              * 句柄失效）下等待会立刻失败，不退一步这里就成了 100% CPU 的死循环
              * ——退 10 ms，等设备监视器把这一路收掉。 */
@@ -221,7 +228,10 @@ DWORD WINAPI uv_reader_main(LPVOID user) {
         if (!available) continue;
         DWORD want = UV_MIN(available, (DWORD)sizeof chunk);
         DWORD got = 0;
-        if (!win_serial_read(a->serial, chunk, want, &got, 50) || !got) continue;
+        if (!win_serial_read(a->serial, chunk, want, &got, 50) || !got) {
+            if (win_serial_get_last_error(a->serial) == ERROR_IO_DEVICE) break;
+            continue;
+        }
         /* 先落盘、再进显示环：哪怕后面环溢出、视图队列满、界面一帧都没画，
          * 这一块也已经进了文件。落盘的顺序是"读线程 -> 64 KB 缓冲 -> 文件"，
          * 全程不碰 UI 的任何锁。 */
@@ -264,17 +274,25 @@ DWORD WINAPI uv_reader_main(LPVOID user) {
     return 0;
 }
 
-/* 只停线程与句柄，保留视图和参数（状态栏里换设备时用）。 */
-void uv_port_stop_serial(uv_port *a) {
-    if (!a->serial && !a->reader) { rawlog_close(&a->raw, true); return; }
-    InterlockedExchange(&a->stop_reader, 1);
-    if (a->wake_evt) SetEvent(a->wake_evt);   /* 线程可能正阻塞在"等数据"上 */
-    if (a->serial) win_serial_cancel_read(a->serial);
+/* 收尾等待 reader 线程退出的上限（毫秒）。发完停止信号后线程通常几毫秒内退出；
+ * 2 秒尚未退出说明它卡在取消等待或慢盘写文件里，此时必须保持资源不动、延迟收尾。 */
+#define UV_STOP_JOIN_MS 2000u
+
+/* 确认 reader 线程已退出，然后销毁 serial / 关闭 rawlog 并复位换文件请求。
+ * wait_ms == 0 只查询不阻塞（tick 用）。返回 false 时线程仍在运行：此时**没有改动
+ * 任何它可能访问的对象**（serial / rawlog / wake_evt / rx_lock / rx），可稍后重试。 */
+bool uv_port_reap_reader(uv_port *a, DWORD wait_ms) {
+    if (!a) return true;
     if (a->reader) {
-        WaitForSingleObject(a->reader, 2000);
+        DWORD w = WaitForSingleObject(a->reader, wait_ms);
+        if (w != WAIT_OBJECT_0) {
+            a->reader_pending_stop = true;
+            return false;
+        }
         CloseHandle(a->reader);
         a->reader = NULL;
     }
+    a->reader_pending_stop = false;
     if (a->serial) {
         win_serial_destroy(a->serial);
         a->serial = NULL;
@@ -301,6 +319,25 @@ void uv_port_stop_serial(uv_port *a) {
         }
         a->save_move_pending = false;
     }
+    return true;
+}
+
+/* 只停线程与句柄，保留视图和参数（状态栏里换设备/拔线/断电时用）。
+ * 返回 false：等待超时后线程尚未退出，所有资源保持原样，调用方必须放弃“已关闭”的假设。 */
+bool uv_port_stop_serial(uv_port *a) {
+    if (!a) return true;
+    if (!a->serial && !a->reader) {
+        a->reader_pending_stop = false;
+        rawlog_close(&a->raw, true);
+        return true;
+    }
+    InterlockedExchange(&a->stop_reader, 1);
+    if (a->wake_evt) SetEvent(a->wake_evt);   /* 线程可能正阻塞在"等数据"上 */
+    if (a->serial) {
+        win_serial_cancel_wait(a->serial);    /* 正在 WaitCommEvent 里等数据 */
+        win_serial_cancel_read(a->serial);
+    }
+    return uv_port_reap_reader(a, UV_STOP_JOIN_MS);
 }
 
 /* 系统错误的可读文本：FormatMessage 给的是本地化句子，末尾带换行，这里去掉，
@@ -597,6 +634,9 @@ void uv_clear_step(cui_ctx *ui, uv_page *p, uv_port *a) {
 }
 
 bool uv_port_open_serial(cui_ctx *ui, uv_page *p, uv_port *a) {
+    /* 上一轮关闭还在等 reader 线程退出：serial 仍被旧线程使用，绝不能当“已打开”直接返回，
+     * 也不能在同一对象上重开（否则两个读线程共享同一份 serial/raw）。等 tick 收尾后再试。 */
+    if (a->reader_pending_stop) return false;
     if (a->serial) return true;
     char line[64];
     uv_format_line(&a->baud, a->data_bits_index, a->stop_bits_index, a->parity_index,
@@ -685,7 +725,12 @@ void uv_port_toggle_power(cui_ctx *ui, uv_page *p, uv_port *a, bool on) {
         uv_msg_at(p, a->slot, "已重新打开 %s @ %s", a->name, line);
         return;
     }
-    uv_port_stop_serial(a);
+    if (!uv_port_stop_serial(a)) {
+        /* 线程未在超时内退出：先不动它的 serial/rawlog，等 tick 确认退出后再补公告 */
+        a->stop_deferred_power_off = true;
+        uv_msg_at(p, a->slot, "正在关闭 %s，等待接收线程退出…", a->name);
+        return;
+    }
     uv_msg_at(p, a->slot, "已临时关闭 %s", a->name);
     uv_evt(a, UV_LVL_INFO, UV_CAT_PORT, "临时关闭 %s（句柄已释放，面板与日志保留）", a->name);
 }
@@ -743,9 +788,8 @@ void uv_port_drain(uv_port *a) {
     if (a->pending_len >= UV_LOG_FLUSH_BYTES || tick >= a->next_log_flush) uv_flush_log(a);
 }
 
-/* 关掉一路串口：线程、句柄、视图、临时文件全部收干净。 */
-void uv_port_stop(uv_page *p, uv_port *a, bool announce) {
-    uv_port_stop_serial(a);
+/* 确认 reader 线程已退出后的整路收尾（关虚拟机、日志视图、规则、临时文件并释放槽位）。 */
+static void uv_port_stop_finish(uv_page *p, uv_port *a, bool announce) {
     /* 这一路没了，它的脚本虚拟机也一起收掉：协程、订阅、缓存都随它走。
      * 临时关闭（uv_port_stop_serial，比如拔线重连）**不关**虚拟机——脚本常驻，
      * 重连后接着收发，这是"每个串口一个虚拟机"该有的寿命。
@@ -779,7 +823,47 @@ void uv_port_stop(uv_page *p, uv_port *a, bool announce) {
     if (announce) uv_msg(p, "已关闭 %s", a->name);
     else if (p->msg_slot == a->slot) p->msg_slot = -1;   /* 槽位会被下一路复用，别把旧消息带过去 */
     uv_wait_cancel(a);
+    a->stop_deferred_full = false;
+    a->stop_deferred_announce = false;
+    a->stop_deferred_power_off = false;
     a->used = false;
+}
+
+/* 关掉一路串口：线程、句柄、视图、临时文件全部收干净。
+ * 若 reader 线程没在超时内退出：不能销毁它仍在使用的 serial / rawlog / wake_evt / 视图 /
+ * 槽位；把完整收尾挂起（保留 used=true，槽位不会被复用），由 tick 的 uv_port_stop_step
+ * 在确认线程退出后补完。 */
+void uv_port_stop(uv_page *p, uv_port *a, bool announce) {
+    if (!uv_port_stop_serial(a)) {
+        a->stop_deferred_full = true;
+        a->stop_deferred_announce = announce;
+        return;
+    }
+    uv_port_stop_finish(p, a, announce);
+}
+
+/* 每帧（tick）推进：处理因等待超时而挂起的停止请求。线程退出前只询问不阻塞，
+ * 不动任何它可能访问的资源，并预约下一帧继续看。 */
+void uv_port_stop_step(cui_ctx *ui, uv_page *p, uv_port *a) {
+    if (!a || !a->reader_pending_stop) return;
+    if (!uv_port_reap_reader(a, 0)) {
+        if (ui) cui_request_wakeup(ui, .03f);
+        return;
+    }
+    /* reader 线程已确认退出，现在补完挂起的收尾是安全的 */
+    if (a->stop_deferred_full) {
+        bool ann = a->stop_deferred_announce;
+        bool was_active = (p->active_slot == a->slot);
+        uv_port_stop_finish(p, a, ann);
+        uv_tab_sync(p);   /* 槽位真正释放了，标签条同步摘掉 */
+        if (was_active) p->active_slot = -1;   /* 原先选中的页已关：回到主页，避免指着空闲槽位 */
+    } else if (a->stop_deferred_power_off) {
+        a->stop_deferred_power_off = false;
+        uv_msg_at(p, a->slot, "已临时关闭 %s", a->name);
+        uv_evt(a, UV_LVL_INFO, UV_CAT_PORT, "临时关闭 %s（句柄已释放，面板与日志保留）", a->name);
+    }
+    /* 拔线后等待重插的那一路：线程已退出，若设备现在就在，再按等待表尝试自动重连 */
+    if (a->used && a->wait_insert) uv_wait_resume_scan(ui, p);
 }
 
 /* 状态栏里的设备下拉选了另一个口：用同样的参数换设备，失败就把原来的开回来。 */
@@ -788,7 +872,10 @@ bool uv_switch_port(cui_ctx *ui, uv_page *p, uv_port *a, const char *name) {
 
     char old[UV_PORT_NAME_CAP];
     snprintf(old, sizeof old, "%s", a->name);
-    uv_port_stop_serial(a);
+    if (!uv_port_stop_serial(a)) {
+        uv_msg_at(p, a->slot, "%s 的接收线程尚未退出，暂时无法切换设备，请稍后重试", old);
+        return false;
+    }
     uv_wait_cancel(a);              /* 用户主动换成别的口：不再等原来那台回来 */
 
     snprintf(a->name, sizeof a->name, "%s", name);

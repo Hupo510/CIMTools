@@ -156,6 +156,8 @@ void uartview_page_tick(cui_ctx *ui, uv_page *p) {
         uv_port *a = &p->slots[i];
         /* 另存为的旧文件移动不依赖该标签是否还开着/可见，每帧推进直到落地 */
         uv_raw_save_move_step(ui, p, a);
+        /* 之前因 reader 线程超时未退出而挂起的停止请求：每帧看一次，线程退出后补完收尾 */
+        uv_port_stop_step(ui, p, a);
         if (!a->used) continue;
         /* 清理请求：换文件/清视图都要在这里做（帧首、绘制之前），不阻塞界面 */
         uv_clear_step(ui, p, a);
@@ -390,9 +392,18 @@ void uartview_page_destroy(uv_page *p) {
     p->wake_user = NULL;
     /* 这一位只用来改 uv_port_stop 里那句日志的措辞（程序退出 / 串口已关闭）。 */
     p->exiting = true;
+    bool any_unjoined = false;
     for (int i = 0; i < UV_MAX_PORTS; i++) {
         uv_port *a = &p->slots[i];
-        if (a->used) uv_port_stop(p, a, false);
+        if (a->used || a->reader || a->serial || a->reader_pending_stop)
+            uv_port_stop(p, a, false);
+        if (a->reader_pending_stop || a->reader || a->serial) {
+            /* reader 线程超时仍未退出：绝不能销毁它还在用的 rx_lock / wake_evt / rx / raw /
+             * 槽位内存（也不能 free 整页）。程序马上就要退出，故意保留这页内存由系统回收，
+             * 线程随进程终止，避免释放后使用。 */
+            any_unjoined = true;
+            continue;
+        }
         if (a->rx_lock_ready) DeleteCriticalSection(&a->rx_lock);
         if (a->wake_evt) CloseHandle(a->wake_evt);
         free(a->pending);
@@ -403,6 +414,10 @@ void uartview_page_destroy(uv_page *p) {
     win_serial_list_ports_free(p->ports);
     /* 各槽位的视图已在 uv_port_stop 里摘掉标注会话；这里再兜一次底 */
     annot_session_detach(&p->annot);
+    if (any_unjoined) {
+        fprintf(stderr, "[uartview] reader thread did not stop in time; keeping page memory alive\n");
+        return;   /* 有线程仍在用页面内的资源：整页不释放 */
+    }
     free(p);
 }
 
