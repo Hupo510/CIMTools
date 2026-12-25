@@ -231,7 +231,8 @@ void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
     }
 
     /* 落盘与显示的字节数合在 `文件:` 一格；左键在资源管理器中定位该文件，
-     * 右键弹出「复制日志文件路径」（带双引号）与「日志文件另存为」。 */
+     * 右键弹出「在文件资源管理器中显示」「复制日志文件路径」（带双引号）与
+     * 「日志文件另存为」。 */
     {
         long long raw_failed = (long long)a->raw.failed;
         char pair[64], base_tip[1024];
@@ -262,7 +263,9 @@ void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
             snprintf(base_tip, sizeof base_tip, "本次没有收到数据，未生成原始日志文件");
         }
         snprintf(p->stat[3], sizeof p->stat[3],
-                 "%s\n左键在资源管理器中显示\n右键：复制日志文件路径 / 日志文件另存为", base_tip);
+                 "%s\n左键在资源管理器中显示\n"
+                 "右键：在文件资源管理器中显示 / 复制日志文件路径 / 日志文件另存为",
+                 base_tip);
 
         if (cui_status_bar_item(ui, p->stat[6], .tone = ftone, .tooltip = p->stat[3]))
             uv_reveal_path(a->raw.path_w);
@@ -284,6 +287,10 @@ void uv_status_config(cui_ctx *ui, uv_page *p, uv_port *a) {
                                                 : INVALID_FILE_ATTRIBUTES;
             bool has_file = fa != INVALID_FILE_ATTRIBUTES && !(fa & FILE_ATTRIBUTE_DIRECTORY);
 
+            if (cui_menu_item(ui, "在文件资源管理器中显示", .icon = CUI_CODICON_FOLDER,
+                              .disabled = !has_file)) {
+                uv_reveal_path(fm->raw.path_w);
+            }
             if (cui_menu_item(ui, "复制日志文件路径", .icon = CUI_CODICON_COPY,
                               .disabled = !has_file)) {
                 char u8[3200], quoted[3212];
