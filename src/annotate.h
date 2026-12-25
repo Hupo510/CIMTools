@@ -63,6 +63,7 @@ typedef struct {
 
 typedef enum {
     ANNOT_STAGE_NONE = 0,
+    ANNOT_STAGE_PREP,                    /* 已弹 loading，分帧初始化 VM / 加载插件脚本模块 */
     ANNOT_STAGE_READ,                    /* 正在异步读取选中原文 */
     ANNOT_STAGE_RUN                      /* 插件函数在跑（可能 yield 等 HTTP） */
 } annot_stage;
@@ -106,6 +107,8 @@ typedef struct {
     bool param_ask[LP_PARAMS_MAX];       /* 参数对话框里展示/编辑哪些参数（缺失的临时参数） */
 
     annot_stage stage;
+    int prep_step;                       /* PREP 子步：0 确保 VM/写临时参数，1 加载脚本模块 */
+    int prep_frames;                     /* 当前子步已绘制 loading 框的帧数（上屏后才执行重活） */
     uint64_t next_id;                    /* 卡片备注 id 生成器（每页单调递增） */
 } annot_session;
 

@@ -617,14 +617,52 @@ cui_logview_status cui_logview_view_annotation_cancel(cui_logview_view *v, uint6
  *  七、同步增改 / 删除（UI 直接操作，不经对话框）
  * ==========================================================================*/
 
+/* 两张卡片标注的实际标记文本是否相交：带自定义 ranges 看 ranges 段，
+ * 否则看整段 [start,end)；半开区间只在共享非空字节时才算相交（首尾相接不算）。 */
+static bool ln_card_ranges_overlap(const ln_node *n, uint64_t s, uint64_t e,
+                                   const cui_logview_annotation_range *r, size_t rc) {
+    if (!n->card || n->end <= s || n->start >= e) return false;
+    size_t nn = n->range_count ? n->range_count : 1;
+    size_t qn = rc ? rc : 1;
+    for (size_t i = 0; i < nn; i++) {
+        uint64_t a0 = n->range_count ? n->ranges[i].start : n->start;
+        uint64_t a1 = n->range_count ? n->ranges[i].end : n->end;
+        for (size_t j = 0; j < qn; j++) {
+            uint64_t b0 = rc ? r[j].start : s;
+            uint64_t b1 = rc ? r[j].end : e;
+            if (a0 < b1 && b0 < a1) return true;
+        }
+    }
+    return false;
+}
+
+/* 遍历与新卡片标记区间相交的其它卡片（跳过 skip_id 自身与普通备注）。
+ * out == NULL 时只统计 hits 与 bytes；否则把节点指针写进 out（容量 cap）。
+ * 剪枝依据：子树 max_end <= s 时整棵子树都在新区间左侧；BST 右子树键均 >= 当前
+ * start，故当前 start >= e 时右子树全部 >= e，不必再进。 */
+static void ln_overlap_walk(ln_node *root, uint64_t skip_id, uint64_t s, uint64_t e,
+                            const cui_logview_annotation_range *r, size_t rc,
+                            size_t *hits, size_t *bytes, ln_node **out, size_t cap) {
+    if (!root || root->max_end <= s) return;
+    ln_overlap_walk(root->left, skip_id, s, e, r, rc, hits, bytes, out, cap);
+    if (root->start < e && root->card && root->id != skip_id &&
+        ln_card_ranges_overlap(root, s, e, r, rc)) {
+        if (out && *hits < cap) out[*hits] = root;
+        if (bytes) *bytes += root->bytes;
+        (*hits)++;
+    }
+    if (root->start < e)
+        ln_overlap_walk(root->right, skip_id, s, e, r, rc, hits, bytes, out, cap);
+}
+
 /* 增改一条备注的实现（旧式备注与卡片标注共用）。
  *
- * "原子式增改"的含义：新节点（含正文拷贝）**全部分配成功之后**才拆旧节点。
- * 反过来的话，一旦 malloc 失败就会得到"旧备注已经删掉、新内容没写进去"的
- * 状态 —— 用户点了确定，标记却消失了。现在任何失败都保持原样。
+ * "原子式增改"的含义：新节点（含正文拷贝与 ranges、待摘除重叠节点表）**全部
+ * 分配成功之后**才拆旧节点与自动取消重叠卡片。反过来的话，一旦 malloc 失败就会
+ * 得到"旧标注已经删掉、新内容没写进去"的状态。现在任何失败都保持原样。
  *
- * 预算检查里减去 old->bytes 是必要的：编辑一条已有备注时它原来的占用应该
- * 被释放，否则"把 1 MiB 备注改成另一段 1 MiB"会误判超限。
+ * 预算检查里减去 old->bytes 与被自动取消卡片所占的字节数是必要的：替换/重叠
+ * 替换会释放这些旧占用，否则"把 1 MiB 备注改成另一段 1 MiB"或满额重叠替换会误判超限。
  *
  * 成功路径最后做三件事：标脏概览、作废悬停（内容变了，正在显示的提示是旧的）、
  * 返回 OK。作废悬停不需要等下一帧 —— 提示框里的文字必须是新内容。
@@ -652,10 +690,19 @@ static cui_logview_status ln_set(cui_logview_view *v, uint64_t id,
         if (ranges[i].start < start || ranges[i].end > end) return CUI_LOGVIEW_INVALID;
     }
 
-    /* 三条红线：单条、合计、条数。用减法把"改"当成"删掉旧的再加新的" */
-    if (bytes > LN_TEXT) return CUI_LOGVIEW_LIMIT;
-    if (a->bytes - (old ? old->bytes : 0) + bytes > LN_BYTES) return CUI_LOGVIEW_LIMIT;
-    if (!old && a->count == LN_MAX) return CUI_LOGVIEW_LIMIT;
+    /* 卡片标注自动取消重叠：找出实际标记文本相交的其它卡片（普通备注不受影响）。
+     * 只统计不摘树，预算按摘除后的占用算；真正摘树放到新节点分配成功之后。 */
+    size_t victim_hits = 0, victim_bytes = 0;
+    if (card)
+        ln_overlap_walk(a->root, id, start, end, ranges, range_count,
+                        &victim_hits, &victim_bytes, NULL, 0);
+
+    /* 三条红线：单条、合计、条数。用减法把"改"与重叠替换里释放的旧占用都扣掉 */
+    uint64_t after_bytes = (uint64_t)a->bytes - (uint64_t)victim_bytes -
+                           (uint64_t)(old ? old->bytes : 0) + (uint64_t)bytes;
+    uint64_t after_count = (uint64_t)a->count - (uint64_t)victim_hits + (old ? 0u : 1u);
+    if (bytes > LN_TEXT || after_bytes > LN_BYTES || after_count > LN_MAX)
+        return CUI_LOGVIEW_LIMIT;
 
     if (text && !ln_utf8(text, bytes)) return CUI_LOGVIEW_INVALID;
 
@@ -685,7 +732,23 @@ static cui_logview_status ln_set(cui_logview_view *v, uint64_t id,
         node->dy = spec && isfinite(spec->dy) ? spec->dy : 0.0f;
     }
 
-    /* 新节点就绪，现在才拆旧的 */
+    /* 与旧备注/重叠卡片有关的一切分配都在此之前完成；此后不再失败 */
+    ln_node **victims = NULL;
+    if (victim_hits) {
+        victims = (ln_node **)malloc(victim_hits * sizeof *victims);
+        if (!victims) {
+            free(node->text);
+            free(node->ranges);
+            free(node);
+            return CUI_LOGVIEW_NOMEM;
+        }
+        size_t filled = 0, dummy_bytes = 0;
+        ln_overlap_walk(a->root, id, start, end, ranges, range_count,
+                        &filled, &dummy_bytes, victims, victim_hits);
+        if (filled < victim_hits) victim_hits = filled;
+    }
+
+    /* 新节点就绪，现在才拆旧的（同 id 旧节点 + 标记区间相交的其它卡片） */
     if (old) {
         a->root = ln_remove(a->root, old);
         a->bytes -= old->bytes;
@@ -695,6 +758,17 @@ static cui_logview_status ln_set(cui_logview_view *v, uint64_t id,
     } else {
         a->count++;    /* 只有新增才动条数；替换时条数不变 */
     }
+    for (size_t i = 0; i < victim_hits; i++) {
+        ln_node *victim = victims[i];
+        if (!victim) continue;
+        a->root = ln_remove(a->root, victim);
+        a->bytes -= victim->bytes;
+        a->count--;
+        free(victim->text);
+        free(victim->ranges);
+        free(victim);
+    }
+    free(victims);
     a->root = ln_insert(a->root, node);
     a->bytes += bytes;
     v->overview.dirty = true;   /* 让概览轨道下一帧重建 */
@@ -778,6 +852,7 @@ cui_logview_status cui_logview_view_annotation_remove(cui_logview_view *v, uint6
     a->bytes -= node->bytes;
     a->count--;
     free(node->text);
+    free(node->ranges);
     free(node);
     v->overview.dirty = true;
     if (v->card.active == id) { v->card.active = 0; v->card.sticky = false; v->card.inside = false; v->card.hide_at = 0; }

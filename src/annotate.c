@@ -11,12 +11,14 @@
  *    2) 选中菜单项后：先把当前生效值凑齐——普通 @param 取"设置 → 插件参数…"
  *       保存到 plugins.json 的值（缺省用 @param 默认值），没有对话框；带 temp
  *       标记的临时参数如果当前 Lua 虚拟机里还没记录，则先弹询问对话框（只问
- *       缺的那些），确认后记进该 VM（随 VM 销毁），再继续调用。
- *    3) 异步读取选区原文（cui_logview_view_read_range），经
- *       lua_plugin_call_async 放进 sys.task 协程执行，每帧 tick 推进并显示等待
- *       对话框；结果按三种约定落地：
- *          · nil               → 失败提示
- *          · 字符串            → 标注卡片 + 整段波浪线
+ *       缺的那些），确认后用于本次调用（随 VM 记录，失败弹窗可一键重置重填）。
+ *    3) 首次需要建 VM / 加载脚本模块时，先弹 loading 框并让它上屏数帧，再分帧
+ *       执行 VM 创建与模块加载（PREP），随后异步读取选区原文
+ *       （cui_logview_view_read_range），经 lua_plugin_call_async 放进 sys.task
+ *       协程执行，每帧 tick 推进并显示等待对话框；结果按三种约定落地：
+ *          · nil               → 失败提示（有临时参数的插件附「重置临时参数」）
+ *          · 字符串            → 标注卡片 + 整段波浪线（与旧卡片标记区间相交时
+ *                                自动移除旧卡片，普通备注不受影响）
  *          · 字符串 + 区间数组 → 区间 [起始偏移, 长度] 加上选区起点换成绝对
  *                                字节坐标，再 set_card_ranges
  *    4) 内置"手写标注"（不依赖任何插件文件）：直接弹多行输入框写卡片。
@@ -397,6 +399,30 @@ static bool ann_start_action(annot_session *s) {
     return true;
 }
 
+/* 进入分帧准备阶段：先把 loading 对话框画出来并在屏幕上呈现数帧，再真正建 VM、
+ * 写临时参数、加载插件脚本模块，避免首次点击菜单时在回调里同步卡界面而看不到提示。 */
+static void ann_begin_prep(annot_session *s) {
+    if (!s) return;
+    s->open = false;
+    s->dialog_open = false;
+    s->error_open = false;
+    s->builtin = false;
+    s->temp_dialog = false;
+    s->running = true;
+    s->stage = ANNOT_STAGE_PREP;
+    s->prep_step = 0;
+    s->prep_frames = 0;
+    s->cancel_pending = false;
+    s->error[0] = 0;
+}
+
+static bool ann_plugin_has_temp(const lua_plugin *pl) {
+    if (!pl) return false;
+    for (int i = 0; i < pl->param_count && i < LP_PARAMS_MAX; i++)
+        if (pl->params[i].temporary) return true;
+    return false;
+}
+
 /* 选中菜单项：先把当前生效值凑齐（普通参数取设置页保存的值，临时参数取当前
  * Lua VM 里的记录）；仍有缺失的临时参数则先弹询问对话框，否则直接发起调用；
  * 内置手写弹输入框。 */
@@ -422,19 +448,20 @@ static void ann_pick_command(annot_session *s, int cmd_index) {
     ann_copy(s->title, sizeof s->title, c->plugin->name[0] ? c->plugin->name : "标注");
     ann_collect_values(s, c->plugin);
 
-    char vm_err[ANNOT_ERROR_CAP];
-    vm_err[0] = 0;
-    if (!lua_plugin_runtime_ensure(vm_err, sizeof vm_err)) {
-        s->open = false;
-        ann_fail(s, "%s", vm_err[0] ? vm_err : "无法创建插件 Lua 虚拟机");
-        return;
-    }
+    /* 先用不触发 VM 创建的方式查临时参数缺项：首次点插件菜单绝不在菜单回调里
+     * 同步建 Lua VM 或读插件脚本。缺临时参数立即弹询问框；不缺时若脚本模块已在
+     * VM 缓存里直接发起调用，否则交给 PREP 在 loading 提示上屏后再分帧加载。 */
     bool missing[LP_PARAMS_MAX];
-    int nmiss = lua_plugin_temp_missing(c->plugin, missing);
-    if (nmiss < 0) {
-        s->open = false;
-        ann_fail(s, "无法读取临时参数记录");
-        return;
+    int nmiss = 0;
+    for (int i = 0; i < LP_PARAMS_MAX; i++) missing[i] = false;
+    for (int i = 0; i < c->plugin->param_count && i < LP_PARAMS_MAX; i++) {
+        const lua_plugin_param *pr = &c->plugin->params[i];
+        if (!pr->temporary) continue;
+        char cur[LP_PARAM_VALUE_CAP];
+        if (!lua_plugin_temp_get(c->plugin, pr->name, cur, sizeof cur)) {
+            missing[i] = true;
+            nmiss++;
+        }
     }
     if (nmiss > 0) {
         ann_init_temp_dialog(s, c->plugin, missing);
@@ -445,7 +472,8 @@ static void ann_pick_command(annot_session *s, int cmd_index) {
     }
     s->dialog_open = false;
     s->error_open = false;
-    ann_start_action(s);
+    if (lua_plugin_module_loaded(c->plugin)) ann_start_action(s);
+    else ann_begin_prep(s);
 }
 
 /* 内置手写：校验非空 → 直接写卡片。失败留在对话框里显示错误。 */
@@ -481,6 +509,45 @@ static bool ann_builtin_submit(annot_session *s) {
  * ==========================================================================*/
 static void ann_poll_running(cui_ctx *ui, annot_session *s) {
     lua_plugin_tick();
+    if (s->stage == ANNOT_STAGE_PREP) {
+        /* 前 2 帧只绘制 loading 框（帧末 cui_end_frame 后上屏呈现），再开始干活 */
+        if (s->prep_frames < 2) {
+            s->prep_frames++;
+            cui_request_wakeup(ui, .03f);
+            return;
+        }
+        char err[ANNOT_ERROR_CAP];
+        err[0] = 0;
+        if (s->prep_step == 0) {
+            if (!lua_plugin_runtime_ensure(err, sizeof err)) {
+                ann_fail(s, "%s", err[0] ? err : "无法创建插件 Lua 虚拟机");
+                return;
+            }
+            const lua_plugin *pl = s->plugin;
+            if (pl) {
+                for (int i = 0; i < pl->param_count && i < LP_PARAMS_MAX; i++) {
+                    if (!pl->params[i].temporary) continue;
+                    if (!lua_plugin_temp_set(pl, pl->params[i].name, s->param_values[i])) {
+                        ann_fail(s, "无法记录临时参数「%s」",
+                                 pl->params[i].desc[0] ? pl->params[i].desc : pl->params[i].name);
+                        return;
+                    }
+                }
+            }
+            s->prep_step = 1;
+            s->prep_frames = 1;   /* 再隔 1 帧让标签切成“正在加载标注插件…”后再加载 */
+            s->error[0] = 0;
+            cui_request_wakeup(ui, .03f);
+            return;
+        }
+        if (!s->plugin || !lua_plugin_module_ensure(s->plugin, err, sizeof err)) {
+            ann_fail(s, "%s", err[0] ? err : "加载标注插件失败");
+            return;
+        }
+        s->running = false;   /* ann_start_action 对 running 有重入保护，先清再调 */
+        ann_start_action(s);
+        return;
+    }
     if (s->stage == ANNOT_STAGE_READ) {
         char *text = NULL;
         size_t len = 0;
@@ -631,6 +698,8 @@ void annot_session_cancel(annot_session *s) {
     for (int i = 0; i < LP_PARAMS_MAX; i++) s->param_ask[i] = false;
     s->plugin = NULL;
     s->error[0] = 0;
+    s->prep_step = 0;
+    s->prep_frames = 0;
 }
 
 void annot_session_detach(annot_session *s) {
@@ -652,6 +721,8 @@ void annot_session_detach(annot_session *s) {
     s->plugin = NULL;
     s->action[0] = 0;
     s->error[0] = 0;
+    s->prep_step = 0;
+    s->prep_frames = 0;
 }
 
 void annot_session_begin(annot_session *s, cui_logview_view *view,
@@ -682,6 +753,8 @@ void annot_session_begin(annot_session *s, cui_logview_view *view,
     s->menu_y = y;
     s->content[0] = 0;
     s->error[0] = 0;
+    s->prep_step = 0;
+    s->prep_frames = 0;
 }
 
 /* ============================================================================
@@ -698,7 +771,7 @@ static void ann_draw_param_dialog(cui_ctx *ui, annot_session *s) {
     else
         snprintf(title, sizeof title, "%s", s->title[0] ? s->title : pl->name);
     const char *desc = s->temp_dialog
-        ? "首次调用该插件需要填写临时参数；确认后记在当前 Lua 虚拟机中，本次运行期间不再询问。"
+        ? "临时参数确认后记在当前 Lua 虚拟机中，本次运行期间不再询问；若参数有误导致标注失败，可在失败窗口重置后重新填写。"
         : (pl->description[0] ? pl->description : "设置本次标注调用的参数。");
     cui_dialog(ui, title, &open, .description = desc, .width = 460) {
         bool submitted = false;
@@ -761,28 +834,31 @@ static void ann_draw_param_dialog(cui_ctx *ui, annot_session *s) {
     }
     if (open && do_submit) {
         if (ann_params_prepare(s, pl)) {
-            bool stored = true;
-            char serr[ANNOT_ERROR_CAP];
-            serr[0] = 0;
-            if (s->temp_dialog) {
+            s->dialog_open = false;
+            s->temp_dialog = false;
+            s->error[0] = 0;
+            if (lua_plugin_module_loaded(pl)) {
+                /* VM 与模块都已就绪：写临时参数只是微秒级表写入，写完直接重跑 */
+                bool stored = true;
                 for (int i = 0; i < pl->param_count && i < LP_PARAMS_MAX; i++) {
                     if (!s->param_ask[i]) continue;
                     if (!lua_plugin_temp_set(pl, pl->params[i].name, s->param_values[i])) {
-                        const lua_plugin_param *pr = &pl->params[i];
-                        snprintf(serr, sizeof serr, "无法记录临时参数「%s」",
-                                 pr->desc[0] ? pr->desc : pr->name);
+                        snprintf(s->error, sizeof s->error, "无法记录临时参数「%s」",
+                                 pl->params[i].desc[0] ? pl->params[i].desc : pl->params[i].name);
                         stored = false;
                         break;
                     }
                 }
-            }
-            if (!stored) {
-                ann_copy(s->error, sizeof s->error, serr[0] ? serr : "无法记录临时参数");
+                if (stored) {
+                    ann_start_action(s);
+                } else {
+                    s->dialog_open = true;
+                    s->temp_dialog = true;
+                }
             } else {
-                s->dialog_open = false;
-                s->temp_dialog = false;
-                s->error[0] = 0;
-                ann_start_action(s);
+                /* 首次调用（VM 未建或脚本模块未加载）：不在点击回调里同步建 VM，
+                 * 交给 PREP 在 loading 框上屏后再分帧建 VM、记临时参数并加载模块 */
+                ann_begin_prep(s);
             }
         }
     }
@@ -886,15 +962,19 @@ void annot_session_draw(cui_ctx *ui, annot_session *s) {
         else ann_draw_param_dialog(ui, s);
     }
 
-    /* 3) 等待对话框（选区读取 / 插件执行期间） */
+    /* 3) 等待对话框（环境准备 / 插件模块加载 / 选区读取 / 插件执行期间） */
     if (s->running && !s->cancel_pending) {
         bool open = true;
         const char *title = s->title[0] ? s->title : "正在标注";
-        cui_dialog(ui, title, &open, .description = "正在处理选中的文本，请稍候…", .width = 360) {
+        const char *desc = s->stage == ANNOT_STAGE_PREP
+                         ? "正在准备标注插件环境，请稍候…" : "正在处理选中的文本，请稍候…";
+        const char *status = s->stage == ANNOT_STAGE_PREP
+                           ? (s->prep_step == 0 ? "正在准备插件运行环境…" : "正在加载标注插件…")
+                           : (s->stage == ANNOT_STAGE_READ ? "正在读取选中文本…" : "正在调用标注插件…");
+        cui_dialog(ui, title, &open, .description = desc, .width = 360) {
             cui_row(ui, .gap = 10, .align = CUI_ALIGN_CENTER) {
                 cui_spinner(ui, 20);
-                cui_text(ui, s->stage == ANNOT_STAGE_READ ? "正在读取选中文本…" : "正在调用标注插件…",
-                         .size = 13);
+                cui_text(ui, status, .size = 13);
             }
             cui_dialog_footer(ui) {
                 if (cui_button(ui, "取消")) open = false;
@@ -906,22 +986,59 @@ void annot_session_draw(cui_ctx *ui, annot_session *s) {
                 s->running = false;
                 s->stage = ANNOT_STAGE_NONE;
                 ann_release_request(s);
+            } else if (s->stage == ANNOT_STAGE_PREP) {
+                /* PREP 按帧分步、单步原子完成：点取消的这一帧不在任何重步骤里，可直接收尾 */
+                s->running = false;
+                s->stage = ANNOT_STAGE_NONE;
+                s->cancel_pending = false;
+                s->prep_step = 0;
+                s->prep_frames = 0;
+                ann_release_request(s);
             } else if (s->stage == ANNOT_STAGE_READ) {
                 s->cancel_pending = true;
             }
         }
     }
 
-    /* 4) 失败提示对话框 */
+    /* 4) 失败提示对话框：插件带临时参数时多给一个「重置临时参数」按钮，
+     * 清掉该插件在当前 VM 里记住的临时参数并立即弹出重填对话框，确认后自动重跑 */
     if (s->error_open) {
         bool open = true;
+        bool reset_temp = false;
+        bool has_temp = s->plugin && !s->builtin && ann_plugin_has_temp(s->plugin);
         cui_dialog(ui, "标注失败", &open, .width = 420) {
             cui_text(ui, s->error[0] ? s->error : "插件未返回有效标注", .size = 13);
+            if (has_temp) {
+                cui_text(ui, "若临时参数填写有误，可重置临时参数后重新填写并标注。",
+                         .size = 12, .color = CUI_COLOR_TEXT_MUTED);
+            }
             cui_dialog_footer(ui) {
+                if (has_temp && cui_button(ui, "重置临时参数")) {
+                    reset_temp = true;
+                    open = false;
+                }
                 if (cui_button(ui, "确定", .variant = CUI_BUTTON_PRIMARY)) open = false;
             }
         }
-        if (!open) {
+        if (reset_temp) {
+            const lua_plugin *pl = s->plugin;
+            if (pl && lua_plugin_temp_reset(pl)) {
+                s->error_open = false;
+                s->error[0] = 0;
+                s->open = false;
+                s->builtin = false;
+                ann_collect_values(s, pl);
+                bool missing[LP_PARAMS_MAX];
+                for (int i = 0; i < LP_PARAMS_MAX; i++) missing[i] = false;
+                for (int i = 0; i < pl->param_count && i < LP_PARAMS_MAX; i++)
+                    if (pl->params[i].temporary) missing[i] = true;
+                ann_init_temp_dialog(s, pl, missing);
+                s->temp_dialog = true;
+                s->dialog_open = true;
+            } else {
+                ann_fail(s, "重置临时参数失败");
+            }
+        } else if (!open) {
             s->error_open = false;
             s->error[0] = 0;
         }

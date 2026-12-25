@@ -939,7 +939,10 @@ typedef struct cui_logview_annotation_card {
 #define CUI_LOGVIEW_ANNOTATION_CARD_DEFAULT { false, 0.0f, 0.0f }
 
 /* 新建/替换一条带卡片的标注。text 必须非空（空内容不创建卡片标注）；
- * card 为 NULL 时使用默认参数。创建成功后该卡片会立即显示并在指针交互前保持。 */
+ * card 为 NULL 时使用默认参数。创建成功后该卡片会立即显示并在指针交互前保持。
+ * 重叠自动取消：若已有其它卡片标注的实际标记文本区间（自定义 ranges，未传则整段
+ * [start,end)）与新卡片存在非空相交，旧卡片会被一并移除（首尾相接不算相交；普通
+ * 备注 annotation_set 不受影响；新卡片或内存分配失败时旧卡片保持原样）。 */
 cui_logview_status cui_logview_view_annotation_set_card(cui_logview_view *view, uint64_t id,
     uint64_t start, uint64_t end, const char *text, const cui_logview_annotation_card *card);
 /* 标注下划线区间（原文字节半开区间，必须完整落在卡片标注的 [start,end) 内）。

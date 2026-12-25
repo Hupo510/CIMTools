@@ -690,6 +690,79 @@ static void test_cards(void) {
     OK(lv_annotations_card_at(&g_view, 15) == 0, "destroy 后 card_at 安全归零");
 }
 
+static void test_card_overlap(void) {
+    section("F2 标注卡片：标记文本相交时自动取消上一次卡片标注");
+
+    reset_view();
+    OK(lv_annotations_init(&g_view) == CUI_LOGVIEW_OK, "lv_annotations_init 成功");
+
+    /* 普通备注不受卡片重叠取消影响；首尾相接（[10,20) 与 [20,30)）不算相交 */
+    OK(cui_logview_view_annotation_set(&g_view, 90, 12, 18, "普通备注") == CUI_LOGVIEW_OK,
+       "挂普通备注 [12,18)");
+    OK(cui_logview_view_annotation_set_card(&g_view, 1, 10, 20, "卡片1", NULL) == CUI_LOGVIEW_OK,
+       "建卡片1 [10,20)");
+    OK(cui_logview_view_annotation_set_card(&g_view, 2, 20, 30, "卡片2相邻", NULL) == CUI_LOGVIEW_OK,
+       "建相邻卡片2 [20,30)");
+    cui_logview_annotation_card card;
+    OK(cui_logview_view_annotation_card_get(&g_view, 1, &card), "首尾相接时卡片1仍在");
+    OK(lv_annotations_card_at(&g_view, 19) == 1 && lv_annotations_card_at(&g_view, 20) == 2,
+       "卡片1与卡片2各自覆盖端点两侧");
+
+    /* 新卡片3 [15,25) 同时与卡片1（[15,20)）和卡片2（[20,25)）相交 → 两张旧卡片都被取消 */
+    OK(cui_logview_view_annotation_set_card(&g_view, 3, 15, 25, "卡片3覆盖", NULL) == CUI_LOGVIEW_OK,
+       "建重叠卡片3 [15,25)");
+    OK(!cui_logview_view_annotation_card_get(&g_view, 1, &card) &&
+       !cui_logview_view_annotation_card_get(&g_view, 2, &card) &&
+       cui_logview_view_annotation_card_get(&g_view, 3, &card), "重叠的旧卡片1/2被移除，新卡片3保留");
+    OK(g_view.card.active == 3, "active 指向新卡片3");
+    OK(lv_annotations_marks(&g_view, 26) == 0u, "卡片2原区间末端 26 已无波浪线");
+    OK(lv_annotations_marks(&g_view, 13) == 1u && lv_annotations_marks(&g_view, 16) == 3u,
+       "普通备注仍在（13 掩码 1），16 处与新卡片叠加掩码 3");
+
+    /* 钉住的卡片也参与自动取消 */
+    OK(cui_logview_view_annotation_card_set(&g_view, 3, &(cui_logview_annotation_card){true, 0, 0}) == CUI_LOGVIEW_OK,
+       "把卡片3钉住");
+    OK(cui_logview_view_annotation_set_card(&g_view, 4, 0, 16, "卡片4", NULL) == CUI_LOGVIEW_OK,
+       "建卡片4 [0,16) 与钉住的卡片3在 [15,16) 相交");
+    OK(!cui_logview_view_annotation_card_get(&g_view, 3, &card) && g_view.card.active == 4,
+       "钉住的旧卡片同样被自动取消");
+
+    /* 自定义 ranges：只按真实标记段判断相交，而不是按选区外框 [start,end) */
+    const cui_logview_annotation_range r5[] = {{105, 110}, {190, 195}};
+    const cui_logview_annotation_range r6[] = {{130, 135}};
+    const cui_logview_annotation_range r7[] = {{108, 112}};
+    OK(cui_logview_view_annotation_set_card_ranges(&g_view, 5, 100, 200, "卡片5多段",
+                                                  NULL, r5, 2) == CUI_LOGVIEW_OK,
+       "建多段卡片5 ranges={{105,110},{190,195}}");
+    OK(cui_logview_view_annotation_set_card_ranges(&g_view, 6, 120, 180, "卡片6外框在5内但段不相交",
+                                                  NULL, r6, 1) == CUI_LOGVIEW_OK,
+       "建卡片6 ranges={{130,135}}（选区在5内但标记段不相交）");
+    OK(cui_logview_view_annotation_card_get(&g_view, 5, &card) &&
+       cui_logview_view_annotation_card_get(&g_view, 6, &card), "标记段不相交时两张卡片共存");
+    OK(lv_annotations_card_at(&g_view, 107) == 5 && lv_annotations_card_at(&g_view, 132) == 6,
+       "107 归卡片5、132 归卡片6");
+
+    OK(cui_logview_view_annotation_set_card_ranges(&g_view, 7, 108, 195, "卡片7只交5一段",
+                                                  NULL, r7, 1) == CUI_LOGVIEW_OK,
+       "建卡片7 ranges={{108,112}}，与5的[105,110)相交但不交6");
+    OK(!cui_logview_view_annotation_card_get(&g_view, 5, &card) &&
+       cui_logview_view_annotation_card_get(&g_view, 6, &card) &&
+       cui_logview_view_annotation_card_get(&g_view, 7, &card), "只移除真正相交的卡片5，卡片6保留");
+    OK(lv_annotations_card_at(&g_view, 107) == 0 && lv_annotations_card_at(&g_view, 109) == 7 &&
+       lv_annotations_card_at(&g_view, 132) == 6, "旧卡片5的波浪线已清，新卡片7与卡片6各归各位");
+
+    /* 同 id 替换不会误删自身；删除带 ranges 的卡片状态干净 */
+    OK(cui_logview_view_annotation_set_card_ranges(&g_view, 7, 108, 195, "卡片7原地改",
+                                                  NULL, r7, 1) == CUI_LOGVIEW_OK, "同 id 7 替换成功");
+    uint64_t ids_at_109[8];
+    OK(cui_logview_view_annotations_at(&g_view, 109, ids_at_109, 8) == 1 && ids_at_109[0] == 7,
+       "同 id 替换后 109 处仍只有一条 id=7");
+    OK(cui_logview_view_annotation_remove(&g_view, 7) == CUI_LOGVIEW_OK && g_view.card.active == 0,
+       "删除带 ranges 的 active 卡片后 active 清零");
+
+    lv_annotations_destroy(&g_view);
+}
+
 /* ============================================================================
  *  main
  * ==========================================================================*/
@@ -708,6 +781,7 @@ int main(void) {
     test_notes_async();
     test_hover();
     test_cards();
+    test_card_overlap();
 
     printf("\n=====================================================\n");
     printf("通过 %d 项，失败 %d 项\n", g_pass, g_fail);

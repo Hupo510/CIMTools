@@ -386,7 +386,8 @@ copy / pin / close，两行及以上竖排且贴右上角对齐、上→下 clos
   `ln_node` 在原有 `id/start/end/text` 上增加 `card / pinned / dx / dy`。同一个 id 要么
   是旧式普通备注（`card=false`，直线下划线），要么是卡片标注（`card=true`，波浪下划线）。
   `set_card` 创建成功后把 `v->card.active=id; sticky=true; inside=false`，所以宿主写完
-  即显示，不需要再驱动。新接口：`cui_logview_view_annotation_card_set/get`（只改 pinned
+  即显示，不需要再驱动。`set_card`/`set_card_ranges` 会先自动取消其它标记区间与之相交的
+  旧卡片（普通备注 `card=false` 保留）。新接口：`cui_logview_view_annotation_card_set/get`（只改 pinned
   与偏移）、`lv_annotations_marks`（bit0 普通 / bit1 卡片，绘制逐字素用）、
   `lv_annotations_cards`（按 `start ∈ [lo,hi)` 收集可见卡片快照）、`lv_annotations_card`、
   `lv_annotations_card_write`、`lv_annotations_card_at`（覆盖 offset 的卡片 id，优先
@@ -487,22 +488,38 @@ copy / pin / close，两行及以上竖排且贴右上角对齐、上→下 clos
   `lua_plugin_tick()` 在 `main.c` 每帧绘制时调一次，退出时 `lua_plugin_registry_shutdown` +
   `lua_plugin_runtime_shutdown`。
 - **标注会话** `src/annotate.h/.c`：`annot_session` 维护菜单树（`annot_menu_node`，按 `/`
-  拆层、同标签合并、最多 160 节点 / 96 指令）、参数编辑值、阶段 `NONE/READ/RUN` 与
+  拆层、同标签合并、最多 160 节点 / 96 指令）、参数编辑值、阶段 `NONE/PREP/READ/RUN` 与
   `request/start/end/plugin/action`。`annot_session_begin` 记录选区与请求槽位并打开菜单
   （未扫描完显示「正在扫描插件…」，扫完遍历 `type_annotate` 插件建树，末尾加内置「手写
   标注」）；点中插件后 `ann_collect_values` 先凑齐生效值：普通参数读 `plugin_settings_get`
-  （`plugins.json`，缺省用 `@param` 默认值），临时参数读 `lua_plugin_temp_get`；当前 VM 仍缺
-  临时参数时 `lua_plugin_temp_missing` 报出缺失项，用 `ann_init_temp_dialog` 只对缺失的临时
-  参数弹「… · 临时参数」对话框（控件按类型选 `cui_input` / `cui_number` / `cui_switch` /
-  `cui_select`，字符串不能为空、越界/非法阻止提交；确认后 `lua_plugin_temp_set` 记进 VM），
-  都齐了直接 `ann_start_action`（普通参数不再每次弹框）调 `cui_logview_view_read_range`
-  异步读原文；READ 完成拿 `cui_logview_view_take_range`
-  调 `lua_plugin_call_async`，RUN 阶段轮询结果：返回字符串建卡片（第二项为区间数组时
-  各区间加上选区起始字节位置换算绝对坐标后 `cui_logview_view_annotation_set_card_ranges`，
-  否则 `set_card` 整段画波浪线），返回 nil / 报错弹「标注失败」对话框（透传插件第二返回
-  的失败原因）；等待期间显示 `cui_spinner` + 取消按钮（RUN 放弃任务 / READ 置
-  `cancel_pending` 待读取返回后归还槽位）。会话的 `view` 在视图销毁前必须
-  `annot_session_detach`。
+  （`plugins.json`，缺省用 `@param` 默认值），临时参数读 `lua_plugin_temp_get`；检查临时参数
+  缺失直接用 `lua_plugin_temp_get` 逐项查（**不创建 VM**），缺失时用 `ann_init_temp_dialog`
+  只对缺失的临时参数弹「… · 临时参数」对话框（字符串不能为空、越界/非法阻止提交）。
+  **不在菜单点击或临时参数确定回调里同步建 VM / 执行脚本顶层**：首次需要建 VM 或模块未加载
+  时先进入 `ANNOT_STAGE_PREP`（显示带 spinner 的 loading 框，状态文字分 `正在准备插件运行环境…`
+  / `正在加载标注插件…`），由 `prep_frames` 保证 loading 框至少上屏 2 帧后再执行 `prep_step`
+  （0：`lua_plugin_runtime_ensure` + `lua_plugin_temp_set` 写入临时参数；1：`lua_plugin_module_ensure`
+  加载并缓存脚本模块），随后 `ann_start_action` 调 `cui_logview_view_read_range` 异步读原文；
+  若 `lua_plugin_module_loaded` 已为 true 且临时参数已齐，直接 `ann_start_action` 不闪 PREP。
+  READ 完成拿 `cui_logview_view_take_range` 调 `lua_plugin_call_async`，RUN 阶段轮询结果：
+  返回字符串建卡片（第二项为区间数组时各区间加上选区起始字节位置换算绝对坐标后
+  `cui_logview_view_annotation_set_card_ranges`，否则 `set_card` 整段画波浪线），返回 nil / 报错弹
+  「标注失败」对话框（透传插件第二返回的失败原因）；**失败插件带临时参数时（`s->plugin` 仍有指针，
+  `ann_plugin_has_temp`）失败窗口额外显示「重置临时参数」按钮**：`lua_plugin_temp_reset(pl)` 清掉当前
+  VM 里该插件的 `plugin_temp_params[key]` → 立即 `ann_init_temp_dialog` 弹出全部临时参数的填写框
+  （`default` 初值）→ 确认后若模块已加载直接写 VM 并 `ann_start_action` 用原 `s->start..s->end` 重跑。
+  无临时参数的插件失败框只显示「确定」。PREP/READ/RUN 期间均显示 loading 框，PREP 取消直接同步
+  清 `running/stage` 归还请求槽。会话的 `view` 在视图销毁前必须 `annot_session_detach`。
+- **标注区间相交自动取消（在 `ln_set` 组件层统一处理）**：`cui_logview_view_annotation_set_card[_ranges]`
+  新建 `card=true` 卡片时，`ln_overlap_walk` 用 treap `max_end`/`start` 剪枝找出**实际标记文本区间**
+  （`range_count>0` 取 `ranges[i]`，否则整段 `[start,end)`）与新卡片有非空交集的其它卡片
+  （半开区间相交 `a0<b1 && b0<a1`，首尾相接不算；`n->id == id` 自身跳过；`card=false` 普通备注
+  完全不受影响）。预算检查（条数 4096 / 合计 1 MiB）按扣除待取消卡片后的 `after_count/after_bytes`
+  计算；新节点与 `victims[]` 指针数组**全部 malloc 成功后**才摘除 `old` 与重叠卡片（释放
+  `text/ranges`、减 `count/bytes`），保证分配失败时旧卡片原样不动，最后插入新卡并设 `active/sticky`。
+  顺带修了 `cui_logview_view_annotation_remove` 原先漏 `free(node->ranges)` 的内存泄漏。
+  `lua_plugin.c` 还新增只读查询 `lua_plugin_runtime_ready()` / `lua_plugin_module_loaded(pl)` 与
+  不启动任务的 `lua_plugin_module_ensure(pl, err, cap)`。
 - **页面接线**：`uv_page` 与 `lv_page` 各内嵌 `annot_session annot;`，创建时
   `annot_session_init`（`menu_id` 分别是 `"uv.annot.menu"` / `"logview/annot/menu"`），页面
   draw 末尾（浮层）调 `annot_session_draw`，destroy 时 `annot_session_detach`。视图创建后
@@ -520,7 +537,9 @@ copy / pin / close，两行及以上竖排且贴右上角对齐、上→下 clos
   `annotation_cancel` 归还槽位（旧式 `annotation_complete` 仍给异步业务方保留）。
 - 测试：`widget/tests/test_logview.c` 的 `F 标注卡片` 段覆盖默认参数、四种拒绝约束、
   marks 掩码、cards 区间与 capacity、card_at 的 active 优先级、tooltip 隔离、删除清 active、
-  destroy 安全。`cmd //c "build_logview.bat"` 后跑 `test_logview.exe`；应用构建用
+  destroy 安全；`F2`（`test_card_overlap`）覆盖卡片重叠自动取消、首尾相接不取消、普通备注
+  保留、钉住卡也取消、自定义 `ranges` 精确区间相交、同 id 替换与删除带 ranges 卡片。
+  `cmd //c "build_logview.bat"` 后跑 `test_logview.exe`；应用构建用
   `bash tools/build_app.sh`（自动跑 `make_pack.py` 把 `lua/plugins/translate.lua` 等打进
   `assets/lua.pak`）。
 

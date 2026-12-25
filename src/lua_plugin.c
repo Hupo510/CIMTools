@@ -878,6 +878,10 @@ bool lua_plugin_runtime_ensure(char *err, size_t errcap) {
     return lp_runtime_ensure(err, errcap);
 }
 
+bool lua_plugin_runtime_ready(void) {
+    return g_vm != NULL;
+}
+
 /* ---- 临时参数：存在当前 VM 的 registry["plugin_temp_params"] 表里 ----
  * 结构是 { [插件键] = { [参数名] = 规范化后的值文本 } }，插件键优先 @namespace，
  * 没有就是相对路径。表挂在 VM 的 registry 上，随 lua_ext_close 一起销毁；以后
@@ -969,6 +973,19 @@ int lua_plugin_temp_missing(const lua_plugin *pl, bool *missing) {
     return n;
 }
 
+bool lua_plugin_temp_reset(const lua_plugin *pl) {
+    if (!pl) return false;
+    if (!g_vm) return true;   /* VM 尚未创建：没有任何临时参数记录 */
+    lua_State *L = g_vm->L;
+    int top = lua_gettop(L);
+    if (lp_temp_push_table(L, false)) {          /* 总表 */
+        lua_pushnil(L);
+        lua_setfield(L, -2, lp_plugin_key(pl)); /* 总表[插件键] = nil */
+    }
+    lua_settop(L, top);
+    return true;
+}
+
 static lp_module *lp_module_find(const char *rel_path) {
     for (int i = 0; i < g_module_count; i++)
         if (!strcmp(g_modules[i].rel_path, rel_path)) return &g_modules[i];
@@ -1010,6 +1027,22 @@ static bool lp_module_load(const lua_plugin *pl, char *err, size_t errcap) {
     lp_module *m = &g_modules[g_module_count++];
     lp_copy(m->rel_path, sizeof m->rel_path, pl->rel_path);
     m->ref = ref;
+    return true;
+}
+
+bool lua_plugin_module_loaded(const lua_plugin *pl) {
+    if (!g_vm || !pl || !pl->rel_path[0]) return false;
+    return lp_module_find(pl->rel_path) != NULL;
+}
+
+bool lua_plugin_module_ensure(const lua_plugin *pl, char *err, size_t errcap) {
+    if (err && errcap) err[0] = 0;
+    if (!pl || !pl->rel_path[0]) {
+        if (err && errcap) snprintf(err, errcap, "插件信息无效");
+        return false;
+    }
+    if (!lp_runtime_ensure(err, errcap)) return false;
+    if (!lp_module_load(pl, err, errcap)) return false;
     return true;
 }
 

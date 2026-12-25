@@ -146,11 +146,24 @@ void lua_plugin_param_default_text(const lua_plugin_param *pr, char *out, size_t
  * 运行时 VM 是懒创建的；临时参数挂在 VM 的 registry 表里，因此同一进程里
  * 换一台 VM（重建/重启）就算新的"首次"，需要重新询问；VM 关闭时一起销毁。 */
 bool lua_plugin_runtime_ensure(char *err, size_t errcap);
+/* 只查询 VM 是否已创建（不触发创建），供标注会话判断是否需要先展示加载提示。 */
+bool lua_plugin_runtime_ready(void);
 bool lua_plugin_temp_get(const lua_plugin *pl, const char *name, char *out, size_t cap);
 bool lua_plugin_temp_set(const lua_plugin *pl, const char *name, const char *value);
+/* 清除当前 VM 里该插件全部已记录的临时参数（其它插件的不受影响）；VM 尚未创建
+ * 时本来就无记录，直接返回 true。 */
+bool lua_plugin_temp_reset(const lua_plugin *pl);
 /* 按 params 下标填 missing[]（每个临时参数缺没缺），返回缺失个数；VM 创建
  * 失败返回 -1。missing 容量至少为 LP_PARAMS_MAX。 */
 int lua_plugin_temp_missing(const lua_plugin *pl, bool *missing);
+
+/* ---- 插件脚本模块加载（UI 线程，不启动动作任务） ---- */
+/* 查询当前 VM 是否已加载过该插件脚本模块（只查缓存，不创建 VM、不读文件）。 */
+bool lua_plugin_module_loaded(const lua_plugin *pl);
+/* 确保 VM 存在并把插件脚本加载进缓存（执行脚本顶层代码与 require 链），不调用
+ * 入口函数。已加载过直接返回 true。标注会话在 loading 框显示后分帧调用它，
+ * 避免首次点菜单时在菜单点击回调里同步卡界面。 */
+bool lua_plugin_module_ensure(const lua_plugin *pl, char *err, size_t errcap);
 
 /* ---- 异步执行（UI 线程） ---- */
 /* 发起调用：input 是长度计数的原始字节（不要求 NUL 结尾）。成功返回 true 后
