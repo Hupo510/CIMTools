@@ -347,11 +347,15 @@ void httpx_ws_worker_open(httpx_client *c, httpx_ws *w) {
         return;
     }
     w->curl_err[0] = 0;
-    for (i = 0; i < w->nheaders; i++) sl = curl_slist_append(sl, w->headers[i]);
-    if (w->nheaders > 0 && !sl) {
-        curl_easy_cleanup(e);
-        ws_finalize(c, w, HTTPX_ERR_INIT, "请求头内存不足", 0, "");
-        return;
+    for (i = 0; i < w->nheaders; i++) {
+        struct curl_slist *next = curl_slist_append(sl, w->headers[i]);
+        if (!next) {   /* 分配失败：原链表 sl 仍有效，别覆盖成 NULL 丢掉 */
+            if (sl) curl_slist_free_all(sl);
+            curl_easy_cleanup(e);
+            ws_finalize(c, w, HTTPX_ERR_INIT, "请求头内存不足", 0, "");
+            return;
+        }
+        sl = next;
     }
     w->slist = sl;
 

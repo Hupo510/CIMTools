@@ -578,18 +578,28 @@ static bool cui__d3d12_swapchain(cui_gpu_renderer *r) {
     return true;
 }
 
-void cui_gpu_destroy(cui_gpu_renderer *r) {
-    if (!r) return;
-    if (r->queue && r->fence) cui__d3d12_idle(r);
-    /* Stopped on a device that is still there (before or during that idle): work may be running
-     * that no fence value accounts for. What it uses is left alone; only the memory on this side
-     * is given back. */
-    if (r->lost && r->device && SUCCEEDED(r->device->lpVtbl->GetDeviceRemovedReason(r->device))) {
-        free(r->later);
-        free(r->tex);
-        free(r);
+/* Best-effort wait for pending GPU work before teardown. The device-removed case needs no wait
+ * (everything it was doing has stopped). The harder case is a renderer that stopped while the
+ * device is still there (a failed Reset/Close/Signal): an earlier Signal may never have told the
+ * fence about work that was submitted, so signal one value past everything recorded and wait for
+ * it with a bounded timeout. Release() below is refcounted and the D3D12 runtime keeps what
+ * queued work still needs alive, so cleanup proceeds even when that wait cannot be confirmed. */
+static void cui__d3d12_destroy_idle(cui_gpu_renderer *r) {
+    if (!r->queue || !r->fence) return;
+    if (!r->lost) {
+        cui__d3d12_idle(r);
         return;
     }
+    if (!r->device || FAILED(r->device->lpVtbl->GetDeviceRemovedReason(r->device))) return;
+    if (FAILED(r->queue->lpVtbl->Signal(r->queue, r->fence, r->fence_value + 1))) return;
+    r->fence_value++;
+    if (r->event && SUCCEEDED(r->fence->lpVtbl->SetEventOnCompletion(r->fence, r->fence_value, r->event)))
+        WaitForSingleObject(r->event, 2000);
+}
+
+void cui_gpu_destroy(cui_gpu_renderer *r) {
+    if (!r) return;
+    cui__d3d12_destroy_idle(r);
     if (r->queue && r->fence) cui__d3d12_collect(r, true);
     free(r->later);
     for (int i = 0; i < CUI__T12_BUFFERS; i++) CUI__REL(r->buffers[i]);

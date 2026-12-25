@@ -137,6 +137,7 @@ struct mqttx_client {
     uv_loop_t loop;
     uv_async_t async;
     int thread_started;
+    int init_failed;            /* 后台线程建 loop/async 失败：mqttx_client_new 据此返回 NULL */
     int stop;                   /* 前台写（持 mu），后台读（持 mu） */
     int next_id;                /* 仅前台线程 */
     mqttx_conn *conns;          /* 仅前台线程：在册前台句柄 */
@@ -891,11 +892,13 @@ static void mx_worker_main(void *arg)
 {
     mqttx_client *c = (mqttx_client *)arg;
     if(uv_loop_init(&c->loop) != 0){
+        c->init_failed = 1;
         uv_sem_post(&c->ready);
         return;
     }
     if(uv_async_init(&c->loop, &c->async, mx_async_cb) != 0){
         uv_loop_close(&c->loop);
+        c->init_failed = 1;
         uv_sem_post(&c->ready);
         return;
     }
@@ -954,9 +957,17 @@ static int mx_copy_opts(mqttx_job *j, const mqttx_opts *o)
         if(!j->up_props) return 0;
         for(int i = 0; i < n; i++){
             if(!o->user_props[i].key || !o->user_props[i].key[0]) continue;
-            j->up_props[j->up_count].key = mx_strdup(o->user_props[i].key);
-            j->up_props[j->up_count].value = mx_strdup(o->user_props[i].value ? o->user_props[i].value : "");
-            if(!j->up_props[j->up_count].key || !j->up_props[j->up_count].value) return 0;
+            int k = j->up_count;
+            j->up_props[k].key = mx_strdup(o->user_props[i].key);
+            j->up_props[k].value = mx_strdup(o->user_props[i].value ? o->user_props[i].value : "");
+            if(!j->up_props[k].key || !j->up_props[k].value){
+                /* up_count 未递增，mx_job_free 不会看到这一项：就地释放，避免直接漏掉 key */
+                free((void *)j->up_props[k].key);
+                free((void *)j->up_props[k].value);
+                j->up_props[k].key = NULL;
+                j->up_props[k].value = NULL;
+                return 0;
+            }
             j->up_count++;
         }
     }
@@ -1009,6 +1020,16 @@ mqttx_client *mqttx_client_new(const mqttx_host *host)
     }
     c->thread_started = 1;
     uv_sem_wait(&c->ready);
+    if(c->init_failed){
+        /* 后台线程已经自己退出：收回线程与同步对象，不把半初始化的 client 交出去
+         * （否则后续 uv_async_send/uv_async_init 会碰到未初始化的 async）。 */
+        uv_thread_join(&c->thread);
+        c->thread_started = 0;
+        uv_sem_destroy(&c->ready);
+        uv_mutex_destroy(&c->mu);
+        free(c);
+        return NULL;
+    }
     uv_sem_destroy(&c->ready);
     return c;
 }
@@ -1056,19 +1077,25 @@ mqttx_conn *mqttx_connect(mqttx_client *c, const mqttx_opts *opts,
     c->conns = conn;
 
     j = (mqttx_job *)calloc(1, sizeof *j);
-    if(!j || !mx_copy_opts(j, opts) || !mx_push_job(c, j)){
-        if(j){ j->next = NULL; mx_job_free(j); }
+    if(!j || !mx_copy_opts(j, opts)){
+        if(j) mx_job_free(j);
+    }else{
+        /* kind/id 必须在入队（唤醒后台）之前写好：后台线程可能立刻取走作业，
+         * 先入队再赋值会看到 kind == 0 被当成无效作业丢弃，连接停在 CONNECTING。 */
+        j->kind = MJ_CONNECT;
+        j->id = conn->id;
+        if(mx_push_job(c, j)) return conn;
+        mx_job_free(j);
+    }
+    {
         mqttx_conn **pp = &c->conns;
         while(*pp){
             if(*pp == conn){ *pp = conn->next; break; }
             pp = &(*pp)->next;
         }
-        free(conn);
-        return NULL;
     }
-    j->kind = MJ_CONNECT;
-    j->id = conn->id;
-    return conn;
+    free(conn);
+    return NULL;
 }
 
 static mqttx_job *mx_make_job(mqttx_conn *conn, int kind)
@@ -1143,9 +1170,15 @@ bool mqttx_publish_v5(mqttx_conn *conn, const char *topic, const void *payload,
             if(!j->pp_props){ mx_job_free(j); return false; }
             for(int i = 0; i < n; i++){
                 if(!props->user_props[i].key || !props->user_props[i].key[0]) continue;
-                j->pp_props[j->pp_count].key = mx_strdup(props->user_props[i].key);
-                j->pp_props[j->pp_count].value = mx_strdup(props->user_props[i].value ? props->user_props[i].value : "");
-                if(!j->pp_props[j->pp_count].key || !j->pp_props[j->pp_count].value){
+                int k = j->pp_count;
+                j->pp_props[k].key = mx_strdup(props->user_props[i].key);
+                j->pp_props[k].value = mx_strdup(props->user_props[i].value ? props->user_props[i].value : "");
+                if(!j->pp_props[k].key || !j->pp_props[k].value){
+                    /* pp_count 未递增，先就地释放这一对再交给 mx_job_free */
+                    free((void *)j->pp_props[k].key);
+                    free((void *)j->pp_props[k].value);
+                    j->pp_props[k].key = NULL;
+                    j->pp_props[k].value = NULL;
                     mx_job_free(j);
                     return false;
                 }

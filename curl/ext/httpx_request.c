@@ -141,15 +141,31 @@ int httpx_req_build(httpx_client *c, httpx_req *r) {
         SETOPT(CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)r->body_len);
     }
 
-    /* 头。注意 slist 要在 easy 销毁之后才 free，挂在 req 上，_req_free 收尾。 */
+    /* 头。注意 slist 要在 easy 销毁之后才 free，挂在 req 上，_req_free 收尾。
+     * 每次 append 都要检查：返回 NULL 表示分配失败（原链表仍然有效），直接接着
+     * 赋回 sl 会把原链表头丢掉——既泄漏旧节点，又把之前设的头全弄没。 */
     {
-        struct curl_slist *sl = NULL;
-        int i;
-        if (r->body) sl = curl_slist_append(sl, "Expect:");   /* 关掉 100-continue 等待 */
-        for (i = 0; i < r->nheaders; i++) sl = curl_slist_append(sl, r->headers[i]);
+        struct curl_slist *sl = NULL, *next;
+        int i, ok = 1;
+        if (r->body) {                                       /* 关掉 100-continue 等待 */
+            next = curl_slist_append(sl, "Expect:");
+            if (next) sl = next; else ok = 0;
+        }
+        for (i = 0; ok && i < r->nheaders; i++) {
+            next = curl_slist_append(sl, r->headers[i]);
+            if (next) sl = next; else ok = 0;
+        }
+        if (!ok) {
+            if (sl) curl_slist_free_all(sl);
+            snprintf(r->curl_err, sizeof r->curl_err, "请求头内存不足");
+            r->curl_rc = (int)CURLE_OUT_OF_MEMORY;
+            curl_easy_cleanup(e);
+            r->easy = NULL;
+            return 0;
+        }
         if (sl) {
+            r->slist = sl;                                   /* 先挂到 req：SETOPT 失败清理时也不会漏 */
             SETOPT(CURLOPT_HTTPHEADER, sl);
-            r->slist = sl;
         }
     }
 

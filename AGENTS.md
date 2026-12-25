@@ -223,7 +223,11 @@ main()
   HLSL 像素/顶点着色器对应 GL 着色器的各绘制模式、UNORM flip-model 交换链 3 缓冲、
   waitable 帧延迟、每帧命令分配器/上传缓冲环、纹理槽与延迟释放）；`cui_app.c` 增加
   `app->renderer`、公开 `cui_app_renderer()` 与 `cui_app_renderer_available()`（GPU 探测
-  先查当前是否已是 GPU，否则 `cui_gpu_create` 后立即 `cui_gpu_destroy`）。`CUI_D3D12`
+  先查当前是否已是 GPU，否则 `cui_gpu_create` 后立即 `cui_gpu_destroy`）。`cui_gpu_destroy`
+  不再因 `lost` 且设备仍存活（Reset/Close/Signal 失败）而提前返回跳过释放：先做有界收尾
+  （补一次 `Signal` + 最多等 2s fence，确认此前提交的工作都已结束），随后无论设备是否
+  被移除都完整 `Release` 所有 COM 对象并 `CloseHandle(waitable/event)`，避免运行期重建
+  渲染器时泄漏资源。`CUI_D3D12`
   定义与 `d3d12/dxgi/d3dcompiler/dxguid` 链接加入 `win32/CIMTools.vcxproj`、
   `tools/build_app.sh`、`cui/hello.vcxproj`（含新 `.c` 进工程与 filters）。`d3dcompiler.h`
   在 `/W4` 下的 C4115 用局部 `#pragma warning(push/disable/pop)` 抑制，不关全局。
@@ -328,7 +332,9 @@ main()
     旧版回退 `PyErr_Fetch/Normalize`）；修正多处引用泄漏；lazy import 改为直接导入 + 缓存。
 - **调用性能优化**：
   - 属性名驻留缓存（最多 128 个名字，缓存 `PyUnicode` key，命中时用 `PyObject_GetAttr`
-    避免每次分配字符串对象）；
+    避免每次分配字符串对象）；`lex_python_shutdown` 在 `Py_FinalizeEx` 前（仍持有 GIL）
+    通过 `py_keys_clear(true)` 逐个 `Py_DecRef` 缓存 key 并 `free` 名字字符串，再清零条数，
+    避免退出/重初始化时泄漏；
   - 模块导入按 Lua VM 在 registry 缓存，重复 `python.import` 直接复用同一 userdata；
   - 运算符改为调用初始化时缓存的 `operator.add/sub/mul/truediv/pow`，不再每次编译 lambda，
     也不再有原实现静态 registry ref 跨 Lua 状态串号问题；
@@ -1160,6 +1166,12 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   `httpx_ws_push_event` 入队，由 `httpx_client_pump` 在创建线程回调 `hv_ws_on_event`
   （OPEN/TEXT/BINARY/CLOSED）。会话对象挂 `client->ws_all` 直到 `httpx_client_free` 释放（避免
   前台持悬垂指针）；客户端停机前 `httpx_ws_teardown` 摘 easy/关 poll/清队列。
+  **低概率失败路径**：`httpx_req_build` / `httpx_ws_worker_open` 每次
+  `curl_slist_append` 都检查返回值，失败时 `curl_slist_free_all` 已建部分再报
+  「请求头内存不足」（不能把返回值直接赋回 `sl` 丢掉原链表头）；`httpx_push_done`
+  完成槽 `calloc` 失败时接管所有权并 `httpx_req_free(req)`、同一把锁里 `pending--` 并
+  唤醒前台；`lua_http.c` 的 `ws_event_enqueue` 不释放 `data`（所有权始终归调用方，成功
+  后归队列，失败由调用方 free），避免调用方在返回 0 时再次 free 造成双重释放。
   **响应区 Frame 页签**：WebSocket 握手成功后（`ws_opened_once`，`resp_tab` 自动切 `HV_RESP_FRAME`）
   页签排列为 **`Frame / Body / Headers / Content`**（Frame 排第一；普通 HTTP 仍为 `Body / Headers /
   Content`，`hv_draw_response` 用 `names_ws/names_http` + `ws_order` 映射 `HV_RESP_*`）；使用
@@ -1391,6 +1403,12 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
   原子替换，写失败在首页红字显示 `store.err`。
 - 上限：12 个会话页、64 条收藏、每会话 64 个订阅、200 条消息（超出丢最旧）、单条消息保存
   256 KiB（超出标 `truncated`）、单条发布文本 64 KiB、16 条用户属性、地址 512、主题 256。
+- mqttx 并发/失败细节：`mx_worker_main` 的 `uv_loop_init` / `uv_async_init` 失败会置
+  `init_failed` 并 `uv_sem_post`，`mqttx_client_new` 在 `uv_sem_wait` 后检查到就 join 线程、
+  销毁同步对象并返回 NULL（不再交出半初始化的 client）；`mqttx_connect` 的作业
+  `kind/id` 必须在 `mx_push_job`（唤醒后台线程）之前写好；CONNECT 用户属性与
+  `mqttx_publish_v5` 发布属性逐个拷贝时若 value 分配失败，要先就地释放该对 key/value
+  （因为计数尚未递增，`mx_job_free` 不会扫到这一项）。
 - 测试（`build/verify/mqtt_server.py` 已扩展：`--ws`、`--tls --ws`、CONNECT 属性 hex 与
   `will` 写入 `build/verify/mqtt_received.log`）：harness 注入实测通过——mqtt://、ws://、
   mqtts://（`verify=false` 与自签名 CA 文件、`SSL安全` 开启）、wss://、MQTT 5.0 用户属性

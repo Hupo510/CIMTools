@@ -528,17 +528,20 @@ static lex_ws_ev *ws_event_pop(lex_ws *w) {
     return e;
 }
 
+/* 入队一条事件。data 的所有权始终归调用方：成功（返回 1）后随事件队列释放，
+ * 失败（返回 0）由调用方自己 free。这里不释放 data —— 否则调用方在返回 0 时
+ * 再 free 一次就是双重释放。 */
 static int ws_event_enqueue(lex_ws *w, int kind, char *data, size_t len, const char *text) {
     lex_ws_ev *e;
-    if (!w || w->stopped) { free(data); return 0; }
-    if (len > LEX_WS_QUEUE_BYTES) { free(data); return 0; }
+    if (!w || w->stopped) return 0;
+    if (len > LEX_WS_QUEUE_BYTES) return 0;
     while (w->q_head && (w->q_count >= LEX_WS_QUEUE_MAX ||
                          w->q_bytes + len > LEX_WS_QUEUE_BYTES)) {
         lex_ws_ev *old = ws_event_pop(w);
         ws_ev_free(old);
     }
     e = (lex_ws_ev *)calloc(1, sizeof *e);
-    if (!e) { free(data); return 0; }
+    if (!e) return 0;
     e->kind = kind;
     e->data = data;
     e->len = len;

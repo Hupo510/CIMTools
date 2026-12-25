@@ -79,9 +79,15 @@ void httpx_push_done(httpx_client *c, httpx_req *req) {
     httpx_done_slot *s = (httpx_done_slot *)calloc(1, sizeof *s);
     int wake = 0;
     if (!s) {
-        /* 连一条记录都拿不到：直接丢掉这个请求，至少别把内存泄漏掉。
-         * 用户不会收到回调 —— 和 free 时丢弃的语义一致。 */
+        /* 连一条记录都拿不到：请求的所有权已经转到这里（调用方不会再碰它），
+         * 必须同时把 req 释放掉并把 pending 计数减回去，否则请求内存和计数一
+         * 起漏；和正常完成一样唤醒前台，让它按新计数推进。 */
         httpx_log(c, "httpx: 完成队列内存不足，丢弃 %s", req->url);
+        uv_mutex_lock(&c->mu);
+        if (c->pending > 0) c->pending--;
+        uv_mutex_unlock(&c->mu);
+        httpx_req_free(req);
+        if (c->host.wake) c->host.wake(c->host.user);
         return;
     }
     s->req = req;

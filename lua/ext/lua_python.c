@@ -312,6 +312,18 @@ typedef struct pyc_key {
 static pyc_key g_keys[PYC_KEY_MAX];
 static int g_key_count = 0;
 
+/* 释放属性名缓存：dec_refs 为真时连同 PyUnicode key 的引用一起放（必须在解释器
+ * 还活着且持有 GIL 时调用，即 Py_FinalizeEx 之前）。 */
+static void py_keys_clear(bool dec_refs) {
+    for (int i = 0; i < g_key_count; i++) {
+        if (dec_refs && g_keys[i].key) Py_DecRef(g_keys[i].key);
+        free(g_keys[i].name);
+        g_keys[i].name = NULL;
+        g_keys[i].key = NULL;
+    }
+    g_key_count = 0;
+}
+
 static PyObject *py_key_for(const char *name) {
     if (!name) return NULL;
     for (int i = 0; i < g_key_count; i++)
@@ -705,6 +717,7 @@ void lex_python_shutdown(void) {
         if (InterlockedCompareExchange(&g_ready, 0, 0) != 0 && g_main_tstate) {
             PyEval_RestoreThread(g_main_tstate);
             g_main_tstate = NULL;
+            py_keys_clear(true);
             PyErr_Clear();
             Py_FinalizeEx();
         } else if (g_main_tstate) {
@@ -717,7 +730,7 @@ void lex_python_shutdown(void) {
     InterlockedExchange(&g_ready, 0);
     g_loaded_dll[0] = 0;
     g_op_add = g_op_sub = g_op_mul = g_op_div = g_op_pow = NULL;
-    g_key_count = 0;
+    py_keys_clear(false);
     g_tried = false;
     g_tried_dll[0] = 0;
     g_init_err[0] = 0;
