@@ -4,6 +4,8 @@ obj/
 obj_logview/
 # cui_status_ext 自检的独立产物目录（build_status_ext.bat 生成）
 obj_status/
+# cui_line_plot 自检的独立产物目录（build_line_plot.bat 生成）
+obj_line_plot/
 *.exe
 *.pdb
 *.ilk

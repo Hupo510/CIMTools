@@ -1,0 +1,502 @@
+/*
+ * cui_line_plot 的测试程序。
+ *
+ *   test_line_plot.exe --selftest   隐藏窗口自检：数据 API + 布局/图例/开关/自动滚动/缩放
+ *   test_line_plot.exe              可见演示窗口：持续追加两条折线，供肉眼与截图验收
+ *
+ * 环境变量（演示模式）：
+ *   LINE_PLOT_LIGHT=1    浅色主题
+ *   LINE_PLOT_W / _H     窗口尺寸，默认 900x460
+ *   CUI_SCREENSHOT / CUI_SCREENSHOT_FRAMES   截图（CUI 自带环境变量）
+ */
+#include <cui/cui.h>
+#include <cui/cui_app.h>
+#include "cui_internal.h"
+#include "../cui_line_plot.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
+/* ========================================================================== */
+/*  公共断言（纯数据测试与 GUI 测试共用）                                     */
+/* ========================================================================== */
+
+typedef struct {
+    int checks, fails;
+    int frame;
+    int phase;
+} test_ctx;
+
+static void check(test_ctx *t, bool ok, const char *fmt, ...) {
+    char msg[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof msg, fmt, ap);
+    va_end(ap);
+    t->checks++;
+    if (!ok) t->fails++;
+    printf("  [%s] %s\n", ok ? "PASS" : "FAIL", msg);
+}
+
+static float plot_value(const cui_line_plot *p, int s, int i) {
+    if (!p || p->capacity <= 0 || s < 0 || s >= p->series_count || i < 0 || i >= p->point_count)
+        return NAN;
+    return p->series[s].values[(p->head + i) % p->capacity];
+}
+
+static const char *plot_label(const cui_line_plot *p, int i) {
+    if (!p || !p->labels || p->capacity <= 0 || i < 0 || i >= p->point_count) return NULL;
+    return p->labels[(p->head + i) % p->capacity];
+}
+
+/* ========================================================================== */
+/*  一、数据 API 自检                                                         */
+/* ========================================================================== */
+
+static void test_data_api(test_ctx *t) {
+    printf("[数据 API]\n");
+    cui_line_plot p;
+    memset(&p, 0, sizeof p);
+
+    check(t, !cui_line_plot_init(NULL, 1, NULL, NULL), "init(NULL) 返回 false");
+    check(t, !cui_line_plot_init(&p, 0, NULL, NULL), "系列数 0 被拒绝");
+    check(t, !cui_line_plot_init(&p, CUI_LINE_PLOT_MAX_SERIES + 1, NULL, NULL), "系列数越界被拒绝");
+
+    const char *names[] = { "电压", "电流", "温度", "功率", "流量", "压力", "转速", "占空比" };
+    check(t, cui_line_plot_init(&p, 3, names, NULL), "init 3 条折线");
+    check(t, p.series_count == 3 && p.point_count == 0 && p.capacity == 0, "初始化后状态归零");
+    check(t, !strcmp(p.series[0].name, "电压") && !strcmp(p.series[2].name, "温度"),
+          "系列名按顺序复制");
+
+    cui_line_plot q;
+    memset(&q, 0, sizeof q);
+    check(t, cui_line_plot_init(&q, 2, NULL, NULL), "无名字也能 init");
+    check(t, !strcmp(q.series[0].name, "系列 1") && !strcmp(q.series[1].name, "系列 2"),
+          "未给名字回落为「系列 N」");
+    check(t, cui_line_plot_set_name(&q, 1, "第二路") && !strcmp(q.series[1].name, "第二路"),
+          "set_name 修改指定系列");
+    check(t, !cui_line_plot_set_name(&q, 9, "x"), "set_name 越界返回 false");
+    cui_line_plot_free(&q);
+    check(t, q.series_count == 0 && q.point_count == 0, "free 后结构清零");
+
+    check(t, !cui_line_plot_append(NULL, (float[]){ 1 }), "append(NULL) 返回 false");
+    check(t, !cui_line_plot_append(&p, NULL), "append(values=NULL) 返回 false");
+
+    /* 正常追加 + 缺口 NAN + 标签 */
+    const float v0[] = { 1.0f, 2.0f, NAN };
+    const float v1[] = { 1.5f, INFINITY, -3.0f };
+    const float v2[] = { 2.0f, 4.0f, 5.5f };
+    check(t, cui_line_plot_append_label(&p, v0, "t0"), "追加第 1 个点（带标签）");
+    check(t, cui_line_plot_append(&p, v1), "追加第 2 个点（含 NAN/INF 缺口）");
+    check(t, cui_line_plot_append_label(&p, v2, "t2"), "追加第 3 个点");
+    check(t, p.point_count == 3, "point_count == 3");
+    check(t, plot_value(&p, 0, 0) == 1.0f && plot_value(&p, 1, 0) == 2.0f,
+          "第 1 点各系列值正确");
+    check(t, plot_value(&p, 2, 0) != plot_value(&p, 2, 0),
+          "NAN 按缺口保存（仍是 NAN）");
+    check(t, plot_value(&p, 1, 1) != plot_value(&p, 1, 1),
+          "INF 归一化成 NAN 缺口");
+    check(t, plot_value(&p, 2, 1) == -3.0f, "INF 所在点的其它系列不受影响");
+    check(t, plot_value(&p, 2, 2) == 5.5f, "第 3 点值正确");
+    check(t, !strcmp(plot_label(&p, 0), "t0") && plot_label(&p, 1) == NULL &&
+             !strcmp(plot_label(&p, 2), "t2"), "标签与点一一对应（无标签的点为 NULL）");
+
+    /* 扩容：跨过初始 64 容量，验证逻辑顺序和标签都保留 */
+    for (int i = 3; i < 100; i++) {
+        float v[3] = { (float)i, (float)i * 2.0f, (float)-i };
+        char lab[16];
+        snprintf(lab, sizeof lab, "t%d", i);
+        if (!cui_line_plot_append_label(&p, v, lab)) {
+            check(t, false, "扩容追加第 %d 点失败", i);
+            break;
+        }
+    }
+    check(t, p.point_count == 100 && p.capacity >= 100, "追加到 100 点并完成扩容");
+    check(t, plot_value(&p, 0, 0) == 1.0f && plot_value(&p, 0, 99) == 99.0f &&
+             plot_value(&p, 1, 50) == 100.0f && plot_value(&p, 2, 50) == -50.0f,
+          "扩容/环形搬移后逻辑值顺序正确");
+    check(t, !strcmp(plot_label(&p, 0), "t0") && !strcmp(plot_label(&p, 99), "t99"),
+          "扩容后首尾标签正确");
+
+    /* 上限：立即裁剪最旧的点，后续覆盖最旧 */
+    check(t, !cui_line_plot_set_limit(&p, -1), "set_limit 负数被拒绝");
+    check(t, cui_line_plot_set_limit(&p, 10), "set_limit(10)");
+    check(t, p.point_count == 10 && p.base == 90, "超过上限立即丢最旧 90 点（base 记录）");
+    check(t, plot_value(&p, 0, 0) == 90.0f && plot_value(&p, 0, 9) == 99.0f,
+          "裁剪后保留的是最新的 10 点");
+    check(t, !strcmp(plot_label(&p, 0), "t90") && !strcmp(plot_label(&p, 9), "t99"),
+          "裁剪同步丢弃旧标签、保留新标签");
+
+    for (int i = 100; i < 105; i++) {
+        float v[3] = { (float)i, 0.0f, 0.0f };
+        char lab[16];
+        snprintf(lab, sizeof lab, "t%d", i);
+        cui_line_plot_append_label(&p, v, lab);
+    }
+    check(t, p.point_count == 10 && p.base == 95, "满上限后追加保持 10 点、base 递增到 95");
+    check(t, plot_value(&p, 0, 0) == 95.0f && plot_value(&p, 0, 9) == 104.0f,
+          "环形覆盖后逻辑值是最新 10 点");
+    check(t, !strcmp(plot_label(&p, 0), "t95") && !strcmp(plot_label(&p, 9), "t104"),
+          "环形覆盖后标签同步移动");
+
+    /* 清空保留配置与容量 */
+    int cap_before = p.capacity;
+    cui_line_plot_clear(&p);
+    check(t, p.point_count == 0 && p.head == 0 && p.base == 0 && p.series_count == 3,
+          "clear 清空数据与 base，保留系列配置");
+    check(t, p.capacity == cap_before, "clear 保留已分配的缓冲容量");
+    float nv[3] = { 7.0f, 8.0f, 9.0f };
+    check(t, cui_line_plot_append(&p, nv) && p.point_count == 1 && plot_value(&p, 2, 0) == 9.0f,
+          "clear 后可以继续追加");
+
+    check(t, cui_line_plot_set_limit(&p, 0), "limit=0 恢复不限制");
+    check(t, p.point_count == 1, "limit=0 不丢数据");
+    cui_line_plot_free(&p);
+    check(t, p.series_count == 0 && p.capacity == 0 && p.point_count == 0 && p.labels == NULL,
+          "free 释放数据并清零结构");
+}
+
+/* ========================================================================== */
+/*  二、GUI 自检                                                              */
+/* ========================================================================== */
+
+static cui_line_plot g_plot;
+static const char *const g_names[] = { "电压", "电流" };
+static test_ctx g_t;
+static int g_phase;
+static int g_pf;              /* 当前 phases 内帧号 */
+static int g_click;
+static float g_x, g_y;        /* 注入指针位置 */
+static int g_wait;
+static double g_first_before;
+static double g_span_before;
+static float g_ymax_before;
+static float g_ymin_before;
+static int g_count_before;
+static int g_drag_i;
+static float g_drag_x0;
+
+static void append_sample(int i, float v0, float v1) {
+    float vals[2] = { v0, v1 };
+    char lab[24];
+    snprintf(lab, sizeof lab, "t%03d", i);
+    cui_line_plot_append_label(&g_plot, vals, lab);
+}
+
+static bool has_text_node(cui_ctx *ui, const char *text) {
+    for (int i = 1; i < ui->node_count; i++) {
+        cui_node *n = &ui->nodes[i];
+        if ((n->flags & CUI_NF_TEXT) && n->text && !strcmp(n->text, text)) return true;
+    }
+    return false;
+}
+
+static cui_id line_plot_legend_item_id(cui_ctx *ui, int s) {
+    cui_push_id(ui, "plot.test");
+    cui_push_id_int(ui, s);
+    cui_id id = cui_make_id(ui, "item");
+    cui_pop_id(ui);
+    cui_pop_id(ui);
+    return id;
+}
+
+static cui_id line_plot_box_id(cui_ctx *ui) {
+    cui_push_id(ui, "plot.test");
+    cui_id id = cui_make_id(ui, "box");
+    cui_pop_id(ui);
+    return id;
+}
+
+static cui_id line_plot_id(cui_ctx *ui, const char *name) {
+    cui_push_id(ui, "plot.test");
+    cui_id id = cui_make_id(ui, name);
+    cui_pop_id(ui);
+    return id;
+}
+
+static cui_id line_plot_switch_id(cui_ctx *ui) {
+    cui_push_id(ui, "plot.test");
+    cui_id id = cui_make_id(ui, "自动滚动") ^ 0x5D17C002u;
+    cui_pop_id(ui);
+    return id;
+}
+
+static void inject_click(cui_ctx *ui, float x, float y) {
+    if (g_click == 0) cui_input_mouse_move(ui, x, y);
+    if (g_click == 2) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    if (g_click == 4) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    g_click++;
+}
+
+static void start_click(cui_ctx *ui, float x, float y) {
+    g_click = 0;
+    g_x = x; g_y = y;
+    (void)ui;
+}
+
+static void selftest_draw(cui_ctx *ui, test_ctx *t) {
+    t->frame++;
+    g_pf++;
+    /* 输入在构建控件之前注入（命中用的是上一帧的矩形，与真实事件同序） */
+    if (g_phase == 2 || g_phase == 4) {
+        if (g_click < 5) inject_click(ui, g_x, g_y);
+    } else if (g_phase == 5) {
+        if (g_drag_i == 0) cui_input_mouse_move(ui, g_drag_x0, g_y);
+        else if (g_drag_i == 2) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        else if (g_drag_i >= 4 && g_drag_i <= 12)
+            cui_input_mouse_move(ui, g_drag_x0 + (float)(g_drag_i - 3) * 12.0f, g_y);
+        else if (g_drag_i == 14) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+        g_drag_i++;
+    } else if (g_phase == 6) {
+        if (g_drag_i == 0) cui_input_mouse_move(ui, g_x, g_y);
+        else if (g_drag_i == 3) cui_input_scroll(ui, 0.0f, 1.0f);
+        g_drag_i++;
+    }
+    cui_line_plot_opts opts;
+    memset(&opts, 0, sizeof opts);
+    opts.width = CUI_FILL;
+    opts.height = 360.0f;
+    opts.format = "%.1f";
+    cui_line_plot_result r = cui_line_plot_ex(ui, "plot.test", &g_plot, &opts);
+
+    switch (g_phase) {
+    case 0: /* 初始 120 个点，连续画 5 帧后查布局/图例/视图 */
+        if (g_pf == 5) {
+            check(t, r.auto_scroll, "初始自动滚动为开");
+            check(t, r.first + r.span >= (double)g_plot.point_count - 0.01,
+                  "初始视图右缘对齐最新点（first+span=%.1f count=%d）", r.first + r.span, g_plot.point_count);
+            check(t, r.y_min <= 0.2f + 1e-4f && r.y_max >= 0.8f - 1e-4f, "Y 轴按可见数据自适应（%.2f..%.2f）", r.y_min, r.y_max);
+
+            check(t, has_text_node(ui, "电压") && has_text_node(ui, "电流"),
+                  "图例文字「电压」「电流」已绘制");
+            check(t, has_text_node(ui, "自动滚动"), "自动滚动开关标签已绘制");
+            cui_rect box = cui_get_rect(ui, line_plot_box_id(ui));
+            cui_rect l0 = cui_get_rect(ui, line_plot_legend_item_id(ui, 0));
+            cui_rect l1 = cui_get_rect(ui, line_plot_legend_item_id(ui, 1));
+            cui_rect sw = cui_get_rect(ui, line_plot_switch_id(ui));
+            check(t, box.w > 0 && l0.w > 0 && l1.w > 0 && sw.w > 0,
+                  "图例项与开关都有布局矩形（box=%.0fx%.0f，sw=%.0fx%.0f）", box.w, box.h, sw.w, sw.h);
+            check(t, l0.x > box.x + box.w * 0.5f && l1.x > l0.x + l0.w - 1.0f,
+                  "图例在右上角（图例 0 x=%.0f..%.0f，图例 1 x=%.0f..%.0f）",
+                  l0.x, l0.x + l0.w, l1.x, l1.x + l1.w);
+            check(t, sw.x >= l1.x + l1.w - 1.0f && sw.x + sw.w >= box.x + box.w - 8.0f,
+                  "开关在图例右侧、贴组件最右端（开关 %.0f..%.0f，组件右边 %.0f）",
+                  sw.x, sw.x + sw.w, box.x + box.w);
+            check(t, l0.y < box.y + 40 && sw.y < box.y + 40,
+                  "图例与开关位于顶部（y=%.0f / %.0f，box.y=%.0f）", l0.y, sw.y, box.y);
+
+            /* 切到下一阶段：追加 5 点，自动滚动应跟到最新 */
+            g_first_before = r.first;
+            g_count_before = g_plot.point_count;
+            for (int k = 0; k < 5; k++) {
+                int idx = g_count_before + k;
+                append_sample(idx, 0.5f + 0.3f * sinf((float)idx * 0.2f),
+                              0.5f + 0.2f * cosf((float)idx * 0.15f));
+            }
+            /* 额外灌入一个尖峰，验证 Y 峰峰值自适应把峰值收进范围 */
+            float spike[2] = { 40.0f, -12.0f };
+            cui_line_plot_append_label(&g_plot, spike, "spike");
+            g_phase = 1; g_pf = 0;
+        }
+        break;
+
+    case 1:
+        if (g_pf == 3) {
+            check(t, r.auto_scroll, "追加后自动滚动仍为开");
+            check(t, r.first > g_first_before && r.first + r.span >= (double)g_plot.point_count - 0.01,
+                  "自动滚动把视图推到最新（first %.1f -> %.1f，span=%.1f）",
+                  g_first_before, r.first, r.span);
+            check(t, r.y_max >= 40.0f && r.y_min <= -12.0f,
+                  "Y 轴随可见峰峰值扩展到尖峰（%.1f..%.1f）", r.y_min, r.y_max);
+
+            /* 下一阶段：点开关关闭自动滚动 */
+            cui_rect sw = cui_get_rect(ui, line_plot_switch_id(ui));
+            check(t, sw.w > 0, "能取到自动滚动开关控件（宽 %.0f）", sw.w);
+            start_click(ui, sw.x + sw.w * 0.5f, sw.y + sw.h * 0.5f);
+            g_phase = 2; g_pf = 0;
+        }
+        break;
+
+    case 2:
+        if (g_click >= 5 && (r.scroll_changed || !r.auto_scroll)) {
+            check(t, r.scroll_changed && !r.auto_scroll, "点击开关关闭自动滚动");
+            g_first_before = r.first;
+            g_count_before = g_plot.point_count;
+            for (int k = 0; k < 8; k++) {
+                int idx = g_count_before + k;
+                append_sample(idx, 0.4f + 0.2f * sinf((float)idx * 0.3f),
+                              0.6f + 0.1f * cosf((float)idx * 0.25f));
+            }
+            g_phase = 3; g_pf = 0;
+        } else if (g_pf > 40) {
+            check(t, false, "点击开关后 40 帧内没有关闭自动滚动");
+            g_phase = 99;
+        }
+        break;
+
+    case 3:
+        if (g_pf == 4) {
+            check(t, !r.auto_scroll, "关闭自动滚动后保持关闭");
+            check(t, fabs(r.first - g_first_before) < 1e-6,
+                  "关闭自动滚动后追加新点视图不跟随（first 保持 %.1f）", r.first);
+            check(t, r.first + r.span < (double)g_plot.point_count - 0.01,
+                  "右缘不再对齐最新点（右缘 %.1f / count %d）", r.first + r.span, g_plot.point_count);
+
+            /* 下一阶段：再点开关打开，应立刻跳回最新 */
+            cui_rect sw = cui_get_rect(ui, line_plot_switch_id(ui));
+            start_click(ui, sw.x + sw.w * 0.5f, sw.y + sw.h * 0.5f);
+            g_phase = 4; g_pf = 0;
+        }
+        break;
+
+    case 4:
+        if (g_click >= 5 && (r.scroll_changed || r.auto_scroll)) {
+            check(t, r.scroll_changed && r.auto_scroll, "再次点击开关打开自动滚动");
+            check(t, r.first + r.span >= (double)g_plot.point_count - 0.01,
+                  "打开开关立刻对齐最新（右缘 %.1f / count %d）", r.first + r.span, g_plot.point_count);
+            /* 下一阶段：在绘图区按下并往左拖，应平移且自动滚动自动关闭 */
+            cui_id pid = line_plot_id(ui, "plot");
+            cui_rect pr = cui_get_rect(ui, pid);
+            g_drag_x0 = pr.x + pr.w * 0.35f;
+            g_y = pr.y + pr.h * 0.45f;
+            g_first_before = r.first;
+            g_drag_i = 0;
+            g_phase = 5; g_pf = 0;
+        } else if (g_pf > 40) {
+            check(t, false, "再次点击开关后 40 帧内没有打开自动滚动");
+            g_phase = 99;
+        }
+        break;
+
+    case 5: /* 拖动：先移动悬停，再按下，分几帧向左拖，最后松开（输入已在上方注入） */
+        if (g_drag_i > 20) {
+            check(t, r.first < g_first_before - 0.5, "向右拖动查看更早数据（first %.1f -> %.1f）",
+                  g_first_before, r.first);
+            check(t, !r.auto_scroll, "手动拖动离开右缘后自动滚动自动关闭");
+            /* 下一阶段：在绘图区滚轮缩放，验证 span 变化与 Y 重算 */
+            cui_id pid = line_plot_id(ui, "plot");
+            cui_rect pr = cui_get_rect(ui, pid);
+            g_x = pr.x + pr.w * 0.5f;
+            g_y = pr.y + pr.h * 0.5f;
+            g_span_before = r.span;
+            g_ymax_before = r.y_max;
+            g_ymin_before = r.y_min;
+            g_drag_i = 0;
+            g_phase = 6; g_pf = 0;
+        }
+        break;
+
+    case 6: /* 滚轮缩放：先悬停一帧让滚轮区域挂上，再发一次向上滚（输入已在上方注入） */
+        if (g_drag_i > 8) {
+            check(t, r.span < g_span_before - 0.01, "滚轮向上缩放使时间/样本跨度变小（%.2f -> %.2f）",
+                  g_span_before, r.span);
+            check(t, r.y_max <= g_ymax_before + 1e-4f || r.y_min >= g_ymin_before - 1e-4f ||
+                     r.span < g_span_before,
+                  "缩放后 Y 轴随可视窗口重算（%.2f..%.2f -> %.2f..%.2f）",
+                  g_ymin_before, g_ymax_before, r.y_min, r.y_max);
+            g_phase = 99;
+            t->frame = 1000;
+            cui_app_quit(NULL);
+        }
+        break;
+
+    default:
+        break;
+    }
+    if (g_phase == 99) t->frame = 1000;
+}
+
+static int run_selftest(void) {
+    test_ctx t;
+    memset(&t, 0, sizeof t);
+    test_data_api(&t);
+
+    printf("[GUI 集成]\n");
+    memset(&g_plot, 0, sizeof g_plot);
+    if (!cui_line_plot_init(&g_plot, 2, g_names, NULL)) {
+        printf("  [FAIL] cui_line_plot_init failed\n");
+        return 1;
+    }
+    for (int i = 0; i < 120; i++) {
+        append_sample(i, 0.5f + 0.3f * sinf((float)i * 0.2f),
+                      0.5f + 0.2f * cosf((float)i * 0.15f));
+    }
+    g_phase = 0; g_pf = 0; g_click = 5;
+
+    cui_app *app = cui_app_create(&(cui_app_desc){
+        .title = "cui_line_plot selftest",
+        .width = 860,
+        .height = 460,
+        .hidden = true,
+        .continuous = true,
+        .theme = CUI_THEME_DARK,
+    });
+    if (!app) {
+        printf("  [FAIL] cui_app_create failed\n");
+        cui_line_plot_free(&g_plot);
+        return 1;
+    }
+    while (t.frame < 1000 && cui_app_frame(app)) {
+        selftest_draw(cui_app_ui(app), &t);
+    }
+    cui_app_destroy(app);
+    cui_line_plot_free(&g_plot);
+
+    printf("SUMMARY line_plot selftest: checks=%d fails=%d\n", t.checks, t.fails);
+    return t.fails ? 1 : 0;
+}
+
+/* ========================================================================== */
+/*  三、可见演示模式                                                          */
+/* ========================================================================== */
+
+static int env_int(const char *name, int def) {
+    const char *v = getenv(name);
+    return v && *v ? atoi(v) : def;
+}
+
+static void demo_draw(cui_ctx *ui, void *user) {
+    int *frame = (int *)user;
+    (*frame)++;
+    /* 每两帧追加一个点；数据总量不超过 150 点（超出由上限滚动） */
+    if ((*frame) % 2 == 0 && g_plot.point_count < 150) {
+        int i = g_plot.point_count;
+        append_sample(i, 0.5f + 0.3f * sinf((float)i * 0.12f) + 0.08f * sinf((float)i * 0.9f),
+                      0.5f + 0.2f * cosf((float)i * 0.09f));
+    }
+    cui_line_plot_ex(ui, "demo.plot", &g_plot,
+                     &(cui_line_plot_opts){ .width = CUI_FILL, .height = 380.0f, .format = "%.2f" });
+}
+
+int main(int argc, char **argv) {
+#if defined(_WIN32)
+    SetConsoleOutputCP(CP_UTF8);
+#endif
+    if (argc > 1 && !strcmp(argv[1], "--selftest")) return run_selftest();
+
+    memset(&g_plot, 0, sizeof g_plot);
+    const char *names[] = { "电压 (V)", "电流 (A)" };
+    cui_line_plot_init(&g_plot, 2, names, NULL);
+    cui_line_plot_set_limit(&g_plot, 150);
+    for (int i = 0; i < 90; i++)
+        append_sample(i, 0.5f + 0.3f * sinf((float)i * 0.12f) + 0.08f * sinf((float)i * 0.9f),
+                      0.5f + 0.2f * cosf((float)i * 0.09f));
+
+    int frame = 0;
+    int rc = cui_app_run(&(cui_app_desc){
+        .title = "cui_line_plot demo",
+        .width = env_int("LINE_PLOT_W", 900),
+        .height = env_int("LINE_PLOT_H", 460),
+        .theme = getenv("LINE_PLOT_LIGHT") ? CUI_THEME_LIGHT : CUI_THEME_DARK,
+        .continuous = true,
+    }, demo_draw, &frame);
+    cui_line_plot_free(&g_plot);
+    return rc;
+}

@@ -261,6 +261,7 @@
     <ClCompile Include="..\widget\cui_path_select.c" />
     <ClCompile Include="..\widget\cui_select_input.c" />
     <ClCompile Include="..\widget\cui_image_card.c" />
+    <ClCompile Include="..\widget\cui_line_plot.c" />
     <ClCompile Include="..\widget\cui_logview_store.c" />
     <ClCompile Include="..\widget\cui_logview_scan.c" />
     <ClCompile Include="..\widget\cui_logview_layout.c" />
@@ -419,6 +420,7 @@
     <ClInclude Include="..\widget\cui_path_select.h" />
     <ClInclude Include="..\widget\cui_select_input.h" />
     <ClInclude Include="..\widget\cui_image_card.h" />
+    <ClInclude Include="..\widget\cui_line_plot.h" />
     <ClInclude Include="..\widget\cui_logview.h" />
     <ClInclude Include="..\widget\cui_logview_internal.h" />
     <ClInclude Include="..\src\logview.h" />

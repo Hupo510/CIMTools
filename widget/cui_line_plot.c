@@ -1,0 +1,795 @@
+/*
+ * cui_line_plot 实现：可追加的多系列折线图。
+ *
+ * 结构参考 cui/src/cui_viz.c 的 candlestick：
+ *   · 视图状态（first/span、轴宽、十字准线、自动滚动开关）存 cui_state；
+ *   · 数据与系列配置归 cui_line_plot 自己所有，环形缓冲支持长期追加；
+ *   · 绘制阶段仍把本帧可见的数值、刻度标签、提示行整理成 lp_paint 快照，
+ *     再由画布节点的 paint 回调一次画出，不在回调里回头翻环形缓冲。
+ */
+#include "cui_line_plot.h"
+#include "cui_internal.h"
+
+#include <float.h>
+#include <limits.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* ========================================================================== */
+/*  一、数据与追加（不依赖 ui）                                               */
+/* ========================================================================== */
+
+static float lp_norm(float v) { return (v == v && v <= FLT_MAX && v >= -FLT_MAX) ? v : NAN; }
+
+static void lp_free_labels(cui_line_plot *plot) {
+    if (!plot || !plot->labels) return;
+    if (plot->capacity > 0)
+        for (int i = 0; i < plot->capacity; i++) {
+            free(plot->labels[i]);
+            plot->labels[i] = NULL;
+        }
+    free(plot->labels);
+    plot->labels = NULL;
+}
+
+/* 把容量扩到至少 need 个槽：按逻辑顺序搬到新数组头部，head 归零。 */
+static bool lp_reserve(cui_line_plot *plot, int need) {
+    int cap = plot->capacity > 0 ? plot->capacity : 64;
+    while (cap < need) {
+        if (cap > INT_MAX / 2) { cap = need; break; }
+        cap *= 2;
+    }
+    if (plot->max_points > 0 && cap > plot->max_points) cap = plot->max_points;
+    if (cap < need) cap = need;
+
+    float *nv[CUI_LINE_PLOT_MAX_SERIES];
+    char **nl = NULL;
+    memset(nv, 0, sizeof nv);
+    for (int s = 0; s < plot->series_count; s++) {
+        nv[s] = (float *)malloc(sizeof(float) * (size_t)cap);
+        if (!nv[s]) goto fail;
+    }
+    if (plot->labels) {
+        nl = (char **)calloc((size_t)cap, sizeof(char *));
+        if (!nl) goto fail;
+    }
+    if (plot->capacity > 0 && plot->point_count > 0) {
+        int oldcap = plot->capacity;
+        for (int s = 0; s < plot->series_count; s++)
+            for (int i = 0; i < plot->point_count; i++)
+                nv[s][i] = plot->series[s].values[(plot->head + i) % oldcap];
+        if (nl && plot->labels)
+            for (int i = 0; i < plot->point_count; i++)
+                nl[i] = plot->labels[(plot->head + i) % oldcap];
+    }
+    for (int s = 0; s < plot->series_count; s++) {
+        free(plot->series[s].values);
+        plot->series[s].values = nv[s];
+    }
+    if (plot->labels) {
+        /* 旧标签字符串的所有权已经逐个移到新数组（或落在 point_count 之外的
+         * 槽本来就是 NULL），只需释放旧指针数组本身。 */
+        free(plot->labels);
+        plot->labels = nl;
+    }
+    plot->capacity = cap;
+    plot->head = 0;
+    return true;
+
+fail:
+    for (int s = 0; s < plot->series_count; s++) free(nv[s]);
+    free(nl);
+    return false;
+}
+
+static bool lp_append(cui_line_plot *plot, const float *values, const char *label) {
+    if (!plot || plot->series_count <= 0 || plot->series_count > CUI_LINE_PLOT_MAX_SERIES || !values)
+        return false;
+
+    bool drop_old = plot->max_points > 0 && plot->point_count >= plot->max_points;
+    if (drop_old) {
+        if (plot->capacity <= 0) return false;
+    } else if (plot->point_count + 1 > plot->capacity) {
+        if (!lp_reserve(plot, plot->point_count + 1)) return false;
+    }
+
+    char *copy = NULL;
+    if (label) {
+        size_t n = strlen(label);
+        copy = (char *)malloc(n + 1);
+        if (!copy) return false;
+        memcpy(copy, label, n + 1);
+    }
+    if (label && !plot->labels) {
+        plot->labels = (char **)calloc((size_t)plot->capacity, sizeof(char *));
+        if (!plot->labels) { free(copy); return false; }
+    }
+
+    if (drop_old) {
+        int old = plot->head;
+        if (plot->labels) {
+            free(plot->labels[old]);
+            plot->labels[old] = NULL;
+        }
+        plot->head = (plot->head + 1) % plot->capacity;
+        plot->point_count--;
+        plot->base++;
+    }
+    int phys = (plot->head + plot->point_count) % plot->capacity;
+    for (int s = 0; s < plot->series_count; s++)
+        plot->series[s].values[phys] = lp_norm(values[s]);
+    if (plot->labels) {
+        free(plot->labels[phys]);
+        plot->labels[phys] = copy;
+    } else {
+        free(copy);   /* 没有标签数组时理论上不会走到（label 非空时上面已分配） */
+    }
+    plot->point_count++;
+    return true;
+}
+
+bool cui_line_plot_init(cui_line_plot *plot, int series_count,
+                        const char *const *names, const cui_color *colors) {
+    if (!plot) return false;
+    if (series_count < 1 || series_count > CUI_LINE_PLOT_MAX_SERIES) return false;
+    /* 约定调用方先清零，或传上一次 init 过的对象；先释放旧缓冲 */
+    cui_line_plot_free(plot);
+    memset(plot, 0, sizeof *plot);
+    plot->series_count = series_count;
+    for (int s = 0; s < series_count; s++) {
+        if (names && names[s] && names[s][0])
+            snprintf(plot->series[s].name, sizeof plot->series[s].name, "%s", names[s]);
+        else
+            snprintf(plot->series[s].name, sizeof plot->series[s].name, "系列 %d", s + 1);
+        if (colors) plot->series[s].color = colors[s];
+    }
+    return true;
+}
+
+void cui_line_plot_free(cui_line_plot *plot) {
+    if (!plot) return;
+    int n = plot->series_count;
+    if (n < 0 || n > CUI_LINE_PLOT_MAX_SERIES) n = 0;
+    for (int s = 0; s < n; s++) {
+        free(plot->series[s].values);
+        plot->series[s].values = NULL;
+    }
+    lp_free_labels(plot);
+    memset(plot, 0, sizeof *plot);
+}
+
+void cui_line_plot_clear(cui_line_plot *plot) {
+    if (!plot) return;
+    if (plot->labels && plot->capacity > 0)
+        for (int i = 0; i < plot->capacity; i++) {
+            free(plot->labels[i]);
+            plot->labels[i] = NULL;
+        }
+    plot->point_count = 0;
+    plot->head = 0;
+    plot->base = 0;
+}
+
+bool cui_line_plot_set_limit(cui_line_plot *plot, int max_points) {
+    if (!plot || max_points < 0) return false;
+    plot->max_points = max_points;
+    if (max_points > 0 && plot->point_count > max_points && plot->capacity > 0) {
+        int drop = plot->point_count - max_points;
+        for (int i = 0; i < drop; i++) {
+            int phys = (plot->head + i) % plot->capacity;
+            if (plot->labels) {
+                free(plot->labels[phys]);
+                plot->labels[phys] = NULL;
+            }
+        }
+        plot->head = (plot->head + drop) % plot->capacity;
+        plot->point_count -= drop;
+        plot->base += (unsigned long long)drop;
+    }
+    return true;
+}
+
+bool cui_line_plot_set_name(cui_line_plot *plot, int series, const char *name) {
+    if (!plot || series < 0 || series >= plot->series_count) return false;
+    snprintf(plot->series[series].name, sizeof plot->series[series].name, "%s",
+             name && name[0] ? name : "");
+    if (!plot->series[series].name[0])
+        snprintf(plot->series[series].name, sizeof plot->series[series].name, "系列 %d", series + 1);
+    return true;
+}
+
+bool cui_line_plot_set_color(cui_line_plot *plot, int series, cui_color color) {
+    if (!plot || series < 0 || series >= plot->series_count) return false;
+    plot->series[series].color = color;
+    return true;
+}
+
+bool cui_line_plot_append(cui_line_plot *plot, const float *values) {
+    return lp_append(plot, values, NULL);
+}
+
+bool cui_line_plot_append_label(cui_line_plot *plot, const float *values, const char *label) {
+    return lp_append(plot, values, label && label[0] ? label : NULL);
+}
+
+/* ========================================================================== */
+/*  二、视图状态与绘制数据                                                    */
+/* ========================================================================== */
+
+#define LP_HEADER_H 30.0f
+#define LP_AXIS_H   22.0f
+#define LP_MAX_LABELS 48
+
+typedef struct {
+    bool init, sized, auto_fit, auto_scroll, keys;
+    double first, span;
+    float ylo, yhi, axis_w;
+    float press_x;
+    double press_first;
+    int last_count;
+    unsigned long long last_base;
+    int cursor;
+    int hover, shown;
+    float hover_t;
+} lp_view;
+
+typedef struct {
+    float alpha;
+    float x, y;
+    cui_rect bounds;
+    const char *title;
+    int n;
+    const char *label[CUI_LINE_PLOT_MAX_SERIES], *value[CUI_LINE_PLOT_MAX_SERIES];
+    cui_color sw[CUI_LINE_PLOT_MAX_SERIES];
+} lp_tip;
+
+typedef struct { float x; const char *s; } lp_label;
+
+typedef struct {
+    int series_count;
+    float *vals;              /* series_count * npts，已按环形顺序整理 */
+    int npts, i0;
+    bool merged;              /* 点太密：每个像素列取该列最后一个点 */
+    double first, span;
+    float ylo, yhi, axis_w;
+    lp_label lab[LP_MAX_LABELS];
+    int nlab;
+    int hover;
+    float hover_y;
+    bool hy;
+    lp_tip tip;
+    const char *format;
+    cui_color col[CUI_LINE_PLOT_MAX_SERIES];
+    cui_id wheel;
+    bool wheel_on;
+} lp_paint;
+
+typedef struct { cui_rect plot; float cw; } lp_geo;
+
+static lp_geo lp_geo_layout(cui_rect r, float axis_w, double span) {
+    lp_geo g;
+    g.plot = (cui_rect){ r.x, r.y + 4.0f,
+                         CUI_MAX(10.0f, r.w - axis_w),
+                         CUI_MAX(10.0f, r.h - 4.0f - LP_AXIS_H) };
+    g.cw = (float)(g.plot.w / (span > 0 ? span : 1.0));
+    return g;
+}
+
+static float lp_y_of(const lp_paint *p, const lp_geo *g, float v) {
+    return g->plot.y + g->plot.h - (v - p->ylo) / (p->yhi - p->ylo) * g->plot.h;
+}
+
+static cui_color lp_color(cui_ctx *ui, cui_color c, int k) {
+    if (cui__color_set(c)) return cui_color_of(ui, c);
+    return ui->theme.colors[CUI_TOKEN_SERIES_1 + (k % 6)];
+}
+
+static float lp_value_at(const cui_line_plot *plot, int series, int i) {
+    if (!plot || plot->capacity <= 0 || plot->series_count <= series) return NAN;
+    if (series < 0 || i < 0 || i >= plot->point_count) return NAN;
+    return plot->series[series].values[(plot->head + i) % plot->capacity];
+}
+
+static const char *lp_label_at(const cui_line_plot *plot, int i) {
+    if (!plot || !plot->labels || plot->capacity <= 0) return NULL;
+    if (i < 0 || i >= plot->point_count) return NULL;
+    return plot->labels[(plot->head + i) % plot->capacity];
+}
+
+/* 给十字准线用的小提示面板：与 candlestick 的悬停气泡同一套样式
+ * （圆角浮层 + 顶部阴影 + 系列色块 + 右对齐值）。 */
+static void lp_tip_row(lp_tip *t, const char *label, const char *value, cui_color sw) {
+    if (!t || t->n >= CUI_LINE_PLOT_MAX_SERIES) return;
+    t->label[t->n] = label;
+    t->value[t->n] = value;
+    t->sw[t->n] = sw;
+    t->n++;
+}
+
+static void lp_tip_draw(cui_ctx *ui, const lp_tip *t) {
+    if (!t || t->alpha <= 0.01f || !t->title) return;
+    float fs = ui->theme.text_sm, pad = 10, lh = 18;
+    float fh = cui__font_line_height(ui, CUI_FONT_MEDIUM, fs);
+    float w = cui__text_width(ui, CUI_FONT_MEDIUM, fs, t->title, -1, false);
+    for (int k = 0; k < t->n; k++) {
+        float lw = t->label[k] ? cui__text_width(ui, CUI_FONT_BODY, fs, t->label[k], -1, false) : 0;
+        float vw = t->value[k] ? cui__text_width(ui, CUI_FONT_MEDIUM, fs, t->value[k], -1, true) : 0;
+        w = CUI_MAX(w, (t->sw[k].a ? 14 : 0) + lw + 18 + vw);
+    }
+    float W = w + pad * 2, H = pad * 2 + lh * (float)(1 + t->n) + (t->n ? 2 : 0);
+    float x = t->x + 14, y = t->y - H - 10;
+    if (x + W > t->bounds.x + t->bounds.w + 20) x = t->x - 14 - W;
+    if (y < t->bounds.y - 30) y = t->y + 18;
+    cui_rect r = { x, y, W, H };
+    cui__push_xform(ui, 1, 0, 0, t->alpha, 0, 0);
+    cui__draw_elevation(ui, r, CUI_CORNERS(12), CUI_ELEVATION_RAISED, 1);
+    cui_draw_rect_border(ui, r, CUI_CORNERS(12), CUI_C(ui, SURFACE_RAISED),
+                         ui->mode == CUI_THEME_DARK ? CUI_C(ui, BORDER) : cui__rgba(0, 0, 0, 18), 1);
+    float ty = y + pad;
+    cui__draw_text_line(ui, CUI_FONT_MEDIUM, fs, x + pad, ty + (lh - fh) * 0.5f,
+                        CUI_C(ui, FOREGROUND), t->title, -1, false);
+    ty += lh + 2;
+    for (int k = 0; k < t->n; k++) {
+        float lx = x + pad;
+        if (t->sw[k].a) {
+            cui_draw_rect(ui, (cui_rect){ lx, ty + lh * 0.5f - 4, 8, 8 }, CUI_CORNERS(2.5f), t->sw[k]);
+            lx += 14;
+        }
+        if (t->label[k])
+            cui__draw_text_line(ui, CUI_FONT_BODY, fs, lx, ty + (lh - fh) * 0.5f,
+                                CUI_C(ui, TEXT_SECONDARY), t->label[k], -1, false);
+        if (t->value[k]) {
+            float vw = cui__text_width(ui, CUI_FONT_MEDIUM, fs, t->value[k], -1, true);
+            cui__draw_text_line(ui, CUI_FONT_MEDIUM, fs, x + W - pad - vw, ty + (lh - fh) * 0.5f,
+                                CUI_C(ui, FOREGROUND), t->value[k], -1, true);
+        }
+        ty += lh;
+    }
+    cui__pop_xform(ui);
+}
+
+/* 图例前的小色条：与折线同色，12 点宽里居中画 2 点高的一小段。 */
+static void lp_swatch_paint(cui_ctx *ui, cui_node *n, void *data) {
+    cui_color c = *(const cui_color *)data;
+    cui_rect r = n->rect;
+    float h = CUI_MIN(2.0f, r.h);
+    cui_draw_rect(ui, (cui_rect){ r.x, r.y + (r.h - h) * 0.5f, r.w, h }, CUI_CORNERS(h * 0.5f), c);
+}
+
+/* ========================================================================== */
+/*  三、画布绘制                                                              */
+/* ========================================================================== */
+
+static void lp_paint_fn(cui_ctx *ui, cui_node *n, void *data) {
+    lp_paint *p = (lp_paint *)data;
+    cui_rect r = n->rect;
+    if (p->wheel_on) cui__paint_wheel_hit(ui, p->wheel, r);
+    lp_geo g = lp_geo_layout(r, p->axis_w, p->span);
+    if (g.plot.w <= 10.0f || g.plot.h <= 10.0f) return;
+    float fs = cui__fs(ui, ui->theme.text_xs);
+    cui_color muted = CUI_C(ui, TEXT_MUTED);
+
+    if (p->npts <= 0 || !p->vals) {
+        const char *empty = "暂无数据";
+        float ew = cui__text_width(ui, CUI_FONT_BODY, fs, empty, -1, false);
+        cui__draw_text_line(ui, CUI_FONT_BODY, fs, g.plot.x + (g.plot.w - ew) * 0.5f,
+                            g.plot.y + (g.plot.h - cui__font_line_height(ui, CUI_FONT_BODY, fs)) * 0.5f,
+                            muted, empty, -1, false);
+        return;
+    }
+
+    /* ---- Y 轴网格与右侧刻度（沿用 candlestick 的右侧轴布局） ---- */
+    float glo, ghi, gstep;
+    cui__nice_range(p->ylo, p->yhi, CUI_MAX(2, (int)(g.plot.h / 40.0f)), &glo, &ghi, &gstep);
+    if (gstep > 0)
+        for (float v = glo; v <= p->yhi + gstep * 0.01f; v += gstep) {
+            if (v < p->ylo - gstep * 0.01f) continue;
+            float y = lp_y_of(p, &g, v);
+            cui_draw_rect(ui, (cui_rect){ g.plot.x, y - 0.5f, g.plot.w, 1 }, CUI_CORNERS(0),
+                          CUI_C(ui, BORDER_SUBTLE));
+            cui__draw_text_at(ui, CUI_FONT_BODY, fs, g.plot.x + g.plot.w + 8, y,
+                              CUI__AT_LEFT, muted, cui__fmt_value(ui, p->format, v), true);
+        }
+
+    /* ---- X 轴竖线与标签（只有样本带 label 时才有） ---- */
+    for (int k = 0; k < p->nlab; k++) {
+        float x = g.plot.x + p->lab[k].x;
+        cui_draw_rect(ui, (cui_rect){ x - 0.5f, g.plot.y, 1, g.plot.h }, CUI_CORNERS(0),
+                      cui_alpha(CUI_C(ui, BORDER_SUBTLE), 0.6f));
+        cui__draw_text_at(ui, CUI_FONT_BODY, fs, x, g.plot.y + g.plot.h + LP_AXIS_H * 0.5f + 2,
+                          CUI__AT_CENTER, muted, p->lab[k].s, false);
+    }
+    cui_draw_rect(ui, (cui_rect){ g.plot.x, g.plot.y + g.plot.h - 0.5f, g.plot.w, 1 }, CUI_CORNERS(0),
+                  CUI_C(ui, BORDER));
+
+    /* ---- 折线：沿用 candlestick 的 overlay 绘制法（NAN 断线，按像素列合并） ---- */
+    cui_push_clip(ui, g.plot);
+    int cap = CUI_MAX(1, p->npts + 1);
+    cui_vec2 *pts = cui__frame_alloc(ui, sizeof(cui_vec2) * (size_t)cap);
+    for (int s = 0; s < p->series_count; s++) {
+        int m = 0;
+        const float *vals = p->vals + (size_t)s * (size_t)p->npts;
+        for (int k = 0; k <= p->npts; k++) {
+            float v = k < p->npts ? vals[k] : NAN;
+            if (v == v) {
+                float x = p->merged ? g.plot.x + (float)k + 0.5f
+                                    : g.plot.x + ((float)(p->i0 + k) + 0.5f - (float)p->first) * g.cw;
+                pts[m++] = (cui_vec2){ x, lp_y_of(p, &g, v) };
+            } else {
+                if (m >= 2) cui_draw_polyline(ui, pts, m, 1.5f, p->col[s], false);
+                else if (m == 1)
+                    cui_draw_rect(ui, (cui_rect){ pts[0].x - 1.0f, pts[0].y - 1.0f, 2.0f, 2.0f },
+                                  CUI_CORNERS(1.0f), p->col[s]);
+                m = 0;
+            }
+        }
+    }
+    cui_pop_clip(ui);
+
+    /* ---- 十字准线、水平读数与提示气泡 ---- */
+    if (p->hover >= 0 && p->tip.alpha > 0.01f) {
+        cui_color hair = cui_alpha(CUI_C(ui, BORDER_STRONG), p->tip.alpha);
+        float x = g.plot.x + ((float)p->hover + 0.5f - (float)p->first) * g.cw;
+        if (x >= g.plot.x && x <= g.plot.x + g.plot.w)
+            cui_draw_rect(ui, (cui_rect){ x - 0.5f, g.plot.y, 1, g.plot.h }, CUI_CORNERS(0), hair);
+        if (p->hy && p->hover_y >= g.plot.y && p->hover_y <= g.plot.y + g.plot.h) {
+            cui_draw_rect(ui, (cui_rect){ g.plot.x, p->hover_y - 0.5f, g.plot.w, 1 }, CUI_CORNERS(0), hair);
+            float v = p->ylo + (g.plot.y + g.plot.h - p->hover_y) / g.plot.h * (p->yhi - p->ylo);
+            const char *s = cui__fmt_value(ui, p->format, v);
+            float tw = cui__text_width(ui, CUI_FONT_MEDIUM, fs, s, -1, true) + 10.0f;
+            cui_rect tag = { g.plot.x + g.plot.w + 2, p->hover_y - 9, tw, 18 };
+            cui_draw_rect(ui, tag, CUI_CORNERS(4), cui_alpha(CUI_C(ui, FOREGROUND), p->tip.alpha));
+            cui__draw_text_at(ui, CUI_FONT_MEDIUM, fs, tag.x + 5, p->hover_y, CUI__AT_LEFT,
+                              cui_alpha(CUI_C(ui, BACKGROUND), p->tip.alpha), s, true);
+        }
+    }
+    lp_tip_draw(ui, &p->tip);
+}
+
+/* ========================================================================== */
+/*  四、构建一帧（布局 + 交互 + 快照）                                         */
+/* ========================================================================== */
+
+static void lp_clamp_first(lp_view *st, int count) {
+    double lo = -st->span * 0.2;
+    double hi = (double)count - st->span * 0.8;
+    if (hi < lo) hi = lo;
+    st->first = CUI_CLAMP(st->first, lo, hi);
+}
+
+cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot *plot,
+                                      const cui_line_plot_opts *o) {
+    cui_line_plot_result out;
+    memset(&out, 0, sizeof out);
+    out.hover = -1;
+    if (!ui || !plot || plot->series_count <= 0 || plot->series_count > CUI_LINE_PLOT_MAX_SERIES)
+        return out;
+
+    cui_line_plot_opts d;
+    memset(&d, 0, sizeof d);
+    if (!o) o = &d;
+    const char *id_str = id && id[0] ? id : "line-plot";
+    cui_push_id(ui, id_str);
+
+    cui_id state_id = cui_make_id(ui, "state");
+    lp_view *st = (lp_view *)cui_state(ui, state_id, sizeof *st);
+    if (!st->init) {
+        memset(st, 0, sizeof *st);
+        st->init = true;
+        st->auto_fit = true;
+        st->auto_scroll = true;
+        st->axis_w = 56.0f;
+        st->hover = st->shown = -1;
+        st->span = 0;
+        st->first = 0;
+    }
+
+    cui_id plot_id = cui_make_id(ui, "plot");
+    cui_id wid = plot_id ^ 0x4C504C54u;
+    cui_interact r = cui__interact(ui, plot_id, CUI_IF_FOCUSABLE | CUI_IF_DRAG);
+    cui_rect pr = cui__prev_rect(ui, plot_id);
+
+    float total_h = o->height > 0 ? o->height : 320.0f;
+    float header_h = LP_HEADER_H;
+    if (total_h < header_h + 60.0f) total_h = header_h + 60.0f;
+    float plot_h = total_h - header_h;
+
+    int count = plot->point_count;
+    double axis_w_prev = st->axis_w > 0 ? (double)st->axis_w : 56.0;
+    cui_rect rr = pr.w > 0 ? pr : (cui_rect){ 0, 0, 600, plot_h };
+    lp_geo g = lp_geo_layout(rr, (float)axis_w_prev, st->span > 0 ? st->span : 1.0);
+    double default_span = g.plot.w / 9.0;
+    if (default_span < 1.0) default_span = 1.0;
+    double min_span = CUI_MIN(8.0, (double)CUI_MAX(1, count));
+    double max_span = CUI_MAX(8.0, (double)count * 1.1);
+
+    bool first_layout = !st->sized && pr.w > 0;
+    if (first_layout) st->sized = true;
+
+    /* ---- 数据变化：清空 / 环形丢旧点 / 自动铺满窗口 / 跟随最新 ---- */
+    if (plot->base < st->last_base) {         /* 被清空或重建：视图回到起点 */
+        st->first = 0;
+        st->auto_fit = true;
+    } else if (plot->base > st->last_base && !st->auto_scroll) {
+        st->first -= (double)(plot->base - st->last_base);
+    }
+    if (count == 0) {
+        st->first = 0;
+        st->auto_fit = true;
+        st->span = default_span;
+    } else {
+        if (st->auto_fit) st->span = CUI_MIN((double)count, default_span);
+        if (st->span <= 0.0) st->span = CUI_MIN((double)count, default_span);
+        st->span = CUI_CLAMP(st->span, min_span, max_span);
+        if (st->auto_scroll && (count != st->last_count || first_layout || st->auto_fit))
+            st->first = (double)count - st->span;
+    }
+    /* 还没有数据时保持一个可用跨度，首帧铺开时不留 0 除 */
+    if (st->span <= 0.0) st->span = default_span;
+    g = lp_geo_layout(rr, (float)axis_w_prev, st->span);
+
+    /* ---- 滚轮：以指针为中心缩放；Shift/横向滚轮平移 ---- */
+    if (!cui_is_disabled(ui) && ui->scroll_target == wid &&
+        (ui->scroll_dy != 0 || ui->scroll_dx != 0) && pr.w > 0) {
+        float at = (float)CUI_CLAMP((double)((cui__wheel_point(ui, wid).x - g.plot.x) / g.plot.w), 0.0, 1.0);
+        if (ui->scroll_dx != 0 || (ui->mods & CUI_MOD_SHIFT)) {
+            double dx = (double)(ui->scroll_dx != 0 ? ui->scroll_dx : ui->scroll_dy) * st->span * 0.06;
+            st->first -= dx;
+        } else {
+            double anchor = st->first + (double)at * st->span;
+            st->span = CUI_CLAMP(st->span * pow(1.18, -(double)ui->scroll_dy), min_span, max_span);
+            st->first = st->auto_scroll ? (double)count - st->span
+                                        : anchor - (double)at * st->span;
+            st->auto_fit = false;
+        }
+        ui->scroll_dx = ui->scroll_dy = 0;
+        g = lp_geo_layout(rr, (float)axis_w_prev, st->span);
+    }
+
+    /* ---- 拖动平移（抓取偏移，越界拖动不积误差） ---- */
+    if (r.active && ui->mdown[0] && pr.w > 0) {
+        if (ui->mpressed[0]) {
+            st->press_x = ui->mx;
+            st->press_first = st->first;
+        }
+        st->first = st->press_first - (double)(ui->mx - st->press_x) / (g.cw > 0 ? g.cw : 1.0f);
+        cui__set_cursor(ui, CUI_CURSOR_MOVE);
+    }
+
+    /* ---- 键盘：聚焦后的十字准线、缩放与回到两端 ---- */
+    if (r.focused && count > 0) {
+        int step = (ui->mods & CUI_MOD_SHIFT) ? 10 : 1;
+        bool moved = false;
+        int cur = st->keys ? st->cursor
+                           : CUI_CLAMP((int)(st->first + st->span) - 1, 0, count - 1);
+        if (cui_key_pressed(ui, CUI_KEY_LEFT))  { cur -= step; moved = true; }
+        if (cui_key_pressed(ui, CUI_KEY_RIGHT)) { cur += step; moved = true; }
+        if (cui_key_pressed(ui, CUI_KEY_HOME))  { cur = 0; moved = true; }
+        if (cui_key_pressed(ui, CUI_KEY_END))   { cur = count - 1; moved = true; }
+        if (cui_key_pressed(ui, CUI_KEY_EQUAL)) {
+            double anchor = st->first + 0.5 * st->span;
+            st->span = CUI_CLAMP(st->span / 1.4, min_span, max_span);
+            st->first = st->auto_scroll ? (double)count - st->span : anchor - 0.5 * st->span;
+            st->auto_fit = false;
+        }
+        if (cui_key_pressed(ui, CUI_KEY_MINUS)) {
+            double anchor = st->first + 0.5 * st->span;
+            st->span = CUI_CLAMP(st->span * 1.4, min_span, max_span);
+            st->first = st->auto_scroll ? (double)count - st->span : anchor - 0.5 * st->span;
+            st->auto_fit = false;
+        }
+        if (cui_key_pressed(ui, CUI_KEY_0)) {
+            st->span = CUI_MAX((double)count, min_span);
+            st->first = 0;
+            st->auto_fit = false;
+        }
+        if (moved) {
+            st->cursor = CUI_CLAMP(cur, 0, count - 1);
+            st->keys = true;
+            if ((double)st->cursor < st->first) st->first = (double)st->cursor;
+            if ((double)st->cursor + 1.0 > st->first + st->span)
+                st->first = (double)st->cursor + 1.0 - st->span;
+        }
+    }
+    if (ui->mx != ui->pmx || ui->my != ui->pmy) st->keys = false;
+    if (count > 0) lp_clamp_first(st, count); else st->first = 0;
+
+    /* 手动把视图挪离右缘：自动滚动开关跟着关掉（与 candlestick 的 follow 判定一致，
+     * 但显式开关的状态不被“恰好停在右缘”强行恢复）。 */
+    if (st->auto_scroll && count > 0 && st->first + st->span < (double)count - 0.01) {
+        st->auto_scroll = false;
+        st->auto_fit = false;
+    }
+
+    /* ---- 外框 + 顶部：右上角图例、最右上角自动滚动开关 ---- */
+    const char *fmt = o->format ? cui__frame_strdup(ui, o->format, -1) : "%.2f";
+    bool scroll_changed = false;
+    lp_paint *p = cui__frame_alloc(ui, sizeof *p);
+    memset(p, 0, sizeof *p);
+    p->series_count = plot->series_count;
+    for (int s = 0; s < plot->series_count; s++)
+        p->col[s] = lp_color(ui, plot->series[s].color, s);
+
+    cui_box box;
+    memset(&box, 0, sizeof box);
+    box.id = "box";
+    box.dir = CUI_COLUMN;
+    box.width = o->width.kind ? o->width : CUI_FILL;
+    box.height = CUI_PX(total_h);
+    box.gap = 0;
+    box.pad = 0;
+    cui_box_begin(ui, &box);
+
+    cui_row(ui, .id = "header", .width = CUI_FILL, .height = CUI_PX(header_h),
+            .gap = 10, .pad_left = 2, .pad_right = 2, .align = CUI_ALIGN_CENTER) {
+        cui_spacer(ui);
+        if (!o->no_legend) {
+            cui_row(ui, .id = "legend", .width = CUI_FIT, .height = CUI_FIT,
+                    .gap = 10, .align = CUI_ALIGN_CENTER) {
+                for (int s = 0; s < plot->series_count; s++) {
+                    cui_push_id_int(ui, s);
+                    cui_row(ui, .id = "item", .width = CUI_FIT, .height = CUI_FIT, .gap = 4,
+                            .align = CUI_ALIGN_CENTER) {
+                        cui_color *sw = cui__frame_alloc(ui, sizeof *sw);
+                        *sw = p->col[s];
+                        int sn = cui__node_new(ui, 0);
+                        ui->nodes[sn].w = CUI_PX(12);
+                        ui->nodes[sn].h = CUI_PX(12);
+                        ui->nodes[sn].paint = lp_swatch_paint;
+                        ui->nodes[sn].paint_data = sw;
+                        cui_text(ui, plot->series[s].name, .size = 11,
+                                 .color = CUI_C(ui, TEXT_SECONDARY), .nowrap = true);
+                    }
+                    cui_pop_id(ui);
+                }
+            }
+        }
+        if (!o->no_switch) {
+            if (cui_switch(ui, "自动滚动", &st->auto_scroll))
+                scroll_changed = true;
+        }
+    }
+    if (scroll_changed) st->auto_fit = false;
+    if (scroll_changed && st->auto_scroll) {
+        /* 重新拨开自动滚动：立刻对齐到最新，不用等下一个点追加 */
+        if (count > 0) st->first = (double)count - st->span;
+    }
+    if (count > 0) lp_clamp_first(st, count); else st->first = 0;
+
+    /* ---- 可见窗口的峰峰值自适应 Y 轴 ---- */
+    int i0 = CUI_MAX(0, (int)floor(st->first));
+    int i1 = CUI_MIN(count, (int)ceil(st->first + st->span) + 1);
+    float lo = 1e30f, hi = -1e30f;
+    for (int i = i0; i < i1; i++)
+        for (int s = 0; s < plot->series_count; s++) {
+            float v = lp_value_at(plot, s, i);
+            if (v == v) {
+                lo = CUI_MIN(lo, v);
+                hi = CUI_MAX(hi, v);
+            }
+        }
+    if (lo > hi) { lo = 0.0f; hi = 1.0f; }
+    if (hi - lo < 1e-6f) { lo -= 0.5f; hi += 0.5f; }
+    float pad = (hi - lo) * 0.07f;
+    lo -= pad;
+    hi += pad;
+    st->ylo = lo;
+    st->yhi = hi;
+
+    /* 右侧 Y 轴按最宽刻度预留宽度（至少 36，和 candlestick 的 22 余量同口径） */
+    float fs = cui__fs(ui, ui->theme.text_xs);
+    float aw = ceilf(CUI_MAX(cui__text_width(ui, CUI_FONT_MEDIUM, fs, cui__fmt_value(ui, fmt, hi), -1, true),
+                             cui__text_width(ui, CUI_FONT_MEDIUM, fs, cui__fmt_value(ui, fmt, lo), -1, true))) + 22.0f;
+    if (aw < 36.0f) aw = 36.0f;
+    st->axis_w = aw;
+    g = lp_geo_layout(rr, st->axis_w, st->span);
+
+    /* ---- 十字准线与悬停气泡 ---- */
+    int hover = -1;
+    if (r.hovered && !r.active && pr.w > 0 && ui->mx >= g.plot.x && ui->mx < g.plot.x + g.plot.w &&
+        ui->my >= g.plot.y && ui->my < g.plot.y + g.plot.h) {
+        int idx = (int)floor(st->first + (double)(ui->mx - g.plot.x) / (g.cw > 0 ? g.cw : 1.0f));
+        if (idx >= 0 && idx < count) hover = idx;
+    }
+    if (st->keys && r.focused && count > 0) hover = st->cursor;
+    if (hover >= 0) st->shown = hover;
+    cui__tween(ui, &st->hover_t, hover >= 0 ? 1.0f : 0.0f, hover >= 0 ? 0.12f : 0.2f);
+    int shown = st->hover_t > 0.01f && st->shown >= 0 && st->shown < count ? st->shown : -1;
+
+    p->first = st->first;
+    p->span = st->span;
+    p->ylo = st->ylo;
+    p->yhi = st->yhi;
+    p->axis_w = st->axis_w;
+    p->format = fmt;
+    p->hover = shown;
+    p->hover_y = ui->my;
+    p->hy = hover >= 0 && !st->keys;
+    p->wheel = wid;
+    p->wheel_on = r.hovered || r.focused;
+
+    if (shown >= 0) {
+        const char *lab = lp_label_at(plot, shown);
+        p->tip.title = lab && lab[0] ? cui__frame_strdup(ui, lab, -1)
+                                     : cui__frame_printf(ui, "#%d", shown + 1);
+        p->tip.alpha = st->hover_t;
+        p->tip.bounds = rr;
+        p->tip.x = st->keys ? g.plot.x + ((float)shown + 0.5f - (float)st->first) * g.cw : ui->mx;
+        p->tip.y = st->keys ? g.plot.y + g.plot.h * 0.3f : ui->my;
+        for (int s = 0; s < plot->series_count; s++) {
+            float v = lp_value_at(plot, s, shown);
+            lp_tip_row(&p->tip, plot->series[s].name,
+                       v == v ? cui__fmt_value(ui, fmt, v) : "—", p->col[s]);
+        }
+    }
+
+    /* ---- 可见数据快照：点很密时每像素列取该列最后一个点（与 candlestick overlay 一致） ---- */
+    p->i0 = i0;
+    p->merged = g.cw < 2.5f;
+    if (p->merged) {
+        int cols = CUI_MAX(1, (int)g.plot.w);
+        p->npts = cols;
+        p->vals = cui__frame_alloc(ui, sizeof(float) * (size_t)cols * (size_t)plot->series_count);
+        for (int s = 0; s < plot->series_count; s++)
+            for (int k = 0; k < cols; k++) {
+                int a = (int)floor(st->first + (double)k / (g.cw > 0 ? g.cw : 1.0));
+                int b = (int)floor(st->first + (double)(k + 1) / (g.cw > 0 ? g.cw : 1.0));
+                if (b <= a) b = a + 1;
+                a = CUI_MAX(a, 0);
+                b = CUI_MIN(b, count);
+                p->vals[(size_t)s * (size_t)cols + (size_t)k] =
+                    a < b ? lp_value_at(plot, s, b - 1) : NAN;
+            }
+    } else {
+        int nb = CUI_MAX(0, i1 - i0);
+        p->npts = nb;
+        p->vals = cui__frame_alloc(ui, sizeof(float) * (size_t)CUI_MAX(1, nb) * (size_t)plot->series_count);
+        for (int s = 0; s < plot->series_count; s++)
+            for (int k = 0; k < nb; k++)
+                p->vals[(size_t)s * (size_t)nb + (size_t)k] = lp_value_at(plot, s, i0 + k);
+    }
+
+    /* ---- X 轴标签（沿 candlestick 的整步长抽样；没标签时只画竖线网格） ---- */
+    if (plot->labels && count > 0) {
+        int step = CUI_MAX(1, (int)ceilf(90.0f / CUI_MAX(0.01f, g.cw)));
+        static const int nice[] = { 1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000,
+                                    2000, 5000, 10000, 20000, 50000, 100000 };
+        for (int k = 0; k < (int)(sizeof nice / sizeof nice[0]); k++)
+            if (nice[k] >= step) { step = nice[k]; break; }
+        for (int i = (i0 / step) * step; i < i1 && p->nlab < LP_MAX_LABELS; i += step) {
+            const char *lab = lp_label_at(plot, i);
+            if (i < i0 || !lab || !lab[0]) continue;
+            float x = ((float)i + 0.5f - (float)st->first) * g.cw;
+            if (x < 20.0f || x > g.plot.w - 20.0f) continue;
+            p->lab[p->nlab].x = x;
+            p->lab[p->nlab].s = cui__frame_strdup(ui, lab, -1);
+            p->nlab++;
+        }
+    }
+
+    /* ---- 画布节点（放在外框列里，高度 = 总高 - 顶部行） ---- */
+    int node = cui__node_new(ui, plot_id);
+    ui->nodes[node].w = CUI_FILL;
+    ui->nodes[node].h = CUI_PX(plot_h);
+    ui->nodes[node].paint = lp_paint_fn;
+    ui->nodes[node].paint_data = p;
+    ui->nodes[node].flags |= CUI_NF_PAINT_AFTER;
+    ui->last_id = plot_id;
+    cui__mark_interactive(ui, node, CUI_IF_FOCUSABLE);
+
+    cui_box_end(ui);
+    cui_pop_id(ui);
+
+    st->last_count = count;
+    st->last_base = plot->base;
+    out.hover = hover;
+    out.auto_scroll = st->auto_scroll;
+    out.scroll_changed = scroll_changed;
+    out.first = st->first;
+    out.span = st->span;
+    out.y_min = st->ylo;
+    out.y_max = st->yhi;
+    return out;
+}

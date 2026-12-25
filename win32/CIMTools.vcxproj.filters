@@ -396,6 +396,9 @@
     <ClCompile Include="..\widget\cui_image_card.c">
       <Filter>源文件\widget</Filter>
     </ClCompile>
+    <ClCompile Include="..\widget\cui_line_plot.c">
+      <Filter>源文件\widget</Filter>
+    </ClCompile>
     <ClCompile Include="..\widget\cui_logview_store.c">
       <Filter>源文件\widget</Filter>
     </ClCompile>
@@ -759,6 +762,9 @@
       <Filter>头文件\widget</Filter>
     </ClInclude>
     <ClInclude Include="..\widget\cui_image_card.h">
+      <Filter>头文件\widget</Filter>
+    </ClInclude>
+    <ClInclude Include="..\widget\cui_line_plot.h">
       <Filter>头文件\widget</Filter>
     </ClInclude>
     <ClInclude Include="..\widget\cui_logview.h">
