@@ -1018,9 +1018,20 @@ static void cui__paint_window_glyph(cui_ctx *ui, cui_node *n, void *data) {
         cui__window_glyph_square(ui, x, y + d, s - d, t, g->c);
         break;
     case CUI_WINDOW_BUTTON_CLOSE: {
-        float ct = t * 0.5f;   /* 本地定制：关闭叉笔画细一倍 */
-        cui_draw_line(ui, (cui_vec2){ x, y }, (cui_vec2){ x + s, y + s }, ct, g->c);
-        cui_draw_line(ui, (cui_vec2){ x + s, y }, (cui_vec2){ x, y + s }, ct, g->c);
+        /* 本地定制：物理像素实心细叉。逐物理像素画两条对角线，颜色不做透明度混合
+         * （避免半像素宽 AA 发虚）；笔画=1 物理像素，比原先 AA 扩散更细且清晰。 */
+        float px = 1.0f / ui->scale;
+        float ex = cui__window_glyph_snap(ui, x + s);
+        float ey = cui__window_glyph_snap(ui, y + s);
+        float span = ey - y;
+        if (span <= 0) break;
+        for (float yy = y; yy < ey - px * 0.5f; yy += px) {
+            float f = (yy - y) / span;
+            float xa = cui__window_glyph_snap(ui, x + (ex - x) * f);
+            float xb = cui__window_glyph_snap(ui, ex - (ex - x) * f - px);
+            cui_draw_rect(ui, (cui_rect){ xa, yy, px, px }, CUI_CORNERS(0), g->c);
+            cui_draw_rect(ui, (cui_rect){ xb, yy, px, px }, CUI_CORNERS(0), g->c);
+        }
         break;
     }
     }
@@ -1570,8 +1581,10 @@ cui_doc_tabs_result cui_doc_tabs_ex(cui_ctx *ui, const char *id_str, const cui_d
     cui_node *cn = &ui->nodes[col];
     cn->flags &= ~(uint32_t)CUI_NF_SCROLL_Y;
     cn->self_align = CUI_ALIGN_STRETCH;
-    if (in_bar) cn->justify = CUI_JUSTIFY_CENTER;   /* 标签在撑满的高度里垂直居中 */
-    cui__bar_edge(ui, col, false);
+    /* 嵌入标题栏：标签贴栏底（justify END），底边直线交给标题栏自身（不随滚动淡出）；
+     * 选中标签的背景盖住其下方的栏底边 → 保留底部开口。条带内不再画自己的边线。 */
+    if (in_bar) cn->justify = CUI_JUSTIFY_END;
+    if (!in_bar) cui__bar_edge(ui, col, false);
     ss->fade = cui__backdrop(ui);   /* the strip has no fill of its own: fade into what it sits on */
     int row = cui__node_new(ui, f.id ^ 0x5707u);
     cui_node *rn = &ui->nodes[row];
