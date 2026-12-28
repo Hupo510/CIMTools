@@ -387,8 +387,8 @@ static void draw_page_tabs(app_state *s, cui_ctx *ui, int page) {
 static void draw_title_bar(app_state *s, cui_ctx *ui) {
     cui_title_bar(ui, "main/tb") {
         draw_page_tabs(s, ui, s->page);
-        /* 标签条右侧留空（≥一个系统按钮宽）作拖动窗口区 */
-        cui_spacer(ui);
+        /* 标签条右侧拖动窗口区：至少 1.5 个系统按钮宽（46*1.5=69），多余空间也归它 */
+        cui_box(ui, .width = CUI_FILL, .min_width = 69.0f) { }
         if (cui_icon_button(ui, s->topmost ? CUI_CODICON_PINNED : CUI_CODICON_PIN,
                             .size = CUI_SIZE_SM,
                             .variant = (s->topmost ? CUI_BUTTON_SECONDARY : CUI_BUTTON_DEFAULT),

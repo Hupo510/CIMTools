@@ -1344,8 +1344,8 @@ void cui__paint_scrollbars(cui_ctx *ui, cui_node *n, cui_rect clip) {
             if (fabsf(an->rect.y - r.y) < 2.0f) in_top = CUI_MAX(an->radius.tl, an->radius.tr);
             break;
         }
-        float fy0 = r.y + in_top, fy1 = r.y + r.h - in_bot;
-        if (fy1 <= fy0) { fy0 = r.y; fy1 = r.y + r.h; }
+        float fy0 = r.y + in_top, fy1 = r.y + r.h - in_bot - st->fade_bottom;
+        if (fy1 <= fy0) { fy0 = r.y; fy1 = r.y + r.h - st->fade_bottom; }
         float fw = CUI_MIN(36.0f, r.w * 0.15f);
         /* 被压到零宽的滚动区域没有可渐隐的边缘（且除以 0 会得到 NaN） */
         float lt = fw > 0 ? cui__clampf(st->x / fw, 0, 1) : 0, rt = fw > 0 ? cui__clampf((max_x - st->x) / fw, 0, 1) : 0;

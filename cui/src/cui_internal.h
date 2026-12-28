@@ -448,6 +448,7 @@ typedef struct cui_scroll_state {
     float drag_grab;
     bool hover_bar;
     cui_color fade;             /* 边缘淡出颜色，alpha 为 0 表示无 */
+    float fade_bottom;          /* 本地定制：横向淡出在底部预留的不淡出高度（保住底部分割线） */
     float laid_y;               /* 上次布局时的 y，上一帧的矩形所反映的就是它 */
 } cui_scroll_state;
 

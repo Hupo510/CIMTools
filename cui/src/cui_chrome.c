@@ -1018,17 +1018,23 @@ static void cui__paint_window_glyph(cui_ctx *ui, cui_node *n, void *data) {
         cui__window_glyph_square(ui, x, y + d, s - d, t, g->c);
         break;
     case CUI_WINDOW_BUTTON_CLOSE: {
-        /* 本地定制：物理像素实心细叉。逐物理像素画两条对角线，颜色不做透明度混合
-         * （避免半像素宽 AA 发虚）；笔画=1 物理像素，比原先 AA 扩散更细且清晰。 */
+        /* 本地定制：仿系统关闭叉——核心两条对角线为 1 物理像素实心（不混合、不锐化），
+         * 仅在其左右邻像素加低 alpha 锐化/抗锯齿晕边，得到清晰又平滑的系统观感。 */
         float px = 1.0f / ui->scale;
         float ex = cui__window_glyph_snap(ui, x + s);
         float ey = cui__window_glyph_snap(ui, y + s);
         float span = ey - y;
         if (span <= 0) break;
+        cui_color fringe = cui_alpha(g->c, 0.35f);
         for (float yy = y; yy < ey - px * 0.5f; yy += px) {
             float f = (yy - y) / span;
             float xa = cui__window_glyph_snap(ui, x + (ex - x) * f);
             float xb = cui__window_glyph_snap(ui, ex - (ex - x) * f - px);
+            /* 晕边先画（核心随后覆盖，保证核心纯色） */
+            cui_draw_rect(ui, (cui_rect){ xa - px, yy, px, px }, CUI_CORNERS(0), fringe);
+            cui_draw_rect(ui, (cui_rect){ xa + px, yy, px, px }, CUI_CORNERS(0), fringe);
+            cui_draw_rect(ui, (cui_rect){ xb - px, yy, px, px }, CUI_CORNERS(0), fringe);
+            cui_draw_rect(ui, (cui_rect){ xb + px, yy, px, px }, CUI_CORNERS(0), fringe);
             cui_draw_rect(ui, (cui_rect){ xa, yy, px, px }, CUI_CORNERS(0), g->c);
             cui_draw_rect(ui, (cui_rect){ xb, yy, px, px }, CUI_CORNERS(0), g->c);
         }
@@ -1586,6 +1592,8 @@ cui_doc_tabs_result cui_doc_tabs_ex(cui_ctx *ui, const char *id_str, const cui_d
     if (in_bar) cn->justify = CUI_JUSTIFY_END;
     if (!in_bar) cui__bar_edge(ui, col, false);
     ss->fade = cui__backdrop(ui);   /* the strip has no fill of its own: fade into what it sits on */
+    /* 嵌入标题栏：横向淡出只作用于分割线以上，底线保持连续实线 */
+    ss->fade_bottom = in_bar ? 1.0f : 0.0f;
     int row = cui__node_new(ui, f.id ^ 0x5707u);
     cui_node *rn = &ui->nodes[row];
     rn->dir = CUI_ROW; rn->align = CUI_ALIGN_END; rn->gap = CUI__DTAB_GAP;
