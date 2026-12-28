@@ -158,6 +158,9 @@ CUI_API bool cui_app_placement(cui_app *app, cui_window_placement *out);
 CUI_API void cui_app_follow_system_theme(cui_app *app, bool follow);
 /* 软件渲染器正在绘制时为 true（没有可用的 OpenGL，或被要求使用）。 */
 CUI_API bool cui_app_is_software(cui_app *app);
+/* 软件渲染器用多少线程绘制（同 cui_sw_set_threads）：1 仅用窗口线程，超出 1..32 的值被夹取。
+ * 默认：核心数（至多 8）。OpenGL/GPU 绘制时不做任何操作。在窗口线程调用；NULL 表示运行中的应用。 */
+CUI_API void cui_app_set_sw_threads(cui_app *app, int threads);
 /* 当前渲染器是否能在此窗口上创建。Direct3D 12 会实际创建设备与交换链后再释放；
  * OpenGL 不做破坏性探测，直接返回 true。供宿主在保存“重启后生效”的渲染器设置前
  * 检查运行环境。 */

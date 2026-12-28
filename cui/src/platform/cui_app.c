@@ -236,6 +236,10 @@ void cui__app_request_close(cui_app *app) {
     cui_request_redraw(app->ui);
 }
 bool cui_app_is_software(cui_app *app) { app = cui__app_or_current(app); return app && app->software; }
+void cui_app_set_sw_threads(cui_app *app, int threads) {
+    app = cui__app_or_current(app);
+    if (app && app->sw) cui_sw_set_threads(app->sw, threads);
+}
 void *cui_app_native_window(cui_app *app) { app = cui__app_or_current(app); return app ? cui__plat_native(app) : NULL; }
 void cui_app_wake(cui_app *app) { if (app && app->running) cui__plat_wake(app); }
 const char *cui_app_backend(cui_app *app) { (void)app; return cui__plat_name(); }
