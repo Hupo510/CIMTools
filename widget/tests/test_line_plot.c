@@ -462,17 +462,38 @@ static int env_int(const char *name, int def) {
     return v && *v ? atoi(v) : def;
 }
 
+static int g_demo_idx;
+static uint64_t g_demo_last_ms;
+static bool g_demo_timer_ready;
+
+static void demo_append(int i) {
+    append_sample(i, 0.5f + 0.3f * sinf((float)i * 0.12f) + 0.08f * sinf((float)i * 0.9f)
+                        + 0.025f * sinf((float)i * 2.7f),
+                  0.5f + 0.2f * cosf((float)i * 0.09f) + 0.03f * sinf((float)i * 1.7f));
+}
+
 static void demo_draw(cui_ctx *ui, void *user) {
     int *frame = (int *)user;
     (*frame)++;
-    /* 每两帧追加一个点；数据总量不超过 150 点（超出由上限滚动） */
-    if ((*frame) % 2 == 0 && g_plot.point_count < 150) {
-        int i = g_plot.point_count;
-        append_sample(i, 0.5f + 0.3f * sinf((float)i * 0.12f) + 0.08f * sinf((float)i * 0.9f),
-                      0.5f + 0.2f * cosf((float)i * 0.09f));
+    /* 按真实时间持续推进采样点（默认每 40ms 追加 1 点），点满环形上限后覆盖最旧，
+     * 开着自动滚动时视图就会一直向左滚动。LINE_PLOT_INTERVAL_MS 可调节拍。 */
+    uint64_t now = GetTickCount64();
+    if (!g_demo_timer_ready) {
+        g_demo_timer_ready = true;
+        g_demo_last_ms = now;
     }
+    int interval = env_int("LINE_PLOT_INTERVAL_MS", 40);
+    if (interval < 1) interval = 1;
+    int burst = 0;
+    while (now >= g_demo_last_ms + (uint64_t)interval && burst < 60) {
+        g_demo_last_ms += (uint64_t)interval;
+        demo_append(g_demo_idx++);
+        burst++;
+    }
+    if (burst == 60) g_demo_last_ms = now;   /* 长时间无帧后不追补历史 */
+
     cui_line_plot_ex(ui, "demo.plot", &g_plot,
-                     &(cui_line_plot_opts){ .width = CUI_FILL, .height = 380.0f, .format = "%.2f" });
+                     &(cui_line_plot_opts){ .width = CUI_FILL, .height = 480.0f, .format = "%.2f" });
 }
 
 int main(int argc, char **argv) {
@@ -484,16 +505,25 @@ int main(int argc, char **argv) {
     memset(&g_plot, 0, sizeof g_plot);
     const char *names[] = { "电压 (V)", "电流 (A)" };
     cui_line_plot_init(&g_plot, 2, names, NULL);
-    cui_line_plot_set_limit(&g_plot, 150);
-    for (int i = 0; i < 90; i++)
-        append_sample(i, 0.5f + 0.3f * sinf((float)i * 0.12f) + 0.08f * sinf((float)i * 0.9f),
-                      0.5f + 0.2f * cosf((float)i * 0.09f));
+    int limit = env_int("LINE_PLOT_LIMIT", 200);
+    if (limit <= 0) limit = 200;
+    int interval = env_int("LINE_PLOT_INTERVAL_MS", 40);
+    if (interval < 1) interval = 1;
+    cui_line_plot_set_limit(&g_plot, limit);
+    int prefill = limit < 90 ? limit : 90;
+    for (int i = 0; i < prefill; i++) demo_append(i);
+    g_demo_idx = prefill;
+
+    printf("cui_line_plot demo：每 %dms 追加 1 个采样点，保留最近 %d 点（持续追加，关闭窗口退出）\n"
+           "可调环境变量：LINE_PLOT_INTERVAL_MS（默认 40） LINE_PLOT_LIMIT（默认 200） LINE_PLOT_LIGHT=1（浅色）\n",
+           interval, limit);
+    fflush(stdout);
 
     int frame = 0;
     int rc = cui_app_run(&(cui_app_desc){
-        .title = "cui_line_plot demo",
-        .width = env_int("LINE_PLOT_W", 900),
-        .height = env_int("LINE_PLOT_H", 460),
+        .title = "cui_line_plot demo · 持续追加数据",
+        .width = env_int("LINE_PLOT_W", 960),
+        .height = env_int("LINE_PLOT_H", 520),
         .theme = getenv("LINE_PLOT_LIGHT") ? CUI_THEME_LIGHT : CUI_THEME_DARK,
         .continuous = true,
     }, demo_draw, &frame);
