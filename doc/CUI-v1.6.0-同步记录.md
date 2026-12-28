@@ -159,10 +159,10 @@ Wayland、SDL3、Android、iOS、macOS 平台代码；web/docs/CI/工具链；me
 | image load_memory | A | ✅已同步 | 见git | 双分支+头声明；构建0错误 |
 | day_first | A | ⏸暂缓 | | 需改全部日期调用点，面广，单独批次 |
 | charts 窄范围/donut/spark/pm | A | ✅已同步 | 见git | least_span+nice_range；line_plot 102断言回归全过 |
-| SW Scroll-Blit/池 | B | 待同步 | | 保留 WIN_TEXT |
-| win32 DIB | B | 待同步 | | |
-| text 测量缓存 | B | 待同步 | | 适配 DW |
-| focus_id/栈保护 | B | 待同步 | | |
-| overlay 焦点/toast | B | 待同步 | | 保留本地 toast |
+| SW Scroll-Blit/池 | B | ⏸评估完成待专项合并 | | 1.6用持久work-stealing池替换1.5逐帧CreateThread分带；本地`cui__sw_run`着色含`CUI_WIN_TEXT`/`cui__lcd_blend`钩子，需逐函数保留；damage API改为`cui_sw_last_damage_rects`。风险高，单独批次+滚动基准 |
+| win32 DIB | B | ⏸待专项合并 | | 呈现路径与本地D3D12/GL定制交叉 |
+| text 测量缓存 | B | ⏸待专项合并 | | 适配DirectWrite路径 |
+| focus_id/栈保护 | B | 待同步 | | core定制1504行 |
+| overlay 焦点/toast | B | 待同步 | | 保留本地toast |
 | 标题栏/背景/全屏 | C | 可选 | | D3D12 无 backdrop |
 | Wayland/SDL3/移动端 | D | 不同步 | | |
