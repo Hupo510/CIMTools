@@ -311,7 +311,11 @@ void cui_app_set_title(cui_app *app, const char *title) {
     cui__plat_set_title(app, app->title);
 }
 
-void cui_app_set_size(cui_app *app, int w, int h) { app = cui__app_or_current(app); if (app) cui__plat_set_size(app, w, h); }
+/* 全屏窗口占用其显示器的尺寸与位置，故缩放/移动/最大化在全屏时一律不做。 */
+void cui_app_set_size(cui_app *app, int w, int h) {
+    app = cui__app_or_current(app);
+    if (app && !cui__plat_is_fullscreen(app)) cui__plat_set_size(app, w, h);
+}
 
 void cui_app_follow_system_theme(cui_app *app, bool follow) {
     app = cui__app_or_current(app);
@@ -569,16 +573,35 @@ void cui_app_maximize(cui_app *app) {
     app = cui__app_or_current(app);
     /* 固定尺寸窗口没有最大化状态：在 Win32 上其边框已移除，而其他后端仍会把它放
      * 大 */
-    if (app && !app->desc.fixed_size) cui__plat_maximize(app);
+    if (app && !app->desc.fixed_size && !cui__plat_is_fullscreen(app)) cui__plat_maximize(app);
 }
 
 void cui_app_minimize(cui_app *app) { app = cui__app_or_current(app); if (app) cui__plat_minimize(app); }
-void cui_app_restore(cui_app *app) { app = cui__app_or_current(app); if (app) cui__plat_restore(app); }
-void cui_app_set_position(cui_app *app, int x, int y) { app = cui__app_or_current(app); if (app) cui__plat_set_position(app, x, y); }
+
+void cui_app_fullscreen(cui_app *app) {
+    app = cui__app_or_current(app);
+    if (!app) return;
+    if (cui__plat_window_state(app) == CUI_WINDOW_MINIMIZED) cui__plat_restore(app);   /* 同 maximize 先唤回 */
+    if (!cui__plat_is_fullscreen(app)) cui__plat_set_fullscreen(app, true);
+}
+
+void cui_app_restore(cui_app *app) {
+    app = cui__app_or_current(app);
+    if (!app) return;
+    if (cui_app_window_state(app) == CUI_WINDOW_FULLSCREEN) cui__plat_set_fullscreen(app, false);
+    else cui__plat_restore(app);   /* 最小化的全屏窗口唤回后仍全屏 */
+}
+
+void cui_app_set_position(cui_app *app, int x, int y) {
+    app = cui__app_or_current(app);
+    if (app && !cui__plat_is_fullscreen(app)) cui__plat_set_position(app, x, y);
+}
 
 cui_window_state cui_app_window_state(cui_app *app) {
     app = cui__app_or_current(app);
-    return app ? cui__plat_window_state(app) : CUI_WINDOW_NORMAL;
+    if (!app) return CUI_WINDOW_NORMAL;
+    cui_window_state state = cui__plat_window_state(app);
+    return state != CUI_WINDOW_MINIMIZED && cui__plat_is_fullscreen(app) ? CUI_WINDOW_FULLSCREEN : state;
 }
 
 bool cui_app_placement(cui_app *app, cui_window_placement *out) {

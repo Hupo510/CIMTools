@@ -46,7 +46,8 @@ typedef enum cui_renderer_kind {
 typedef enum cui_window_state {
     CUI_WINDOW_NORMAL = 0,
     CUI_WINDOW_MAXIMIZED,
-    CUI_WINDOW_MINIMIZED
+    CUI_WINDOW_MINIMIZED,
+    CUI_WINDOW_FULLSCREEN
 } cui_window_state;
 
 /* 窗口既未最大化也未最小化时的位置，以及它是否最大化：应用关闭时保存的内容
@@ -85,6 +86,9 @@ typedef struct cui_app_desc {
      * 置交由系统处理，固定尺寸的窗口不会被最大化。在窗口创建时复制。默认：无，
      * 由系统选择位置。 */
     const cui_window_placement *placement;
+    /* 以全屏打开（同 cui_app_fullscreen）。width/height 或 placement 是 cui_app_restore
+     * 回退到的尺寸。默认：普通窗口。 */
+    bool fullscreen;
 } cui_app_desc;
 
 CUI_API cui_app *cui_app_create(const cui_app_desc *desc);
@@ -127,8 +131,12 @@ CUI_API cui_vec2 cui_app_size(cui_app *app);
 CUI_API void cui_app_maximize(cui_app *app);
 /* 将窗口最小化到任务栏或程序坞。窗口管理器不支持时不做任何操作。 */
 CUI_API void cui_app_minimize(cui_app *app);
-/* 撤销最大化或最小化：已最大化的窗口恢复其正常尺寸和位置，已最小化的窗口恢复为
- * 之前的样子，无论是否最大化。 */
+/* 让窗口内容铺满其显示器，无标题栏/边框/任务栏遮挡，显示器分辨率不变。
+ * cui_app_restore 回退。固定尺寸窗口与 cui_app_create 之后立即调用亦可；
+ * cui_app_desc.fullscreen 以该状态打开。重复调用不做任何操作。 */
+CUI_API void cui_app_fullscreen(cui_app *app);
+/* 撤销最大化、最小化或全屏：已最大化的窗口恢复其正常尺寸和位置，已最小化的窗口恢复为
+ * 之前的样子，已全屏的窗口回到此前的尺寸、位置与最大化状态。 */
 CUI_API void cui_app_restore(cui_app *app);
 /* 正常、最大化或最小化，按系统当前的报告。在 X11 上，窗口管理器执行
  * cui_app_maximize、cui_app_minimize 和 cui_app_restore 的请求，因此新状态可能

@@ -62,6 +62,12 @@ typedef struct {
     HGDIOBJ alpha_oldbmp;
     uint8_t *alpha_bits;
     int alpha_width, alpha_height;
+    struct {
+        bool on, leaving;          /* leaving：下面的 placement 已换算到其显示器像素 */
+        LONG_PTR style;            /* 全屏时窗口回退到的样式、placement 与保存的 placement */
+        WINDOWPLACEMENT placement;
+        cui_window_placement saved;
+    } full;
     HANDLE timer;          /* 定时等待：在 Windows 支持的地方使用高精度计时（10 1803 及更高版本） */
 } cui__win32;
 
@@ -74,6 +80,7 @@ static cui__win32 *cui__w(cui_app *app) { return app->plat; }
 static bool cui__win32_alpha_dib(cui_app *app, int width, int height);
 static void cui__win32_alpha_free(cui__win32 *w);
 static void *cui__win32_sw_surface(cui_app *app, int width, int height, int *stride);
+static void cui__win32_cover_monitor(HWND hwnd);
 
 double cui__plat_now(void) {
     static LARGE_INTEGER freq;
@@ -345,6 +352,7 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     case WM_ENTERSIZEMOVE: if (w) w->in_size_move = true; return 0;
     case WM_SYSCOMMAND: {   /* 标题栏的按钮与双击、任务栏 */
         UINT cmd = (UINT)wp & 0xFFF0;
+        if (w && w->full.on && (cmd == SC_MAXIMIZE || cmd == SC_MOVE || cmd == SC_SIZE)) return 0;   /* Alt+Space 菜单 */
         if (cmd == SC_MAXIMIZE || cmd == SC_MINIMIZE || cmd == SC_RESTORE) cui__win32_transition(app);
         break;   /* 由 DefWindowProc 执行该命令 */
     }
@@ -362,12 +370,18 @@ static LRESULT CALLBACK cui__win32_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     case WM_DPICHANGED: {
         if (w) w->scale = (float)HIWORD(wp) / 96.0f;
         RECT *r = (RECT *)lp;
-        SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        if (w && w->full.on) cui__win32_cover_monitor(hwnd);
+        else if (!w || !w->full.leaving)
+            SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
         cui_request_redraw(ui);
         return 0;
     }
+    case WM_DISPLAYCHANGE:   /* 分辨率改变或减少了一台显示器 */
+        if (w && w->full.on && !IsIconic(hwnd)) cui__win32_cover_monitor(hwnd);
+        break;
     case WM_GETMINMAXINFO: {
         MINMAXINFO *mm = (MINMAXINFO *)lp;
+        if (w && w->full.on) return 0;   /* 用 monitor 尺寸，即使低于应用最小尺寸 */
         float sc = w ? w->scale : cui__win32_window_scale(hwnd);
         RECT r = { 0, 0, (LONG)(app->desc.min_width * sc), (LONG)(app->desc.min_height * sc) };
         AdjustWindowRectEx(&r, (DWORD)GetWindowLongW(hwnd, GWL_STYLE), FALSE, 0);
@@ -574,7 +588,17 @@ bool cui__plat_init(cui_app *app) {
 void cui__plat_show(cui_app *app) {
     cui__win32 *w = cui__w(app);
     const cui_window_placement *pl = app->desc.placement;
-    ShowWindow(w->hwnd, pl && pl->state == CUI_WINDOW_MAXIMIZED ? SW_SHOWMAXIMIZED : SW_SHOWDEFAULT);
+    bool maximized = pl && pl->state == CUI_WINDOW_MAXIMIZED;
+    if (app->desc.fullscreen) {
+        cui__plat_set_fullscreen(app, true);
+        if (maximized) {   /* 仍隐藏：下层窗口此前并非最大化 */
+            w->full.saved.state = CUI_WINDOW_MAXIMIZED;
+            w->full.placement.showCmd = SW_SHOWMAXIMIZED;
+        }
+        ShowWindow(w->hwnd, SW_SHOW);
+    } else {
+        ShowWindow(w->hwnd, maximized ? SW_SHOWMAXIMIZED : SW_SHOWDEFAULT);
+    }
     UpdateWindow(w->hwnd);
 }
 
@@ -885,8 +909,53 @@ void cui__plat_set_position(cui_app *app, int x, int y) {
     SetWindowPlacement(hwnd, &wp);
 }
 
+/* 把窗口铺满其所在显示器的整个 monitor 矩形。 */
+static void cui__win32_cover_monitor(HWND hwnd) {
+    MONITORINFO mi = { .cbSize = sizeof mi };
+    if (!GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) return;
+    RECT r = mi.rcMonitor;
+    SetWindowPos(hwnd, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+}
+
+/* 全屏 = 无边框且铺满 monitor；Windows 会把任务栏留在其后。显示器模式不变。
+ * 去掉的样式含 WS_MAXIMIZE：否则最大化窗口会被重新_fit_到工作区。系统菜单与最小化框保留（任务栏）。 */
+#define CUI__WIN32_FRAME_STYLE ((LONG_PTR)(WS_CAPTION | WS_THICKFRAME | WS_MAXIMIZEBOX))
+
+void cui__plat_set_fullscreen(cui_app *app, bool on) {
+    cui__win32 *w = cui__w(app);
+    HWND hwnd = w->hwnd;
+    LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    if (on) {
+        WINDOWPLACEMENT placement = { .length = sizeof placement };
+        if (!GetWindowPlacement(hwnd, &placement)) return;
+        cui__plat_placement(app, &w->full.saved);
+        placement.flags = 0;
+        placement.showCmd = IsZoomed(hwnd) ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL;
+        w->full.placement = placement;
+        w->full.style = style;
+        w->full.on = true;   /* 下面的消息处理据此判断 */
+        cui__win32_transition(app);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style & ~(CUI__WIN32_FRAME_STYLE | (LONG_PTR)WS_MAXIMIZE));
+        cui__win32_cover_monitor(hwnd);
+    } else {
+        w->full.on = false;
+        w->full.leaving = true;
+        cui__win32_transition(app);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, (style & ~CUI__WIN32_FRAME_STYLE) | (w->full.style & CUI__WIN32_FRAME_STYLE));
+        if (!IsWindowVisible(hwnd)) w->full.placement.showCmd = SW_HIDE;
+        SetWindowPlacement(hwnd, &w->full.placement);
+        SetWindowPos(hwnd, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED);
+        w->full.leaving = false;
+    }
+    app->force_present = true;
+    cui_request_redraw(app->ui);
+}
+
+bool cui__plat_is_fullscreen(cui_app *app) { return cui__w(app)->full.on; }
+
 void cui__plat_placement(cui_app *app, cui_window_placement *out) {
     cui__win32 *w = cui__w(app);
+    if (w->full.on) { *out = w->full.saved; return; }
     /* 正常矩形，它还能在一次贴靠到半屏后保留下来，正如 Windows 自身的窗口所记录
      * 的那样 */
     WINDOWPLACEMENT wp;

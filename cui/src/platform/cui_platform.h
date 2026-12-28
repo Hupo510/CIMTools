@@ -103,6 +103,10 @@ bool cui__app_dispatch_msg(cui_app *app, unsigned int msg, uintptr_t wparam, uin
 void cui__plat_maximize(cui_app *app);
 void cui__plat_minimize(cui_app *app);
 void cui__plat_restore(cui_app *app);
+/* 进入/退出全屏。cui_app.c 仅在状态变化时调用，且只从未最小化的窗口进入。
+ * 退出回到此前的尺寸、位置与最大化状态。 */
+void cui__plat_set_fullscreen(cui_app *app, bool on);
+bool cui__plat_is_fullscreen(cui_app *app);              /* 全屏窗口被最小化期间也为 true */
 cui_window_state cui__plat_window_state(cui_app *app);
 void cui__plat_set_position(cui_app *app, int x, int y);
 /* 填写正常尺寸与位置以及状态：最小化后还原为最大化的窗口也记为最大化。
