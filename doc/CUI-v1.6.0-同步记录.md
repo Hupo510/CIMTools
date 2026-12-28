@@ -1,0 +1,167 @@
+# CUI v1.5.0 → v1.6.0 升级同步记录
+
+> 项目：CIMTools（`D:\Hupo\CUI-Serial\CIMTools`）
+> 官方上游：`D:\Hupo\CUI-Serial\CUI`（tag `v1.5.0` → `v1.6.0`）
+> 记录日期：2026-12-28
+> 方法：`git log/diff v1.5.0..v1.6.0` 分析上游变更；将本地 `cui/` 与官方 `v1.5.0` 逐文件 diff 得到本地自定义分叉；两者交叉做冲突检查。
+> 结论先行：**本地是重度定制分叉，不建议整体合并 v1.6.0；按"低风险直接同步 / 中高风险手工合并 / 可选 / 不同步"四级选择性移植。**
+
+---
+
+## 一、基线与本地分叉概况
+
+- 上游跨度：`v1.5.0..v1.6.0` 共 **254 个提交、156 个文件、+21876/−1594**；其中核心 `src/`+`include/` 57 个文件 **+10090/−1233**。
+- 本地 `cui/` 为 **Win32 专用裁剪 + 深度定制** 分叉：仅保留 win32 平台与 GL/SW/D3D12 渲染器，新增 DirectWrite 文本桥，删减其它平台/渲染后端。
+- 本地相对 v1.5.0 的主要分叉（diff 行数，`>`/`<` 计）：
+
+| 文件 | 分叉行数 | 性质 |
+|---|---|---|
+| `include/cui/cui.h` | 5342 | 大量 API/选项定制 |
+| `src/cui_layout.c` | 3027 | 布局深度定制 |
+| `src/cui_font_data.c` | 2228 | 字体数据定制 |
+| `src/cui_text.c` | 1916 | DirectWrite 文本路径 |
+| `src/cui_core.c` | 1504 | 核心定制 |
+| `src/cui_theme.c` | 989 | 主题定制 |
+| `src/cui_overlay.c` | 819 | toast/弹层定制（含 description 换行/自适应） |
+| `src/cui_draw.c` | 757 | 绘制定制 |
+| `src/cui_internal.h` | 711 | 内部结构定制 |
+| `src/cui_textedit.c` | 411 | 编辑控件定制 |
+| `src/cui_chrome.c` | 425 | 外壳定制 |
+| `src/render/cui_render_sw.c` | 182 | 注入 `CUI_WIN_TEXT` LCD 混合 |
+| `src/platform/cui_app_win32.c` | 154 | win32 定制 |
+| `src/platform/cui_app.c` | 200 | 应用层定制 |
+| `src/render/cui_render_d3d12.c` | 45 | D3D12 维护 |
+
+- 本地**新增**：`src/cui_dw_bridge.cpp/.h`、`include/cui/cui_wintext.h`（DirectWrite）。
+- 本地**删除**：android/glfw/sdl2/x11 平台、vulkan/metal 渲染、ios 头。
+- **本地已具备**（无需再同步）：`cui_app_wake`（worker 唤醒）、`cui_wants_keyboard`。
+
+> 因核心文件分叉巨大，凡上游改动落在上述定制文件者，一律按"手工合并"评估，不做 `git merge`。
+
+---
+
+## 二、v1.6.0 上游变更总览（与本项目相关度标注）
+
+### 新增（Added）
+- **Board 画板**（思维导图/白板，`cui_nodes.c` +1938）——相关度低。
+- **自定义标题栏** `cui_title_bar` / `custom_title_bar`（win32）——外观可选。
+- **窗口背景材料** backdrops（Mica/Acrylic/blur，win32+DirectComposition）——外观可选；**D3D12 不支持**（保持不透明）。
+- **全屏** `cui_app_fullscreen/restore/window_state`、`desc.fullscreen`——可选。
+- **关闭前询问** `cui_app_set_intercept_close/close_requested`—— useful（串口工具防误关）。
+- **循环式 live resize** `cui_app_set_live_frame`——可选。
+- **`cui_app_set_sw_threads`** 软件渲染线程数——性能相关。
+- **Click-on-press** `cui_set_click_on_press` 及 scope——交互可选。
+- **`cui_focus_id`** 任意控件请求焦点—— useful（搜索框快捷键）。
+- **新标点键** `[ ] ; ' \ `` `—— useful（快捷键绑定）。
+- **系统 CJK 回退** `cui_font_add_system_fallback` / `load_system_cjk`——中文相关，但本地走 DirectWrite 已自带系统字体回退，**收益需评估**。
+- **`day_first`** 日期日在前——中文习惯 useful。
+- **表格分组行** `cui_table_group_row`、**`cui_table_reveal_row`**、**`descending_first`**—— useful（日志/数据表）。
+- **Tabs badges/size**—— useful（功能页签计数）。
+- **`cui_image_load_memory`**—— useful（内存图解码）。
+- **`CUI_ALIGN_BASELINE`** 基线对齐——布局可选。
+- JSON viewer 选中取值/`max_nodes`、command palette query、metric color、dependency-graph 边选项、trace/flame 时钟尺/悬停时间——部分 useful。
+- 原生 Wayland、SDL3 后端、Android 软键盘、macOS 标题栏/背景、pinch 缩放——**不同步**（非 Win32 目标）。
+
+### 变更（Changed）
+- 软件渲染器大改：work-stealing 线程池、**Scroll-Blit 垂直滚动快路径**、damage rect、primitive 优化（`cui_render_sw.c` +944）——**高价值性能**。
+- win32：**zero-copy DIB section + 局部 BitBlt**（`e8bcdc7`）——**高价值性能**。
+- 文本：shaped 测量跨帧缓存（`5e29148`）、RTL 阅读序编辑、`cui_input_text` 过滤 ASCII 控制字符。
+- `cui_app_set_opacity` 改名 `cui_app_set_backdrop_opacity`。
+
+### 修复（Fixed，摘与本项目相关）
+- **regex 硬化**：parse 深度上限、迭代 VM、步预算、`(?P<name>)`、`[\b]`、UTF-8 回溯（`c77aad5` 等）——**安全/稳定，本地 regex 未定制，可直接同步**。
+- overlay：关闭 modal 归还焦点、popover 嵌套、toast 堆叠/对齐——与本地 toast 定制交叉。
+- core：ID/disabled/clip栈溢出保护、`cui_wants_keyboard` 帧序安全、focus 请求清理。
+- 输入：click 计数/出窗拖拽不跳变/快捷修饰键保留/滚轮主轴路由/键盘 keypad NumLock。
+- charts：窄范围 float 精度、candlestick 焦点环、chart 滚轮路由。
+- 大量组件动画/焦点/裁剪圆角修复。
+
+---
+
+## 三、建议同步清单（四级）
+
+### A 级 · 低风险、直接同步（本地未定制或仅小改）
+| 功能 | 上游 commit | 涉及文件 | 本地冲突 | 收益 |
+|---|---|---|---|---|
+| regex 硬化 | `c77aad5`,`0eb7623`,`5f64ea6`,`a44aa27` | `cui_regex.c` | 无（本地==1.5） | 安全/防卡死 |
+| `cui_table_reveal_row` | `d689724` | `cui_data.c` | 极小(8行) | 表格滚动定位 |
+| `cui_table_group_row`+焦点 | `3f07904`,`7a8c3ec`,`8dbc049` | `cui_data.c` | 极小 | 分组折叠 |
+| `descending_first` | `8a7073a` | `cui_data.c` | 极小 | 排序习惯 |
+| Tabs badges/size | `81027bd`,`7f2c95a`,`0cadc0b` | `cui_widgets.c` | 小(246) | 页签计数 |
+| `cui_image_load_memory` | `de61fb2` | `cui_image.c` | 小(20) | 内存图 |
+| `day_first` | `b3f6988` | `cui_strings.c` | 小(14) | 中文日期 |
+| metric color | `f459df5` | `cui_widgets.c` | 小 | 数值着色 |
+| charts 窄范围/焦点环/滚轮 | `7a78a1d`,`dc16585`,`fd8c3bf` | `cui_charts.c`,`cui_viz.c` | viz无/charts小 | 图表稳定 |
+| JSON select/max_nodes | `3e32dad`,`2698f97` | `cui_devviews.c` | 小 | 调试取值 |
+| 新标点键 | `257b671` | `cui.h`/平台 | 追加式 | 快捷键 |
+| 滚轮主轴路由 | `5beef8d` | `cui_core.c` | 需小合并 | 滚动体验 |
+| 出窗拖拽不跳变/click计数/修饰键保留 | `#330`,`#241`,`#253` 系列 | `cui_core.c` | 需小合并 | 输入稳定 |
+
+### B 级 · 高价值但需手工合并（落在本地定制区）
+| 功能 | 上游 commit | 本地定制冲突源 | 冲突 | 建议 |
+|---|---|---|---|---|
+| SW 渲染优化(Scroll-Blit/线程池/damage) | `2458b3d`,`66dcc38`,`2da21e7`,`3d1264e`,`d7a9385` | `cui_render_sw.c` 的 `CUI_WIN_TEXT` LCD 混合钩子 | 高 | 逐函数移植，保留 WIN_TEXT 分支 |
+| win32 zero-copy DIB/局部BitBlt | `e8bcdc7` | `cui_app_win32.c` 定制 | 高 | 手工合并呈现路径 |
+| shaped 测量跨帧缓存 | `5e29148` | `cui_text.c` DirectWrite 路径 | 高 | 仅移植缓存逻辑，适配 DW |
+| `cui_focus_id`/click-on-press/栈溢出保护 | `e961d50`,`60f8253`,`f0c11d9`,`26e5c79`,`10cefa6` | `cui_core.c`(1504) | 高 | 追加式移植+回归 |
+| `CUI_ALIGN_BASELINE` | `#301` | `cui_layout.c`(3027) | 高 | 可选，谨慎 |
+| overlay 焦点归还/toast 堆叠 | `052629d`,`194b7b3`,`c1993e9`,`#276`,`#291` | `cui_overlay.c`(819) toast 定制 | 中高 | 合并时保留本地 description/自适应 |
+| 系统 CJK 回退 | `8ffde94`,`67ed6ff` | DirectWrite 已自带回退 | 中 | 先评估，可能不需要 |
+
+### C 级 · 可选（外观/体验，按需）
+标题栏、backdrop、fullscreen、intercept_close、live_frame、click-on-press、Board、pinch。
+> 注意：backdrop 在 **D3D12 渲染器下不可用**（上游明确保持不透明）；若启用需切 GL/SW。
+
+### D 级 · 不同步
+Wayland、SDL3、Android、iOS、macOS 平台代码；web/docs/CI/工具链；metal/vulkan。
+
+---
+
+## 四、本地自定义功能冲突检查矩阵
+
+| 本地自定义 | 涉及文件 | 上游 1.6 触碰 | 冲突等级 | 处理 |
+|---|---|---|---|---|
+| DirectWrite 文本桥 | `cui_dw_bridge.*`,`cui_wintext.h`,`cui_text.c`,`cui_textedit.c`,`cui_render_sw.c`,`cui_render_gl.c` | text 缓存/RTL/控制字符、sw primitive | **高** | B级手工合并，保留 `CUI_WIN_TEXT` |
+| D3D12 渲染器 | `cui_render_d3d12.c` | 无直接改动；backdrop 不支持 D3D12 | 低 | 保留；backdrop 需切渲染器 |
+| win32 平台/应用层 | `cui_app_win32.c`,`cui_app.c`,`cui_platform.h` | +1052 win32（标题栏/背景/DIB/live） | **高** | 选择性移植 DIB/intercept/live |
+| toast/弹层定制 | `cui_overlay.c` | 焦点归还/toast 堆叠对齐 | 中高 | 合并保留 description/自适应 |
+| core/layout/internal/cui.h | 同名 | focus/click/栈保护/baseline/新API | **高** | 追加式移植，逐项回归 |
+| theme 定制 | `cui_theme.c` | spacing 微调 | 中 | 仅取 spacing 可选 |
+| charts 定制 | `cui_charts.c` | 窄范围/滚轮 | 中 | 小合并 |
+| regex（未定制） | `cui_regex.c` | 大改 | **低** | A级直接覆盖 |
+| viz/treetable/data（未/小改） | 同名 | table/candlestick/json | 低 | A级直接同步 |
+
+---
+
+## 五、同步策略与实施步骤
+
+1. **不整体 merge**。以官方 `v1.6.0` 为参考，按 A→B→C 顺序逐项 cherry-pick/手工移植。
+2. A 级：直接以官方文件覆盖未定制文件（regex/viz/treetable），或小 diff 应用（data/strings/image/widgets）。
+3. B 级：先移植**性能项**（SW Scroll-Blit、win32 DIB），用 `build/verify` 截图+基准对比；保留 `CUI_WIN_TEXT`/D3D12 分支。
+4. 每移植一项：编译（`tools/build_app.sh`）+ 组件自检 + 真实界面回归，单独提交（模型身份 `Qwen4-Max`）。
+5. 冲突项合并后跑 `widget/tests` 与 harness 截图，确认本地自定义（toast 换行、find 阴影、line_plot 等）不回归。
+6. 全部完成后更新本记录"同步状态"列与 AGENTS.md。
+
+## 六、验证计划
+- 构建 0 错误、无新增自有警告。
+- regex：病态pattern/UTF-8/命名组 用例。
+- SW/DIB：大日志滚动帧率对比（GL/D3D12/SW 三渲染器）。
+- 表格/tabs/toast/焦点：harness 截图 + 自检断言。
+- 中文文本：DirectWrite 路径回归（确认 CJK 不需额外 face）。
+
+## 七、同步状态跟踪
+| 项 | 级别 | 状态 | 提交 | 备注 |
+|---|---|---|---|---|
+| regex 硬化 | A | ✅已同步 | 见git | 整文件覆盖v1.6；7项自测全过(命名组/[\b]/UTF-8点/回溯预算13ms/深度上限) |
+| candlestick 焦点环 | A | ✅已同步 | 见git | cui_viz.c 覆盖v1.6(本地未定制) |
+| table reveal/group/desc | A | 待同步 | | |
+| tabs badges | A | 待同步 | | |
+| image load_memory | A | 待同步 | | |
+| day_first | A | 待同步 | | |
+| SW Scroll-Blit/池 | B | 待同步 | | 保留 WIN_TEXT |
+| win32 DIB | B | 待同步 | | |
+| text 测量缓存 | B | 待同步 | | 适配 DW |
+| focus_id/栈保护 | B | 待同步 | | |
+| overlay 焦点/toast | B | 待同步 | | 保留本地 toast |
+| 标题栏/背景/全屏 | C | 可选 | | D3D12 无 backdrop |
+| Wayland/SDL3/移动端 | D | 不同步 | | |
