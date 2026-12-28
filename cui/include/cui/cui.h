@@ -5406,6 +5406,16 @@ typedef struct cui_draw_cmd {
     uint32_t index_count;
 } cui_draw_cmd;
 
+/* v1.6：垂直滚动区域整像素移动的可选提示（下一帧前有效）。渲染器可忽略；
+ * 增量渲染器须先验证再平移像素。当前本地 layout 尚未发射（count=0），待后续移植。 */
+typedef struct cui_scroll_blit {
+    cui_id id;
+    int x0, y0, x1, y1;         /* 半开 [x0,x1)x[y0,y1) 裁剪视口，帧缓冲像素 */
+    int dy_px;                  /* 新旧 scroll_y 差（像素，正=内容上移） */
+    int scroll_y_px;            /* 当前垂直滚动偏移（像素） */
+    int cmd_first, cmd_last;    /* commands 半开区间 */
+} cui_scroll_blit;
+
 typedef struct cui_draw_data {
     const cui_vertex *vertices;
     int vertex_count;
@@ -5416,6 +5426,8 @@ typedef struct cui_draw_data {
     int width_px, height_px;   /* 帧缓冲尺寸 */
     cui_color clear_color;
     cui_texture font_atlas;
+    const cui_scroll_blit *scroll_blits;
+    int scroll_blit_count;
 } cui_draw_data;
 
 /* 在 cui_end_frame 之后有效，直至下一次 cui_begin_frame。 */

@@ -2451,6 +2451,8 @@ void cui_end_frame(cui_ctx *ui) {
     dd->height_px = (int)(ui->vh * ui->scale + 0.5f);
     dd->clear_color = ui->theme.colors[CUI_TOKEN_BACKGROUND];
     dd->font_atlas = ui->atlas_tex;
+    dd->scroll_blits = ui->dl.scroll_blits;
+    dd->scroll_blit_count = ui->dl.scroll_blit_count;
     cui_id owner = ui->component_input.focus_owner;
     cui_id request = ui->component_input.focus_request;
     if (owner || request) {

@@ -43,7 +43,7 @@ static cui_draw_cmd *cui__cmd(cui_ctx *ui) {
  */
 void cui__draw_reset(cui_ctx *ui) {
     cui_draw_list *dl = &ui->dl;
-    dl->vtx_count = dl->idx_count = dl->cmd_count = 0;
+    dl->vtx_count = dl->idx_count = dl->cmd_count = dl->scroll_blit_count = 0;
     dl->clip_depth = 1;
     cui_rect full = { 0, 0, ui->vw * ui->scale, ui->vh * ui->scale };
     dl->clip_stack[0] = full;

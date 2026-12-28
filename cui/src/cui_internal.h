@@ -268,10 +268,14 @@ cui_font cui__resolve_font(cui_ctx *ui, cui_font f);
 /* ---- 绘制列表 ---- */
 typedef struct cui_xform { float scale, ox, oy, alpha, tx, ty; } cui_xform;
 
+enum { CUI__MAX_SCROLL_BLITS = 4 };   /* v1.6 */
+#define CUI__SCROLLBAR_ZONE 12.0f
+
 typedef struct cui_draw_list {
     cui_vertex *vtx; int vtx_count, vtx_cap;
     uint32_t *idx; int idx_count, idx_cap;
     cui_draw_cmd *cmd; int cmd_count, cmd_cap;
+    cui_scroll_blit scroll_blits[CUI__MAX_SCROLL_BLITS]; int scroll_blit_count;   /* v1.6 */
     cui_rect clip_stack[64]; int clip_depth;
     cui_xform xform_stack[32]; int xform_depth;
     cui_texture cur_tex;

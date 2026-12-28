@@ -159,7 +159,7 @@ Wayland、SDL3、Android、iOS、macOS 平台代码；web/docs/CI/工具链；me
 | image load_memory | A | ✅已同步 | 见git | 双分支+头声明；构建0错误 |
 | day_first | A | ✅已同步(单独批) | 见git | 结构+3helper+10调用点(devtools/devviews/files/month/overlay/pickers/planning;viz批1已含;flame本地无时钟尺不适用)；dayfirst_test 3项全过；补cui__least_span声明消C4013 |
 | charts 窄范围/donut/spark/pm | A | ✅已同步 | 见git | least_span+nice_range；line_plot 102断言回归全过 |
-| SW Scroll-Blit/池 | B | ⏸评估完成待专项合并 | | 1.6用持久work-stealing池替换1.5逐帧CreateThread分带；本地`cui__sw_run`着色含`CUI_WIN_TEXT`/`cui__lcd_blend`钩子，需逐函数保留；damage API改为`cui_sw_last_damage_rects`。风险高，单独批次+滚动基准 |
+| SW Scroll-Blit/池 | B | ✅池/prim/damage已同步;Scroll-Blit待layout | 见git | 反向合并:以1.6 sw为基线重挂CUI_WIN_TEXT/lcd_blend钩子;补additive核心支持(cui_scroll_blit/draw_data/draw_list/reset/core赋值)。**Scroll-Blit发射需layout移植,当前count=0休眠**。软件渲染截图+102断言(software)全过,DirectWrite中文正常 |
 | win32 DIB | B | ⏸待专项合并 | | 呈现路径与本地D3D12/GL定制交叉 |
 | text 测量缓存 | B | ⏸待专项合并 | | 适配DirectWrite路径 |
 | focus_id/栈保护 | B | 待同步 | | core定制1504行 |
