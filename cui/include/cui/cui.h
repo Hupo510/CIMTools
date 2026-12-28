@@ -406,7 +406,8 @@ CUI_API cui_color cui_color_of(cui_ctx *ui, cui_color c);   /* 解析令牌 */
  *     static const cui_strings es = { .month = { "enero", "febrero", ... }, .today = "Hoy" };
  *     cui_set_strings(ui, &es);
  *
- * 用于日期选择器、日期范围选择器、月历与周日历、甘特图、日历热力图与文件浏览器。
+ * 用于日期选择器、日期范围选择器、月历与周日历、甘特图、日历热力图、文件浏览器、
+ * 调度选择器、时间直方图、运行时间条与 trace/flame 时钟尺。
  * 组件自身的选项（例如月历的 month_names）优先于该表。 */
 typedef struct cui_strings {
     const char *month[12];          /* "January" ... */
@@ -415,6 +416,7 @@ typedef struct cui_strings {
     const char *weekday_short[7];   /* "Mon" ... */
     const char *weekday_min[7];     /* "Mo" ... */
     const char *today;              /* "Today" */
+    bool day_first;                 /* v1.6：true 日在前("15 Nov"/"15 Nov 2025")；false(默认)月在前 */
 } cui_strings;
 CUI_API void cui_set_strings(cui_ctx *ui, const cui_strings *strings);
 CUI_API const cui_strings *cui_get_strings(cui_ctx *ui);   /* 所设置的值，或 NULL */

@@ -804,6 +804,9 @@ const char *cui__weekday_name(cui_ctx *ui, int d);    /* d 0..6，周一在前 *
 const char *cui__weekday_short(cui_ctx *ui, int d);   /* "Mon" */
 const char *cui__weekday_min(cui_ctx *ui, int d);     /* "Mo" */
 const char *cui__today_text(cui_ctx *ui);
+bool cui__day_first(cui_ctx *ui);                                      /* v1.6：cui_strings.day_first 置位时为 true */
+const char *cui__date_md(cui_ctx *ui, int month0, int day);            /* "Nov 15" 或 "15 Nov" */
+const char *cui__date_mdy(cui_ctx *ui, int month0, int day, int year); /* "Nov 15, 2025" 或 "15 Nov 2025" */
 const char *cui__size_text(cui_ctx *ui, double bytes);   /* "4.2 KB" */
 const char *cui__mmss(cui_ctx *ui, float seconds);        /* 播放时长，如 "3:07"；负数按 0 处理 */
 int cui__utc_offset(int64_t t);                           /* t 时刻本地时区相对 UTC 以东的分钟数 */
@@ -871,6 +874,7 @@ void cui__field_label(cui_ctx *ui, const char *label);
 void cui__field_message(cui_ctx *ui, const char *hint, const char *error);
 int cui__scroll_begin_ex(cui_ctx *ui, cui_id id, const cui_box *box, bool horizontal);
 void cui__nice_range(float lo, float hi, int target_ticks, float *out_lo, float *out_hi, float *out_step);
+float cui__least_span(float a, float b, float steps);   /* v1.6：量级过大时范围的最小可分辨跨度 */
 const char *cui__fmt_value(cui_ctx *ui, const char *fmt, float v);
 /* 滑块按键作用于 0..1 位置（cui_controls.c）：方向键按 step 移动（Shift：十步），
  * Home 和End 跳到两端；在从右到左的布局中，Left 向末端移动 */

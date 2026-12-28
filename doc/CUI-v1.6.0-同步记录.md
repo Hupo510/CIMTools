@@ -157,7 +157,7 @@ Wayland、SDL3、Android、iOS、macOS 平台代码；web/docs/CI/工具链；me
 | table reveal/group/desc | A | 待同步 | | |
 | tabs badges | A | 待同步 | | |
 | image load_memory | A | ✅已同步 | 见git | 双分支+头声明；构建0错误 |
-| day_first | A | ⏸暂缓 | | 需改全部日期调用点，面广，单独批次 |
+| day_first | A | ✅已同步(单独批) | 见git | 结构+3helper+10调用点(devtools/devviews/files/month/overlay/pickers/planning;viz批1已含;flame本地无时钟尺不适用)；dayfirst_test 3项全过；补cui__least_span声明消C4013 |
 | charts 窄范围/donut/spark/pm | A | ✅已同步 | 见git | least_span+nice_range；line_plot 102断言回归全过 |
 | SW Scroll-Blit/池 | B | ⏸评估完成待专项合并 | | 1.6用持久work-stealing池替换1.5逐帧CreateThread分带；本地`cui__sw_run`着色含`CUI_WIN_TEXT`/`cui__lcd_blend`钩子，需逐函数保留；damage API改为`cui_sw_last_damage_rects`。风险高，单独批次+滚动基准 |
 | win32 DIB | B | ⏸待专项合并 | | 呈现路径与本地D3D12/GL定制交叉 |
