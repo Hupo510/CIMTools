@@ -1,5 +1,5 @@
-/* 共享应用循环：渲染器选择、帧节奏、事件驱动的休眠与截图。后端负责提供窗口与事
- * 件。 */
+/* The shared app loop: renderer selection, frame pacing, event driven
+ * sleeping and screenshots. Backends supply windows and events. */
 #include "cui_platform.h"
 
 static cui_app *cui__current_app;
@@ -11,7 +11,7 @@ static bool cui__env_is(const char *name, const char *value) {
     return v && strcmp(v, value) == 0;
 }
 
-/* 平台的 GPU 渲染器（cui_gpu_*），仅在包含它的构建中存在 */
+/* The platform's GPU renderer (cui_gpu_*), in builds that have it */
 #if defined(CUI_D3D12) && defined(_WIN32)
 #define CUI__APP_GPU 1
 #define CUI__APP_GPU_NAME "d3d12"
@@ -26,23 +26,33 @@ static bool cui__env_is(const char *name, const char *value) {
 #endif
 
 #if CUI__APP_GPU && defined(__linux__)
-/* X11 后端交给 cui_gpu_create 的窗口及其当前尺寸；其他 Linux 后端（GLFW、SDL）
- * 没有这一项。 */
+/* The X11 or Wayland backend's window as cui_gpu_create takes it, with its current size; the
+ * other Linux backends (GLFW, SDL) do not have one. */
 extern cui_x11_window *cui__plat_x11_window(cui_app *app) __attribute__((weak));
+/* The Wayland backend's: false when a frame must not be drawn now (the window is hidden, and a
+ * presentation would wait for it without end, or the window took another size than w by h). */
+extern bool cui__plat_gpu_frame(cui_app *app, int width, int height) __attribute__((weak));
 #endif
 
 static void cui__app_make_software(cui_app *app) {
     if (!app->sw) app->sw = cui_sw_create();
-    cui_sw_set_incremental(app->sw, true);   /* 只重绘发生变化的部分 */
+    cui_sw_set_incremental(app->sw, true);   /* only what changed is drawn again */
     app->software = true;
     cui_renderer_iface iface = cui_sw_iface(app->sw);
     cui_set_renderer(app->ui, &iface);
 }
 
-cui_app *cui_app_create(const cui_app_desc *desc) {
+static bool cui__app_known_backdrop(cui_window_backdrop role) {
+    return role >= CUI_BACKDROP_NONE && role <= CUI_BACKDROP_POPOVER;
+}
+
+static cui_app *cui__app_create(const cui_app_desc *desc, cui_window_backdrop backdrop, uint8_t opacity, bool opt_in) {
     cui_app *app = calloc(1, sizeof *app);
     if (!app) return NULL;
     if (desc) app->desc = *desc;
+    app->backdrop.opt_in = opt_in && cui__app_known_backdrop(backdrop);
+    app->backdrop.initial = cui__app_known_backdrop(backdrop) ? backdrop : CUI_BACKDROP_NONE;
+    app->backdrop.opacity = opacity;
     cui_app_desc *d = &app->desc;
     if (!d->title) d->title = "CUI";
     snprintf(app->title, sizeof app->title, "%s", d->title);
@@ -53,7 +63,7 @@ cui_app *cui_app_create(const cui_app_desc *desc) {
     if (d->min_width <= 0) d->min_width = 360;
     if (d->min_height <= 0) d->min_height = 280;
     if (d->placement) {
-        /* 后端从 width 与 height 读取尺寸，打开时只读取最大化状态 */
+        /* backends read the size from width and height, and only a maximized state at opening */
         app->placement = *d->placement;
         d->placement = &app->placement;
         cui_window_placement *p = &app->placement;
@@ -70,22 +80,29 @@ cui_app *cui_app_create(const cui_app_desc *desc) {
         int dark = cui__plat_system_dark();
         if (dark >= 0) mode = dark ? CUI_THEME_DARK : CUI_THEME_LIGHT;
     }
-    /* CUI_THEME=dark|light 与 CUI_ACCENT=<name> 覆盖应用自身的选择
-     * （便于截图，或换另一套主题试用应用） */
+    /* CUI_THEME=dark|light and CUI_ACCENT=<name> override the app's choice
+     * (handy for screenshots and for trying an app in the other theme) */
     if (cui__env_is("CUI_THEME", "dark")) mode = CUI_THEME_DARK;
     if (cui__env_is("CUI_THEME", "light")) mode = CUI_THEME_LIGHT;
     static const char *accents[CUI_ACCENT_COUNT] = { "neutral", "violet", "blue", "green", "amber", "orange", "coral", "rose" };
     for (int i = 0; i < CUI_ACCENT_COUNT; i++)
         if (cui__env_is("CUI_ACCENT", accents[i])) d->accent = (cui_accent)i;
-    d->theme = mode;
     /* CUI_NO_VSYNC=1：关闭垂直同步（性能测试对比 CPU/GPU 渲染开销；正式交互不设） */
     if (cui__env_is("CUI_NO_VSYNC", "1")) d->no_vsync = true;
+    d->theme = mode;
     cui_ctx_desc cd;
     memset(&cd, 0, sizeof cd);
     cd.theme = mode;
     cd.accent = d->accent;
+    cd.load_system_cjk = d->load_system_cjk;
     app->ui = cui_create(&cd);
     if (!app->ui) { free(app); return NULL; }
+    app->bench = getenv("CUI_RENDER_BENCH") && getenv("CUI_RENDER_BENCH")[0] == '1';
+    if (app->bench) {
+        const char *warm = getenv("CUI_RENDER_BENCH_WARMUP");
+        app->bench_warmup = warm ? (unsigned)atoi(warm) : 0;
+    }
+    app->bench_start = app->last_time;
     if (!cui__plat_init(app)) {
         fprintf(stderr, "cui: could not create a window (%s backend)\n", cui__plat_name());
         cui_destroy(app->ui);
@@ -93,27 +110,28 @@ cui_app *cui_app_create(const cui_app_desc *desc) {
         return NULL;
     }
 #if CUI__APP_GPU
-    /* 平台的 GPU 渲染器（Direct3D 12、Vulkan 或 Metal），在以下情况使用：
-     * CUI_RENDERER_GPU，或 CUI_RENDERER=gpu 或其名称（d3d12、vulkan、metal） */
+    /* the platform's GPU renderer (Direct3D 12, Vulkan or Metal), when asked for:
+     * CUI_RENDERER_GPU, or CUI_RENDERER=gpu or its name (d3d12, vulkan, metal) */
     if (d->renderer == CUI_RENDERER_GPU || cui__env_is("CUI_RENDERER", "gpu") || cui__env_is("CUI_RENDERER", CUI__APP_GPU_NAME)) {
 #if defined(__linux__)
-        void *gpu_window = cui__plat_x11_window ? cui__plat_x11_window(app) : NULL;   /* 只有 X11 后端会借出窗口 */
+        void *gpu_window = cui__plat_x11_window ? cui__plat_x11_window(app) : NULL;   /* only the X11 and Wayland backends lend their window */
 #else
         void *gpu_window = cui__plat_native(app);
 #endif
         const char *plat = cui__plat_name();
-        if (gpu_window && (!strcmp(plat, "win32") || !strcmp(plat, "cocoa") || !strcmp(plat, "x11")))
+        if (gpu_window && (!strcmp(plat, "win32") || !strcmp(plat, "cocoa") || !strcmp(plat, "x11") || !strcmp(plat, "wayland")))
             app->gpu = cui_gpu_create(gpu_window, !d->no_vsync);
         if (!app->gpu) fprintf(stderr, "cui: the %s renderer is unavailable\n", CUI__APP_GPU_NAME);
     }
 #endif
-    bool want_gl = !app->gpu && d->renderer != CUI_RENDERER_SOFTWARE && !cui__env_is("CUI_RENDERER", "software");
+    bool want_gl = !app->gpu && !app->backdrop.software_presenter && d->renderer != CUI_RENDERER_SOFTWARE &&
+                   !cui__env_is("CUI_RENDERER", "software");
     if (want_gl && cui__plat_gl_create(app, !d->no_vsync)) {
         app->gl = cui_gl_create(cui__plat_gl_proc);
-        /* 在 CPU 上绘制 OpenGL（虚拟机、远程会话）的开销是软件渲染器的数倍，因
-         * 为后者只重绘发生变化的部分。当窗口同样能接受软件渲染的画面时，Auto 会
-         * 选择软件渲染器。 */
-        bool can_switch = !strcmp(cui__plat_name(), "x11") || !strcmp(cui__plat_name(), "win32");
+        /* OpenGL drawn on the CPU (a virtual machine, a remote session) costs several times
+         * what the software renderer does, as that one redraws only what changed. Where the
+         * window can take a software picture as well, Auto goes software. */
+        bool can_switch = !strcmp(cui__plat_name(), "x11") || !strcmp(cui__plat_name(), "wayland") || !strcmp(cui__plat_name(), "win32");
         if (app->gl && cui_gl_is_software(app->gl) && d->renderer == CUI_RENDERER_AUTO && can_switch && !cui__env_is("CUI_RENDERER", "opengl")) {
             cui_gl_destroy(app->gl);
             app->gl = NULL;
@@ -124,38 +142,33 @@ cui_app *cui_app_create(const cui_app_desc *desc) {
     if (app->gpu) {
         cui_renderer_iface iface = cui_gpu_iface(app->gpu);
         cui_set_renderer(app->ui, &iface);
-        app->renderer = CUI_RENDERER_GPU;
     } else
 #endif
     if (app->gl) {
         cui_renderer_iface iface = cui_gl_iface(app->gl);
         cui_set_renderer(app->ui, &iface);
-        app->renderer = CUI_RENDERER_OPENGL;
     } else {
         if (d->renderer == CUI_RENDERER_OPENGL) fprintf(stderr, "cui: OpenGL unavailable, using the software renderer\n");
         cui__app_make_software(app);
-        app->renderer = CUI_RENDERER_SOFTWARE;
     }
+    /* Apply before showing the window, now that the backend knows the renderer. */
+    (void)cui_app_set_backdrop(app, app->backdrop.initial);
     cui_platform_iface pi;
     memset(&pi, 0, sizeof pi);
     pi.user = app;
-    /* 把缺失的剪贴板回调合并进应用已通过 cui_set_platform 安装的回调，而不是替
-     * 换它们 */
+    /* merge the missing clipboard callbacks into any callbacks the app
+     * already installed via cui_set_platform, rather than replacing them */
     cui_ctx *ui = app->ui;
     if (!ui->platform.set_clipboard) { pi.set_clipboard = cui__app_set_clip; pi.get_clipboard = cui__app_get_clip; }
     else { pi.set_clipboard = ui->platform.set_clipboard; pi.get_clipboard = ui->platform.get_clipboard; }
     if (ui->platform.set_cursor) pi.set_cursor = ui->platform.set_cursor;
     if (ui->platform.set_text_input_rect) pi.set_text_input_rect = ui->platform.set_text_input_rect;
     if (ui->platform.draw_emoji) pi.draw_emoji = ui->platform.draw_emoji;
+    if (ui->platform.window_frame) pi.window_frame = ui->platform.window_frame;
+    if (ui->platform.window_button) pi.window_button = ui->platform.window_button;
     cui_set_platform(ui, &pi);
     app->running = true;
     app->last_time = cui__plat_now();
-    app->bench = getenv("CUI_RENDER_BENCH") && getenv("CUI_RENDER_BENCH")[0] == '1';
-    if (app->bench) {
-        const char *warm = getenv("CUI_RENDER_BENCH_WARMUP");
-        app->bench_warmup = warm ? (unsigned)atoi(warm) : 0;
-    }
-    app->bench_start = app->last_time;
     app->screenshot_path = getenv("CUI_SCREENSHOT");
     if (app->screenshot_path) {
         const char *f = getenv("CUI_SCREENSHOT_FRAMES");
@@ -164,7 +177,16 @@ cui_app *cui_app_create(const cui_app_desc *desc) {
     }
     if (!d->hidden) cui__plat_show(app);
     cui__current_app = app;
+    app->renderer = app->gpu ? CUI_RENDERER_GPU : app->gl ? CUI_RENDERER_OPENGL : CUI_RENDERER_SOFTWARE;
     return app;
+}
+
+cui_app *cui_app_create(const cui_app_desc *desc) {
+    return cui__app_create(desc, CUI_BACKDROP_NONE, 0, false);
+}
+
+cui_app *cui_app_create_with_backdrop(const cui_app_desc *desc, cui_window_backdrop backdrop, uint8_t opacity) {
+    return cui__app_create(desc, backdrop, opacity, true);
 }
 
 void cui_app_destroy(cui_app *app) {
@@ -188,16 +210,16 @@ void cui_app_destroy(cui_app *app) {
     }
     if (cui__current_app == app) cui__current_app = NULL;
     if (app->in_frame) { cui_end_frame(app->ui); app->in_frame = false; }
-    /* 在 GL 上下文仍存在时释放纹理 */
+    /* release textures while the GL context still exists */
     cui_set_renderer(app->ui, NULL);
     if (app->gl) cui_gl_destroy(app->gl);
     app->gl = NULL;
 #if CUI__APP_GPU
-    if (app->gpu) cui_gpu_destroy(app->gpu);   /* 其纹理已随上面的 cui_set_renderer 一同释放 */
+    if (app->gpu) cui_gpu_destroy(app->gpu);   /* its textures went with cui_set_renderer above */
     app->gpu = NULL;
 #endif
-    /* 在 UI 上下文销毁之前关闭窗口：窗口销毁期间操作系统仍可能投递焦点与尺寸消
-     * 息 */
+    /* close the window before the UI context goes away: the OS may still
+     * deliver focus and size messages while the window is destroyed */
     cui__plat_shutdown(app);
     if (app->sw) cui_sw_destroy(app->sw);
     free(app->sw_pixels);
@@ -206,70 +228,15 @@ void cui_app_destroy(cui_app *app) {
     free(app);
 }
 
-/* NULL 表示正在运行的应用：cui_app_run 的回调没有其他方式指明它 */
+/* NULL means the app that is running: a cui_app_run callback has no other way to name it */
 static cui_app *cui__app_or_current(cui_app *app) { return app ? app : cui__current_app; }
 
 cui_ctx *cui_app_ui(cui_app *app) { app = cui__app_or_current(app); return app ? app->ui : NULL; }
+/* A worker cannot safely read cui__current_app, even to resolve NULL. */
+void cui_app_wake(cui_app *app) { if (app && cui__app_wake_claim(app)) cui__plat_wake(app); }
 void cui_app_quit(cui_app *app) { app = cui__app_or_current(app); if (app) app->running = false; }
 
-/** 开关关闭拦截；关闭时丢弃待处理的请求。 */
-void cui_app_set_intercept_close(cui_app *app, bool intercept) {
-    app = cui__app_or_current(app);
-    if (!app) return;
-    app->intercept_close = intercept;
-    if (!intercept) app->close_requested = false;
-}
-
-/** 返回并清除拦截保留的关闭请求（读一次即清）。 */
-bool cui_app_close_requested(cui_app *app) {
-    app = cui__app_or_current(app);
-    if (!app) return false;
-    bool requested = app->close_requested;
-    app->close_requested = false;
-    return requested;
-}
-
-/** 后端关闭请求的唯一入口：结束循环，或拦截时置标志并画一帧让应用看到。 */
-void cui__app_request_close(cui_app *app) {
-    if (!app->intercept_close) { app->running = false; return; }
-    app->close_requested = true;
-    cui_request_redraw(app->ui);
-}
-bool cui_app_is_software(cui_app *app) { app = cui__app_or_current(app); return app && app->software; }
-void cui_app_set_sw_threads(cui_app *app, int threads) {
-    app = cui__app_or_current(app);
-    if (app && app->sw) cui_sw_set_threads(app->sw, threads);
-}
-void *cui_app_native_window(cui_app *app) { app = cui__app_or_current(app); return app ? cui__plat_native(app) : NULL; }
-void cui_app_wake(cui_app *app) { if (app && app->running) cui__plat_wake(app); }
-const char *cui_app_backend(cui_app *app) { (void)app; return cui__plat_name(); }
-
-bool cui_app_renderer_available(cui_app *app, cui_renderer_kind kind) {
-    app = cui__app_or_current(app);
-    if (!app) return false;
-    if (kind == CUI_RENDERER_OPENGL) return true;
-    if (kind != CUI_RENDERER_GPU) return false;
-#if CUI__APP_GPU
-    if (app->renderer == CUI_RENDERER_GPU && app->gpu) return true;
-    void *window = cui__plat_native(app);
-    if (!window) return false;
-    cui_gpu_renderer *probe = cui_gpu_create(window, !app->desc.no_vsync);
-    if (!probe) return false;
-    cui_gpu_destroy(probe);
-    return true;
-#else
-    return false;
-#endif
-}
-
-cui_renderer_kind cui_app_renderer(cui_app *app) {
-    app = cui__app_or_current(app);
-    return app ? app->renderer : CUI_RENDERER_AUTO;
-}
-
-/* ---- 原生窗口消息登记 ----------------------------------------------------------
- * 表很小（CUI_APP_MSG_MAX 条），登记与注销都不在热路径上；查找发生在窗口过程
- * 收到一条**无人认领**的消息时，条数为 0 就只剩一次整数比较。 */
+/* 本地定制：原生消息钩子登记/注销（串口热插拔等）。 */
 bool cui_app_register_msg(cui_app *app, unsigned int msg, cui_app_msg_fn fn, void *user) {
     app = cui__app_or_current(app);
     if (!app || !fn) return false;
@@ -292,13 +259,13 @@ void cui_app_unregister_msg(cui_app *app, unsigned int msg, cui_app_msg_fn fn) {
     if (!app) return;
     for (int i = 0; i < app->msg_hook_count; i++) {
         if (app->msg_hooks[i].msg != msg || app->msg_hooks[i].fn != fn) continue;
-        /* 后面的项前移：顺序无关紧要，但保持"按登记顺序尝试"的语义简单 */
         for (int j = i; j + 1 < app->msg_hook_count; j++) app->msg_hooks[j] = app->msg_hooks[j + 1];
         app->msg_hook_count--;
         return;
     }
 }
 
+/* 按登记顺序尝试消息钩子；任一返回 true 即已处理。 */
 bool cui__app_dispatch_msg(cui_app *app, unsigned int msg, uintptr_t wparam, uintptr_t lparam, intptr_t *result) {
     if (!app || app->msg_hook_count == 0) return false;
     for (int i = 0; i < app->msg_hook_count; i++) {
@@ -308,14 +275,120 @@ bool cui__app_dispatch_msg(cui_app *app, unsigned int msg, uintptr_t wparam, uin
     return false;
 }
 
+/** Turns close interception on or off; off drops a pending request. */
+void cui_app_set_intercept_close(cui_app *app, bool intercept) {
+    app = cui__app_or_current(app);
+    if (!app) return;
+    app->intercept_close = intercept;
+    if (!intercept) app->close_requested = false;
+}
+
+/** Returns and clears the close request that interception kept. */
+bool cui_app_close_requested(cui_app *app) {
+    app = cui__app_or_current(app);
+    if (!app) return false;
+    bool requested = app->close_requested;
+    app->close_requested = false;
+    return requested;
+}
+
+/** The one place a backend's close request goes: it ends the loop, or with interception
+ * sets the flag and draws a frame so the app sees it. */
+void cui__app_request_close(cui_app *app) {
+    if (!app->intercept_close) { app->running = false; return; }
+    app->close_requested = true;
+    cui_request_redraw(app->ui);
+}
+bool cui_app_is_software(cui_app *app) { app = cui__app_or_current(app); return app && app->software; }
+void cui_app_set_sw_threads(cui_app *app, int threads) {
+    app = cui__app_or_current(app);
+    if (app && app->sw) cui_sw_set_threads(app->sw, threads);
+}
+/* 本地定制：渲染器查询（主窗口渲染器子菜单用）。 */
+bool cui_app_renderer_available(cui_app *app, cui_renderer_kind kind) {
+    app = cui__app_or_current(app);
+    if (!app) return false;
+    if (kind == CUI_RENDERER_OPENGL) return true;
+    if (kind != CUI_RENDERER_GPU) return false;
+#if CUI__APP_GPU
+    if (app->renderer == CUI_RENDERER_GPU && app->gpu) return true;
+    void *window = cui__plat_native(app);
+    if (!window) return false;
+    cui_gpu_renderer *probe = cui_gpu_create(window, !app->desc.no_vsync);
+    if (!probe) return false;
+    cui_gpu_destroy(probe);
+    return true;
+#else
+    return false;
+#endif
+}
+
+cui_renderer_kind cui_app_renderer(cui_app *app) {
+    app = cui__app_or_current(app);
+    return app ? app->renderer : CUI_RENDERER_AUTO;
+}
+void *cui_app_native_window(cui_app *app) { app = cui__app_or_current(app); return app ? cui__plat_native(app) : NULL; }
+void *cui_app_native_display(cui_app *app) { app = cui__app_or_current(app); return app ? cui__plat_native_display(app) : NULL; }
+const char *cui_app_backend(cui_app *app) { (void)app; return cui__plat_name(); }
+
 void cui_app_set_title(cui_app *app, const char *title) {
     app = cui__app_or_current(app);
     if (!app) return;
     snprintf(app->title, sizeof app->title, "%s", title ? title : "");
     cui__plat_set_title(app, app->title);
+    app->force_present = true;   /* a layered title bar is part of the presented frame */
+    cui_request_redraw(app->ui);
 }
 
-/* 全屏窗口占用其显示器的尺寸与位置，故缩放/移动/最大化在全屏时一律不做。 */
+bool cui_app_custom_title_bar(cui_app *app) {
+    app = cui__app_or_current(app);
+    return app && app->title_bar;
+}
+
+bool cui_app_set_custom_title_bar(cui_app *app, bool custom) {
+    app = cui__app_or_current(app);
+    if (!app || !app->set_custom_title_bar || !app->set_custom_title_bar(app, custom)) return false;
+    app->force_present = true;
+    cui_request_redraw(app->ui);
+    return true;
+}
+
+void cui__app_set_applied_backdrop(cui_app *app, cui_window_backdrop role) {
+    app->backdrop.active = role;
+    app->force_present = true;   /* even a failed switch can change native presentation state */
+    cui_request_redraw(app->ui);
+}
+
+bool cui_app_set_backdrop(cui_app *app, cui_window_backdrop backdrop) {
+    app = cui__app_or_current(app);
+    if (!app || !cui__app_known_backdrop(backdrop)) return false;
+    if (backdrop == app->backdrop.active && app->backdrop.pending == CUI_BACKDROP_NONE) return true;
+    if (!app->backdrop.apply) return false;   /* an opaque-only backend starts and stays at NONE */
+    app->backdrop.pending = CUI_BACKDROP_NONE;
+    cui_window_backdrop applied = app->backdrop.apply(app, backdrop);
+    cui__app_set_applied_backdrop(app, applied);
+    return applied == backdrop;
+}
+
+cui_window_backdrop cui_app_backdrop(cui_app *app) {
+    app = cui__app_or_current(app);
+    return app ? app->backdrop.active : CUI_BACKDROP_NONE;
+}
+
+void cui_app_set_backdrop_opacity(cui_app *app, uint8_t opacity) {
+    app = cui__app_or_current(app);
+    if (!app || app->backdrop.opacity == opacity) return;
+    app->backdrop.opacity = opacity;
+    if (app->backdrop.active == CUI_BACKDROP_TRANSLUCENT) cui_request_redraw(app->ui);
+}
+
+uint8_t cui_app_backdrop_opacity(cui_app *app) {
+    app = cui__app_or_current(app);
+    return app ? app->backdrop.opacity : 0;
+}
+
+/* A fullscreen window has its display's size and place, so resizing, moving and maximizing it do
+ * nothing, on every backend alike. */
 void cui_app_set_size(cui_app *app, int w, int h) {
     app = cui__app_or_current(app);
     if (app && !cui__plat_is_fullscreen(app)) cui__plat_set_size(app, w, h);
@@ -324,7 +397,7 @@ void cui_app_set_size(cui_app *app, int w, int h) {
 void cui_app_follow_system_theme(cui_app *app, bool follow) {
     app = cui__app_or_current(app);
     if (!app) return;
-    app->desc.follow_system_theme = follow;    /* 操作系统设置变化时由后端读取 */
+    app->desc.follow_system_theme = follow;    /* the backends read it when the OS setting changes */
     if (!follow) return;
     int dark = cui__plat_system_dark();
     if (dark >= 0) cui_set_theme(app->ui, dark ? CUI_THEME_DARK : CUI_THEME_LIGHT);
@@ -352,32 +425,50 @@ void cui__app_set_clipboard_cache(cui_app *app, const char *utf8) {
     if (app->clipboard) memcpy(app->clipboard, utf8, n + 1);
 }
 
+/* What the renderers draw: the backdrop decides the alpha of the background, and without one it
+ * stays opaque whatever alpha the theme's background has, as before backdrops. The software and
+ * OpenGL renderers clear premultiplied, so 255 draws the theme's color unchanged. */
+static cui_draw_data cui__app_draw_data(const cui_app *app) {
+    cui_draw_data frame = *cui_get_draw_data(app->ui);
+    cui_window_backdrop role = app->backdrop.active;
+    frame.clear_color.a = role == CUI_BACKDROP_NONE ? 255 : role == CUI_BACKDROP_TRANSLUCENT ? app->backdrop.opacity : 0;
+    return frame;
+}
+
 void cui__app_render(cui_app *app) {
     if (app->in_frame) {
         cui_end_frame(app->ui);
         app->in_frame = false;
     }
-    const cui_draw_data *dd = cui_get_draw_data(app->ui);
+    if (app->discard_frame) return;
     double render_start = app->bench ? cui__plat_now() : 0;
+    cui_draw_data frame = cui__app_draw_data(app);
+    const cui_draw_data *dd = &frame;
     int w = dd->width_px, h = dd->height_px;
     if (w <= 0 || h <= 0) return;
 #if CUI__APP_GPU
     if (app->gpu) {
 #if defined(__linux__)
-        cui__plat_x11_window(app);   /* 渲染器从中读取窗口尺寸 */
+        cui__plat_x11_window(app);   /* the renderer reads the window's size from it */
+        if (!cui__plat_gpu_frame || cui__plat_gpu_frame(app, w, h))
 #endif
         cui_gpu_render(app->gpu, dd);
+        app->force_present = false;
     } else
 #endif
     if (app->gl) {
         cui_gl_render(app->gl, dd, true);
         cui__plat_gl_swap(app);
+        app->force_present = false;
     } else {
         int sw_stride = w * 4;
         void *target = app->sw_surface ? app->sw_surface(app, w, h, &sw_stride) : NULL;
         if (target) {
-            /* 零拷贝：渲染器直接画进后端表面（DIB），释放自建缓冲 */
-            if (app->sw_pixels) { free(app->sw_pixels); app->sw_pixels = NULL; app->sw_w = app->sw_h = 0; }
+            if (app->sw_pixels) {
+                free(app->sw_pixels);
+                app->sw_pixels = NULL;
+                app->sw_w = app->sw_h = 0;
+            }
         } else {
             if (w != app->sw_w || h != app->sw_h) {
                 free(app->sw_pixels);
@@ -391,15 +482,17 @@ void cui__app_render(cui_app *app) {
         cui_sw_render(app->sw, dd, target, w, h, sw_stride, CUI_SW_BGRA);
         int dx, dy, dw, dh;
         bool changed = cui_sw_last_damage(app->sw, &dx, &dy, &dw, &dh);
-        if (app->force_present || !app->presented_once || (changed && !cui__plat_present_part(app, target, w, h, sw_stride, dx, dy, dw, dh)))
+        bool full = app->force_present || !app->presented_once;
+        app->force_present = false;   /* the presenter can request a retry on the next redraw */
+        if (full || (changed && !cui__plat_present_part(app, target, w, h, sw_stride, dx, dy, dw, dh)))
             cui__plat_present(app, target, w, h, sw_stride);
-        app->force_present = false;
     }
     app->presented_once = true;
+    app->last_present = cui__plat_now();
     if (app->bench) {
         double render_end = cui__plat_now();
         if (app->bench_warmup > 0) {
-            if (--app->bench_warmup == 0) {   /* 预热结束：从这里开始统计帧数与耗时 */
+            if (--app->bench_warmup == 0) {   /* 预热结束：从这里开始统计 */
                 app->bench_start = render_end;
                 app->bench_render = 0;
                 app->bench_frames = 0;
@@ -409,14 +502,11 @@ void cui__app_render(cui_app *app) {
             app->bench_frames++;
         }
     }
-    app->last_present = cui__plat_now();
-    /* 非客户区（Windows 的标题栏与边框）由系统画，框内的主题管不到它：这里每帧
-     * 比一次明暗，变了才通知后端。放在渲染之后，用户这一帧在 draw 里切了主题，
-     * 标题栏与客户区就同时变，不会错开一帧。 */
-    cui__plat_sync_theme(app);
 }
 
+/* A live resize can draw inside the wait, before the loop can read the worker's result. */
 static void cui__app_begin(cui_app *app) {
+    if (!app->in_live_resize) cui__app_wake_reset(app);
     float w, h, s;
     int fw, fh;
     cui__plat_metrics(app, &w, &h, &s, &fw, &fh);
@@ -426,13 +516,16 @@ static void cui__app_begin(cui_app *app) {
     app->last_time = now;
     if (dt <= 0) dt = 1.0f / 120.0f;
     cui_begin_frame(app->ui, dt);
+    app->discard_frame = false;
     app->in_frame = true;
 }
 
+/** Present the previous frame and start the next one, leaving an active live frame untouched. */
 bool cui_app_frame(cui_app *app) {
+    if (app->in_live_resize) return app->running;   /* from a live frame: that frame stays open */
     if (app->in_frame) {
         cui__app_render(app);
-        if (app->screenshot_path && ++app->frames >= app->screenshot_frames) {
+        if (!app->discard_frame && app->screenshot_path && ++app->frames >= app->screenshot_frames) {
             const cui_draw_data *dd = cui_get_draw_data(app->ui);
             int w = dd->width_px, h = dd->height_px;
             unsigned char *px = malloc((size_t)w * (size_t)h * 4);
@@ -448,19 +541,19 @@ bool cui_app_frame(cui_app *app) {
     cui_ctx *ui = app->ui;
     double timeout;
     if (app->desc.continuous || cui_needs_redraw(ui) || !app->presented_once) {
-        /* 动画帧按显示器刷新率到来。启用垂直同步时，交换会等待刷新；软件渲染器，
-         * 以及忽略交换间隔的驱动（软件 GL、强制关闭垂直同步的设置），则按时钟控
-         * 制节奏，避免绘制无人看到的帧。 */
+        /* Animation frames come at the display's rate. With vsync the swap waits for it; the
+         * software renderer, and drivers that ignore the swap interval (software GL, settings
+         * that force vsync off), are paced by the clock instead of drawing frames nobody sees. */
         timeout = 0;
         double now = cui__plat_now();
-        if (app->hz <= 0 || now - app->hz_checked > 2.0) {   /* 部分时钟从 0 开始 */
+        if (app->hz <= 0 || now - app->hz_checked > 2.0) {   /* some clocks start at 0 */
             double hz = cui__plat_refresh_hz(app);
             app->hz = hz >= 24 && hz <= 1000 ? hz : 60;
             app->hz_checked = now;
         }
         if ((app->gl || app->gpu) && !app->desc.no_vsync && !app->vsync_off && !app->present_fast) {
-            /* 连续两轮 20 帧都快于显示器刷新：交换没有等待
-             * （只测一轮不够：暂停之后驱动可能排队若干帧而不等待） */
+            /* two runs of 20 frames in a row faster than the display: the swap does not wait
+             * (one is not enough: after a pause a driver may queue a few frames without waiting) */
             if (app->pace_frames++ == 0) app->pace_start = app->last_present;
             else if (app->pace_frames == 21) {
                 double span = app->last_present - app->pace_start;
@@ -469,12 +562,12 @@ bool cui_app_frame(cui_app *app) {
                 app->pace_frames = 0;
             }
         }
-        /* 基准测试（CUI_RENDER_BENCH=1 + CUI_NO_VSYNC=1）按实际最大吞吐连续跑，
-         * 不套 120 Hz 的帧率帽，便于比较两种后端的纯渲染/整帧耗时。 */
+        /* 基准测试（CUI_RENDER_BENCH=1 + CUI_NO_VSYNC=1）按实际最大吞吐连续跑，不套帧率帽 */
         bool bench_free = app->bench && app->desc.no_vsync;
-        if (!bench_free && ((!app->gl && !app->gpu) || app->desc.no_vsync || app->vsync_off || app->present_fast)) {
-            /* 每个周期一帧，从上一帧开始时计时；期间到来的事件会被处理，但不会
-             * 让帧提前开始 */
+        if (!bench_free && cui_frame_count(ui) > 0 && ((!app->gl && !app->gpu) || app->desc.no_vsync || app->vsync_off || app->present_fast)) {
+            /* one frame per period, counted from when the last one began; events that come
+             * in the meantime are taken in but do not start the frame early. The first frame
+             * has none before it: last_time is then when the window was created. */
             double until = app->last_time + 1.0 / (app->desc.no_vsync && app->hz < 120 ? 120 : app->hz);
             for (double left = until - now; left > 0.0005 && app->running; left = until - cui__plat_now())
                 cui__plat_wait(app, left);
@@ -491,8 +584,15 @@ bool cui_app_frame(cui_app *app) {
     return true;
 }
 
+/** Sets the function that draws while a backend's resize loop holds cui_app_frame. */
+void cui_app_set_live_frame(cui_app *app, void (*frame)(cui_ctx *ui, void *user), void *user) {
+    if (!app) return;
+    app->frame_cb = frame;
+    app->frame_user = frame ? user : NULL;
+}
+
 void cui__app_live_frame(cui_app *app) {
-    /* 操作系统运行模态缩放循环时由后端调用 */
+    /* called by backends while the OS runs a modal resize loop */
     if (!app->frame_cb || app->in_live_resize) {
         if (!app->in_frame) {
             const cui_draw_data *dd = cui_get_draw_data(app->ui);
@@ -508,11 +608,10 @@ void cui__app_live_frame(cui_app *app) {
     app->in_live_resize = false;
 }
 
-int cui_app_run(const cui_app_desc *desc, void (*frame)(cui_ctx *ui, void *user), void *user) {
-    cui_app *app = cui_app_create(desc);
+/** Use the same callback for ordinary and live frames, then destroy the app on exit. */
+static int cui__app_run(cui_app *app, void (*frame)(cui_ctx *ui, void *user), void *user) {
     if (!app) return 1;
-    app->frame_cb = frame;
-    app->frame_user = user;
+    cui_app_set_live_frame(app, frame, user);
     while (cui_app_frame(app)) {
         if (frame) frame(app->ui, user);
     }
@@ -520,19 +619,29 @@ int cui_app_run(const cui_app_desc *desc, void (*frame)(cui_ctx *ui, void *user)
     return 0;
 }
 
-/** 渲染当前 UI 的完整截图。 */
+int cui_app_run(const cui_app_desc *desc, void (*frame)(cui_ctx *ui, void *user), void *user) {
+    return cui__app_run(cui_app_create(desc), frame, user);
+}
+
+int cui_app_run_with_backdrop(const cui_app_desc *desc, cui_window_backdrop backdrop, uint8_t opacity,
+                              void (*frame)(cui_ctx *ui, void *user), void *user) {
+    return cui__app_run(cui_app_create_with_backdrop(desc, backdrop, opacity), frame, user);
+}
+
+/** Renders a complete screenshot of the current UI. */
 bool cui_app_screenshot(cui_app *app, void *rgba, int width, int height) {
+    if (app->discard_frame) return false;
     const cui_draw_data *dd = cui_get_draw_data(app->ui);
     if (width < dd->width_px || height < dd->height_px || !rgba) return false;
 #if CUI__APP_GPU
-    if (app->gpu) {   /* 截图过程自行绘制并呈现该帧：一次，而非两次 */
+    if (app->gpu) {   /* the capture draws and presents the frame itself: once, not twice */
         if (app->in_frame) {
             cui_end_frame(app->ui);
             app->in_frame = false;
         }
         dd = cui_get_draw_data(app->ui);
 #if defined(__linux__)
-        cui__plat_x11_window(app);   /* 渲染器从中读取窗口尺寸 */
+        cui__plat_x11_window(app);   /* the renderer reads the window's size from it */
 #endif
         if (dd->width_px <= 0 || dd->height_px <= 0 || !cui_gpu_render_capture(app->gpu, dd, rgba)) return false;
         app->presented_once = true;
@@ -541,14 +650,15 @@ bool cui_app_screenshot(cui_app *app, void *rgba, int width, int height) {
     }
 #endif
     if (app->in_frame) cui__app_render(app);
-    dd = cui_get_draw_data(app->ui);
+    cui_draw_data frame = cui__app_draw_data(app);
+    dd = &frame;
     int w = dd->width_px, h = dd->height_px;
     if (app->gl) {
-        /* 不交换地重新渲染，使后缓冲区保存该帧 */
+        /* re-render without swapping so the back buffer holds the frame */
         cui_gl_render(app->gl, dd, true);
         cui_gl_read_pixels(app->gl, w, h, rgba);
     } else {
-        /* 调用方可能已在同一地址清空或重新分配了缓冲区。 */
+        /* The caller may have cleared or reallocated the buffer at the same address. */
         cui__sw_render_screenshot(app->sw, dd, rgba, width * 4);
     }
     return true;
@@ -562,8 +672,8 @@ bool cui_app_file_dialog(cui_app *app, const cui_file_dialog_opts *opts, char *o
     if (!out || cap == 0 || !app) return false;
     out[0] = 0;
     bool ok = cui__plat_file_dialog(app, opts, out, cap);
-    /* 对话框运行了自己的循环：输入状态已过期，时间也跳变了 */
-    cui_input_focus(app->ui, false);   /* 释放按键、鼠标按钮与修饰键 */
+    /* the dialog ran its own loop: input state is stale, and time jumped */
+    cui_input_focus(app->ui, false);   /* releases keys, buttons and modifiers */
     cui_input_focus(app->ui, true);
     cui_input_mouse_leave(app->ui);
     app->last_time = cui__plat_now();
@@ -575,8 +685,8 @@ bool cui_app_open_url(const char *url) { return url && *url && cui__plat_open_ur
 
 void cui_app_maximize(cui_app *app) {
     app = cui__app_or_current(app);
-    /* 固定尺寸窗口没有最大化状态：在 Win32 上其边框已移除，而其他后端仍会把它放
-     * 大 */
+    /* a fixed-size window has no maximized state: on Win32 its borders are gone, and other
+     * backends would still grow it */
     if (app && !app->desc.fixed_size && !cui__plat_is_fullscreen(app)) cui__plat_maximize(app);
 }
 
@@ -585,7 +695,7 @@ void cui_app_minimize(cui_app *app) { app = cui__app_or_current(app); if (app) c
 void cui_app_fullscreen(cui_app *app) {
     app = cui__app_or_current(app);
     if (!app) return;
-    if (cui__plat_window_state(app) == CUI_WINDOW_MINIMIZED) cui__plat_restore(app);   /* 同 maximize 先唤回 */
+    if (cui__plat_window_state(app) == CUI_WINDOW_MINIMIZED) cui__plat_restore(app);   /* as cui_app_maximize brings it back */
     if (!cui__plat_is_fullscreen(app)) cui__plat_set_fullscreen(app, true);
 }
 
@@ -593,12 +703,32 @@ void cui_app_restore(cui_app *app) {
     app = cui__app_or_current(app);
     if (!app) return;
     if (cui_app_window_state(app) == CUI_WINDOW_FULLSCREEN) cui__plat_set_fullscreen(app, false);
-    else cui__plat_restore(app);   /* 最小化的全屏窗口唤回后仍全屏 */
+    else cui__plat_restore(app);   /* a minimized fullscreen window comes back fullscreen */
 }
 
 void cui_app_set_position(cui_app *app, int x, int y) {
     app = cui__app_or_current(app);
     if (app && !cui__plat_is_fullscreen(app)) cui__plat_set_position(app, x, y);
+}
+
+bool cui__app_window_frame(void *user, cui_window_frame *frame) {
+    cui_app *app = user;
+    if (!app->title_bar) return false;
+    cui_window_state state = cui_app_window_state(app);
+    frame->maximized = state == CUI_WINDOW_MAXIMIZED || state == CUI_WINDOW_FULLSCREEN;   /* the button restores from both */
+    frame->resizable = !app->desc.fixed_size;
+    return true;
+}
+
+/** Route title bar buttons through the same window operations as native controls. */
+void cui__app_window_button(void *user, cui_window_button button) {
+    cui_app *app = user;
+    switch (button) {
+    case CUI_WINDOW_BUTTON_MINIMIZE: cui_app_minimize(app); break;
+    case CUI_WINDOW_BUTTON_MAXIMIZE: cui_app_maximize(app); break;
+    case CUI_WINDOW_BUTTON_RESTORE: cui_app_restore(app); break;
+    case CUI_WINDOW_BUTTON_CLOSE: cui__app_request_close(app); break;   /* as the system's close button */
+    }
 }
 
 cui_window_state cui_app_window_state(cui_app *app) {

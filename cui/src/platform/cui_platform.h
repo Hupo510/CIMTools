@@ -1,4 +1,4 @@
-/* 共享应用循环与窗口后端之间的接口。 */
+/* Interface between the shared app loop and a windowing backend. */
 #ifndef CUI_PLATFORM_H
 #define CUI_PLATFORM_H
 
@@ -16,102 +16,127 @@ typedef struct cui_app_msg_hook {
 struct cui_app {
     cui_ctx *ui;
     cui_app_desc desc;
+    struct {
+        cui_window_backdrop initial;   /* requested at creation; the backend may choose an alpha-capable surface */
+        bool opt_in;                   /* created with the explicit backdrop API, even for NONE */
+        bool software_presenter;       /* the chosen native window presents software frames */
+        cui_window_backdrop active;
+        cui_window_backdrop pending;    /* NONE unless a backend deferred activation */
+        uint8_t opacity;                /* used only by TRANSLUCENT */
+        /* Optional: switch the native window and return the role actually applied (NONE on
+         * opaque fallback). The shared loop sets the clear alpha and schedules presentation. */
+        cui_window_backdrop (*apply)(cui_app *app, cui_window_backdrop role);
+    } backdrop;
     char title[256];
     cui_gl_renderer *gl;
     cui_sw_renderer *sw;
-    struct cui_gpu_renderer *gpu;       /* 平台的 GPU 渲染器（CUI_D3D12、CUI_VULKAN 或 CUI_METAL 构建） */
+    struct cui_gpu_renderer *gpu;       /* the platform's GPU renderer (CUI_D3D12, CUI_VULKAN or CUI_METAL builds) */
     uint8_t *sw_pixels;
     int sw_w, sw_h;
     bool software;
-    cui_renderer_kind renderer;
+    cui_renderer_kind renderer;   /* 本地定制：当前实际渲染器（基准上报用） */
     bool running;
-    bool intercept_close;      /* cui_app_set_intercept_close：关闭请求改置 close_requested */
+    bool intercept_close;      /* cui_app_set_intercept_close: a close request sets close_requested */
     bool close_requested;
     bool in_frame;
     bool presented_once;
-    bool force_present;       /* 软件渲染：窗口需要整幅画面重新绘制（暴露、缩放） */
+    bool force_present;       /* software: the window needs the whole picture again (exposed, resized) */
+    bool discard_frame;       /* a native frame change invalidated this frame's viewport */
     double last_time;
     double last_present;
-    double hz, hz_checked;     /* 显示器刷新率（后端无法获知时为 60）及其被请求的时间 */
-    double pace_start;         /* 垂直同步检查：当前这段动画帧的起点 */
+    double hz, hz_checked;     /* display refresh rate (60 when the backend cannot tell) and when it was asked */
+    double pace_start;         /* vsync check: start of the current run of animation frames */
     int pace_frames, pace_fast;
-    bool vsync_off;            /* 已要求垂直同步，但交换并不等待：改由时钟控制节奏 */
-    bool present_fast;         /* 后端为窗口过渡以不等待垂直同步的方式呈现：改由时钟控制节奏 */
+    bool vsync_off;            /* vsync was asked for, but the swap does not wait: pace by the clock */
+    bool present_fast;         /* the backend presents without vsync for a window transition: pace by the clock */
     void (*frame_cb)(cui_ctx *ui, void *user);
     void *frame_user;
     bool in_live_resize;
-    void *plat;                /* 后端状态 */
-    /* 可选零拷贝软件渲染表面：后端返回可直接写入的 BGRA 缓冲（如 win32 DIB section），
-     * 软件渲染器直接画进去，呈现时只需 BitBlt，省一次 malloc+memcpy。不支持时为 NULL。 */
-    void *(*sw_surface)(cui_app *app, int width, int height, int *stride);
-    char *clipboard;           /* 最后交给 CUI 的剪贴板字符串 */
-    const char *screenshot_path;  /* CUI_SCREENSHOT：保存 PNG 并退出 */
+    long wake_posted;          /* cui_app_wake told the backend since this frame began */
+    void *plat;                /* backend state */
+    bool title_bar;            /* the app draws the caption instead of the system */
+    bool (*set_custom_title_bar)(cui_app *app, bool custom);   /* optional window-thread frame change */
+    void *(*sw_surface)(cui_app *app, int width, int height, int *stride);   /* optional zero-copy software surface */
+    char *clipboard;           /* last clipboard string handed to CUI */
+    const char *screenshot_path;  /* CUI_SCREENSHOT: save a PNG and quit */
     int screenshot_frames;
     int frames;
+    cui_window_placement placement;   /* the copy desc.placement points to, when one was given */
+    /* 本地定制：渲染基准（CUI_RENDER_BENCH）与原生消息钩子（串口热插拔等） */
     bool bench;
-    unsigned bench_warmup;    /* 正式计数前跳过的帧数（日志索引、首帧字形准备等） */
+    unsigned bench_warmup;    /* 正式计数前跳过的帧数 */
     double bench_start;
     double bench_render;
     unsigned bench_frames;
-    cui_window_placement placement;   /* desc.placement 所指向的副本（当提供时） */
-
-    /* 用户登记的原生窗口消息回调（cui_app_register_msg）。为空时消息循环只多
-     * 一次整数比较，不影响任何按键、鼠标路径。 */
     cui_app_msg_hook msg_hooks[CUI_APP_MSG_MAX];
     int msg_hook_count;
 };
 
-/* 由各后端实现。 */
+/* A burst of results must not fill the window's event queue. Only the first
+ * caller posts. Clear the flag before the loop reads the results so that a
+ * later publication gets its own frame. The reset is an exchange, as on MSVC,
+ * and not a store: it reads what the last caller wrote, so the frame sees what
+ * every caller published before its call, even through relaxed atomics. */
+#ifdef _MSC_VER
+#include <intrin.h>
+static inline bool cui__app_wake_claim(cui_app *app) { return _InterlockedExchange(&app->wake_posted, 1) == 0; }
+static inline void cui__app_wake_reset(cui_app *app) { _InterlockedExchange(&app->wake_posted, 0); }
+#else
+static inline bool cui__app_wake_claim(cui_app *app) { return __atomic_exchange_n(&app->wake_posted, 1, __ATOMIC_SEQ_CST) == 0; }
+static inline void cui__app_wake_reset(cui_app *app) { (void)__atomic_exchange_n(&app->wake_posted, 0, __ATOMIC_SEQ_CST); }
+#endif
+
+/* Implemented by each backend. */
 bool cui__plat_init(cui_app *app);
 void cui__plat_shutdown(cui_app *app);
 bool cui__plat_gl_create(cui_app *app, bool vsync);
 void *cui__plat_gl_proc(const char *name);
 void cui__plat_gl_swap(cui_app *app);
-double cui__plat_refresh_hz(cui_app *app);   /* 窗口所在显示器的刷新率，未知时为 0 */
-void cui__plat_gl_release(cui_app *app);   /* 丢弃 GL 上下文：窗口继续以软件渲染画面 */
+double cui__plat_refresh_hz(cui_app *app);   /* refresh rate of the window's display, 0 when unknown */
+void cui__plat_gl_release(cui_app *app);   /* drop the GL context: the window goes on with software pictures */
 void cui__plat_present(cui_app *app, const void *bgra, int w, int h, int stride);
-/* 软件渲染：只显示缓冲区中发生变化的部分 (x, y, pw, ph)；后端不支持时返回 false，
- * 改为显示整个缓冲区 */
+/* software: shows only the part (x, y, pw, ph) of the buffer that changed; false when the
+ * backend cannot, and the whole buffer is shown instead */
 bool cui__plat_present_part(cui_app *app, const void *bgra, int w, int h, int stride, int x, int y, int pw, int ph);
-void cui__plat_wait(cui_app *app, double timeout);   /* < 0 时等待下一个事件 */
-/* 从任意线程叫醒事件循环（投递一条空消息即可）。应用已退出时无操作。 */
-void cui__plat_wake(cui_app *app);
+void cui__plat_wait(cui_app *app, double timeout);   /* < 0 waits for the next event */
+void cui__plat_wake(cui_app *app);                   /* ends cui__plat_wait; called from any thread */
 void cui__plat_metrics(cui_app *app, float *w, float *h, float *scale, int *fb_w, int *fb_h);
 void cui__plat_set_title(cui_app *app, const char *title);
-/* 让窗口的非客户区（标题栏、边框）与当前主题一致。每帧渲染完调用一次，
- * 内部自己缓存上次的值，没变就是一次比较。 */
-void cui__plat_sync_theme(cui_app *app);
 void cui__plat_set_size(cui_app *app, int w, int h);
 void cui__plat_show(cui_app *app);
 void *cui__plat_native(cui_app *app);
+void *cui__plat_native_display(cui_app *app);   /* Display * or wl_display *; NULL where the window needs none */
 const char *cui__plat_name(void);
 double cui__plat_now(void);
-int cui__plat_system_dark(void);                      /* -1 未知，0 浅色，1 深色 */
+int cui__plat_system_dark(void);                      /* -1 unknown, 0 light, 1 dark */
 bool cui__plat_file_dialog(cui_app *app, const cui_file_dialog_opts *o, char *out, size_t cap);
 bool cui__plat_open_url(const char *url);
 
-/* 后端共用的辅助函数。 */
-void cui__app_render(cui_app *app);                   /* 结束帧（若已开启）、渲染、呈现 */
-void cui__app_live_frame(cui_app *app);               /* 在缩放循环内部运行一帧 */
-/* 后端关闭请求的唯一入口：未拦截时结束循环；拦截时置标志并请求重绘让应用看到 */
-void cui__app_request_close(cui_app *app);
-void cui__app_set_clipboard_cache(cui_app *app, const char *utf8);
-/* 把一条原生窗口消息交给用户登记的回调：第一条返回 true 的就算处理完，
- * 其 result 作为消息结果。没有登记项或没人处理时返回 false。 */
+/* Shared helpers for backends. */
+void cui__app_set_applied_backdrop(cui_app *app, cui_window_backdrop role);
+void cui__app_render(cui_app *app);                   /* end frame (if open), render, present */
+void cui__app_live_frame(cui_app *app);               /* run one frame from inside a resize loop */
+void cui__app_request_close(cui_app *app);            /* the user asked to close the window */
+/* 本地定制：按登记顺序尝试原生消息钩子 */
 bool cui__app_dispatch_msg(cui_app *app, unsigned int msg, uintptr_t wparam, uintptr_t lparam, intptr_t *result);
+void cui__app_set_clipboard_cache(cui_app *app, const char *utf8);
+/* cui_platform_iface hooks of cui_title_bar, for backends that can drop the system's title bar */
+bool cui__app_window_frame(void *user, cui_window_frame *frame);
+void cui__app_window_button(void *user, cui_window_button button);
 
 void cui__plat_maximize(cui_app *app);
 void cui__plat_minimize(cui_app *app);
 void cui__plat_restore(cui_app *app);
-/* 进入/退出全屏。cui_app.c 仅在状态变化时调用，且只从未最小化的窗口进入。
- * 退出回到此前的尺寸、位置与最大化状态。 */
+cui_window_state cui__plat_window_state(cui_app *app);   /* leaves fullscreen to cui__plat_is_fullscreen */
+/* Enters or leaves fullscreen. cui_app.c calls it only for a change, and enters only from a window
+ * that is not minimized. Leaving goes back to the size, place and maximized state before. */
 void cui__plat_set_fullscreen(cui_app *app, bool on);
-bool cui__plat_is_fullscreen(cui_app *app);              /* 全屏窗口被最小化期间也为 true */
-cui_window_state cui__plat_window_state(cui_app *app);
+bool cui__plat_is_fullscreen(cui_app *app);              /* also while a fullscreen window is minimized */
 void cui__plat_set_position(cui_app *app, int x, int y);
-/* 填写正常尺寸与位置以及状态：最小化后还原为最大化的窗口也记为最大化。
- * desc.placement 若已设置，则已设置好 desc.width 与 desc.height；cui__plat_init
- * 放置窗口，cui__plat_show 以最大化打开它。 */
+/* Fills in the normal size and place, and the state: maximized also for a minimized or a
+ * fullscreen window that goes back to maximized. desc.placement, when set, has already set
+ * desc.width and desc.height; cui__plat_init places the window and cui__plat_show opens it
+ * maximized, and fullscreen for desc.fullscreen. */
 void cui__plat_placement(cui_app *app, cui_window_placement *out);
 
 #endif

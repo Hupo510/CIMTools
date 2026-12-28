@@ -511,6 +511,8 @@ typedef struct cui_hit {
 
 /* 未激活的作用域在嵌套压入之后仍保持未激活。在任何作用域之外，两个字段都为零。 */
 typedef struct { cui_id id; bool inactive; } cui__focus_scope;
+/* 一帧的 cui_title_bar 分段与最大化按钮，供 cui_title_bar_hit_test */
+typedef struct { cui_id bars[4]; int count; cui_id maximize; uint64_t frame; } cui__title_bar_list;
 typedef struct { cui_id id, layer; cui__focus_scope scope; bool component_input; } cui__focus_entry;   /* component_input：自行路由按键的画布 */
 
 /* 用于滚轮范围与布局滚动相分离的控件的命中专用标志。它们与 CUI_NF_* 节点标志共
@@ -627,6 +629,10 @@ struct cui_ctx {
     int disabled_depth;
     bool disabled_stack[32]; int disabled_n;
     int disabled_overflow;   /* 超出栈的 push：其 pop 不得弹父作用域 */
+    bool click_on_press;
+    bool click_on_press_stack[32]; int click_on_press_n;
+    int click_on_press_overflow;   /* 跳过的作用域仍需匹配 pop */
+    bool active_clicked;     /* 本次按下已按 click-on-press 触发过，松开不再重复 */
 
     /* 状态存储（在链式条目之上做开放寻址） */
     cui_state_entry *states; int state_count, state_cap;
@@ -775,6 +781,7 @@ struct cui_ctx {
         struct cui_grid_build *grid;
         void *carousel;
         void *status_bar;          /* 其宽度预算 */
+        void *title_bar;           /* 窗口 frame 与是否带窗口按钮 */
         void *card_stack;
         void *kanban;
         void *dock;
@@ -783,6 +790,8 @@ struct cui_ctx {
         void *veil;                /* 帷幕可嵌套：每层保留其外层 */
         struct cui__skel_group *skeleton;   /* 骨架组可嵌套：每组保留其外层 */
     } building;
+    /* cui_title_bar 本帧/上一帧构建的分段与最大化按钮：帧内 hit test 读 before（同读上一帧命中列表） */
+    struct { cui__title_bar_list now, before; } title_bar;
     cui__text_fx_fn text_fx;       /* 带文本效果的节点绘制期间设置 */
     void *text_fx_data;
     int text_fx_base;              /* 正在绘制的那一行的字节偏移 */
@@ -864,11 +873,8 @@ int cui__initials(const char *name, char *out);   /* 姓名最多两个首字母
 /* 为正在构建的工具栏（cui_chrome.c）中宽度为 w 的自定义项预留空间；放不下时返回
  * false，调用方应省略该项。没有工具栏时总是有空间。 */
 bool cui__toolbar_reserve(cui_ctx *ui, float w);
-/* 状态栏：为一个条目预留宽度（cui_chrome.c）。*icon_only 表示栏太窄、应省掉文字；
- * 返回 false 表示该条目放不下、应整条略过。状态栏扩展组件也走这笔预算。 */
-bool cui__status_fits(cui_ctx *ui, float label_w, bool has_icon, float extra, bool *icon_only);
-/* 同上，但宽度由调用方给准（节点的最终宽度，含它自己的内边距）。自己算得出整块
- * 尺寸的组件用它，免得与这里的"文字 + 内边距"推算各记一笔、白白多算十几点。 */
+/* 状态栏宽度预算（cui_chrome.c 内部 static cui__status_fits）：对外暴露两个变体。
+ * fits_node：宽度由调用方给准（节点最终宽度，含自身内边距），自己算得出整块的组件用它。 */
 bool cui__status_fits_node(cui_ctx *ui, float node_w);
 /* 状态栏这一行里的分隔线要不要画：node 是当前容器节点，只有它正是栏那一行时才
  * 参与宽度预算（浮层里的分隔线不归栏管）。返回 false 表示该线放不下、别画。 */
@@ -927,7 +933,12 @@ void cui__sort_header_click(cui_table_sort *sort, int column, bool descending_fi
 bool cui__grid_rows_at(cui_ctx *ui, cui_id id, cui_rect *view, float *row0_top);
 void cui__grid_scroll_by(cui_ctx *ui, cui_id id, float dy);
 bool cui__grid_row_pressed(cui_ctx *ui, cui_mouse_button button);
+/* 危险色填充上的文字/字形：白色，或深色主题较浅红上的近黑 */
+static inline cui_color cui__on_danger(cui_ctx *ui) {
+    return ui->mode == CUI_THEME_DARK ? cui__rgba(26, 10, 12, 255) : cui__rgba(255, 255, 255, 255);
+}
 cui_color cui__backdrop(cui_ctx *ui);
+bool cui__keys_covered(cui_ctx *ui);   /* 打开的弹层位于正在构建的层之上，按键归它（cui_chrome.c） */
 
 void cui__paint_scrollbars(cui_ctx *ui, cui_node *n, cui_rect clip);
 void cui__paint_nav_highlight(cui_ctx *ui, cui_node *n, void *data);

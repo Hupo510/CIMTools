@@ -126,6 +126,7 @@
     <ClCompile Include="..\cui\src\cui_widgets.c" />
     <ClCompile Include="..\cui\src\platform\cui_app.c" />
     <ClCompile Include="..\cui\src\platform\cui_app_win32.c" />
+    <ClCompile Include="..\cui\src\platform\cui_win32_composition.c" />
     <ClCompile Include="..\cui\src\platform\cui_dialogs.c" />
     <ClCompile Include="..\cui\src\render\cui_render_gl.c" />
     <ClCompile Include="..\cui\src\render\cui_render_d3d12.c" />

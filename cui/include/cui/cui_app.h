@@ -1,12 +1,12 @@
-﻿/*
- * CUI 应用层：几行代码即可获得窗口、事件循环与渲染器。
+/*
+ * CUI app layer: a window, an event loop and a renderer in a few lines.
  *
- * 原生后端：Win32（Windows）、Cocoa（macOS）、X11（Linux/BSD）。
- * 可选后端：SDL2 和 GLFW（Wayland、主机、SDL 可运行的任何平台）。
- * 渲染在可用时使用 OpenGL 3.3，否则回退到内建的软件渲染器，
- * 因此应用也能在虚拟机和远程桌面中运行。
+ * Native backends: Win32 (Windows), Cocoa (macOS), X11 (Linux/BSD).
+ * Optional backends: SDL2 and GLFW (Wayland, consoles, anything SDL runs on).
+ * Rendering uses OpenGL 3.3 when available and falls back to the built-in
+ * software renderer, so apps also run in VMs and on remote desktops.
  *
- * 循环风格：
+ * Loop style:
  *
  *     cui_app *app = cui_app_create(&(cui_app_desc){ .title = "Notes" });
  *     while (cui_app_frame(app)) {
@@ -15,12 +15,13 @@
  *     }
  *     cui_app_destroy(app);
  *
- * 回调风格（在 Windows/macOS 上还能获得平滑的实时窗口缩放）：
+ * Callback style (also gives smooth live window resizing on Windows/macOS):
  *
  *     static void frame(cui_ctx *ui, void *user) { ... }
  *     int main(void) { return cui_app_run(&(cui_app_desc){ .title = "Notes" }, frame, NULL); }
  *
- * 循环由事件驱动：没有动画且无输入到达时，应用休眠，不占用 CPU。
+ * The loop is event driven: when nothing animates and no input arrives the
+ * app sleeps and uses no CPU.
  */
 #ifndef CUI_APP_H
 #define CUI_APP_H
@@ -34,15 +35,13 @@ extern "C" {
 typedef struct cui_app cui_app;
 
 typedef enum cui_renderer_kind {
-    CUI_RENDERER_AUTO = 0,     /* OpenGL，或在没有 GPU 时使用软件渲染（CPU 绘制的 OpenGL、X11 与 Win32） */
+    CUI_RENDERER_AUTO = 0,     /* OpenGL, or software when there is no GPU (CPU-drawn OpenGL, X11 and Win32) */
     CUI_RENDERER_OPENGL,
     CUI_RENDERER_SOFTWARE,
-    CUI_RENDERER_GPU           /* 平台的原生 GPU 渲染器，在提供它的构建中：Windows 上为 Direct3D 12（CUI_D3D12），
-       Linux 上为 Vulkan（CUI_VULKAN），macOS 上为 Metal（CUI_METAL）。也可用
-       CUI_RENDERER=gpu，或其名称 */
+    CUI_RENDERER_GPU           /* the platform's GPU renderer, in builds that have it: Direct3D 12 on Windows (CUI_D3D12), Vulkan on Linux (CUI_VULKAN), Metal on macOS (CUI_METAL). Also CUI_RENDERER=gpu, or its name */
 } cui_renderer_kind;
 
-/* 窗口的显示方式。 */
+/* How the window is shown. */
 typedef enum cui_window_state {
     CUI_WINDOW_NORMAL = 0,
     CUI_WINDOW_MAXIMIZED,
@@ -50,171 +49,248 @@ typedef enum cui_window_state {
     CUI_WINDOW_FULLSCREEN
 } cui_window_state;
 
-/* 窗口既未最大化也未最小化时的位置，以及它是否最大化：应用关闭时保存的内容
- * （cui_app_placement），并作为 cui_app_desc.placement 回传，以便在原来的位置打
- * 开。x 和 y 是窗口内容左上角在桌面坐标中的位置，y 向下增长：Windows 和 X11 上
- * 为像素，macOS 上为点。只需保存它们以便回传。width 和 height 是逻辑点，即
- * cui_app_size 的单位。state 为 CUI_WINDOW_NORMAL 或 CUI_WINDOW_MAXIMIZED；对于
- * 最小化的窗口，它是其恢复后的状态，因此从任务栏关闭的窗口会按原样重新打开。 */
+/* The material behind the window. A backend maps these roles to its native
+ * material: a window, sidebar or popover material, a blur behind the window, or
+ * a translucent background. A backend that cannot provide one leaves the window
+ * opaque. The background is transparent where the material shows; the components
+ * stay opaque. On Win32, the software composition path keeps the native frame.
+ * On the layered fallback, translucency and always-on blur have no system
+ * title bar, border or shadow. Set custom_title_bar and draw cui_title_bar
+ * for a title bar there. */
+typedef enum cui_window_backdrop {
+    CUI_BACKDROP_NONE = 0,         /* an opaque window, the default */
+    CUI_BACKDROP_TRANSLUCENT = 1,  /* the desktop shows through the background; cui_app_set_backdrop_opacity sets how much */
+    CUI_BACKDROP_BLUR = 2,         /* a blur behind the window, following window focus */
+    CUI_BACKDROP_BLUR_ALWAYS = 3,  /* a blur that stays when the window is not focused */
+    CUI_BACKDROP_WINDOW = 4,      /* the window material: Mica, or window vibrancy */
+    CUI_BACKDROP_SIDEBAR = 5,     /* the sidebar or tabbed variant: Mica Alt, or sidebar vibrancy */
+    CUI_BACKDROP_POPOVER = 6      /* the transient variant: desktop Acrylic, or popover vibrancy */
+} cui_window_backdrop;
+
+/* Where the window is when it is neither maximized, minimized nor fullscreen, and whether it is
+ * maximized: what an app saves when it closes (cui_app_placement) and hands back as
+ * cui_app_desc.placement to open where it was. x and y are the top-left corner of the window's
+ * content in desktop coordinates, y growing down: pixels on Windows and X11, points on macOS.
+ * Keep them only to pass back. width and height are logical points, the units of cui_app_size. state is
+ * CUI_WINDOW_NORMAL or CUI_WINDOW_MAXIMIZED; for a minimized window it is the state it comes
+ * back in, so a window closed from the taskbar reopens as it was, and for a fullscreen one the
+ * state it goes back to. */
 typedef struct cui_window_placement {
     int x, y;
     int width, height;
     cui_window_state state;
-    bool has_position;   /* false：由系统选择位置（Wayland 不会向窗口告知位置） */
+    bool has_position;   /* false: the system picks the place (Wayland tells a window nothing about it) */
 } cui_window_placement;
 
 typedef struct cui_app_desc {
-    const char *title;          /* 默认 "CUI" */
-    int width, height;          /* 逻辑尺寸，默认 1080 x 720 */
-    int min_width, min_height;  /* 默认 360 x 280 */
-    bool fixed_size;            /* 不可调整大小 */
-    bool continuous;            /* 即使空闲也每帧渲染（游戏、视频） */
-    bool no_vsync;              /* OpenGL：不等待显示；帧率上限为 120 Hz 或刷新率 */
-    bool hidden;                /* 创建隐藏的窗口（用于测试） */
+    const char *title;          /* default "CUI" */
+    int width, height;          /* logical size, default 1080 x 720 */
+    int min_width, min_height;  /* default 360 x 280 */
+    bool fixed_size;            /* not resizable */
+    bool continuous;            /* render every frame even when idle (games, video) */
+    bool no_vsync;              /* OpenGL: do not wait for the display; frames are capped at 120 Hz or the refresh rate */
+    bool hidden;                /* create the window hidden (tests) */
     cui_renderer_kind renderer;
     cui_theme_mode theme;
     cui_accent accent;
-    bool follow_system_theme;   /* 在可用的平台上使用操作系统的浅色/深色设置 */
-    /* Linux：应用的 ID，即其 .desktop 文件名去掉 ".desktop"，例如
-     * "org.example.Notes"。桌面用它为窗口（任务栏、程序坞、Alt+Tab）显示应用名
-     * 称和图标，并对窗口分组。在 X11 上设置 WM_CLASS，在 Wayland 上设置 app_id
-     * （SDL2 和 GLFW 3.4）。在窗口创建时读取；在 Windows 和 macOS 上忽略。默认：
-     * 无（此时 X11 后端将WM_CLASS 设为标题和 "CUI"）。 */
+    bool follow_system_theme;   /* use the OS light/dark setting where available */
+    /* Linux: the app's ID, which is the name of its .desktop file without
+     * ".desktop", e.g. "org.example.Notes". The desktop uses it to show the
+     * app's name and icon for the window (taskbar, dock, Alt+Tab) and to group
+     * its windows. Sets WM_CLASS on X11 and the app_id on Wayland (SDL2, and
+     * GLFW 3.4). Read when the window is created; ignored on Windows and
+     * macOS. Default: none (the X11 backend then sets WM_CLASS to the title
+     * and "CUI"). */
     const char *app_id;
-    /* 对在关闭处重新打开的应用而言的打开位置：来自 cui_app_placement 的尺寸和位
-     * 置，以及窗口是否曾最大化。其尺寸替代 width 和 height。不在任何屏幕上的位
-     * 置交由系统处理，固定尺寸的窗口不会被最大化。在窗口创建时复制。默认：无，
-     * 由系统选择位置。 */
+    /* Where to open, for an app that reopens where it was closed: the size and place from
+     * cui_app_placement, and whether the window was maximized. Its size replaces width and
+     * height. A place that is on no screen is left to the system, and a fixed-size window is
+     * not maximized. Copied when the window is created.
+     * Default: none, the system picks the place. */
     const cui_window_placement *placement;
-    /* 以全屏打开（同 cui_app_fullscreen）。width/height 或 placement 是 cui_app_restore
-     * 回退到的尺寸。默认：普通窗口。 */
+    /* The app draws the title bar with cui_title_bar: the system's title bar goes, and the
+     * window keeps its border, shadow and resizing. On Windows; elsewhere the system's title
+     * bar stays and cui_title_bar is a bar without window buttons.
+     * Default: the system's title bar. */
+    bool custom_title_bar;
+    /* Load the CJK font the system has and make it a fallback of the text roles, as
+     * cui_ctx_desc.load_system_cjk does for cui_create. Off by default: the face takes
+     * 17 to 20 MB of memory and up to about 10 ms of startup.
+     * Default: off. */
+    bool load_system_cjk;
+    /* Open fullscreen, as cui_app_fullscreen does. width and height, or placement, are what
+     * cui_app_restore goes back to. Default: a window. */
     bool fullscreen;
 } cui_app_desc;
 
 CUI_API cui_app *cui_app_create(const cui_app_desc *desc);
+/* As cui_app_create, with a backdrop requested before the window is shown.
+ * Pass NULL for default window options. An unsupported or unknown role does not
+ * prevent creation; check cui_app_backdrop for the applied role. On Win32 this
+ * opts an automatic or software window into composition where available, even
+ * with CUI_BACKDROP_NONE. backdrop_opacity is for the translucent background only:
+ * 0 is fully transparent, 255 is opaque. */
+CUI_API cui_app *cui_app_create_with_backdrop(const cui_app_desc *desc, cui_window_backdrop backdrop, uint8_t backdrop_opacity);
 CUI_API void cui_app_destroy(cui_app *app);
 
-/* 从**任意线程**请求一帧：把事件循环从等待中叫醒，让它跑一次 frame。
- *
- * 用途：后台线程产生了必须尽快显示的数据（串口收包、日志流），而界面此刻静止
- * 时只剩无限等待。只做"叫醒"，不保证一定出帧：被 `cui_app_destroy` 之后调用
- * 无效果，所以调用方仍要自己保证线程先于应用退出（宿主先 join 线程再 destroy）。
- * 频率高时自己节流（例如 ≤60 次/秒），否则会把事件队列刷满。 */
-CUI_API void cui_app_wake(cui_app *app);
-
-/* 呈现上一帧，等待输入或动画，然后开始新帧。窗口关闭或调用了 cui_app_quit 后
- * 返回 false。 */
+/* Presents the previous frame, waits for input or animation, then begins a
+ * new frame. Returns false once the window was closed or cui_app_quit was
+ * called. */
 CUI_API bool cui_app_frame(cui_app *app);
 CUI_API cui_ctx *cui_app_ui(cui_app *app);
 
-/* 创建应用，调用 frame() 直到窗口关闭，然后销毁它。 */
-CUI_API int cui_app_run(const cui_app_desc *desc, void (*frame)(cui_ctx *ui, void *user), void *user);
+/* The one app function another thread may call: ends the window thread's wait in
+ * cui_app_frame, so a result a worker published is drawn without waiting for input. Wakes
+ * that come before the next frame begins share that frame. The app must outlive the call:
+ * join the worker before cui_app_destroy. NULL is ignored. */
+CUI_API void cui_app_wake(cui_app *app);
 
-/* 以下函数以 NULL 表示“正在运行的应用”，cui_app_run 的回调即以此访问其窗口：
- * cui_app_quit(NULL)。 */
-/* 在当前帧之后结束循环：cui_app_frame 返回 false，cui_app_run 返回。 */
+/* Creates the app, calls frame() until the window closes, destroys it. */
+CUI_API int cui_app_run(const cui_app_desc *desc, void (*frame)(cui_ctx *ui, void *user), void *user);
+/* As cui_app_run, with the startup options of cui_app_create_with_backdrop. */
+CUI_API int cui_app_run_with_backdrop(const cui_app_desc *desc, cui_window_backdrop backdrop, uint8_t backdrop_opacity,
+                                      void (*frame)(cui_ctx *ui, void *user), void *user);
+/* The loop form's frame function for the time the system holds the loop, as it does while
+ * the user drags the window's edge on Windows and macOS (and with the SDL3 backend). CUI
+ * begins a frame, calls frame(ui, user) and presents it, so the content follows the new
+ * size instead of stretching the last frame. Pass the function the loop builds its
+ * components with: live frames are ordinary frames, and components frame leaves out lose
+ * their state during a long drag. NULL, the default, shows the last frame again;
+ * cui_app_run sets its own frame function here. cui_app_frame called from frame
+ * returns whether the app runs and starts no frame; frame must not destroy the app. Call
+ * on the window thread. */
+CUI_API void cui_app_set_live_frame(cui_app *app, void (*frame)(cui_ctx *ui, void *user), void *user);
+
+/* The functions below take NULL for "the app that is running", which is how a
+ * cui_app_run callback reaches its window: cui_app_quit(NULL). */
+/* Ends the loop after the current frame: cui_app_frame returns false, cui_app_run returns. */
 CUI_API void cui_app_quit(cui_app *app);
-/* 让应用在窗口关闭前询问（如有未保存工作）。开启拦截后，关闭请求（关闭按钮、Alt+F4、
- * cui_title_bar 的关闭按钮）保持循环运行；cui_app_close_requested 随后返回 true 一次，
- * 由应用决定何时 cui_app_quit 真正关闭。关闭拦截会丢弃待处理请求。在窗口线程调用。 */
+/* Lets the app ask before the window closes, for unsaved work. With intercept on, a request
+ * to close (the close button, Alt+F4, Cmd-Q, cui_title_bar's close button) keeps the loop
+ * running; cui_app_close_requested then returns true once, and cui_app_quit closes. Turning
+ * it off drops a pending request. Call on the window thread. */
 CUI_API void cui_app_set_intercept_close(cui_app *app, bool intercept);
-/* 拦截开启期间收到关闭请求后返回 true 一次（调用前的多次请求计为一次）。 */
+/* True once after a close request while interception is on; requests before the call
+ * count as one. */
 CUI_API bool cui_app_close_requested(cui_app *app);
 CUI_API void cui_app_set_title(cui_app *app, const char *title);
-/* 窗口的逻辑尺寸，单位为点（与 cui_app_desc.width 的单位相同）。 */
+/* Switches between the native caption (false) and a caption drawn with
+ * cui_title_bar (true) on the existing window. Call on the window thread. If
+ * the client size changes during a frame, that frame is not presented. Returns
+ * true on success, false if unsupported or if the current window cannot draw
+ * the requested caption (for example, a layered Win32 window has no native
+ * caption). Win32 only. */
+CUI_API bool cui_app_set_custom_title_bar(cui_app *app, bool custom);
+/* True if the app draws its own title bar. */
+CUI_API bool cui_app_custom_title_bar(cui_app *app);
+/* Call the backdrop functions on the window thread. Returns true if the
+ * requested role is already in use or is applied immediately. On Win32 with
+ * DirectComposition, always-on blur requested before a visible present may
+ * return false while pending. Check cui_app_backdrop after presenting; a new
+ * valid request replaces a pending one. An unknown value returns false without
+ * changing the backdrop. */
+CUI_API bool cui_app_set_backdrop(cui_app *app, cui_window_backdrop backdrop);
+/* The role in use, after any platform fallback; CUI_BACKDROP_NONE without an app. */
+CUI_API cui_window_backdrop cui_app_backdrop(cui_app *app);
+/* Sets the opacity of the translucent background (not the controls), including
+ * for the next switch to CUI_BACKDROP_TRANSLUCENT: 0 is transparent, 255 opaque.
+ * Call on the window thread. cui_app_create and cui_app_run default it to 0, so
+ * a window switched to CUI_BACKDROP_TRANSLUCENT without setting it first has a
+ * fully transparent background. */
+CUI_API void cui_app_set_backdrop_opacity(cui_app *app, uint8_t opacity);
+/* The opacity CUI_BACKDROP_TRANSLUCENT uses, or 0 without an app or in the web build. */
+CUI_API uint8_t cui_app_backdrop_opacity(cui_app *app);
+/* The window's size in logical points (the same units as cui_app_desc.width). Setting it does
+ * nothing while the window is fullscreen. */
 CUI_API void cui_app_set_size(cui_app *app, int width, int height);
 CUI_API cui_vec2 cui_app_size(cui_app *app);
-/* 在其显示器上最大化窗口，如同标题栏的最大化按钮。NULL 表示正在运行的应用，因此
- * cui_app_run 的回调可在其第一帧调用它；使用循环形式时在 cui_app_create 之后立
- * 即调用即可。固定尺寸的窗口，或窗口管理器不支持时，不做任何操作（不支持 EWMH
- * 的 X11 窗口管理器）。 */
+/* Maximizes the window on its display, as the title bar's maximize button does. NULL means the
+ * running app, so a cui_app_run callback can call it on its first frame; with the loop form it is
+ * fine right after cui_app_create. Nothing happens for a fixed-size or a fullscreen window, or
+ * where the window manager does not support it (an X11 window manager without EWMH). */
 CUI_API void cui_app_maximize(cui_app *app);
-/* 将窗口最小化到任务栏或程序坞。窗口管理器不支持时不做任何操作。 */
+/* Minimizes the window to the taskbar or the dock. Nothing happens where the window manager
+ * does not support it. */
 CUI_API void cui_app_minimize(cui_app *app);
-/* 让窗口内容铺满其显示器，无标题栏/边框/任务栏遮挡，显示器分辨率不变。
- * cui_app_restore 回退。固定尺寸窗口与 cui_app_create 之后立即调用亦可；
- * cui_app_desc.fullscreen 以该状态打开。重复调用不做任何操作。 */
+/* Fills the window's display with its content, without title bar, border or taskbar. The
+ * display keeps its resolution. cui_app_restore goes back. Also for a fixed-size window, and
+ * right after cui_app_create; cui_app_desc.fullscreen opens the window that way. Calling it
+ * again changes nothing. Nothing happens in the browser, on phones, and under an X11 window
+ * manager without _NET_WM_STATE_FULLSCREEN or without a window manager. */
 CUI_API void cui_app_fullscreen(cui_app *app);
-/* 撤销最大化、最小化或全屏：已最大化的窗口恢复其正常尺寸和位置，已最小化的窗口恢复为
- * 之前的样子，已全屏的窗口回到此前的尺寸、位置与最大化状态。 */
+/* Undoes a maximize, a minimize or a fullscreen: a maximized window gets its normal size and
+ * place back, a minimized one comes back as it was before, and a fullscreen one goes back to
+ * the size, the place and the maximized state it had. */
 CUI_API void cui_app_restore(cui_app *app);
-/* 正常、最大化或最小化，按系统当前的报告。在 X11 上，窗口管理器执行
- * cui_app_maximize、cui_app_minimize 和 cui_app_restore 的请求，因此新状态可能
- * 需要几帧才在此显示。 */
+/* Normal, maximized, minimized or fullscreen, as the system reports it now, also after the user
+ * or the window manager changed it. On Linux the window manager carries out what
+ * cui_app_maximize, cui_app_minimize, cui_app_fullscreen and cui_app_restore ask for, so the
+ * new state can take a few frames to show here. */
 CUI_API cui_window_state cui_app_window_state(cui_app *app);
-/* 移动窗口，使其内容的左上角位于桌面坐标中的 x、y，坐标系同
- * cui_window_placement。适用于正常窗口：在 Windows 上，已最大化或最小化的窗口
- * 会在恢复时采用新位置；其他平台由窗口管理器决定。窗口无法自行定位的地方
- * （Wayland）不做任何操作。 */
+/* Moves the window so the top-left corner of its content is at x, y, in the desktop
+ * coordinates of cui_window_placement. Meant for a normal window: on Windows a maximized or
+ * minimized one takes the new place when it is restored; elsewhere the window manager decides.
+ * Nothing happens while the window is fullscreen, or where windows cannot place themselves
+ * (Wayland). */
 CUI_API void cui_app_set_position(cui_app *app, int x, int y);
-/* 将窗口的正常尺寸和位置，以及它是否已最大化或恢复后最大化，写入 out，
- * 在其最大化或最小化期间同样如此，以便应用在关闭时保存。没有应用时返回 false。 */
+/* Writes the window's normal size and place, and whether it is or comes back maximized, to
+ * out, also while it is maximized, minimized or fullscreen, so an app can save them when it
+ * closes. Returns false when there is no app. */
 CUI_API bool cui_app_placement(cui_app *app, cui_window_placement *out);
-/* 开始或停止跟随操作系统的浅色/深色设置，如同创建时的
- * cui_app_desc.follow_system_theme，用于带浅色、深色和跟随系统的主题切换器。
- * 开始时立即应用操作系统设置，前提是平台会报告该设置。停止时保留当前主题，因
- * 此其后的 cui_set_theme 会生效。后续的操作系统变更在 Windows 和 macOS 上会
- * 被跟随。 */
+/* Starts or stops following the OS light/dark setting, as cui_app_desc.follow_system_theme
+ * does at creation, for a theme switcher with Light, Dark and System. Starting applies the
+ * OS setting at once, where the platform reports one. Stopping keeps the current theme, so
+ * a cui_set_theme after it lasts. Later OS changes are followed on Windows and macOS. */
 CUI_API void cui_app_follow_system_theme(cui_app *app, bool follow);
-/* 软件渲染器正在绘制时为 true（没有可用的 OpenGL，或被要求使用）。 */
+/* True when the software renderer is drawing (no usable OpenGL, or it was asked for). */
 CUI_API bool cui_app_is_software(cui_app *app);
-/* 软件渲染器用多少线程绘制（同 cui_sw_set_threads）：1 仅用窗口线程，超出 1..32 的值被夹取。
- * 默认：核心数（至多 8）。OpenGL/GPU 绘制时不做任何操作。在窗口线程调用；NULL 表示运行中的应用。 */
+/* How many threads the software renderer draws with, as cui_sw_set_threads: 1 draws on the
+ * window thread alone, and values outside 1 to 32 are clamped. Default: the number of cores,
+ * up to 8. Does nothing when OpenGL or a GPU API draws. Call on the window thread. */
 CUI_API void cui_app_set_sw_threads(cui_app *app, int threads);
-/* 当前渲染器是否能在此窗口上创建。Direct3D 12 会实际创建设备与交换链后再释放；
- * OpenGL 不做破坏性探测，直接返回 true。供宿主在保存“重启后生效”的渲染器设置前
- * 检查运行环境。 */
+/* 本地定制：某渲染器是否可用（GPU 会试创建探针）；当前实际渲染器。 */
 CUI_API bool cui_app_renderer_available(cui_app *app, cui_renderer_kind kind);
-/* 创建时实际生效的渲染器（CUI_RENDERER_OPENGL / CUI_RENDERER_GPU / CUI_RENDERER_SOFTWARE）。
- * 渲染器在窗口生命周期内固定，修改需重启应用并重新传入 cui_app_desc.renderer。 */
 CUI_API cui_renderer_kind cui_app_renderer(cui_app *app);
-/* HWND、NSWindow*、X11 Window（转换为 uintptr_t）、SDL_Window* 或 GLFWwindow*。 */
+/* HWND, NSWindow*, X11 Window (cast to uintptr_t), Wayland wl_surface*, SDL_Window* or GLFWwindow*. */
 CUI_API void *cui_app_native_window(cui_app *app);
-/* 当前活跃后端的名称："win32"、"cocoa"、"x11"、"sdl2"、"glfw"。 */
+/* The connection that window belongs to, for X11 and Wayland calls of your own: the Display * of
+ * the X11 backend or the wl_display * of the Wayland one. It stays the app's: do not close it.
+ * NULL everywhere else; SDL and GLFW give theirs through their own calls. */
+CUI_API void *cui_app_native_display(cui_app *app);
+/* Name of the active backend: "win32", "cocoa", "x11", "sdl2", "glfw". */
 CUI_API const char *cui_app_backend(cui_app *app);
 
-/* 原生窗口消息回调。窗口过程收到注册过的消息时，在事件循环线程里同步调用。
- *
- * 用途：接通只有原生窗口才收得到的通知（WM_DEVICECHANGE、WM_POWERBROADCAST
- * 等），应用不必自己去挂窗口子类过程。回调返回 true 表示已处理，返回值写进
- * result 作为该消息的结果；返回 false 则继续交给后端默认处理（DefWindowProc）。
- *
- * 只有 Windows 后端会派发：其他平台的窗口系统没有可对应的"窗口消息"，注册
- * 只是登记，永远不会被调用。后端自己已经处理的消息（鼠标、键盘、绘制等）不会
- * 走到回调，注册它们没有意义。 */
-typedef bool (*cui_app_msg_fn)(void *user, unsigned int msg, uintptr_t wparam, uintptr_t lparam, intptr_t *result);
-
-/* 一次最多登记这么多条消息；满了返回 false。 */
-#define CUI_APP_MSG_MAX 8
-
-/* 登记 msg 的回调（同一 msg 可登记多个，按登记顺序尝试）。user 原样传回。
- * 在 cui_app_create 之后、事件循环运行期间任意时刻调用都可以，但不要在与
- * 该消息自己的回调里增删登记项。 */
-CUI_API bool cui_app_register_msg(cui_app *app, unsigned int msg, cui_app_msg_fn fn, void *user);
-
-/* 注销登记项：只移除 msg 与 fn 都相同的那一条。没有匹配项时什么都不做。 */
-CUI_API void cui_app_unregister_msg(cui_app *app, unsigned int msg, cui_app_msg_fn fn);
-
-/* 原生文件对话框。阻塞；用户确认后返回 true 并将所选路径（UTF-8）写入 out。在
- * Linux 上，安装了 zenity 或 kdialog 时使用它们。传入 NULL 作为 app 表示使用当
- * 前应用（在 cui_app_run 回调中很方便）。在 Windows 上，调用线程已使用多线程
- * COM 单元时，文件夹选择器也可用。 */
+/* Native file dialogs. Blocking; returns true and writes the chosen path
+ * (UTF-8) to out when the user confirms. On Linux this uses zenity or
+ * kdialog when installed. Pass NULL as app to use the current app (handy in
+ * cui_app_run callbacks). On Windows the folder chooser also works when the
+ * calling thread already uses a multithreaded COM apartment. */
 typedef enum cui_file_dialog_kind { CUI_FILE_OPEN = 0, CUI_FILE_SAVE, CUI_FILE_FOLDER } cui_file_dialog_kind;
 typedef struct cui_file_dialog_opts {
     cui_file_dialog_kind kind;
     const char *title;
-    const char *filter_name;    /* 例如 "Images" */
-    const char *filter;         /* 以 ';' 分隔的扩展名，例如 "png;jpg" */
-    const char *default_name;   /* 保存对话框：建议的文件名，Windows 上可带其目录 */
+    const char *filter_name;    /* e.g. "Images" */
+    const char *filter;         /* extensions separated by ';', e.g. "png;jpg" */
+    const char *default_name;   /* save dialogs: suggested name, optionally with its directory on Windows */
 } cui_file_dialog_opts;
 CUI_API bool cui_app_file_dialog(cui_app *app, const cui_file_dialog_opts *opts, char *out, size_t cap);
 
-/* 使用系统的默认处理程序打开 URL 或文件。 */
+/* Opens a URL or file with the system's default handler. */
 CUI_API bool cui_app_open_url(const char *url);
 
-/* 将整个当前 UI 渲染到 RGBA 缓冲区（任意后端）。缓冲区可以为空或复用。
- * 缓冲区过小时返回 false。 */
+/* Renders the entire current UI into an RGBA buffer (any backend).
+ * The buffer can be empty or reused. Returns false when it is too small or
+ * when a window frame change invalidated the current UI viewport. */
 CUI_API bool cui_app_screenshot(cui_app *app, void *rgba, int width, int height);
+
+/* 本地定制：原生窗口消息钩子（如串口 WM_DEVICECHANGE 热插拔）。后端自己已处理的消息
+ * （鼠标、键盘、绘制等）不会走到回调。返回 true 表示已处理并给出 *result。 */
+typedef bool (*cui_app_msg_fn)(void *user, unsigned int msg, uintptr_t wparam, uintptr_t lparam, intptr_t *result);
+#define CUI_APP_MSG_MAX 8
+/* 登记 msg 的回调（同一 msg 可登记多个，按登记顺序尝试）。user 原样传回。 */
+CUI_API bool cui_app_register_msg(cui_app *app, unsigned int msg, cui_app_msg_fn fn, void *user);
+/* 注销登记项：只移除 msg 与 fn 都相同的那一条。没有匹配项时什么都不做。 */
+CUI_API void cui_app_unregister_msg(cui_app *app, unsigned int msg, cui_app_msg_fn fn);
 
 #ifdef __cplusplus
 }

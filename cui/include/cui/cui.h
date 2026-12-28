@@ -180,6 +180,7 @@ typedef struct cui_ctx_desc {
     cui_theme_mode theme;
     cui_accent accent;
     bool no_default_fonts;            /* 跳过内嵌的 Inter/Geist/Lucide 字体 */
+    bool load_system_cjk;             /* 加载系统 CJK 字体作为回退（DirectWrite 路径已自带系统回退） */
     cui_direction direction;
 } cui_ctx_desc;
 
@@ -231,6 +232,8 @@ typedef enum cui_key {
     CUI_KEY_MINUS, CUI_KEY_EQUAL, CUI_KEY_COMMA, CUI_KEY_PERIOD, CUI_KEY_SLASH,
     CUI_KEY_F1, CUI_KEY_F2, CUI_KEY_F3, CUI_KEY_F4, CUI_KEY_F5, CUI_KEY_F6,
     CUI_KEY_F7, CUI_KEY_F8, CUI_KEY_F9, CUI_KEY_F10, CUI_KEY_F11, CUI_KEY_F12,
+    CUI_KEY_LEFT_BRACKET, CUI_KEY_RIGHT_BRACKET, CUI_KEY_SEMICOLON,
+    CUI_KEY_APOSTROPHE, CUI_KEY_BACKSLASH, CUI_KEY_GRAVE,
     CUI_KEY_COUNT
 } cui_key;
 
@@ -329,6 +332,16 @@ CUI_API int cui_dropped_file_count(cui_ctx *ui);
 CUI_API const char *cui_dropped_file(cui_ctx *ui, int index);
 CUI_API bool cui_file_drag_active(cui_ctx *ui);   /* 文件正被拖拽到窗口上方 */
 
+/* 自绘标题栏（cui_title_bar）窗口的状态，由平台层经 cui_platform_iface.window_frame 报告。 */
+typedef struct cui_window_frame {
+    bool maximized;
+    bool resizable;            /* false：无最大化按钮（固定尺寸窗口） */
+} cui_window_frame;
+/* cui_title_bar 的窗口按钮，由 cui_platform_iface.window_button 接收。 */
+typedef enum cui_window_button {
+    CUI_WINDOW_BUTTON_MINIMIZE, CUI_WINDOW_BUTTON_MAXIMIZE, CUI_WINDOW_BUTTON_RESTORE, CUI_WINDOW_BUTTON_CLOSE
+} cui_window_button;
+
 /* 平台服务。内置后端会设置这些。 */
 typedef struct cui_platform_iface {
     void *user;
@@ -339,8 +352,19 @@ typedef struct cui_platform_iface {
     /* 可选：把一个 emoji（UTF-8）绘制到 px × px 的 RGBA 缓冲区（直通 alpha），
      * 用于未加载 emoji 字体时；浏览器构建使用浏览器的 emoji。 */
     bool (*draw_emoji)(void *user, const char *utf8, int len, int px, unsigned char *rgba);
+    /* 可选：用于无系统标题栏、由内容用 cui_title_bar 自绘的窗口：填写窗口状态并返回
+     * true。无此钩子或返回 false 时由系统画标题栏，cui_title_bar 不带窗口按钮。
+     * 平台在 cui_title_bar_hit_test 称为 caption 的区域上移动窗口。 */
+    bool (*window_frame)(void *user, cui_window_frame *frame);
+    /* 可选：执行 cui_title_bar 某个窗口按钮的点击。 */
+    void (*window_button)(void *user, cui_window_button button);
 } cui_platform_iface;
 CUI_API void cui_set_platform(cui_ctx *ui, const cui_platform_iface *platform);
+/* 对 window_frame 钩子返回 true 的平台层：上一帧 cui_title_bar 在 (x,y)（窗口点）处是什么。
+ * CAPTION 移动窗口（条的空白与标题）；MAXIMIZE 是最大化按钮（Win11 提供贴靠布局）；
+ * NONE 是其余一切：控件、条上的弹层/对话框、拖拽控件期间的任何点、无标题栏帧的所有点。 */
+typedef enum cui_title_bar_hit { CUI_TITLE_BAR_NONE = 0, CUI_TITLE_BAR_CAPTION, CUI_TITLE_BAR_MAXIMIZE } cui_title_bar_hit;
+CUI_API cui_title_bar_hit cui_title_bar_hit_test(cui_ctx *ui, float x, float y);
 /* 在组件提交或绘制期间请求光标。最后一次请求生效。帧结束时平台钩子收到该请求；
  * 下一帧以 CUI_CURSOR_ARROW 开始。 */
 CUI_API void cui_set_cursor(cui_ctx *ui, cui_cursor cursor);
@@ -594,6 +618,11 @@ CUI_API bool cui_last_hovered(cui_ctx *ui);
 CUI_API bool cui_is_disabled(cui_ctx *ui);
 CUI_API void cui_push_disabled(cui_ctx *ui, bool disabled);
 CUI_API void cui_pop_disabled(cui_ctx *ui);
+/* 左键按下即触发点击（默认 false=松开触发）。全局开关 + 可嵌套作用域。 */
+CUI_API void cui_set_click_on_press(cui_ctx *ui, bool enabled);
+CUI_API bool cui_is_click_on_press(cui_ctx *ui);
+CUI_API void cui_push_click_on_press(cui_ctx *ui, bool enabled);
+CUI_API void cui_pop_click_on_press(cui_ctx *ui);
 /* 把 Tab / Shift+Tab 导航限制在活动作用域内构建的组件（例如多面板工作区中已聚焦
  * 的面板）。非活动作用域及其后代仍可点击，但不在 Tab 顺序中。没有活动作用域时，
  * Tab 会访问未纳入作用域的控件。打开的模态优先。 */
@@ -5469,10 +5498,24 @@ CUI_API const cui_draw_data *cui_get_draw_data(cui_ctx *ui);
 /* 仅当 begin 返回 true 时运行 body（以及 end）。 */
 #define CUI__SCOPE_IF(begin, end) for (int CUI__V = !(begin); !CUI__V; CUI__V = 1, (end))
 
+/* 自定义标题栏：应用自绘代替系统 caption（需 desc.custom_title_bar / cui_app_set_custom_title_bar）。
+ * 条内可放任意控件；空白处拖动移动窗口，双击最大化。系统窗口按钮（最小化/最大化/关闭）
+ * 由平台经 window_button 钩子执行。侧边栏可用 .no_window_buttons 分段伸入标题栏。 */
+typedef struct cui_title_bar_opts {
+    int _;
+    const char *icon;          /* 标题前的图标，强调色 */
+    const char *title;         /* 应用或文档名 */
+    bool no_border;            /* 条下不画细线 */
+    bool no_window_buttons;    /* 侧边栏上的分段：窗口按钮在另一段 */
+} cui_title_bar_opts;
+CUI_API void cui_title_bar_begin(cui_ctx *ui, const char *id, const cui_title_bar_opts *opts);
+CUI_API void cui_title_bar_end(cui_ctx *ui);
+
 #define cui_box(ui, ...)        CUI__SCOPE(cui_box_begin((ui), CUI__OPTS(cui_box, __VA_ARGS__)), cui_box_end(ui))
 #define cui_row(ui, ...)        CUI__SCOPE(cui_row_begin((ui), CUI__OPTS(cui_box, __VA_ARGS__)), cui_box_end(ui))
 #define cui_column(ui, ...)     CUI__SCOPE(cui_column_begin((ui), CUI__OPTS(cui_box, __VA_ARGS__)), cui_box_end(ui))
 #define cui_card(ui, ...)       CUI__SCOPE(cui_card_begin((ui), CUI__OPTS(cui_card_opts, __VA_ARGS__)), cui_card_end(ui))
+#define cui_title_bar(ui, id, ...)          CUI__SCOPE(cui_title_bar_begin((ui), (id), CUI__OPTS(cui_title_bar_opts, __VA_ARGS__)), cui_title_bar_end(ui))
 #define cui_scroll(ui, ...)     CUI__SCOPE(cui_scroll_begin((ui), CUI__OPTS(cui_scroll_opts, __VA_ARGS__)), cui_scroll_end(ui))
 #define cui_split(ui, id, ratio, ...) CUI__SCOPE(cui_split_begin((ui), (id), (ratio), CUI__OPTS(cui_split_opts, __VA_ARGS__)), cui_split_end(ui))
 #define cui_id_scope(ui, str)   CUI__SCOPE(cui_push_id((ui), (str)), cui_pop_id(ui))

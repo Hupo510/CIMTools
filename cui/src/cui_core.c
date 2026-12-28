@@ -1184,6 +1184,19 @@ void cui_pop_disabled(cui_ctx *ui) {
     if (ui->disabled_overflow > 0) ui->disabled_overflow--;
     else if (ui->disabled_n > 0 && ui->disabled_stack[--ui->disabled_n]) ui->disabled_depth--;
 }
+/* click-on-press：全局开关 + 作用域栈（v1.6 60f8253/1ebedae；标题栏窗口按钮用） */
+void cui_set_click_on_press(cui_ctx *ui, bool enabled) { ui->click_on_press = enabled; }
+bool cui_is_click_on_press(cui_ctx *ui) {
+    return ui->click_on_press_n > 0 ? ui->click_on_press_stack[ui->click_on_press_n - 1] : ui->click_on_press;
+}
+void cui_push_click_on_press(cui_ctx *ui, bool enabled) {
+    if (ui->click_on_press_n < CUI_COUNTOF(ui->click_on_press_stack)) ui->click_on_press_stack[ui->click_on_press_n++] = enabled;
+    else ui->click_on_press_overflow++;
+}
+void cui_pop_click_on_press(cui_ctx *ui) {
+    if (ui->click_on_press_overflow > 0) ui->click_on_press_overflow--;
+    else if (ui->click_on_press_n > 0) ui->click_on_press_n--;
+}
 
 /* ------------------------------------------------------------------------ */
 /* 输入 */
@@ -2093,6 +2106,26 @@ void cui_focus_id(cui_ctx *ui, cui_id id) {
     if (ui->focus != id) cui_request_redraw(ui);
     ui->focus_next_request = id;
 }
+/* 上一帧 cui_title_bar 在 (x,y) 处是什么：caption 移动窗口 / maximize 按钮 / 其余 NONE。 */
+cui_title_bar_hit cui_title_bar_hit_test(cui_ctx *ui, float x, float y) {
+    /* 帧间列表保存上一帧；帧内（阻塞文件对话框期间窗口消息仍到来）保存再上一帧 */
+    const cui_hit *hits = ui->in_frame ? ui->prev_hits : ui->hits;
+    int count = ui->in_frame ? ui->prev_hit_count : ui->hit_count;
+    uint64_t last = ui->in_frame ? ui->frame - 1 : ui->frame;
+    const cui__title_bar_list *bar = ui->title_bar.now.frame == last ? &ui->title_bar.now
+                                   : ui->title_bar.before.frame == last ? &ui->title_bar.before : NULL;
+    if (!bar || ui->active) return CUI_TITLE_BAR_NONE;
+    bool on_bar = false;
+    for (int i = 0; i < bar->count && !on_bar; i++)
+        on_bar = cui__rect_contains(cui__prev_rect(ui, bar->bars[i]), x, y);
+    if (!on_bar) return CUI_TITLE_BAR_NONE;
+    for (int i = count - 1; i >= 0; i--) {
+        const cui_hit *h = &hits[i];
+        if (!(h->flags & (CUI_NF_INTERACTIVE | CUI_NF_BLOCKER | CUI_NF_HIT_OPAQUE)) || !cui__rect_contains(h->rect, x, y)) continue;
+        return h->id && h->id == bar->maximize ? CUI_TITLE_BAR_MAXIMIZE : CUI_TITLE_BAR_NONE;
+    }
+    return CUI_TITLE_BAR_CAPTION;
+}
 
 /**
  * @brief 把一条原始输入事件分发给组件路由。
@@ -2165,19 +2198,25 @@ cui_interact cui__interact(cui_ctx *ui, cui_id id, int flags) {
         if (ui->focus_next_request == id) { ui->focus = id; ui->focus_next_request = 0; }
     }
     bool hovered = ui->hot == id && (ui->active == 0 || ui->active == id);
+    bool click_on_press = cui_is_click_on_press(ui) && !(flags & CUI_IF_DRAG);
     r.hovered = hovered;
     if (hovered && ui->mpressed[CUI_MOUSE_LEFT]) {
         ui->active = id;
+        ui->active_clicked = false;
         if (flags & CUI_IF_FOCUSABLE) { ui->focus = id; ui->focus_visible = false; }
         else if (!(flags & CUI_IF_KEEP_FOCUS)) { ui->focus = 0; }
         if (ui->click_count >= 2) r.double_clicked = true;
+        if (click_on_press) {
+            r.clicked = true;
+            ui->active_clicked = true;
+        }
     }
     if (hovered && ui->mpressed[CUI_MOUSE_RIGHT]) r.right_clicked = true;
     r.active = ui->active == id;
     r.pressed = r.active && (ui->mdown[CUI_MOUSE_LEFT] || ui->mpressed[CUI_MOUSE_LEFT]) && (hovered || (flags & CUI_IF_DRAG));
     if (ui->active == id && ui->mreleased[CUI_MOUSE_LEFT]) {
         r.released = true;
-        if (hovered) r.clicked = true;
+        if (hovered && !ui->active_clicked) r.clicked = true;
     }
     r.focused = ui->focus == id;
     if (r.focused && (flags & CUI_IF_COMPONENT_INPUT)) ui->component_input.focus_owner = id;
@@ -2406,6 +2445,9 @@ void cui_begin_frame(cui_ctx *ui, float dt) {
     ui->disabled_depth = 0;
     ui->disabled_n = 0;
     ui->disabled_overflow = 0;
+    ui->click_on_press_n = 0;
+    ui->click_on_press_overflow = 0;
+    ui->active_clicked = false;
     ui->layer_depth = 0;
     ui->current_layer = 0;
     ui->last_node = -1;
