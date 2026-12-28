@@ -358,6 +358,8 @@ typedef struct cui_platform_iface {
     bool (*window_frame)(void *user, cui_window_frame *frame);
     /* 可选：执行 cui_title_bar 某个窗口按钮的点击。 */
     void (*window_button)(void *user, cui_window_button button);
+    /* 可选：把程序/窗口图标渲染成 px×px 直通 RGBA（标题栏左侧显示真实图标）。返回 false 表示无图标。 */
+    bool (*app_icon)(void *user, int px, unsigned char *rgba);
 } cui_platform_iface;
 CUI_API void cui_set_platform(cui_ctx *ui, const cui_platform_iface *platform);
 /* 对 window_frame 钩子返回 true 的平台层：上一帧 cui_title_bar 在 (x,y)（窗口点）处是什么。
@@ -5504,6 +5506,7 @@ CUI_API const cui_draw_data *cui_get_draw_data(cui_ctx *ui);
 typedef struct cui_title_bar_opts {
     int _;
     const char *icon;          /* 标题前的图标，强调色 */
+    bool app_icon;             /* 改用程序/窗口真实图标（平台 app_icon 钩子），优先于 icon 字形 */
     const char *title;         /* 应用或文档名 */
     bool no_border;            /* 条下不画细线 */
     bool no_window_buttons;    /* 侧边栏上的分段：窗口按钮在另一段 */
