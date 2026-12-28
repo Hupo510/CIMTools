@@ -123,7 +123,7 @@ Wayland、SDL3、Android、iOS、macOS 平台代码；web/docs/CI/工具链；me
 |---|---|---|---|---|
 | DirectWrite 文本桥 | `cui_dw_bridge.*`,`cui_wintext.h`,`cui_text.c`,`cui_textedit.c`,`cui_render_sw.c`,`cui_render_gl.c` | text 缓存/RTL/控制字符、sw primitive | **高** | B级手工合并，保留 `CUI_WIN_TEXT` |
 | D3D12 渲染器 | `cui_render_d3d12.c` | 无直接改动；backdrop 不支持 D3D12 | 低 | 保留；backdrop 需切渲染器 |
-| win32 平台/应用层 | `cui_app_win32.c`,`cui_app.c`,`cui_platform.h` | +1052 win32（标题栏/背景/DIB/live） | **高** | 选择性移植 DIB/intercept/live |
+| win32 平台/应用层 | `cui_app_win32.c`,`cui_app.c`,`cui_platform.h` | +1052 win32（标题栏/背景/DIB/live） | **高** | 已整体升级v1.6超集(b60d2ad)，保留msg钩子/bench/renderer查询等本地定制 |
 | toast/弹层定制 | `cui_overlay.c` | 焦点归还/toast 堆叠对齐 | 中高 | 合并保留 description/自适应 |
 | core/layout/internal/cui.h | 同名 | focus/click/栈保护/baseline/新API | **高** | 追加式移植，逐项回归 |
 | theme 定制 | `cui_theme.c` | spacing 微调 | 中 | 仅取 spacing 可选 |
@@ -167,5 +167,6 @@ Wayland、SDL3、Android、iOS、macOS 平台代码；web/docs/CI/工具链；me
 | C1 关闭前询问 intercept_close | C | ✅已同步 | 见git | a26971f/f40f13c：platform.h加intercept_close/close_requested+__app_request_close；app.c三公共函数；win32 WM_CLOSE改走request_close；头加set_intercept_close/close_requested。intercept_test 8项全过(真实WM_CLOSE)；line_plot 102断言全过 |
 | C2 全屏 fullscreen/restore | C | ✅已同步 | 见git | ae8df2d：头加CUI_WINDOW_FULLSCREEN+desc.fullscreen+cui_app_fullscreen；app.c set_size/maximize/set_position全屏guard+fullscreen/restore+window_state；platform.h set/is_fullscreen；win32加full结构+cover_monitor+set_fullscreen(去WS_CAPTION/THICKFRAME/MAXIMIZEBOX/MAXIMIZE铺monitor)+placement返回saved+show desc.fullscreen+WM_SYSCOMMAND/DPICHANGED/DISPLAYCHANGE/GETMINMAXINFO guard。**本地win32无layered/composition/custom-frame,故省略上游对应hunk,用默认frame计算**。fullscreen_test 8项全过(含可见窗口desc.fullscreen)；line_plot 102断言全过 |
 | C3 app级 set_sw_threads | C | ✅已同步 | 见git | d7a9385/35eba19：app.c加cui_app_set_sw_threads(转发cui_sw_set_threads,含0/负→1夹取)+头声明。本地已有renderer级cui_sw_set_threads(1..32夹取+池重建)。sw_threads_test 4项全过(跨帧0/1/4/100/2 mid-run重建池、NULL解析、非软件no-op) |
-| 标题栏/背景 | C | 可选(未选) | | D3D12 无 backdrop |
+| 标题栏 cui_title_bar + backdrop | C | ✅已同步(平台层升级v1.6) | b60d2ad | 平台层整体升级v1.6超集：chrome.c标题栏(begin/end/hit_test+窗口按钮glyph)、win32 custom caption(WM_NCCALCSIZE/NCHITTEST/set_style)、app.c window_frame/window_button+desc.custom_title_bar+set_custom_title_bar、backdrop enum/API+DWM(Mica/Acrylic/blur)+DComp composition(新增cui_win32_composition.c/.h)+layered alpha DIB；core补click_on_press簇+hit_test+on_danger；internal补title_bar_list/building.title_bar/click_on_press字段；cui.h补window_frame/button/platform钩子/title_bar opts/宏/标点键/ctx.load_system_cjk。**保留本地定制：msg钩子(register/unregister/dispatch,串口热插拔)、bench/CUI_NO_VSYNC、renderer查询、DIB零拷贝、fullscreen、intercept**。补本地status_fits_node/sep适配上游status_build(加row字段)。line_plot 102断言全过 |
+| CIMTools 标题栏改造 | 应用 | ✅已改造 | 668fafa | main.c：desc.custom_title_bar+load_system_cjk；draw_title_bar=图标+CIMTools+搜索框(定位工具,下拉匹配k_nav页面,选中跳页)+spacer+主题切换+背景循环按钮(靠系统窗口按钮)；**D3D12(active_renderer==1)隐藏循环按钮并显示muted提醒"D3D12 不支持背景材料"**；默认backdrop=NONE(不透明),循环seq=Mica/MicaAlt/Acrylic/blur/半透明/NONE。截图tb_software/tb_d3d12/tb_search验证 |
 | Wayland/SDL3/移动端 | D | 不同步 | | |
