@@ -165,7 +165,7 @@ void toolview_page_draw_tabs(cui_ctx *ui, tv_page *p) {
     tabs[n].title = "首页##tv.home";
     tabs[n].icon = CUI_CODICON_HOME;
     tabs[n].tooltip = "开发小工具：点击工具卡片打开";
-    tabs[n].no_close = true;
+    tabs[n].no_close = false;   /* 首页也显示 x（关闭请求被 r.close>0 守卫忽略，首页常驻） */
     n++;
     for (int i = 0; i < p->order_count; i++) {
         int t = p->order[i];

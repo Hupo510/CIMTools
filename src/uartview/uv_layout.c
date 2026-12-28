@@ -250,7 +250,7 @@ void uv_tabs_draw(cui_ctx *ui, uv_page *p) {
             tabs[n].title = UV_HOME_TITLE;
             tabs[n].icon = CUI_CODICON_HOME;
             tabs[n].tooltip = "设备与参数：选择串口并打开";
-            tabs[n].no_close = true;    /* 主页常驻：它是"再开一路"的唯一入口 */
+            tabs[n].no_close = false;   /* 主页也显示 x（关闭请求被 tab_order<0 守卫忽略，主页常驻） */
         } else {
             uv_port *a = &p->slots[s];
             tabs[n].title = a->title;
