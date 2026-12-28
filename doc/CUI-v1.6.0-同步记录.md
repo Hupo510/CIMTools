@@ -176,3 +176,68 @@ Wayland、SDL3、Android、iOS、macOS 平台代码；web/docs/CI/工具链；me
 | 加号与关闭中心对齐 | bug | ✅已修复 | 3dc2761 | 嵌入标题栏后条带贴栏底(标签行顶=栏高-DTAB_H=8),而+基线仍按旧顶内边距算→中心偏上8。修复：build_new_tab嵌入时ybase+=(vr.h-DTAB_H)且rest=0(不再要顶内边距补偿)→+中心=标签关闭X中心。截图al_term验证；line_plot 102全过 |
 | 首页标签显示关闭X | bug | ✅已修复 | 218fea4 | 串口/HTTP/MQTT/工具首页tab原`no_close=true`隐藏X；改false显示X。**首页仍常驻**：各页close处理本就有守卫(uv tab_order<0、hv/mv s<0、tv r.close>0)忽略首页关闭请求,故显示X不破坏常驻语义。截图hx_uart/hx_tools/hx_mqtt；line_plot 102全过 |
 | Wayland/SDL3/移动端 | D | 不同步 | | |
+
+---
+
+## 附录 B：同步 / 新增需求引入 bug 复盘与回归防护清单
+
+> 目的：把本轮「平台层同步 v1.6 + 标题栏/标签重构」中**实际踩过的坑**固化成核对清单与必跑回归，
+> 下次同步上游或改标题栏/标签几何时先对照本附录，避免改坏既有功能、避免同类 bug 复发。
+
+### B.1 bug 复盘表（现象 → 根因 → 修复 → 防护规则）
+
+| # | 现象 | 根因 | 修复提交 | 防护规则（下次如何避免） |
+|---|---|---|---|---|
+| 1 | 终端/HTTP/MQTT/工具页点开自动堆出大量标签 | 整体替换上游 chrome.c 后，上游不写本地扩展字段 `cui_doc_tabs_result.new_tab` → 栈垃圾=true，页面 `if(r.new_tab)` 每帧误新建 | a697eea | **替换上游文件前逐字段核对本地扩展的 opts/result**；凡本地新增字段，上游实现必须显式初始化（不要依赖 memset 调用方） |
+| 2 | 标题栏程序图标不显示 | win32 设了新平台钩子 `app_icon`，但 app.c 会**重建 pi 并 cui_set_platform**，未拷贝的钩子被丢弃 | 71e9265 | **新增平台钩子必须同时在 app.c 的 pi 合并处拷贝**；加钩子后跑一次真实窗口截图确认生效 |
+| 3 | 标题栏底部出现两根线 | doc_tabs 高 32 在 40 高栏里垂直居中，底边 36 与栏底边 40 分离 | 49564d5 | 嵌入容器改变高度/对齐时，**底边归属与重合关系要一起重算**（见 B.3） |
+| 4 | 选中标签底部开口消失（整条实线） | 修双线时用 justify=CENTER，标签底与栏底边分离，开口被实线盖掉 | dd560cb | 贴底用 justify=END；**底边交标题栏（scroll 外）**，选中标签 bg 盖栏底边才形成开口 |
+| 5 | 标签溢出滚动时底线右端被模糊断段 | 横向 fade 渐变罩覆盖整个 viewport 高（含栏底边行） | dd560cb→43f4bd9 | scroll viewport 撑满容器高时，**fade 必须用 `fade_bottom` 在底部留出不淡出带**；任何画在 viewport 内的底线都会被 fade 侵蚀 |
+| 6 | 关闭叉发虚/发灰 | 0.5px 宽 `cui_draw_line` 靠 AA 半透明呈现 | dd560cb→43f4bd9 | **细笔画要"物理像素实心"而非半像素 AA**；仿系统=核心实心+邻像素低 alpha 晕边（先晕边后核心） |
+| 7 | 「+」新建按钮与标签关闭 X 中心不对齐 | 嵌入贴底后标签行顶=栏高−DTAB_H，但+基线仍按旧顶内边距算且 rest 补偿未去掉 | 3dc2761 | 改条带垂直布局时**同步重算+基线与 rest**（嵌入：ybase+=栏高−DTAB_H、rest=0） |
+| 8 | 首页标签不显示关闭 X | 首页 tab `no_close=true`（常驻设计） | 218fea4 | 显示 X 与"常驻"可共存：靠各页 close 守卫忽略首页关闭请求；**改 no_close 前先确认 close 处理有守卫** |
+| 9 | 布局做成"导航横排进标题栏/去掉左导航"，与需求不符 | 需求歧义时自行发挥 | b86146b | **严格按用户字面空间描述实现**（左竖导航整列/右上标题栏/右下内容）；每页截图确认后再交付 |
+| 10 | Mica 默认让未画背景的标题栏透出白桌面 | backdrop 激活时 clear alpha=0，标题栏无 bg | 71e9265(默认NONE)→屏蔽 | 透明/backdrop 与"未画 bg 的区域"组合会露桌面；**默认不透明**，材料仅作可选体验 |
+
+### B.2 同步上游文件时的强制核对清单（防改坏既有功能）
+
+1. **先备份再替换**：`cp` 原文件到 /tmp/local_backup；替换后 `diff` 逐块核对，本地定制必须重挂。
+2. **本地扩展字段/钩子清单**（替换 chrome/app/win32/internal 时逐项确认仍在）：
+   - chrome：`doc_tabs_result.new_tab`、`doc_tabs_opts.new_tab/new_tab_width`、`cui__dtf_build_new_tab`、`status_fits_node/sep`、标题栏嵌入分支（in_bar）。
+   - app.c：msg 钩子(register/unregister/dispatch)、bench/CUI_NO_VSYNC、renderer 查询、`set_sw_threads`、intercept_close、fullscreen、**pi 合并处拷贝所有 win32 钩子(window_frame/window_button/app_icon/…)**。
+   - win32：DIB 零拷贝(sw_surface/present_part)、fullscreen、intercept、custom caption、**alpha_dib 属零拷贝不可当 backdrop 屏蔽**。
+   - internal：title_bar_list/building.title_bar/click_on_press/active_clicked/scroll_state.fade_bottom。
+3. **static/extern 一致性**：chrome 内 static 函数（如 `cui__status_fits`）不要在 internal.h 留 extern 声明（C4211）。
+4. **编译宏屏蔽要"真不编译"**：vcxproj 排除 .c + 头文件 inline 空实现 + 函数体 `#ifdef` 空转；**共享资源（alpha_dib）不得随功能一起屏蔽**。
+5. 替换后必跑 B.4 回归，全过才提交。
+
+### B.3 标题栏 / doc_tabs 几何耦合清单（改一处必须全查）
+
+标题栏高 `CUI__TITLE_BAR_H=40`、条带高 `CUI__DTAB_H=32`、系统按钮宽 `CUI__WINDOW_BUTTON_W=46`。
+改动任一（高度/对齐/底边归属/宽度策略）时，以下五项**一起**验证：
+1. 底线单线且连续（含溢出滚动右端）——底边在 scroll 外 + `fade_bottom`。
+2. 选中标签底部开口——justify=END 贴底 + 标签 bg 盖栏底边。
+3. 「+」与关闭 X 中心对齐——嵌入 ybase+=栏高−DTAB_H、rest=0。
+4. 拖动区 ≥1.5×46=69（main `cui_box(min_width=69)`，**min_width 是 float 点数非 cui_size**）。
+5. 关闭叉核心实心+晕边、主题/图钉/窗口按钮顺序与置顶态。
+
+### B.4 回归必跑清单（每次同步或改标题栏/标签后）
+
+```bash
+# 1) 组件断言（需按当前 cui ABI 重编译 widget 后链接）
+./build/tests/test_line_plot_thin.exe --selftest        # 期望 checks=102 fails=0
+# 2) 构建 0 错误 0 自有警告
+bash tools/build_app.sh && bash tools/build_app.sh --harness
+# 3) 逐页截图（harness）：首页关闭X / 标签条在标题栏 / 左竖导航 / 右上栏右下内容
+#    CIM_SCRIPT="70:click:30,<tileY>;110:nodes:0"  tileY: 串口30 日志95 终端160 HTTP225 MQTT290 工具355
+# 4) 溢出滚动：进入某页后连发 key:t,ctrl 十余次 → 底线连续、仅线上淡出、+与X对齐
+# 5) 交互：点+恰好+1标签；点首页X首页常驻；点图钉置顶态切换；主题切换
+```
+
+### B.5 测试/工具坑（避免误判）
+
+- harness 按键语法是 `key:t,ctrl`（逗号分隔修饰），**不是** `ctrl+t`。
+- `CIM_SCRIPT` 经 getenv 按 ANSI 解码，**注入中文会乱码**；搜索/文本类测试用 ASCII。
+- 截图坐标以 1200×800 客户区为准；导航瓦片中心 y 见 B.4。
+- `min_width` 为 float 点数；`width/height` 才是 cui_size（CUI_PX/FILL）。
+- 半像素细线发虚 ≠ 颜色问题；要物理像素实心（见 B.1#6）。
