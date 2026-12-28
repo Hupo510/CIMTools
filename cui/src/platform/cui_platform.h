@@ -25,6 +25,8 @@ struct cui_app {
     bool software;
     cui_renderer_kind renderer;
     bool running;
+    bool intercept_close;      /* cui_app_set_intercept_close：关闭请求改置 close_requested */
+    bool close_requested;
     bool in_frame;
     bool presented_once;
     bool force_present;       /* 软件渲染：窗口需要整幅画面重新绘制（暴露、缩放） */
@@ -91,6 +93,8 @@ bool cui__plat_open_url(const char *url);
 /* 后端共用的辅助函数。 */
 void cui__app_render(cui_app *app);                   /* 结束帧（若已开启）、渲染、呈现 */
 void cui__app_live_frame(cui_app *app);               /* 在缩放循环内部运行一帧 */
+/* 后端关闭请求的唯一入口：未拦截时结束循环；拦截时置标志并请求重绘让应用看到 */
+void cui__app_request_close(cui_app *app);
 void cui__app_set_clipboard_cache(cui_app *app, const char *utf8);
 /* 把一条原生窗口消息交给用户登记的回调：第一条返回 true 的就算处理完，
  * 其 result 作为消息结果。没有登记项或没人处理时返回 false。 */

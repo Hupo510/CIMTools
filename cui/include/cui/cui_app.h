@@ -110,6 +110,12 @@ CUI_API int cui_app_run(const cui_app_desc *desc, void (*frame)(cui_ctx *ui, voi
  * cui_app_quit(NULL)。 */
 /* 在当前帧之后结束循环：cui_app_frame 返回 false，cui_app_run 返回。 */
 CUI_API void cui_app_quit(cui_app *app);
+/* 让应用在窗口关闭前询问（如有未保存工作）。开启拦截后，关闭请求（关闭按钮、Alt+F4、
+ * cui_title_bar 的关闭按钮）保持循环运行；cui_app_close_requested 随后返回 true 一次，
+ * 由应用决定何时 cui_app_quit 真正关闭。关闭拦截会丢弃待处理请求。在窗口线程调用。 */
+CUI_API void cui_app_set_intercept_close(cui_app *app, bool intercept);
+/* 拦截开启期间收到关闭请求后返回 true 一次（调用前的多次请求计为一次）。 */
+CUI_API bool cui_app_close_requested(cui_app *app);
 CUI_API void cui_app_set_title(cui_app *app, const char *title);
 /* 窗口的逻辑尺寸，单位为点（与 cui_app_desc.width 的单位相同）。 */
 CUI_API void cui_app_set_size(cui_app *app, int width, int height);

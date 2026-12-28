@@ -211,6 +211,30 @@ static cui_app *cui__app_or_current(cui_app *app) { return app ? app : cui__curr
 
 cui_ctx *cui_app_ui(cui_app *app) { app = cui__app_or_current(app); return app ? app->ui : NULL; }
 void cui_app_quit(cui_app *app) { app = cui__app_or_current(app); if (app) app->running = false; }
+
+/** 开关关闭拦截；关闭时丢弃待处理的请求。 */
+void cui_app_set_intercept_close(cui_app *app, bool intercept) {
+    app = cui__app_or_current(app);
+    if (!app) return;
+    app->intercept_close = intercept;
+    if (!intercept) app->close_requested = false;
+}
+
+/** 返回并清除拦截保留的关闭请求（读一次即清）。 */
+bool cui_app_close_requested(cui_app *app) {
+    app = cui__app_or_current(app);
+    if (!app) return false;
+    bool requested = app->close_requested;
+    app->close_requested = false;
+    return requested;
+}
+
+/** 后端关闭请求的唯一入口：结束循环，或拦截时置标志并画一帧让应用看到。 */
+void cui__app_request_close(cui_app *app) {
+    if (!app->intercept_close) { app->running = false; return; }
+    app->close_requested = true;
+    cui_request_redraw(app->ui);
+}
 bool cui_app_is_software(cui_app *app) { app = cui__app_or_current(app); return app && app->software; }
 void *cui_app_native_window(cui_app *app) { app = cui__app_or_current(app); return app ? cui__plat_native(app) : NULL; }
 void cui_app_wake(cui_app *app) { if (app && app->running) cui__plat_wake(app); }
