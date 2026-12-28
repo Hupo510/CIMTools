@@ -1258,7 +1258,7 @@ static void cui__dtf_shortcuts(cui__dtf *f) {
         f->sel = valid ? (f->sel + count - 1) % count : count - 1;
         ui->kpressed[CUI_KEY_TAB] = ui->kpressed[CUI_KEY_PAGE_UP] = 0;
     }
-    if (!f->o->no_close && valid && cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_W)) { f->res->close = cur; ui->kpressed[CUI_KEY_W] = 0; }
+    if (!f->o->no_close && valid && !f->tabs[cur].no_close && cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_W)) { f->res->close = cur; ui->kpressed[CUI_KEY_W] = 0; }
     if (f->o->new_tab && cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_T)) { f->res->new_tab = true; ui->kpressed[CUI_KEY_T] = 0; }
     if (f->sel != cur && valid && ui->focus == f->tid[cur]) ui->focus = f->tid[f->sel];   /* focus follows when it was on the strip */
 }
@@ -1295,7 +1295,8 @@ static void cui__dtf_keys(cui__dtf *f) {
         }
         ui->focus_visible = true;
     }
-    if (cui_key_pressed(ui, CUI_KEY_DELETE) && !f->o->no_close && !m) { f->res->close = f->sel; ui->focus_visible = true; }
+    if (cui_key_pressed(ui, CUI_KEY_DELETE) && !f->o->no_close && !m &&
+        !(f->sel >= 0 && f->sel < count && f->tabs[f->sel].no_close)) { f->res->close = f->sel; ui->focus_visible = true; }
     ui->kpressed[CUI_KEY_LEFT] = ui->kpressed[CUI_KEY_RIGHT] = ui->kpressed[CUI_KEY_HOME] = ui->kpressed[CUI_KEY_END] = 0;
 }
 
@@ -1424,22 +1425,24 @@ static void cui__dtf_build_tab(cui__dtf *f, int k, int vis_sel, float rad, float
     cui_id tid = f->tid[k];
     bool active = k == vis_sel;
     cui_id cid = tid ^ 0xC105Eu;
+    /* 本地定制：恢复 per-tab no_close（上游 v1.6 只看 opts.no_close，丢了单页常驻语义） */
+    bool closed = !o->no_close && !tb->no_close;
     cui_interact sr;
     memset(&sr, 0, sizeof sr);
-    if (!o->no_close) sr = cui__interact(ui, cid, CUI_IF_KEEP_FOCUS);
+    if (closed) sr = cui__interact(ui, cid, CUI_IF_KEEP_FOCUS);
     cui_interact tr = cui__interact(ui, tid, active ? CUI_IF_FOCUSABLE : CUI_IF_KEEP_FOCUS);
     if (tr.hovered && ui->mpressed[CUI_MOUSE_LEFT]) {
         if (f->sel != k) { f->sel = k; ui->focus = tid; ui->focus_visible = false; }
         if (!o->no_reorder) { st->pending = true; st->press_x = ui->mx; st->press_pos = k; }
     }
-    if (!o->no_close && (ui->hot == tid || ui->hot == cid) && ui->mpressed[CUI_MOUSE_MIDDLE] && st->from < 0) f->res->close = k;
+    if (closed && (ui->hot == tid || ui->hot == cid) && ui->mpressed[CUI_MOUSE_MIDDLE] && st->from < 0) f->res->close = k;
     if (sr.clicked) f->res->close = k;
 
     cui__dtab_state *ts = cui_state(ui, tid ^ 0x1u, sizeof *ts);
     cui__dtf_tab_motion(f, ts, k);
     bool dragged = f->pose_from == k;
     bool hov = (tr.hovered || sr.hovered) && f->pose_from < 0;
-    bool want_x = !o->no_close && (hov || tr.focus_visible || (active && !tb->dirty));
+    bool want_x = closed && (hov || tr.focus_visible || (active && !tb->dirty));
     cui__tween(ui, &ts->hover, hov ? 1.0f : 0.0f, CUI__T_HOVER);
     cui__tween(ui, &ts->slot_hover, sr.hovered ? 1.0f : 0.0f, CUI__T_HOVER);
     cui__tween(ui, &ts->xshow, want_x ? 1.0f : 0.0f, CUI__T_HOVER);
@@ -1450,7 +1453,7 @@ static void cui__dtf_build_tab(cui__dtf *f, int k, int vis_sel, float rad, float
     n->dir = CUI_ROW; n->align = CUI_ALIGN_CENTER; n->gap = 8;
     n->h = CUI_PX(CUI__DTAB_H);
     n->pad[3] = 12;
-    n->pad[1] = o->no_close ? 12.f : 6.f;
+    n->pad[1] = closed ? 6.f : 12.f;
     n->radius.tl = n->radius.tr = rad;
     n->self_align = CUI_ALIGN_END;
     n->tx = ts->x.x;
@@ -1480,10 +1483,10 @@ static void cui__dtf_build_tab(cui__dtf *f, int k, int vis_sel, float rad, float
     int t = cui__text_node(ui, title, cui__display_len(title), CUI_FONT_BODY, fs, fg, false);
     ui->nodes[t].line_height = 1.3f;
     ui->nodes[t].max_w = 200;
-    if (!o->no_close) cui__dtf_build_close(ui, tb, ts, cid, sr);
+    if (closed) cui__dtf_build_close(ui, tb, ts, cid, sr);
     cui__close(ui);
     cui__focus_ring(ui, i, ts->focus);
-    if (!o->no_close) {
+    if (closed) {
         ui->last_id = cid;
         cui_tooltip(ui, o->shortcuts && active ? (CUI_MOD_PRIMARY == CUI_MOD_SUPER ? "Close  \xc2\xb7  Cmd W" : "Close  \xc2\xb7  Ctrl W") : "Close");
     }

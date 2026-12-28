@@ -309,7 +309,7 @@ void httpview_page_draw_tabs(cui_ctx *ui, http_page *p) {
             tabs[n].title = "首页##http.home";
             tabs[n].icon = CUI_CODICON_HOME;
             tabs[n].tooltip = "API Explorer：管理收藏的接口";
-            tabs[n].no_close = false;   /* 首页也显示 x（关闭请求被 s<0 守卫忽略，首页常驻） */
+            tabs[n].no_close = true;    /* 首页常驻：不显示 x */
         } else if (s < HV_MAX_TABS && p->slots[s].used) {
             hv_request *r = &p->slots[s];
             hv_tab_title(p, r, titles[n], sizeof titles[n]);
