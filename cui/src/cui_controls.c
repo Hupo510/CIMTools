@@ -614,10 +614,10 @@ static bool cui__segments(cui_ctx *ui, const char *id_str, const char *const *it
     }
     float h = cui__control_height(ui, size);
     float natural = 0, lfs = cui__fs(ui, size == CUI_SIZE_SM ? ui->theme.text_sm : ui->theme.text_body);
-    float icon_sz = kind != 0 && size == CUI_SIZE_SM ? 14 : kind != 0 && size == CUI_SIZE_LG ? 18 : 16;
+    float icon_sz = kind != 0 && size == CUI_SIZE_SM ? 14.f : kind != 0 && size == CUI_SIZE_LG ? 18.f : 16.f;
     float bfs = cui__fs(ui, ui->theme.text_xs);
-    float bh = size == CUI_SIZE_SM ? 16 : size == CUI_SIZE_LG ? 20 : 18;
-    float bpad = size == CUI_SIZE_SM ? 5 : 6;
+    float bh = size == CUI_SIZE_SM ? 16.f : size == CUI_SIZE_LG ? 20.f : 18.f;
+    float bpad = size == CUI_SIZE_SM ? 5.f : 6.f;
     bool tight = false;
     if (!full_width && kind != 1) {
         for (int k = 0; k < count; k++) {
