@@ -874,6 +874,15 @@ static void demo_draw(cui_ctx *ui, void *user) {
     }
     if (burst == 60) g_demo_next_ms = now;
 
+    {
+        int zoomn = env_int("LINE_PLOT_ZOOMOUT", getenv("LINE_PLOT_SHOWALL") ? 16 : 0);
+        if (zoomn > 0) {
+            cui_rect zr = cui_get_rect(ui, plot_child_id(ui, "demo.plot", "plot"));
+            if (*frame == 3) cui_input_mouse_move(ui, zr.x + zr.w * 0.5f, zr.y + zr.h * 0.5f);
+            if (*frame >= 5 && *frame < 5 + 2 * zoomn && (*frame - 5) % 2 == 0)
+                cui_input_scroll(ui, 0.0f, -1.0f);   /* 滚轮向下=缩小，绕指针 zoom out */
+        }
+    }
     cui_line_plot_result r = cui_line_plot_ex(ui, "demo.plot", &g_plot,
                      &(cui_line_plot_opts){ .width = CUI_FILL, .format = "%.2f" });
     if (r.export_clicked) demo_export(ui);
@@ -895,7 +904,7 @@ int main(int argc, char **argv) {
     int interval = env_int("LINE_PLOT_INTERVAL_MS", 40);
     if (interval < 1) interval = 1;
     srand(12345);
-    int prefill = g_demo_time ? 0 : 90;   /* time 模式从 0 开始实时累积，X 轴从 0s 起 */
+    int prefill = g_demo_time ? 0 : (getenv("LINE_PLOT_SHOWALL") ? 5000 : 90);
     for (int i = 0; i < prefill; i++) demo_append(i);
     g_demo_idx = 90;
 

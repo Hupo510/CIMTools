@@ -379,16 +379,17 @@ typedef struct { float x; const char *s; } lp_label;
 
 typedef struct {
     int series_count;
-    float *vals;              /* series_count * npts，已按环形顺序整理 */
+    float *vals;              /* series_count * npts；合并模式存每列最小值 */
+    float *vmaxs;             /* 合并模式存每列最大值（min/max 包络，保持连续） */
     double *xs;               /* npts 个绝对 X 坐标（非合并模式） */
     int npts, i0;
-    bool merged;              /* 点太密：每个像素列取该列最后一个点 */
+    bool merged;              /* 点太密（>1 点/像素）：每像素列 min/max 包络 */
     double first, span;
     float ylo, yhi, axis_w;
     lp_label lab[LP_MAX_LABELS];
     int nlab;
     int hover;
-    float hover_y;
+    float hover_x, hover_y;
     bool hy;
     lp_tip tip;
     const char *format;
@@ -604,25 +605,48 @@ static void lp_paint_fn(cui_ctx *ui, cui_node *n, void *data) {
     cui_draw_rect(ui, (cui_rect){ g.plot.x, g.plot.y + g.plot.h - 0.5f, g.plot.w, 1 }, CUI_CORNERS(0),
                   CUI_C(ui, BORDER));
 
-    /* ---- 折线（NAN 断线，按像素列合并） ---- */
+    /* ---- 折线：稀疏连真实点；密集用每像素列 min/max 包络且跨列连续 ---- */
     cui_push_clip(ui, g.plot);
-    int cap = CUI_MAX(1, p->npts + 1);
+    int cap = p->merged ? (2 * p->npts + 2) : CUI_MAX(1, p->npts + 1);
     cui_vec2 *pts = cui__frame_alloc(ui, sizeof(cui_vec2) * (size_t)cap);
     for (int s = 0; s < p->series_count; s++) {
         int m = 0;
-        const float *vals = p->vals + (size_t)s * (size_t)p->npts;
-        for (int k = 0; k <= p->npts; k++) {
-            float v = k < p->npts ? vals[k] : NAN;
-            if (v == v) {
-                float x = p->merged ? g.plot.x + (float)k + 0.5f
-                                    : g.plot.x + (float)(p->xs[k] - p->first) * g.cw;
-                pts[m++] = (cui_vec2){ x, lp_y_of(p, &g, v) };
-            } else {
-                if (m >= 2) cui_draw_polyline(ui, pts, m, 1.5f, p->col[s], false);
-                else if (m == 1)
-                    cui_draw_rect(ui, (cui_rect){ pts[0].x - 1.0f, pts[0].y - 1.0f, 2.0f, 2.0f },
-                                  CUI_CORNERS(1.0f), p->col[s]);
-                m = 0;
+        if (p->merged) {
+            const float *vmin = p->vals + (size_t)s * (size_t)p->npts;
+            const float *vmax = p->vmaxs + (size_t)s * (size_t)p->npts;
+            float prevY = 0; bool have = false;
+            for (int k = 0; k < p->npts; k++) {
+                float a = vmin[k];
+                if (a != a) continue;             /* 空列跳过，跨列仍连续 */
+                float b = vmax[k];
+                float ya = lp_y_of(p, &g, a), yb = lp_y_of(p, &g, b);
+                float x = g.plot.x + (float)k + 0.5f;
+                float first, second;
+                if (!have) { first = ya; second = yb; }
+                else if (fabsf(prevY - ya) <= fabsf(prevY - yb)) { first = ya; second = yb; }
+                else { first = yb; second = ya; }
+                pts[m++] = (cui_vec2){ x, first };
+                if (second != first) pts[m++] = (cui_vec2){ x, second };
+                prevY = second; have = true;
+            }
+            if (m >= 2) cui_draw_polyline(ui, pts, m, 1.5f, p->col[s], false);
+            else if (m == 1)
+                cui_draw_rect(ui, (cui_rect){ pts[0].x - 1.0f, pts[0].y - 1.0f, 2.0f, 2.0f },
+                              CUI_CORNERS(1.0f), p->col[s]);
+        } else {
+            const float *vals = p->vals + (size_t)s * (size_t)p->npts;
+            for (int k = 0; k <= p->npts; k++) {
+                float v = k < p->npts ? vals[k] : NAN;
+                if (v == v) {
+                    float x = g.plot.x + (float)(p->xs[k] - p->first) * g.cw;
+                    pts[m++] = (cui_vec2){ x, lp_y_of(p, &g, v) };
+                } else {
+                    if (m >= 2) cui_draw_polyline(ui, pts, m, 1.5f, p->col[s], false);
+                    else if (m == 1)
+                        cui_draw_rect(ui, (cui_rect){ pts[0].x - 1.0f, pts[0].y - 1.0f, 2.0f, 2.0f },
+                                      CUI_CORNERS(1.0f), p->col[s]);
+                    m = 0;
+                }
             }
         }
     }
@@ -631,13 +655,7 @@ static void lp_paint_fn(cui_ctx *ui, cui_node *n, void *data) {
     /* ---- 十字准线、水平读数与提示气泡 ---- */
     if (p->hover >= 0 && p->tip.alpha > 0.01f) {
         cui_color hair = cui_alpha(CUI_C(ui, BORDER_STRONG), p->tip.alpha);
-        float x;
-        if (p->merged) x = g.plot.x + (float)(p->hover - p->i0) + 0.5f;
-        else {
-            int k = p->hover - p->i0;
-            double hx = (p->xs && k >= 0 && k < p->npts) ? p->xs[k] : p->first;
-            x = g.plot.x + (float)(hx - p->first) * g.cw;
-        }
+        float x = p->hover_x;
         if (x >= g.plot.x && x <= g.plot.x + g.plot.w)
             cui_draw_rect(ui, (cui_rect){ x - 0.5f, g.plot.y, 1, g.plot.h }, CUI_CORNERS(0), hair);
         if (p->hy && p->hover_y >= g.plot.y && p->hover_y <= g.plot.y + g.plot.h) {
@@ -919,6 +937,7 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
         p->tip.alpha = st->hover_t;
         p->tip.bounds = rr;
         double hx = lp_x_at(plot, shown);
+        p->hover_x = g.plot.x + (float)(hx - st->first) * g.cw;
         p->tip.x = st->keys ? g.plot.x + (float)(hx - st->first) * g.cw : ui->mx;
         p->tip.y = st->keys ? g.plot.y + g.plot.h * 0.3f : ui->my;
         for (int s = 0; s < plot->series_count; s++) {
@@ -930,22 +949,34 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
 
     /* ---- 可见数据快照：点很密时每像素列取该列最后一个点 ---- */
     p->i0 = i0;
-    p->merged = g.cw < 2.5f;
+    /* 只有真正密集（每像素多于 1 个点）才做包络降采样；稀疏时直接连真实点，
+     * 避免把连续曲线画成散点。 */
+    p->merged = g.cw < 1.0f;
     if (p->merged) {
         int cols = CUI_MAX(1, (int)g.plot.w);
         p->npts = cols;
         p->xs = NULL;
         p->vals = cui__frame_alloc(ui, sizeof(float) * (size_t)cols * (size_t)plot->series_count);
-        for (int s = 0; s < plot->series_count; s++)
-            for (int k = 0; k < cols; k++) {
-                double xa = st->first + (double)k / (g.cw > 0 ? g.cw : 1.0);
-                double xb = st->first + (double)(k + 1) / (g.cw > 0 ? g.cw : 1.0);
-                int idx = lp_upper_bound(plot, xb) - 1;
-                p->vals[(size_t)s * (size_t)cols + (size_t)k] =
-                    (idx >= 0 && idx < count && lp_x_at(plot, idx) >= xa)
-                        ? lp_value_at(plot, s, idx) : NAN;
+        p->vmaxs = cui__frame_alloc(ui, sizeof(float) * (size_t)cols * (size_t)plot->series_count);
+        for (int k = 0; k < cols; k++) {
+            double xa = st->first + (double)k / (g.cw > 0 ? g.cw : 1.0);
+            double xb = st->first + (double)(k + 1) / (g.cw > 0 ? g.cw : 1.0);
+            int ia = lp_lower_bound(plot, xa);
+            int ib = lp_upper_bound(plot, xb) - 1;
+            for (int s = 0; s < plot->series_count; s++) {
+                size_t off = (size_t)s * (size_t)cols + (size_t)k;
+                if (ib < ia) { p->vals[off] = NAN; p->vmaxs[off] = NAN; continue; }
+                float mn = 1e30f, mx = -1e30f;
+                for (int i = ia; i <= ib; i++) {
+                    float v = lp_value_at(plot, s, i);
+                    if (v == v) { mn = CUI_MIN(mn, v); mx = CUI_MAX(mx, v); }
+                }
+                if (mn > mx) { p->vals[off] = NAN; p->vmaxs[off] = NAN; }
+                else { p->vals[off] = mn; p->vmaxs[off] = mx; }
             }
+        }
     } else {
+        p->vmaxs = NULL;
         int a = CUI_MAX(0, i0 - 1);
         int b = CUI_MIN(count, i1 + 1);
         int nb = CUI_MAX(0, b - a);
