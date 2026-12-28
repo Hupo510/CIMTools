@@ -917,6 +917,9 @@ void cui__scroll_end_ex(cui_ctx *ui);
 /* 以最小幅度移动滚动区域 scroll_id 使 row_id 可见，两者均取自上一帧的布局；
  * 按 id 的 cui_scroll_reveal（cui_widgets.c） */
 void cui__scroll_reveal(cui_ctx *ui, cui_id scroll_id, cui_id row_id);
+/* 表/数据网格可排序表头 `column` 的一次点击（cui_data.c）：同列反转，
+ * 异列在 `descending_first` 时从高到低、否则从低到高开始 */
+void cui__sort_header_click(cui_table_sort *sort, int column, bool descending_first);
 /* 数据网格的各行，供在其上拖拽的树形表格使用（cui_grid.c）：网格 `id` 上一帧把
  * 各行放在何处（吸顶表头下方的区域，以及随滚动移动的第 0 行顶部），首次布局之前
  * 为 false；对其滚动目标的微调；以及 cui_data_grid_row 刚开始的那一行本帧是否被

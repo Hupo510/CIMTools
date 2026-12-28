@@ -1227,6 +1227,7 @@ typedef struct cui_table_column {
     cui_size width;            /* 默认填充 */
     cui_text_align align;
     bool sortable;
+    bool descending_first;     /* 首次点击从高到低排序（计数/大小/日期的阅读习惯） */
 } cui_table_column;
 
 typedef struct cui_table_sort { int column; bool descending; } cui_table_sort;
@@ -1238,10 +1239,27 @@ typedef struct cui_table_opts {
     bool striped;
     bool compact;              /* 行高至少 36 点而非 44 */
     bool selectable;           /* 行可获取键盘聚焦并显示手形光标（把选中行的状态传给 `cui_table_row`） */
+    bool plain;                /* 无表面/边框/圆角：表格直接坐在你画的背景上 */
 } cui_table_opts;
 CUI_API bool cui_table_begin_ex(cui_ctx *ui, const char *id, const cui_table_column *columns, int column_count, const cui_table_opts *opts);
 /* 开始一行。行被点击时返回 true。 */
 CUI_API bool cui_table_row(cui_ctx *ui, bool selected);
+/* 在 cui_table_begin 与 cui_table_end 之间：以最小移动把第 `row` 行（0 为第一次
+ * cui_table_row 调用）保持可见，同 cui_scroll_reveal，依据最近一次布局。
+ * 仅设置 `height` 的表会滚动；其余表与尚未布局的行不做处理。 */
+CUI_API void cui_table_reveal_row(cui_ctx *ui, int row);
+/* 表块内的分组表头行，其后跟单元格（同 cui_table_row 之后）。它在第一个单元格开头、
+ * 你添加的单元格之前画一个折叠箭头。点击/Enter/Space 切换 *open；Right 展开、Left 收起
+ * （从右到左时相反）。无论 `selectable` 如何都获取键盘焦点，且从不画成选中态。
+ * 它不占行号，故 cui_table_reveal_row 只数 cui_table_row 调用，条纹在其后重新开始。
+ * 仅在 *open 为 true 时添加该组的行。*open 变化的那一帧返回 true。
+ * 它作用的按键会被吞掉：其后 cui_key_pressed 报告 Left/Right/Enter/Space 未按下
+ * （即使 *open 已如所求）。Ctrl/Alt/Super 组合键既不折叠也不被吞。 */
+typedef struct cui_table_group_row_opts {
+    int _;
+    bool disabled;             /* 不可切换或聚焦；箭头变暗 */
+} cui_table_group_row_opts;
+CUI_API bool cui_table_group_row_ex(cui_ctx *ui, bool *open, const cui_table_group_row_opts *opts);
 /* 下一个单元格；可在其中放入任意组件，或使用 cui_table_cell_text。 */
 CUI_API void cui_table_cell(cui_ctx *ui);
 CUI_API void cui_table_cell_text(cui_ctx *ui, const char *text);
@@ -1625,6 +1643,7 @@ typedef struct cui_grid_column {
     bool fixed;                /* 不可调整大小 */
     int priority;              /* 0 为始终显示；网格过窄时，带优先级的列会隐藏，数字最大的先隐藏，
                                 * 直到其余列放得下 */
+    bool descending_first;     /* 首次点击从高到低排序（计数/大小/日期的阅读习惯） */
 } cui_grid_column;
 typedef struct cui_grid_opts {
     int _;
@@ -5502,6 +5521,7 @@ CUI_API const cui_draw_data *cui_get_draw_data(cui_ctx *ui);
 #define cui_list_item(ui, title, ...)       cui_list_item_ex((ui), (title), CUI__OPTS(cui_list_item_opts, __VA_ARGS__))
 #define cui_virtual_list(ui, id, n, rh, h, first, last) CUI__SCOPE(cui_virtual_list_begin((ui), (id), (n), (rh), (h), (first), (last)), cui_virtual_list_end(ui))
 #define cui_table(ui, id, cols, ncols, ...) CUI__SCOPE_IF(cui_table_begin_ex((ui), (id), (cols), (ncols), CUI__OPTS(cui_table_opts, __VA_ARGS__)), cui_table_end(ui))
+#define cui_table_group_row(ui, open, ...)  cui_table_group_row_ex((ui), (open), CUI__OPTS(cui_table_group_row_opts, __VA_ARGS__))
 #define cui_line_chart(ui, id, s, n, ...)   cui_line_chart_ex((ui), (id), (s), (n), CUI__OPTS(cui_chart_opts, __VA_ARGS__))
 #define cui_bar_chart(ui, id, s, n, ...)    cui_bar_chart_ex((ui), (id), (s), (n), CUI__OPTS(cui_chart_opts, __VA_ARGS__))
 #define cui_donut_chart(ui, id, v, l, n, ...) cui_donut_chart_ex((ui), (id), (v), (l), (n), CUI__OPTS(cui_chart_opts, __VA_ARGS__))

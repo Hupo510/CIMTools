@@ -154,7 +154,7 @@ Wayland、SDL3、Android、iOS、macOS 平台代码；web/docs/CI/工具链；me
 |---|---|---|---|---|
 | regex 硬化 | A | ✅已同步 | 见git | 整文件覆盖v1.6；7项自测全过(命名组/[\b]/UTF-8点/回溯预算13ms/深度上限) |
 | candlestick 焦点环 | A | ✅已同步 | 见git | cui_viz.c 覆盖v1.6(本地未定制) |
-| table reveal/group/desc | A | 待同步 | | |
+| table reveal/group/desc | A | ✅已同步 | 见git | d689724 reveal_row+3f07904/7a8c3ec/8dbc049 group_row(折叠/焦点/吞键)+8a7073a descending_first。data.c覆盖v1.6并重挂本地.f定制；grid.c点击块改cui__sort_header_click(保留本地CUI__GRID_HEAD=28)；internal.h加helper声明；头加table_column/grid_column.descending_first、table_opts.plain(8683d3e依赖)、reveal_row/group_row_opts/宏。table_sync_test 13项全过；line_plot 102断言全过 |
 | tabs badges | A | 待同步 | | |
 | image load_memory | A | ✅已同步 | 见git | 双分支+头声明；构建0错误 |
 | day_first | A | ✅已同步(单独批) | 见git | 结构+3helper+10调用点(devtools/devviews/files/month/overlay/pickers/planning;viz批1已含;flame本地无时钟尺不适用)；dayfirst_test 3项全过；补cui__least_span声明消C4013 |
