@@ -182,6 +182,8 @@ typedef struct cui_text_layout_line { int start, end; float width; } cui_text_la
 
 #ifdef CUI_TEXT_SHAPING
 bool cui__text_needs_shaping(cui_ctx *ui, const char *text, int len);
+void cui__text_intrinsics(cui_ctx *ui, cui_font font, float size, const char *text, int len,
+                           bool tabular, float *preferred, float *minimum);
 #endif
 /* 用于布局的字形度量，单位为点。 */
 /* 垂直对齐用的基线类型。两套基线对应两种文字的不同视觉重心，

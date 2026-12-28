@@ -50,6 +50,10 @@ typedef struct cui_shaped_paragraph {
     cui_text_layout_line *wrap_lines;
     int wrap_count, wrap_font;
     float wrap_size, wrap_width;
+    /* 跨帧固有宽度缓存（v1.6 5e29148）：按 font/size/tabular 命中即免重新 shaping */
+    int metrics_font;
+    float metrics_size, preferred, minimum;
+    bool metrics_valid, metrics_tabular;
 } cui_shaped_paragraph;
 
 /**
@@ -2090,6 +2094,32 @@ float cui__text_min_width(cui_ctx *ui, cui_font font, float size, const char *te
     }
     return best;
 }
+
+#ifdef CUI_TEXT_SHAPING
+/* 跨帧保留 shaped 文本的固有宽度（preferred/minimum），键为段落内容+font+size+tabular。
+ * 段落缓存随字体加载/角色/回退变化整体清空（cui__shape_cache_clear），故失效语义沿用现有机制。 */
+void cui__text_intrinsics(cui_ctx *ui, cui_font font, float size, const char *text, int len,
+                           bool tabular, float *preferred, float *minimum) {
+    int resolved = cui__resolve_font(ui, font);
+    cui_direction direction = ui->text_direction ? ui->text_direction : ui->direction;
+    int requested = direction == CUI_DIRECTION_RTL ? 1 : direction == CUI_DIRECTION_LTR ? 0 : -1;
+    cui_shaped_paragraph *p = cui__paragraph(ui, text, len, requested);
+    if (p && p->metrics_valid && p->metrics_font == resolved && p->metrics_size == size && p->metrics_tabular == tabular) {
+        *preferred = p->preferred; *minimum = p->minimum; return;
+    }
+    const char *saved = ui->text_paragraph;
+    int saved_len = ui->text_paragraph_len;
+    ui->text_paragraph = text; ui->text_paragraph_len = len;
+    *preferred = cui__text_width_raw(ui, resolved, size, text, len, tabular);
+    *minimum = cui__text_min_width(ui, font, size, text, len);
+    ui->text_paragraph = saved; ui->text_paragraph_len = saved_len;
+    p = cui__paragraph(ui, text, len, requested);
+    if (p) {
+        p->metrics_valid = true; p->metrics_font = resolved; p->metrics_size = size; p->metrics_tabular = tabular;
+        p->preferred = *preferred; p->minimum = *minimum;
+    }
+}
+#endif
 
 /* ---- 图集 ---- */
 
