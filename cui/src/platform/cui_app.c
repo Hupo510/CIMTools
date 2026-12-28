@@ -166,6 +166,7 @@ static cui_app *cui__app_create(const cui_app_desc *desc, cui_window_backdrop ba
     if (ui->platform.draw_emoji) pi.draw_emoji = ui->platform.draw_emoji;
     if (ui->platform.window_frame) pi.window_frame = ui->platform.window_frame;
     if (ui->platform.window_button) pi.window_button = ui->platform.window_button;
+    if (ui->platform.app_icon) pi.app_icon = ui->platform.app_icon;
     cui_set_platform(ui, &pi);
     app->running = true;
     app->last_time = cui__plat_now();

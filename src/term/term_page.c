@@ -856,7 +856,7 @@ static void term_page_tick(term_page *p) {
     }
 }
 
-static void term_tabs(cui_ctx *ui, term_page *p) {
+void term_page_draw_tabs(cui_ctx *ui, term_page *p) {
     cui_doc_tab tabs[TERM_MAX_TABS];
     memset(tabs, 0, sizeof tabs);
     for (int i = 0; i < p->count; i++) {
@@ -958,7 +958,7 @@ void term_page_draw(cui_ctx *ui, term_page *p) {
     term_page_tick(p);
 
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL) {
-        term_tabs(ui, p);
+        /* 标签条已并入主标题栏（term_page_draw_tabs 由 main 在标题栏内调用） */
         term_tab *t = (p->selected >= 0 && p->selected < p->count) ? &p->tabs[p->selected] : NULL;
         if (t) term_body(ui, p, t);
         else cui_spacer(ui);

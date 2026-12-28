@@ -51,6 +51,8 @@ lv_page *logview_page_create(bool light);
  * 内部顺序：快捷键 → 执行上一帧排队的改动 → 处理拖入的文件 → 标签条（含 ＋）→
  * 正文（或空态引导）→ 状态栏。页面没有工具栏，标签条直接贴顶部。 */
 void logview_page_draw(cui_ctx *ui, lv_page *page);
+/* 只画文档标签条（供主标题栏嵌入调用）。 */
+void logview_page_draw_tabs(cui_ctx *ui, lv_page *page);
 
 /* 请求打开一个 UTF-8 路径：已经打开就切到那个标签，否则新开一个。
  * 只排队，真正建立视图在下一帧开头。 */

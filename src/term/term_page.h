@@ -51,6 +51,8 @@ void term_page_set_waker(term_page *p, void (*wake)(void *user), void *user);
 /* 每帧调用一次，宽高都吃满父容器。
  * 内部顺序：搬输出 → 标签条（含 ＋）→ 正文 → 状态栏。 */
 void term_page_draw(cui_ctx *ui, term_page *p);
+/* 只画文档标签条（供主标题栏嵌入调用）；page_draw 不再画它。 */
+void term_page_draw_tabs(cui_ctx *ui, term_page *p);
 
 /* 释放。所有标签的虚拟机线程在这里 join——先置停止位再等，不会挂住。 */
 void term_page_destroy(term_page *p);

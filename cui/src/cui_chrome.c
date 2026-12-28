@@ -1017,10 +1017,12 @@ static void cui__paint_window_glyph(cui_ctx *ui, cui_node *n, void *data) {
         cui_draw_rect(ui, (cui_rect){ x + s - t, y, t, s - d }, CUI_CORNERS(0), g->c);
         cui__window_glyph_square(ui, x, y + d, s - d, t, g->c);
         break;
-    case CUI_WINDOW_BUTTON_CLOSE:
-        cui_draw_line(ui, (cui_vec2){ x, y }, (cui_vec2){ x + s, y + s }, t, g->c);
-        cui_draw_line(ui, (cui_vec2){ x + s, y }, (cui_vec2){ x, y + s }, t, g->c);
+    case CUI_WINDOW_BUTTON_CLOSE: {
+        float ct = t * 0.5f;   /* 本地定制：关闭叉笔画细一倍 */
+        cui_draw_line(ui, (cui_vec2){ x, y }, (cui_vec2){ x + s, y + s }, ct, g->c);
+        cui_draw_line(ui, (cui_vec2){ x + s, y }, (cui_vec2){ x, y + s }, ct, g->c);
         break;
+    }
     }
 }
 
@@ -1097,7 +1099,27 @@ void cui_title_bar_begin(cui_ctx *ui, const char *id_str, const cui_title_bar_op
     n->self_align = CUI_ALIGN_STRETCH;
     n->flags |= CUI_NF_CLIP | CUI_NF_ADAPTIVE;   /* min_w 0: no minimum of its own */
     cui__open(ui, row);
-    if (o->icon) cui__icon_node(ui, o->icon, 16, b->dim ? CUI_C(ui, TEXT_MUTED) : CUI_C(ui, ACCENT));
+    if (o->app_icon && ui->platform.app_icon) {
+        /* 本地定制：程序真实图标（缓存纹理，只取一次） */
+        struct { cui_texture tex; bool init; } *ic = cui_state(ui, id ^ 0x1C0u, sizeof *ic);
+        if (!ic->init) {
+            ic->init = true;
+            unsigned char rgba[16 * 16 * 4];
+            if (ui->platform.app_icon(ui->platform.user, 16, rgba))
+                ic->tex = cui_image_create(ui, 16, 16, rgba);
+        }
+        if (ic->tex) {
+            cui_image_opts io;
+            memset(&io, 0, sizeof io);
+            io.width = CUI_PX(16);
+            io.height = CUI_PX(16);
+            cui_image_ex(ui, ic->tex, &io);
+        } else if (o->icon) {
+            cui__icon_node(ui, o->icon, 16, b->dim ? CUI_C(ui, TEXT_MUTED) : CUI_C(ui, ACCENT));
+        }
+    } else if (o->icon) {
+        cui__icon_node(ui, o->icon, 16, b->dim ? CUI_C(ui, TEXT_MUTED) : CUI_C(ui, ACCENT));
+    }
     if (o->title) {
         int t = cui__text_node(ui, o->title, cui__display_len(o->title), CUI_FONT_MEDIUM, cui__fs(ui, ui->theme.text_sm),
                                b->dim ? CUI_C(ui, TEXT_MUTED) : CUI_C(ui, FOREGROUND), false);

@@ -193,7 +193,7 @@ static void mv_tab_label(const mqtt_page *p, const mv_session *s, char *out, siz
     }
 }
 
-static void mv_draw_doc_tabs(cui_ctx *ui, mqtt_page *p) {
+void mqttview_page_draw_tabs(cui_ctx *ui, mqtt_page *p) {
     mv_tab_sync(p);
     if (p->tab_count <= 0) {
         p->tab_order[0] = -1;
@@ -265,7 +265,7 @@ void mqttview_page_draw(cui_ctx *ui, mqtt_page *p) {
     mv_tab_sync(p);
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0,
                .bg = CUI_COLOR_SURFACE_MUTED) {
-        mv_draw_doc_tabs(ui, p);
+        /* 标签条已并入主标题栏（mqttview_page_draw_tabs 由 main 调用） */
         cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .clip = true,
                 .bg = CUI_COLOR_SURFACE) {
             if (p->active_slot < 0 || p->active_slot >= MV_MAX_TABS ||

@@ -66,6 +66,8 @@ void uartview_page_tick(cui_ctx *ui, uv_page *page);
 
 /* 每帧绘制一次。必须在 uartview_page_create 和 destroy 之间调用。 */
 void uartview_page_draw(cui_ctx *ui, uv_page *page);
+/* 只画文档标签条（供主标题栏嵌入调用）。 */
+void uartview_page_draw_tabs(cui_ctx *ui, uv_page *page);
 
 /* 与主窗口主题联动（所有已打开面板的日志视图一起换配色）。 */
 void uartview_page_set_light(uv_page *page, bool light);

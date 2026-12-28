@@ -44,6 +44,8 @@ void mqttview_page_tick(cui_ctx *ui, mqtt_page *p);
 
 /* 每帧绘制一次，宽高吃满页面区。 */
 void mqttview_page_draw(cui_ctx *ui, mqtt_page *p);
+/* 只画文档标签条（供主标题栏嵌入调用）。 */
+void mqttview_page_draw_tabs(cui_ctx *ui, mqtt_page *p);
 
 /* 主题切换（页面内均为 CUI 原生控件）。 */
 void mqttview_page_set_light(mqtt_page *p, bool light);

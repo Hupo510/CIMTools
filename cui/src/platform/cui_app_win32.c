@@ -182,6 +182,9 @@ static void cui__win32_dark_titlebar(HWND hwnd, bool dark) {
 /* An Acrylic accent, unlike the system backdrop types, can keep blurring when
  * unfocused. It uses the same layered presentation as translucency. */
 static bool cui__win32_legacy_acrylic(HWND hwnd, bool enable, bool dark) {
+#ifdef CUI_NO_BACKDROP
+    (void)hwnd; (void)enable; (void)dark; return false;
+#else
     static PFN_SetWindowCompositionAttribute set;
     static bool tried;
     if (!tried) {
@@ -202,9 +205,13 @@ static bool cui__win32_legacy_acrylic(HWND hwnd, bool enable, bool dark) {
     data.data = &accent;
     data.size = sizeof accent;
     return set(hwnd, &data) != FALSE;
+#endif /* CUI_NO_BACKDROP */
 }
 
 static bool cui__win32_set_material(cui__win32 *w, int type) {
+#ifdef CUI_NO_BACKDROP
+    (void)w; (void)type; return false;
+#else
     if (w->legacy_mica && type != CUI__DWMSBT_MAINWINDOW) {
         /* Reset the attribute itself: removing the glass margins does not disable Mica. */
         BOOL mica = FALSE;
@@ -216,12 +223,17 @@ static bool cui__win32_set_material(cui__win32 *w, int type) {
     BOOL mica = TRUE;   /* Windows 11 21H2, before SYSTEMBACKDROP_TYPE */
     w->legacy_mica = SUCCEEDED(DwmSetWindowAttribute(w->hwnd, CUI__DWMWA_MICA_EFFECT, &mica, sizeof mica));
     return w->legacy_mica;
+#endif /* CUI_NO_BACKDROP */
 }
 
 static bool cui__win32_layered(HWND hwnd) { return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_LAYERED) != 0; }
 
 static bool cui__win32_is_layered_backdrop(cui_window_backdrop backdrop) {
+#ifndef CUI_NO_BACKDROP
     return backdrop == CUI_BACKDROP_TRANSLUCENT || backdrop == CUI_BACKDROP_BLUR_ALWAYS;
+#else
+    (void)backdrop; return false;
+#endif
 }
 
 static bool cui__win32_software_glass(const cui_app *app) {
@@ -231,6 +243,9 @@ static bool cui__win32_software_glass(const cui_app *app) {
 }
 
 static cui_window_backdrop cui__win32_set_backdrop(cui_app *app, cui_window_backdrop backdrop) {
+#ifdef CUI_NO_BACKDROP
+    (void)app; (void)backdrop; return CUI_BACKDROP_NONE;   /* 本地定制：backdrop 屏蔽 */
+#else
     cui__win32 *w = cui__w(app);
     if (w->composition) {
         int type = CUI__DWMSBT_NONE;
@@ -289,6 +304,7 @@ opaque:
     if (!cui__win32_set_backdrop_frame(app, false, false) && cui__win32_layered(hwnd))
         return CUI_BACKDROP_TRANSLUCENT;
     return CUI_BACKDROP_NONE;
+#endif /* CUI_NO_BACKDROP */
 }
 
 /* The system's title bar and frame follow the app's theme: also when the app switches it with
@@ -534,6 +550,9 @@ static LONG_PTR cui__win32_caption_style(LONG_PTR style, bool custom, bool glass
  * adjusting the outer size by the frame difference that style implies. */
 
 static bool cui__win32_set_backdrop_frame(cui_app *app, bool layered, bool material) {
+#ifdef CUI_NO_BACKDROP
+    (void)app; (void)layered; (void)material; return true;   /* 无 backdrop：帧不变 */
+#else
     cui__win32 *w = cui__w(app);
     HWND hwnd = w->hwnd;
     LONG_PTR style = cui__win32_window_style(w);
@@ -603,6 +622,7 @@ rollback:
     (void)SetWindowPos(hwnd, NULL, outer.left, outer.top, outer.right - outer.left, outer.bottom - outer.top, flags);
     if (width != w->width || height != w->height) app->discard_frame = true;
     return false;
+#endif /* CUI_NO_BACKDROP */
 }
 
 static bool cui__win32_set_custom_title_bar(cui_app *app, bool custom) {
@@ -644,6 +664,9 @@ static bool cui__win32_set_custom_title_bar(cui_app *app, bool custom) {
 /* A layered window has no visible native frame. Keep Windows' resize commands,
  * but put their hit targets just inside the content rather than in a wide band. */
 static LRESULT cui__win32_layered_hit(HWND hwnd, POINT p) {
+#ifdef CUI_NO_BACKDROP
+    (void)hwnd; (void)p; return HTCLIENT;
+#else
     RECT r;
     GetClientRect(hwnd, &r);
     if (!PtInRect(&r, p)) return HTNOWHERE;
@@ -656,6 +679,7 @@ static LRESULT cui__win32_layered_hit(HWND hwnd, POINT p) {
         { HTTOPLEFT, HTTOP, HTTOPRIGHT }, { HTLEFT, HTCLIENT, HTRIGHT }, { HTBOTTOMLEFT, HTBOTTOM, HTBOTTOMRIGHT }
     };
     return hit[row][col];
+#endif /* CUI_NO_BACKDROP */
 }
 
 static bool cui__win32_pointer_over(HWND hwnd) {
@@ -1023,6 +1047,42 @@ static bool cui__win32_wants_composition(const cui_app *app) {
          (app->desc.renderer != CUI_RENDERER_OPENGL && (!renderer || strcmp(renderer, "opengl"))));
 }
 
+/* 本地定制：把程序（窗口/ exe）图标渲染成 px×px 直通 RGBA，供标题栏左侧显示真实图标。 */
+static bool cui__win32_app_icon(void *user, int px, unsigned char *rgba) {
+    cui_app *app = user;
+    cui__win32 *w = cui__w(app);
+    if (!w || !w->hwnd || px <= 0) return false;
+    HICON ic = (HICON)SendMessageW(w->hwnd, WM_GETICON, ICON_SMALL2, 0);
+    if (!ic) ic = (HICON)SendMessageW(w->hwnd, WM_GETICON, ICON_SMALL, 0);
+    if (!ic) ic = (HICON)GetClassLongPtrW(w->hwnd, GCLP_HICONSM);
+    if (!ic) ic = (HICON)GetClassLongPtrW(w->hwnd, GCLP_HICON);
+    if (!ic) return false;
+    BITMAPINFO bi;
+    memset(&bi, 0, sizeof bi);
+    bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+    bi.bmiHeader.biWidth = px;
+    bi.bmiHeader.biHeight = -px;   /* top-down */
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    HDC dc = CreateCompatibleDC(NULL);
+    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!bmp) { DeleteDC(dc); return false; }
+    HGDIOBJ old = SelectObject(dc, bmp);
+    memset(bits, 0, (size_t)px * (size_t)px * 4);
+    DrawIconEx(dc, 0, 0, ic, px, px, 0, NULL, DI_NORMAL);
+    for (int i = 0; i < px * px; i++) {   /* BGRA -> RGBA */
+        unsigned char *p = (unsigned char *)bits + (size_t)i * 4;
+        unsigned char b = p[0]; p[0] = p[2]; p[2] = b;
+    }
+    memcpy(rgba, bits, (size_t)px * (size_t)px * 4);
+    SelectObject(dc, old);
+    DeleteObject(bmp);
+    DeleteDC(dc);
+    return true;
+}
+
 bool cui__plat_init(cui_app *app) {
     cui__win32_dpi_awareness();
     cui__win32 *w = calloc(1, sizeof *w);
@@ -1124,6 +1184,7 @@ bool cui__plat_init(cui_app *app) {
     pi.set_text_input_rect = cui__win32_text_input_rect;
     pi.window_frame = cui__app_window_frame;
     pi.window_button = cui__app_window_button;
+    pi.app_icon = cui__win32_app_icon;
     cui_set_platform(app->ui, &pi);
     app->backdrop.apply = cui__win32_set_backdrop;
     app->set_custom_title_bar = cui__win32_set_custom_title_bar;
@@ -1292,6 +1353,9 @@ static bool cui__win32_alpha_dib(cui_app *app, int width, int height) {
 }
 
 static void cui__win32_present_alpha(cui_app *app, const void *bgra, int width, int height, int stride) {
+#ifdef CUI_NO_BACKDROP
+    (void)app; (void)bgra; (void)width; (void)height; (void)stride;
+#else
     cui__win32 *w = cui__w(app);
     if (!cui__win32_alpha_dib(app, width, height)) return;
     memcpy(w->alpha_bits, bgra, (size_t)stride * (size_t)height);
@@ -1299,6 +1363,7 @@ static void cui__win32_present_alpha(cui_app *app, const void *bgra, int width, 
      * clear followed by a blend lets DWM pick up the blank frame in between. */
     BitBlt(w->hdc, 0, 0, width, height, w->alpha_dc, 0, 0, SRCCOPY);
     GdiFlush();   /* complete the copy before the next frame writes alpha_bits */
+#endif /* CUI_NO_BACKDROP */
 }
 
 static uint8_t *cui__win32_scratch(cui__win32 *w, size_t size) {
@@ -1311,6 +1376,9 @@ static uint8_t *cui__win32_scratch(cui__win32 *w, size_t size) {
 }
 
 static bool cui__win32_layered_geometry(cui__win32 *w, int *ox, int *oy, int *ww, int *wh) {
+#ifdef CUI_NO_BACKDROP
+    (void)w; (void)ox; (void)oy; (void)ww; (void)wh; return false;
+#else
     RECT wr;
     POINT client = { 0, 0 };
     if (!GetWindowRect(w->hwnd, &wr) || !ClientToScreen(w->hwnd, &client)) return false;
@@ -1319,6 +1387,7 @@ static bool cui__win32_layered_geometry(cui__win32 *w, int *ox, int *oy, int *ww
     *ww = wr.right - wr.left;
     *wh = wr.bottom - wr.top;
     return *ww > 0 && *wh > 0;
+#endif /* CUI_NO_BACKDROP */
 }
 
 /* Source-over a premultiplied pixel on a layered DIB pixel. */
@@ -1396,6 +1465,9 @@ static void cui__win32_layered_outline(cui_app *app, uint32_t *bits, int width, 
 /* A layered window has no painted non-client area or system shadow. The frame
  * is drawn edge-to-edge, with just a thin outline in the normal state. */
 static bool cui__win32_present_layered(cui_app *app, const void *bgra, int width, int height, int stride) {
+#ifdef CUI_NO_BACKDROP
+    (void)app; (void)bgra; (void)width; (void)height; (void)stride; return false;
+#else
     cui__win32 *w = cui__w(app);
     int ox, oy, ww, wh;
     if (IsIconic(w->hwnd) || !cui__win32_layered_geometry(w, &ox, &oy, &ww, &wh)) return false;
@@ -1428,6 +1500,7 @@ static bool cui__win32_present_layered(cui_app *app, const void *bgra, int width
     blend.SourceConstantAlpha = 255;
     blend.AlphaFormat = AC_SRC_ALPHA;
     return UpdateLayeredWindow(w->hwnd, NULL, NULL, &size, w->alpha_dc, &src, 0, &blend, ULW_ALPHA) != FALSE;
+#endif /* CUI_NO_BACKDROP */
 }
 
 void cui__plat_present(cui_app *app, const void *bgra, int width, int height, int stride) {

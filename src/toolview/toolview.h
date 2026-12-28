@@ -41,6 +41,8 @@ void toolview_page_tick(cui_ctx *ui, tv_page *p);
 
 /* 每帧绘制一次，宽高吃满页面区。 */
 void toolview_page_draw(cui_ctx *ui, tv_page *p);
+/* 只画文档标签条（供主标题栏嵌入调用）。 */
+void toolview_page_draw_tabs(cui_ctx *ui, tv_page *p);
 
 /* 主题切换（页面内均为 CUI 原生控件）。 */
 void toolview_page_set_light(tv_page *p, bool light);

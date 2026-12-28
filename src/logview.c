@@ -771,7 +771,7 @@ static void lv_status(cui_ctx *ui, lv_page *p) {
  * ==========================================================================*/
 
 /* 把标签数组喂给 cui_doc_tabs，并把它的"关闭 / 移动 / 新建"结果落回自己的数组。 */
-static void lv_tabs(cui_ctx *ui, lv_page *p) {
+void logview_page_draw_tabs(cui_ctx *ui, lv_page *p) {
     cui_doc_tab tabs[LV_MAX_TABS];
     memset(tabs, 0, sizeof tabs);
     for (int i = 0; i < p->count; i++) {
@@ -947,7 +947,7 @@ void logview_page_draw(cui_ctx *ui, lv_page *p) {
     lv_handle_drops(ui, p);
 
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL) {
-        lv_tabs(ui, p);
+        /* 标签条已并入主标题栏（logview_page_draw_tabs 由 main 调用） */
 
         /* 正文：本帧选中的标签。空标签画引导，有视图画日志。 */
         lv_tab *t = (p->selected >= 0 && p->selected < p->count) ? &p->tabs[p->selected] : NULL;

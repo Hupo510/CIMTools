@@ -126,7 +126,7 @@ if [ "$SYMBOLS" = "1" ]; then
 fi
 
 WARN="/W4 /wd4100 /wd4201 /wd4204 /wd4221 /wd4244 /wd4267 /wd4305 /wd4996"
-DEFS="/DWIN32 /D_WINDOWS /D_CRT_SECURE_NO_WARNINGS /DLIBMOSQUITTO_STATIC /DCUI_D3D12 /DCUI_WIN_TEXT /DCUI_WIN_TEXT_AUTO_CENTER=1 /DCUI_WIN_TEXT_GL_LCD=1 /DPCRE2_CODE_UNIT_WIDTH=8 /DPCRE2_STATIC /DHAVE_CONFIG_H /DCURL_STATICLIB"
+DEFS="/DWIN32 /D_WINDOWS /D_CRT_SECURE_NO_WARNINGS /DLIBMOSQUITTO_STATIC /DCUI_D3D12 /DCUI_NO_BACKDROP /DCUI_WIN_TEXT /DCUI_WIN_TEXT_AUTO_CENTER=1 /DCUI_WIN_TEXT_GL_LCD=1 /DPCRE2_CODE_UNIT_WIDTH=8 /DPCRE2_STATIC /DHAVE_CONFIG_H /DCURL_STATICLIB"
 LIBS="dwrite.lib user32.lib gdi32.lib opengl32.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib shell32.lib imm32.lib dwmapi.lib comdlg32.lib ole32.lib advapi32.lib setupapi.lib ws2_32.lib iphlpapi.lib userenv.lib psapi.lib dbghelp.lib bcrypt.lib crypt32.lib secur32.lib synchronization.lib"
 
 INCS="-I$(win mosquitto) -I$(win mosquitto/include) -I$(win mosquitto/lib) -I$(win mosquitto/libcommon) -I$(win mosquitto/ext) \

@@ -287,11 +287,13 @@ void uv_tabs_draw(cui_ctx *ui, uv_page *p) {
     p->active_slot = sel >= 0 ? p->tab_order[sel] : -1;
 }
 
-/* 上段整块：条带在上，正文在下。 */
+/* 对外：只画文档标签条（供主标题栏嵌入调用）。 */
+void uartview_page_draw_tabs(cui_ctx *ui, uv_page *p) { uv_tabs_draw(ui, p); }
+
+/* 上段整块：正文在下（标签条已并入主标题栏）。 */
 void uv_tabs_and_body(cui_ctx *ui, uv_page *p) {
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0,
                .bg = CUI_COLOR_SURFACE_MUTED) {
-        uv_tabs_draw(ui, p);
         cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .clip = true,
                 .bg = CUI_COLOR_SURFACE) {
             if (p->active_slot < 0) uv_draw_setup(ui, p);

@@ -293,7 +293,7 @@ static void hv_tab_title(const http_page *p, const hv_request *r, char *out, siz
     }
 }
 
-static void hv_draw_doc_tabs(cui_ctx *ui, http_page *p) {
+void httpview_page_draw_tabs(cui_ctx *ui, http_page *p) {
     hv_tab_sync(p);
     if (p->tab_count <= 0) {
         p->tab_order[0] = -1;
@@ -360,7 +360,7 @@ void httpview_page_draw(cui_ctx *ui, http_page *p) {
     hv_tab_sync(p);
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0,
                .bg = CUI_COLOR_SURFACE_MUTED) {
-        hv_draw_doc_tabs(ui, p);
+        /* 标签条已并入主标题栏（httpview_page_draw_tabs 由 main 调用） */
         cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .clip = true,
                 .bg = CUI_COLOR_SURFACE) {
             if (p->active_slot < 0 || p->active_slot >= HV_MAX_TABS ||

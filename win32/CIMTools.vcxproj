@@ -52,7 +52,7 @@
     <ClCompile>
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>WIN32;_WINDOWS;_DEBUG;_CRT_SECURE_NO_WARNINGS;CUI_D3D12;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;HAVE_CONFIG_H;CURL_STATICLIB;LIBMOSQUITTO_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;_DEBUG;_CRT_SECURE_NO_WARNINGS;CUI_D3D12;CUI_NO_BACKDROP;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;HAVE_CONFIG_H;CURL_STATICLIB;LIBMOSQUITTO_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <AdditionalIncludeDirectories>..\mosquitto;..\mosquitto\include;..\mosquitto\lib;..\mosquitto\libcommon;..\mosquitto\ext;..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\src;..\widget;..\pcre2\include;..\pcre2\src;..\jansson\include;..\jansson\src;..\lua\src;..\lua\ext;..\lua\resource;..\mbedtls\include;..\mbedtls\src;..\curl\include;..\curl\lib;..\curl\ext;..\libuv\include;..\libuv\src;..\libiconv\include;..\libiconv\lib;..\libiconv\libcharset\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
@@ -72,7 +72,7 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
-      <PreprocessorDefinitions>WIN32;_WINDOWS;NDEBUG;_CRT_SECURE_NO_WARNINGS;CUI_D3D12;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;HAVE_CONFIG_H;CURL_STATICLIB;LIBMOSQUITTO_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;NDEBUG;_CRT_SECURE_NO_WARNINGS;CUI_D3D12;CUI_NO_BACKDROP;CUI_WIN_TEXT;CUI_WIN_TEXT_AUTO_CENTER=1;CUI_WIN_TEXT_GL_LCD=1;PCRE2_CODE_UNIT_WIDTH=8;PCRE2_STATIC;HAVE_CONFIG_H;CURL_STATICLIB;LIBMOSQUITTO_STATIC;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
       <AdditionalIncludeDirectories>..\mosquitto;..\mosquitto\include;..\mosquitto\lib;..\mosquitto\libcommon;..\mosquitto\ext;..\cui\include;..\cui\src;..\cui\src\platform;..\serial;..\src;..\widget;..\pcre2\include;..\pcre2\src;..\jansson\include;..\jansson\src;..\lua\src;..\lua\ext;..\lua\resource;..\mbedtls\include;..\mbedtls\src;..\curl\include;..\curl\lib;..\curl\ext;..\libuv\include;..\libuv\src;..\libiconv\include;..\libiconv\lib;..\libiconv\libcharset\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <LanguageStandard>stdcpp17</LanguageStandard>
@@ -126,7 +126,6 @@
     <ClCompile Include="..\cui\src\cui_widgets.c" />
     <ClCompile Include="..\cui\src\platform\cui_app.c" />
     <ClCompile Include="..\cui\src\platform\cui_app_win32.c" />
-    <ClCompile Include="..\cui\src\platform\cui_win32_composition.c" />
     <ClCompile Include="..\cui\src\platform\cui_dialogs.c" />
     <ClCompile Include="..\cui\src\render\cui_render_gl.c" />
     <ClCompile Include="..\cui\src\render\cui_render_d3d12.c" />

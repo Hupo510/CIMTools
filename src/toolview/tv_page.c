@@ -157,7 +157,7 @@ void toolview_page_destroy(tv_page *p) {
 /* 标签条                                                                    */
 /* ------------------------------------------------------------------------ */
 
-static void tv_draw_doc_tabs(cui_ctx *ui, tv_page *p) {
+void toolview_page_draw_tabs(cui_ctx *ui, tv_page *p) {
     cui_doc_tab tabs[TV_TAB_MAX];
     char titles[TV_TAB_MAX][128];
     memset(tabs, 0, sizeof tabs);
@@ -247,7 +247,7 @@ void toolview_page_draw(cui_ctx *ui, tv_page *p) {
     if (!ui || !p) return;
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0,
                .bg = CUI_COLOR_SURFACE_MUTED) {
-        tv_draw_doc_tabs(ui, p);
+        /* 标签条已并入主标题栏（toolview_page_draw_tabs 由 main 调用） */
         cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .clip = true,
                 .bg = CUI_COLOR_SURFACE) {
             if (p->active_tool < 0 || p->active_tool >= TV_TOOL_COUNT ||

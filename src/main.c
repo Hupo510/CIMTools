@@ -198,8 +198,6 @@ typedef struct {
     int active_renderer;                /* 本进程实际使用的渲染器：0=OpenGL，1=Direct3D 12 */
     bool d3d_checked;                   /* 是否已探测过 D3D12 运行环境 */
     bool d3d_available;                 /* 最近一次探测结果 */
-    char tb_query[64];                  /* 标题栏搜索框：快速定位工具/页面 */
-    int bd_index;                       /* 标题栏背景材料循环下标 */
 } app_state;
 
 /* ============================================================================
@@ -352,7 +350,7 @@ static void draw_settings_menu(app_state *s, cui_ctx *ui) {
     /* pad 6 与 cui_menu 一致：默认的 16 是给"内容型"气泡的，菜单用会把行缩得
      * 又窄又散。宽度按内容自适应（不写 width），min_width 只保证不窄到贴字；
      * 以后加更长的项，面板自己会长。 */
-    cui_popover(ui, SETTINGS_MENU, .placement = CUI_PLACE_RIGHT, .pad = 6, .menu = true, .min_width = 200) {
+    cui_popover(ui, SETTINGS_MENU, .placement = CUI_PLACE_BOTTOM, .pad = 6, .menu = true, .min_width = 200) {
         cui_menu_submenu(ui, "主题") { draw_theme_submenu(s, ui); }
         cui_menu_submenu(ui, "渲染器") { draw_renderer_submenu(s, ui); }
         cui_menu_separator(ui);
@@ -371,59 +369,44 @@ static void draw_settings_menu(app_state *s, cui_ctx *ui) {
 }
 
 /* 标题栏搜索浮层 id */
-#define TB_FIND "main/tb_find"
-
-/* 大小写不敏感的子串匹配（搜索框定位工具用） */
-static bool ci_contains(const char *hay, const char *needle) {
-    if (!hay || !needle || !needle[0]) return false;
-    for (const char *h = hay; *h; h++) {
-        const char *a = h, *b = needle;
-        while (*a && *b && (*a == *b || (*a >= 'A' && *a <= 'Z' && *a + 32 == *b) || (*b >= 'A' && *b <= 'Z' && *b + 32 == *a))) { a++; b++; }
-        if (!*b) return true;
+/* 导航栏横排嵌入标题栏左侧：条目=图标+短名按钮（选中中性填充），设置=齿轮动作按钮。
+ * 设置菜单紧跟齿轮调用（浮层锚在最后一个组件上）。 */
+static void draw_nav_in_bar(app_state *s, cui_ctx *ui) {
+    for (int i = 0; i < NAV_COUNT; i++) {
+        if (k_nav[i].kind == CUI_SIDENAV_ACTION) {
+            if (cui_icon_button(ui, k_nav[i].icon, .size = CUI_SIZE_SM, .tooltip = k_nav[i].label))
+                cui_popover_toggle(ui, SETTINGS_MENU);
+            draw_settings_menu(s, ui);
+        } else {
+            if (cui_button(ui, k_nav[i].compact_label, .icon = k_nav[i].icon, .size = CUI_SIZE_SM,
+                           .variant = (s->page == i ? CUI_BUTTON_SECONDARY : CUI_BUTTON_GHOST),
+                           .tooltip = k_nav[i].label))
+                s->page = i;
+        }
     }
-    return false;
 }
 
-/* 自绘标题栏：图标+标题+搜索（快速定位工具）+ 主题切换 + 背景材料循环。
- * 主题/背景按钮靠右，紧邻平台提供的系统窗口按钮（最小化/最大化/关闭）。
- * D3D12 下上游保持不透明、不支持 backdrop：隐藏循环按钮并给出提醒。 */
+/* 当前页的文档标签条（嵌入标题栏，页面本体不再画它） */
+static void draw_page_tabs(app_state *s, cui_ctx *ui, int page) {
+    switch (page) {
+    case PAGE_LOGVIEW: logview_page_draw_tabs(ui, s->logview); break;
+    case PAGE_TERM: term_page_draw_tabs(ui, s->term); break;
+    case PAGE_HTTP: httpview_page_draw_tabs(ui, s->http); break;
+    case PAGE_MQTT: mqttview_page_draw_tabs(ui, s->mqtt); break;
+    case PAGE_TOOLS: toolview_page_draw_tabs(ui, s->tools); break;
+    default: uartview_page_draw_tabs(ui, s->uartview); break;
+    }
+}
+
+/* 自绘标题栏：左=整个导航栏+当前页文档标签条；右=主题切换+系统窗口按钮。
+ * 无程序图标/标题文本/搜索框；backdrop 已屏蔽（CUI_NO_BACKDROP）。 */
 static void draw_title_bar(app_state *s, cui_ctx *ui) {
-    cui_title_bar(ui, "main/tb", .icon = CUI_CODICON_PLUG, .title = "CIMTools") {
-        cui_search(ui, "main/tb_search", s->tb_query, sizeof s->tb_query,
-                   .size = CUI_SIZE_SM, .width = CUI_PX(220), .placeholder = "定位工具…");
-        /* 搜索浮层：锚在搜索框上；有输入才开，清空或选中即关 */
-        if (s->tb_query[0] && !cui_popover_is_open(ui, TB_FIND)) cui_popover_open(ui, TB_FIND);
-        if (!s->tb_query[0] && cui_popover_is_open(ui, TB_FIND)) cui_popover_close(ui, TB_FIND);
-        cui_popover(ui, TB_FIND, .placement = CUI_PLACE_BOTTOM, .pad = 6, .menu = true, .min_width = 240) {
-            int shown = 0;
-            for (int i = 0; i < PAGE_COUNT; i++) {
-                if (!ci_contains(k_nav[i].label, s->tb_query) && !ci_contains(k_nav[i].compact_label, s->tb_query)) continue;
-                shown++;
-                if (cui_menu_item(ui, k_nav[i].label, .icon = k_nav[i].icon)) {
-                    s->page = i;
-                    s->tb_query[0] = 0;
-                    cui_popover_close(ui, TB_FIND);
-                }
-            }
-            if (!shown) cui_menu_item(ui, "无匹配工具", .disabled = true);
-        }
-        cui_spacer(ui);
+    cui_title_bar(ui, "main/tb") {
+        draw_nav_in_bar(s, ui);
+        cui_separator(ui);
+        draw_page_tabs(s, ui, s->page);
         if (cui_icon_button(ui, s->light ? CUI_ICON_MOON : CUI_ICON_SUN, .size = CUI_SIZE_SM, .tooltip = "切换深色/浅色"))
             want_light(s, !s->light);
-        if (s->active_renderer == 1) {
-            /* D3D12：不支持 backdrop，隐藏循环按钮并提醒 */
-            cui_text(ui, "D3D12 不支持背景材料", .size = 11.5f, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
-        } else {
-            static const cui_window_backdrop seq[] = {
-                CUI_BACKDROP_WINDOW, CUI_BACKDROP_SIDEBAR, CUI_BACKDROP_POPOVER,
-                CUI_BACKDROP_BLUR, CUI_BACKDROP_TRANSLUCENT, CUI_BACKDROP_NONE,
-            };
-            if (cui_icon_button(ui, CUI_ICON_LAYERS, .size = CUI_SIZE_SM, .tooltip = "循环背景材料")) {
-                s->bd_index = (s->bd_index + 1) % 6;
-                cui_app_set_backdrop_opacity(NULL, 180);
-                cui_app_set_backdrop(NULL, seq[s->bd_index]);
-            }
-        }
     }
 }
 
@@ -523,26 +506,13 @@ static void draw(app_state *s, cui_ctx *ui) {
      * 说了算，只有走到这里才知道最终意图。setter 在值没变时什么都不做。 */
     cim_config_set_light(s->light);
 
-    /* ---- ② 外壳：自绘标题栏 + 左导航（+ 设置菜单）+ 右页面 ---- */
+    /* ---- ② 外壳：自绘标题栏（内嵌导航+当前页标签条）+ 页面区 ---- */
+    if (s->page < 0 || s->page >= PAGE_COUNT) s->page = PAGE_UARTVIEW;
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
         draw_title_bar(s, ui);
-        cui_row(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
-        int nav_act = -1;
-        /* 侧边栏：宽度由它自己管（拖右缘或双击在折叠/展开之间切换）。
-         * selected 双向：用户点击后这里会拿到新的下标。 */
-        if (s->page < 0 || s->page >= PAGE_COUNT) s->page = PAGE_UARTVIEW;
-        cui_sidenav(ui, k_nav, NAV_COUNT,
-                    .id = "main/nav", .mode = &s->nav_mode, .selected = &s->page,
-                    .activated = &nav_act);
-
-        /* 设置被点亮：菜单开/关一次。紧跟侧栏调用是硬要求，见文件头第四节。 */
-        if (nav_act == NAV_SETTINGS) cui_popover_toggle(ui, SETTINGS_MENU);
-        draw_settings_menu(s, ui);
-
-        /* 页面区：撑满剩余宽度与全部高度 */
+        /* 页面区：撑满全部宽度与剩余高度（导航与标签条都在标题栏里） */
         cui_column(ui, .width = CUI_FILL, .height = CUI_FILL) {
             draw_page(s, ui, s->page);
-        }
         }
     }
 
@@ -672,9 +642,6 @@ int main(void) {
     if (s.active_renderer == 1) {
         s.d3d_checked = true;
         s.d3d_available = true;
-    } else {
-        /* 非 D3D12：默认不透明（NONE），标题栏图层按钮可循环到 Mica/Acrylic/blur 等 */
-        s.bd_index = 5;   /* seq[5] = CUI_BACKDROP_NONE */
     }
     if (desc.renderer == CUI_RENDERER_GPU && !s.active_renderer) {
         /* 配置要 D3D12 但当前环境起不来：本次回退 OpenGL，并把配置改回与实际一致 */

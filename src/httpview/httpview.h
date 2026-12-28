@@ -46,6 +46,8 @@ void httpview_page_tick(cui_ctx *ui, http_page *p);
 
 /* 每帧绘制一次，宽高吃满页面区。 */
 void httpview_page_draw(cui_ctx *ui, http_page *p);
+/* 只画文档标签条（供主标题栏嵌入调用）。 */
+void httpview_page_draw_tabs(cui_ctx *ui, http_page *p);
 
 /* 主题切换：页面内全是 CUI 原生控件，主题经 cui_set_theme 统一生效；保留入口
  * 供宿主与其它页面同一套调用。 */
