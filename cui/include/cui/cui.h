@@ -869,6 +869,7 @@ typedef struct cui_tabs_opts {
     float pad;                 /* 每个页签的左右内边距（点）；0 用默认值 */
     float gap;                 /* 页签之间的间距（点）；0 用默认值 4 */
     bool no_rule;              /* 下划线页签不画底部那条 1 点分割线 */
+    const char *const *badges; /* 可选：每个标签后的文本徽标（NULL 或空串省略） */
 } cui_tabs_opts;
 CUI_API bool cui_tabs_ex(cui_ctx *ui, const char *id, const char *const *items, int count, int *index, const cui_tabs_opts *opts);
 

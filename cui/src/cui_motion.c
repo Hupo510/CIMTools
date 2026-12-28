@@ -740,7 +740,7 @@ static void cui__paint_tab_bar(cui_ctx *ui, cui_node *n, void *data) {
     cui__tb_paint *p = data;
     if (p->w <= 0) return;
     cui_rect r = n->rect;
-    cui_draw_rect(ui, (cui_rect){ p->x, r.y + 6, p->w, r.h - 12 }, CUI_CORNERS((r.h - 12) * 0.5f), p->c);
+    cui_draw_rect(ui, (cui_rect){ r.x + p->x, r.y + 6, p->w, r.h - 12 }, CUI_CORNERS((r.h - 12) * 0.5f), p->c);
 }
 
 /** Move one tab per arrow press, keeping the move tied to the original focus. */
@@ -822,10 +822,11 @@ bool cui_tab_bar_ex(cui_ctx *ui, const char *id_str, const cui_tab_bar_item *ite
         cui__close(ui);
         cui__focus_ring(ui, it, r.focus_visible ? 1.0f : 0.0f);
         if (on) {
-            cui_rect ir = cui__prev_rect(ui, iid);
+            cui_rect ir = cui__prev_rect(ui, iid), br = cui__prev_rect(ui, id);
             if (ir.w > 0) {
-                if (!st->init) { st->x.x = ir.x; st->w.x = ir.w; st->init = true; }
-                cui__spring(ui, &st->x, ir.x, CUI_SPRING_SMOOTH);
+                float x = ir.x - br.x;   /* 相对条左缘：条移动（拖对话框）时胶囊跟着走 */
+                if (!st->init) { st->x.x = x; st->w.x = ir.w; st->init = true; }
+                cui__spring(ui, &st->x, x, CUI_SPRING_SMOOTH);
                 cui__spring(ui, &st->w, ir.w, CUI_SPRING_SMOOTH);
                 p->x = st->x.x; p->w = st->w.x;
             }
