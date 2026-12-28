@@ -251,6 +251,9 @@ CUI_API void cui_app_set_sw_threads(cui_app *app, int threads);
 /* 本地定制：某渲染器是否可用（GPU 会试创建探针）；当前实际渲染器。 */
 CUI_API bool cui_app_renderer_available(cui_app *app, cui_renderer_kind kind);
 CUI_API cui_renderer_kind cui_app_renderer(cui_app *app);
+/* 窗口置顶开关（HWND_TOPMOST / HWND_NOTOPMOST）。 */
+CUI_API void cui_app_set_topmost(cui_app *app, bool on);
+CUI_API bool cui_app_topmost(cui_app *app);
 /* HWND, NSWindow*, X11 Window (cast to uintptr_t), Wayland wl_surface*, SDL_Window* or GLFWwindow*. */
 CUI_API void *cui_app_native_window(cui_app *app);
 /* The connection that window belongs to, for X11 and Wayland calls of your own: the Display * of

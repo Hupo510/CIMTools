@@ -1547,16 +1547,20 @@ cui_doc_tabs_result cui_doc_tabs_ex(cui_ctx *ui, const char *id_str, const cui_d
     /* build */
     bool plus = o->new_tab;
     float side = plus ? (o->new_tab_width > 0 ? o->new_tab_width : 24.0f) : 0;
+    /* 嵌入标题栏时：宽度按内容（右侧留空供拖动窗口），高度撑满标题栏，
+     * 使条带底边与标题栏底边重合——由 doc_tabs 接管其所占区域的底部直线（不再双线）。 */
+    bool in_bar = ui->building.title_bar != NULL;
     cui_box sb;
     memset(&sb, 0, sizeof sb);
-    sb.width = CUI_FILL;
+    sb.width = in_bar ? CUI_FIT : CUI_FILL;
+    if (in_bar) sb.height = CUI_FILL;
     /* + 在滚动区之外：锚在一个横跨整条带的普通行上，让滚动区填满它 */
     if (plus) {
         cui_box wb;
         memset(&wb, 0, sizeof wb);
         wb.dir = CUI_ROW;
-        wb.width = CUI_FILL;
-        wb.height = CUI_PX(CUI__DTAB_H);
+        wb.width = in_bar ? CUI_FIT : CUI_FILL;
+        wb.height = in_bar ? CUI_FILL : CUI_PX(CUI__DTAB_H);
         wb.gap = 0;
         wb.align = CUI_ALIGN_END;
         cui_box_begin(ui, &wb);
@@ -1566,6 +1570,7 @@ cui_doc_tabs_result cui_doc_tabs_ex(cui_ctx *ui, const char *id_str, const cui_d
     cui_node *cn = &ui->nodes[col];
     cn->flags &= ~(uint32_t)CUI_NF_SCROLL_Y;
     cn->self_align = CUI_ALIGN_STRETCH;
+    if (in_bar) cn->justify = CUI_JUSTIFY_CENTER;   /* 标签在撑满的高度里垂直居中 */
     cui__bar_edge(ui, col, false);
     ss->fade = cui__backdrop(ui);   /* the strip has no fill of its own: fade into what it sits on */
     int row = cui__node_new(ui, f.id ^ 0x5707u);

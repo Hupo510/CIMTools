@@ -198,6 +198,7 @@ typedef struct {
     int active_renderer;                /* 本进程实际使用的渲染器：0=OpenGL，1=Direct3D 12 */
     bool d3d_checked;                   /* 是否已探测过 D3D12 运行环境 */
     bool d3d_available;                 /* 最近一次探测结果 */
+    bool topmost;                       /* 窗口置顶意图（标题栏图钉按钮） */
 } app_state;
 
 /* ============================================================================
@@ -386,6 +387,15 @@ static void draw_page_tabs(app_state *s, cui_ctx *ui, int page) {
 static void draw_title_bar(app_state *s, cui_ctx *ui) {
     cui_title_bar(ui, "main/tb") {
         draw_page_tabs(s, ui, s->page);
+        /* 标签条右侧留空（≥一个系统按钮宽）作拖动窗口区 */
+        cui_spacer(ui);
+        if (cui_icon_button(ui, s->topmost ? CUI_CODICON_PINNED : CUI_CODICON_PIN,
+                            .size = CUI_SIZE_SM,
+                            .variant = (s->topmost ? CUI_BUTTON_SECONDARY : CUI_BUTTON_DEFAULT),
+                            .tooltip = s->topmost ? "取消窗口置顶" : "窗口置顶")) {
+            s->topmost = !s->topmost;
+            cui_app_set_topmost(NULL, s->topmost);
+        }
         if (cui_icon_button(ui, s->light ? CUI_ICON_MOON : CUI_ICON_SUN, .size = CUI_SIZE_SM, .tooltip = "切换深色/浅色"))
             want_light(s, !s->light);
     }

@@ -1083,6 +1083,14 @@ static bool cui__win32_app_icon(void *user, int px, unsigned char *rgba) {
     return true;
 }
 
+/* 本地定制：窗口置顶开关。 */
+static void cui__win32_set_topmost(cui_app *app, bool on) {
+    cui__win32 *w = cui__w(app);
+    if (!w || !w->hwnd) return;
+    SetWindowPos(w->hwnd, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
 bool cui__plat_init(cui_app *app) {
     cui__win32_dpi_awareness();
     cui__win32 *w = calloc(1, sizeof *w);
@@ -1188,6 +1196,7 @@ bool cui__plat_init(cui_app *app) {
     cui_set_platform(app->ui, &pi);
     app->backdrop.apply = cui__win32_set_backdrop;
     app->set_custom_title_bar = cui__win32_set_custom_title_bar;
+    app->set_topmost = cui__win32_set_topmost;
     app->sw_surface = cui__win32_sw_surface;
     return true;
 }

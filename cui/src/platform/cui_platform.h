@@ -56,6 +56,8 @@ struct cui_app {
     void *plat;                /* backend state */
     bool title_bar;            /* the app draws the caption instead of the system */
     bool (*set_custom_title_bar)(cui_app *app, bool custom);   /* optional window-thread frame change */
+    bool topmost;              /* 本地定制：窗口置顶 */
+    void (*set_topmost)(cui_app *app, bool on);   /* optional backend topmost switch */
     void *(*sw_surface)(cui_app *app, int width, int height, int *stride);   /* optional zero-copy software surface */
     char *clipboard;           /* last clipboard string handed to CUI */
     const char *screenshot_path;  /* CUI_SCREENSHOT: save a PNG and quit */
