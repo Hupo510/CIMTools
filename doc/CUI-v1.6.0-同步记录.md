@@ -156,8 +156,9 @@ Wayland、SDL3、Android、iOS、macOS 平台代码；web/docs/CI/工具链；me
 | candlestick 焦点环 | A | ✅已同步 | 见git | cui_viz.c 覆盖v1.6(本地未定制) |
 | table reveal/group/desc | A | 待同步 | | |
 | tabs badges | A | 待同步 | | |
-| image load_memory | A | 待同步 | | |
-| day_first | A | 待同步 | | |
+| image load_memory | A | ✅已同步 | 见git | 双分支+头声明；构建0错误 |
+| day_first | A | ⏸暂缓 | | 需改全部日期调用点，面广，单独批次 |
+| charts 窄范围/donut/spark/pm | A | ✅已同步 | 见git | least_span+nice_range；line_plot 102断言回归全过 |
 | SW Scroll-Blit/池 | B | 待同步 | | 保留 WIN_TEXT |
 | win32 DIB | B | 待同步 | | |
 | text 测量缓存 | B | 待同步 | | 适配 DW |

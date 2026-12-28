@@ -2,6 +2,7 @@
  * 同时接受 BMP、GIF 与 TGA（多约 7 KB），或定义 CUI_NO_STB_IMAGE 完全去掉图像解
  * 码。 */
 #include "cui_internal.h"
+#include <limits.h>
 
 #ifndef CUI_NO_STB_IMAGE
 #define STBI_ONLY_PNG
@@ -61,12 +62,29 @@ cui_texture cui_image_load(cui_ctx *ui, const char *path, int *w, int *h) {
     if (h) *h = ih;
     return t;
 }
+
+/** 从应用持有的编码文件字节加载图像（v1.6 同步 de61fb2）。 */
+cui_texture cui_image_load_memory(cui_ctx *ui, const void *data, size_t size, int *w, int *h) {
+    if (!data || size == 0 || size > INT_MAX) return 0;
+    int iw = 0, ih = 0, comp = 0;
+    unsigned char *px = stbi_load_from_memory(data, (int)size, &iw, &ih, &comp, 4);
+    if (!px) return 0;
+    cui_texture t = cui_image_create(ui, iw, ih, px);
+    stbi_image_free(px);
+    if (w) *w = iw;
+    if (h) *h = ih;
+    return t;
+}
 #else
 unsigned char *cui__png_decode(const unsigned char *data, int len, int *w, int *h) { (void)data; (void)len; (void)w; (void)h; return NULL; }
 void cui__png_free(unsigned char *px) { (void)px; }
 /** 在不含内置解码器的构建中报告加载不可用。 */
 cui_texture cui_image_load(cui_ctx *ui, const char *path, int *w, int *h) {
     (void)ui; (void)path; (void)w; (void)h;
+    return 0;
+}
+cui_texture cui_image_load_memory(cui_ctx *ui, const void *data, size_t size, int *w, int *h) {
+    (void)ui; (void)data; (void)size; (void)w; (void)h;
     return 0;
 }
 #endif

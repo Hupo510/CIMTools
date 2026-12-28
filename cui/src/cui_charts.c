@@ -1,12 +1,20 @@
 /* 图表：折线与面积图、柱状图（分组或堆叠）、环图、迷你折线与仪表盘。图表入场时
  * 播放一次动画，悬停时显示十字准线与提示框，并使用主题的数据系列配色。 */
 #include "cui_internal.h"
+#include <float.h>
 
 
 typedef struct { cui_spring intro; cui_spring hx; float hover_t; int hover; bool init; float plot_x, plot_w; } cui__chart_state;
 
+/* v1.6 同步 7a78a1d：量级过大时 float 间距不足以让每步前进，范围需拓宽到可分辨。 */
+float cui__least_span(float a, float b, float steps) {
+    return CUI_MAX(fabsf(a), fabsf(b)) * FLT_EPSILON * 16 * steps;
+}
+
 void cui__nice_range(float lo, float hi, int target_ticks, float *out_lo, float *out_hi, float *out_step) {
-    if (hi <= lo) { hi = lo + 1; }
+    float least = cui__least_span(lo, hi, (float)target_ticks);
+    if (hi <= lo) hi = lo + CUI_MAX(1.0f, least);
+    else if (hi - lo < least) hi = lo + least;
     float range = hi - lo;
     float rough = range / (float)target_ticks;
     float mag = powf(10.0f, floorf(log10f(rough)));
@@ -667,7 +675,8 @@ void cui_donut_chart_ex(cui_ctx *ui, const char *id_str, const float *values, co
     for (int k = 0; k < count; k++) p->values[k] = values[k] > 0 ? values[k] : 0;
     p->count = count; p->intro = st->intro.x; p->total = total;
     p->format = o->format ? cui__frame_strdup(ui, o->format, -1) : NULL;
-    p->hover = st->hover_t > 0.01f ? st->hover : -1;
+    /* v1.6：列表已不含该段时不再显示淡出残段 */
+    p->hover = st->hover_t > 0.01f && st->hover < count ? st->hover : -1;
     p->hover_t = st->hover_t;
     p->labels = NULL;
     if (labels) {
@@ -726,7 +735,7 @@ static void cui__paint_spark(cui_ctx *ui, cui_node *n, void *data) {
     if (p->count < 2) return;
     float lo = 1e30f, hi = -1e30f;
     for (int i = 0; i < p->count; i++) { lo = CUI_MIN(lo, p->values[i]); hi = CUI_MAX(hi, p->values[i]); }
-    if (hi <= lo) hi = lo + 1;
+    if (hi <= lo) hi = lo + CUI_MAX(1.0f, cui__least_span(lo, lo, 1));
     cui_vec2 *pts = cui__frame_alloc(ui, sizeof(cui_vec2) * (size_t)p->count);
     for (int i = 0; i < p->count; i++) {
         pts[i].x = r.x + 2 + (r.w - 4) * (float)i / (float)(p->count - 1);
@@ -850,8 +859,9 @@ static void cui__pm_input(cui_ctx *ui, cui__pm_frame *f) {
         if (cui_key_pressed(ui, CUI_KEY_HOME)) st->key = 0;
         if (cui_key_pressed(ui, CUI_KEY_END)) st->key = f->count - 1;
         if (cui_key_pressed(ui, CUI_KEY_ESCAPE)) st->key = -1;
-        st->key = CUI_MIN(st->key, f->count - 1);
     }
+    /* v1.6：应用列表可能比已选部分更短，夹取移到分支外（空列表/弹层持键时也生效） */
+    st->key = CUI_MIN(st->key, f->count - 1);
     f->shown = hover >= 0 ? hover : st->key;
     cui__tween(ui, &st->dim, f->shown >= 0 ? 1.0f : 0.0f, CUI__T_HOVER);
     if (f->shown >= 0) st->shown = f->shown;
