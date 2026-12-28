@@ -160,7 +160,7 @@ Wayland、SDL3、Android、iOS、macOS 平台代码；web/docs/CI/工具链；me
 | day_first | A | ✅已同步(单独批) | 见git | 结构+3helper+10调用点(devtools/devviews/files/month/overlay/pickers/planning;viz批1已含;flame本地无时钟尺不适用)；dayfirst_test 3项全过；补cui__least_span声明消C4013 |
 | charts 窄范围/donut/spark/pm | A | ✅已同步 | 见git | least_span+nice_range；line_plot 102断言回归全过 |
 | SW Scroll-Blit/池 | B | ✅池/prim/damage已同步;Scroll-Blit待layout | 见git | 反向合并:以1.6 sw为基线重挂CUI_WIN_TEXT/lcd_blend钩子;补additive核心支持(cui_scroll_blit/draw_data/draw_list/reset/core赋值)。**Scroll-Blit发射需layout移植,当前count=0休眠**。软件渲染截图+102断言(software)全过,DirectWrite中文正常 |
-| win32 DIB | B | ⏸待专项合并 | | 呈现路径与本地D3D12/GL定制交叉 |
+| win32 DIB | B | ✅已同步 | 见git | 持久DIB section零拷贝(sw_surface钩子)+局部BitBlt(present_part)；app.c渲染改零拷贝target；保留SetDIBitsToDevice回退；shutdown释放DIB。软件渲染滚动截图正常+102断言(software)全过 |
 | text 测量缓存 | B | ⏸待专项合并 | | 适配DirectWrite路径 |
 | focus_id/栈保护 | B | 待同步 | | core定制1504行 |
 | overlay 焦点/toast | B | 待同步 | | 保留本地toast |

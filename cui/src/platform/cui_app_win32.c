@@ -55,6 +55,13 @@ typedef struct {
     bool swap_fast, vsync;     /* 该动画期间交换间隔为 0；之后按应用要求恢复垂直同步 */
     PFN_wglSwapIntervalEXT set_swap_interval;
     BITMAPINFO bmi;
+    /* 持久 DIB section（零拷贝软件表面 + 局部 BitBlt）：软件渲染器直接画进 alpha_bits，
+     * 呈现时 BitBlt 到窗口 DC，避免每帧 SetDIBitsToDevice 的全量拷贝。 */
+    HDC alpha_dc;
+    HBITMAP alpha_bmp;
+    HGDIOBJ alpha_oldbmp;
+    uint8_t *alpha_bits;
+    int alpha_width, alpha_height;
     HANDLE timer;          /* 定时等待：在 Windows 支持的地方使用高精度计时（10 1803 及更高版本） */
 } cui__win32;
 
@@ -63,6 +70,10 @@ static PFN_GetDpiForWindow cui__GetDpiForWindow;
 static PFN_AdjustWindowRectExForDpi cui__AdjustWindowRectExForDpi;
 
 static cui__win32 *cui__w(cui_app *app) { return app->plat; }
+
+static bool cui__win32_alpha_dib(cui_app *app, int width, int height);
+static void cui__win32_alpha_free(cui__win32 *w);
+static void *cui__win32_sw_surface(cui_app *app, int width, int height, int *stride);
 
 double cui__plat_now(void) {
     static LARGE_INTEGER freq;
@@ -556,6 +567,7 @@ bool cui__plat_init(cui_app *app) {
     pi.set_cursor = cui__win32_set_cursor;
     pi.set_text_input_rect = cui__win32_text_input_rect;
     cui_set_platform(app->ui, &pi);
+    app->sw_surface = cui__win32_sw_surface;
     return true;
 }
 
@@ -570,6 +582,7 @@ void cui__plat_shutdown(cui_app *app) {
     cui__win32 *w = cui__w(app);
     if (!w) return;
     if (w->glrc) { wglMakeCurrent(NULL, NULL); wglDeleteContext(w->glrc); }
+    cui__win32_alpha_free(w);
     if (w->hdc) ReleaseDC(w->hwnd, w->hdc);
     if (w->timer) CloseHandle(w->timer);
     SetWindowLongPtrW(w->hwnd, GWLP_USERDATA, 0);   /* 不再有发往应用的消息 */
@@ -631,8 +644,67 @@ void cui__plat_gl_swap(cui_app *app) {
     SwapBuffers(w->hdc);
 }
 
+/* 创建/复用与窗口同尺寸的自上而下 32bpp DIB section。尺寸不变时直接复用。 */
+static bool cui__win32_alpha_dib(cui_app *app, int width, int height) {
+    cui__win32 *w = cui__w(app);
+    if (!w || !w->hdc || width <= 0 || height <= 0) return false;
+    if (w->alpha_dc && w->alpha_width == width && w->alpha_height == height) return true;
+    if (w->alpha_dc) {
+        if (w->alpha_oldbmp) SelectObject(w->alpha_dc, w->alpha_oldbmp);
+        DeleteDC(w->alpha_dc); w->alpha_dc = NULL; w->alpha_oldbmp = NULL;
+    }
+    if (w->alpha_bmp) { DeleteObject(w->alpha_bmp); w->alpha_bmp = NULL; }
+    w->alpha_bits = NULL; w->alpha_width = w->alpha_height = 0;
+    BITMAPINFO bmi;
+    memset(&bmi, 0, sizeof bmi);
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = width;
+    bmi.bmiHeader.biHeight = -height;   /* 自上而下 */
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    void *bits = NULL;
+    HBITMAP bmp = CreateDIBSection(w->hdc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+    if (!bmp || !bits) { if (bmp) DeleteObject(bmp); return false; }
+    HDC dc = CreateCompatibleDC(w->hdc);
+    if (!dc) { DeleteObject(bmp); return false; }
+    w->alpha_oldbmp = SelectObject(dc, bmp);
+    w->alpha_dc = dc; w->alpha_bmp = bmp; w->alpha_bits = (uint8_t *)bits;
+    w->alpha_width = width; w->alpha_height = height;
+    return true;
+}
+
+static void cui__win32_alpha_free(cui__win32 *w) {
+    if (w->alpha_dc) {
+        if (w->alpha_oldbmp) SelectObject(w->alpha_dc, w->alpha_oldbmp);
+        DeleteDC(w->alpha_dc); w->alpha_dc = NULL; w->alpha_oldbmp = NULL;
+    }
+    if (w->alpha_bmp) { DeleteObject(w->alpha_bmp); w->alpha_bmp = NULL; }
+    w->alpha_bits = NULL; w->alpha_width = w->alpha_height = 0;
+}
+
+/* 零拷贝软件表面：仅在不透明软件渲染（无 GL/GPU）时交出 DIB，让渲染器直接画进去。 */
+static void *cui__win32_sw_surface(cui_app *app, int width, int height, int *stride) {
+    cui__win32 *w = cui__w(app);
+    if (!w || !app->software || app->gl || app->gpu || width <= 0 || height <= 0) return NULL;
+    if (!cui__win32_alpha_dib(app, width, height)) return NULL;
+    if (stride) *stride = width * 4;
+    return w->alpha_bits;
+}
+
 void cui__plat_present(cui_app *app, const void *bgra, int width, int height, int stride) {
     cui__win32 *w = cui__w(app);
+    if (cui__win32_alpha_dib(app, width, height)) {
+        if (bgra != w->alpha_bits) {
+            const uint8_t *src = (const uint8_t *)bgra;
+            uint8_t *dst = w->alpha_bits;
+            for (int y = 0; y < height; y++)
+                memcpy(dst + (size_t)y * (size_t)width * 4, src + (size_t)y * (size_t)stride, (size_t)width * 4);
+        }
+        BitBlt(w->hdc, 0, 0, width, height, w->alpha_dc, 0, 0, SRCCOPY);
+        GdiFlush();   /* GDI 可能批处理拷贝；下一帧会直接写 alpha_bits */
+        return;
+    }
     BITMAPINFO *bmi = &w->bmi;
     memset(bmi, 0, sizeof *bmi);
     bmi->bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -705,9 +777,28 @@ void cui__plat_wait(cui_app *app, double timeout) {
     }
 }
 
-bool cui__plat_present_part(cui_app *app, const void *bgra, int w, int h, int stride, int x, int y, int pw, int ph) {
-    (void)app; (void)bgra; (void)w; (void)h; (void)stride; (void)x; (void)y; (void)pw; (void)ph;
-    return false;   /* 每次显示整个缓冲区 */
+bool cui__plat_present_part(cui_app *app, const void *bgra, int width, int height, int stride, int x, int y, int pw, int ph) {
+    cui__win32 *w = cui__w(app);
+    if (!w) return false;
+    if (x < 0) { pw += x; x = 0; }
+    if (y < 0) { ph += y; y = 0; }
+    if (x + pw > width) pw = width - x;
+    if (y + ph > height) ph = height - y;
+    if (pw <= 0 || ph <= 0) return true;
+    if (!w->alpha_dc || !w->alpha_bits || w->alpha_width != width || w->alpha_height != height) return false;
+    if (bgra != w->alpha_bits) {
+        const uint8_t *src = (const uint8_t *)bgra;
+        uint8_t *dst = w->alpha_bits;
+        size_t row_bytes = (size_t)pw * 4;
+        size_t dst_stride = (size_t)width * 4;
+        for (int r = 0; r < ph; r++) {
+            size_t sy = (size_t)(y + r);
+            memcpy(dst + sy * dst_stride + (size_t)x * 4, src + sy * (size_t)stride + (size_t)x * 4, row_bytes);
+        }
+    }
+    BitBlt(w->hdc, x, y, pw, ph, w->alpha_dc, x, y, SRCCOPY);
+    GdiFlush();   /* 同 cui__plat_present：下一帧直接写 alpha_bits */
+    return true;
 }
 
 double cui__plat_refresh_hz(cui_app *app) {

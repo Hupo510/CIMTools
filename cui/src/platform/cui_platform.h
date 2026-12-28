@@ -39,6 +39,9 @@ struct cui_app {
     void *frame_user;
     bool in_live_resize;
     void *plat;                /* 后端状态 */
+    /* 可选零拷贝软件渲染表面：后端返回可直接写入的 BGRA 缓冲（如 win32 DIB section），
+     * 软件渲染器直接画进去，呈现时只需 BitBlt，省一次 malloc+memcpy。不支持时为 NULL。 */
+    void *(*sw_surface)(cui_app *app, int width, int height, int *stride);
     char *clipboard;           /* 最后交给 CUI 的剪贴板字符串 */
     const char *screenshot_path;  /* CUI_SCREENSHOT：保存 PNG 并退出 */
     int screenshot_frames;
