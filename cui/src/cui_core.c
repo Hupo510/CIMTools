@@ -1065,10 +1065,13 @@ cui_id cui_make_id(cui_ctx *ui, const char *str) {
  * @note 须与 `cui_pop_id` 成对；深度达 `CUI_ID_STACK`
  * （64）时静默丢弃，不改变深度。
  */
-void cui_push_id(cui_ctx *ui, const char *str) {
-    cui_id id = cui_make_id(ui, str);
+/* 超过栈容量后 push 只计数：id 保持最深种子直到其 pop（v1.6 f0c11d9，防 pop 误弹父作用域）。 */
+static void cui__push_id_value(cui_ctx *ui, cui_id id) {
     if (ui->id_depth < CUI_ID_STACK) { ui->auto_counter[ui->id_depth] = 0; ui->id_stack[ui->id_depth++] = id; }
+    else ui->id_overflow++;
 }
+
+void cui_push_id(cui_ctx *ui, const char *str) { cui__push_id_value(ui, cui_make_id(ui, str)); }
 
 /**
  * @brief 以整数键压入一个 id 作用域。
@@ -1079,10 +1082,7 @@ void cui_push_id(cui_ctx *ui, const char *str) {
  * @param ui 上下文，不可为 NULL
  * @param v 作用域键，任意 `int`，含负数
  */
-void cui_push_id_int(cui_ctx *ui, int v) {
-    cui_id id = cui__hash(&v, sizeof v, cui__seed(ui));
-    if (ui->id_depth < CUI_ID_STACK) { ui->auto_counter[ui->id_depth] = 0; ui->id_stack[ui->id_depth++] = id; }
-}
+void cui_push_id_int(cui_ctx *ui, int v) { cui__push_id_value(ui, cui__hash(&v, sizeof v, cui__seed(ui))); }
 
 /**
  * @brief 弹出最近压入的 id 作用域。
@@ -1092,7 +1092,10 @@ void cui_push_id_int(cui_ctx *ui, int v) {
  *
  * @param ui 上下文，不可为 NULL
  */
-void cui_pop_id(cui_ctx *ui) { if (ui->id_depth > 0) ui->id_depth--; }
+void cui_pop_id(cui_ctx *ui) {
+    if (ui->id_overflow > 0) ui->id_overflow--;
+    else if (ui->id_depth > 0) ui->id_depth--;
+}
 
 /**
  * @brief 返回最近构建的控件 id。
@@ -1159,12 +1162,14 @@ bool cui_is_disabled(cui_ctx *ui) { return ui->disabled_depth > 0; }
  *
  * @param ui 上下文，不可为 NULL
  * @param d 是否从此处开始禁用
- * @note 标记栈上限 32 层，超出时标记被丢弃而深度仍递增，
- * 弹出会失配。
+ * @note 标记栈上限 32 层；超出时 push 只计数、保持外层状态，
+ * 其 pop 先抵消计数而不弹父作用域（v1.6 26e5c79）。
  */
 void cui_push_disabled(cui_ctx *ui, bool d) {
-    if (ui->disabled_n < 32) ui->disabled_stack[ui->disabled_n++] = d;
-    if (d) ui->disabled_depth++;
+    if (ui->disabled_n < CUI_COUNTOF(ui->disabled_stack)) {
+        ui->disabled_stack[ui->disabled_n++] = d;
+        if (d) ui->disabled_depth++;
+    } else ui->disabled_overflow++;   /* 外层作用域保持到匹配 pop */
 }
 
 /**
@@ -1176,7 +1181,8 @@ void cui_push_disabled(cui_ctx *ui, bool d) {
  * @param ui 上下文，不可为 NULL
  */
 void cui_pop_disabled(cui_ctx *ui) {
-    if (ui->disabled_n > 0 && ui->disabled_stack[--ui->disabled_n]) ui->disabled_depth--;
+    if (ui->disabled_overflow > 0) ui->disabled_overflow--;
+    else if (ui->disabled_n > 0 && ui->disabled_stack[--ui->disabled_n]) ui->disabled_depth--;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -2069,6 +2075,18 @@ bool cui_key_action_down(cui_ctx *ui, cui_key key) {
  * @return 焦点控件 id；无焦点为 0
  */
 cui_id cui_focused_id(cui_ctx *ui) { return ui->focus; }
+/* 请求任意可聚焦控件的键盘焦点（该控件下次构建时生效；传 0 清除焦点）。v1.6 e961d50。 */
+void cui_focus_id(cui_ctx *ui, cui_id id) {
+    if (!ui) return;
+    if (!id) {
+        if (ui->focus) cui_request_redraw(ui);
+        ui->focus = 0;
+        ui->focus_next_request = 0;
+        return;
+    }
+    if (ui->focus != id) cui_request_redraw(ui);
+    ui->focus_next_request = id;
+}
 
 /**
  * @brief 把一条原始输入事件分发给组件路由。
@@ -2377,9 +2395,11 @@ void cui_begin_frame(cui_ctx *ui, float dt) {
     ui->float_count = 0;
     ui->parent_depth = 0;
     ui->id_depth = 0;
+    ui->id_overflow = 0;
     ui->auto_counter[0] = 0;
     ui->disabled_depth = 0;
     ui->disabled_n = 0;
+    ui->disabled_overflow = 0;
     ui->layer_depth = 0;
     ui->current_layer = 0;
     ui->last_node = -1;

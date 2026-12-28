@@ -279,6 +279,7 @@ typedef struct cui_draw_list {
     cui_draw_cmd *cmd; int cmd_count, cmd_cap;
     cui_scroll_blit scroll_blits[CUI__MAX_SCROLL_BLITS]; int scroll_blit_count;   /* v1.6 */
     cui_rect clip_stack[64]; int clip_depth;
+    int clip_overflow;   /* 超出栈容量的 push：其 pop 不得弹父裁剪 */
     cui_xform xform_stack[32]; int xform_depth;
     cui_texture cur_tex;
 } cui_draw_list;
@@ -621,9 +622,11 @@ struct cui_ctx {
 
     /* id */
     cui_id id_stack[CUI_ID_STACK]; int id_depth;
+    int id_overflow;   /* 超出栈的 push：其 pop 不得弹父作用域 */
     int auto_counter[CUI_ID_STACK];
     int disabled_depth;
     bool disabled_stack[32]; int disabled_n;
+    int disabled_overflow;   /* 超出栈的 push：其 pop 不得弹父作用域 */
 
     /* 状态存储（在链式条目之上做开放寻址） */
     cui_state_entry *states; int state_count, state_cap;

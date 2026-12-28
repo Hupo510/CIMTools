@@ -162,7 +162,7 @@ Wayland、SDL3、Android、iOS、macOS 平台代码；web/docs/CI/工具链；me
 | SW Scroll-Blit/池 | B | ✅池/prim/damage已同步;Scroll-Blit待layout | 见git | 反向合并:以1.6 sw为基线重挂CUI_WIN_TEXT/lcd_blend钩子;补additive核心支持(cui_scroll_blit/draw_data/draw_list/reset/core赋值)。**Scroll-Blit发射需layout移植,当前count=0休眠**。软件渲染截图+102断言(software)全过,DirectWrite中文正常 |
 | win32 DIB | B | ✅已同步 | 见git | 持久DIB section零拷贝(sw_surface钩子)+局部BitBlt(present_part)；app.c渲染改零拷贝target；保留SetDIBitsToDevice回退；shutdown释放DIB。软件渲染滚动截图正常+102断言(software)全过 |
 | text 测量缓存 | B | ✅已同步(shaping parity) | 见git | 移植5e29148跨帧固有宽度缓存:paragraph增metrics_*字段+cui__text_intrinsics+layout measure_w钩子(均CUI_TEXT_SHAPING守卫)。**本地active为DirectWrite(CUI_WIN_TEXT),shaping编译关闭,该缓存休眠**;DW路径已有跨帧字形advance缓存(adv_ascii[128]+dw advances[256])故无回归。shaping-ON编译验证rc=0;102断言+中文截图全过 |
-| focus_id/栈保护 | B | 待同步 | | core定制1504行 |
+| focus_id/栈保护 | B | ✅已同步 | 见git | e961d50 cui_focus_id(公共API+core)；f0c11d9 id栈溢出计数(id_overflow+共享push helper)；26e5c79 disabled栈溢出(disabled_overflow)；10cefa6 clip栈溢出(clip_overflow+draw reset)；begin_frame/draw_reset清零。click-on-press(60f8253)属C级未移植。focus_stack_test 10项全过；line_plot 102断言全过(需按新cui_ctx ABI重编译widget) |
 | overlay 焦点/toast | B | 待同步 | | 保留本地toast |
 | 标题栏/背景/全屏 | C | 可选 | | D3D12 无 backdrop |
 | Wayland/SDL3/移动端 | D | 不同步 | | |

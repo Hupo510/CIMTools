@@ -5338,6 +5338,8 @@ CUI_API void cui_request_component_focus(cui_ctx *ui, cui_id id);
 CUI_API bool cui_component_has_input(cui_ctx *ui, cui_id id);
 /* 当前所有者，包括内建项。仅有所有权并不代表符合条件。 */
 CUI_API cui_id cui_focused_id(cui_ctx *ui);
+/* 请求任意可聚焦控件的键盘焦点（该控件下次构建时生效；传 0 清除焦点）。 */
+CUI_API void cui_focus_id(cui_ctx *ui, cui_id id);
 CUI_API bool cui_window_focused(cui_ctx *ui);
 
 /* `id` 是否拥有键盘焦点且显示其焦点环；供绘制回调使用。 */
