@@ -163,6 +163,6 @@ Wayland、SDL3、Android、iOS、macOS 平台代码；web/docs/CI/工具链；me
 | win32 DIB | B | ✅已同步 | 见git | 持久DIB section零拷贝(sw_surface钩子)+局部BitBlt(present_part)；app.c渲染改零拷贝target；保留SetDIBitsToDevice回退；shutdown释放DIB。软件渲染滚动截图正常+102断言(software)全过 |
 | text 测量缓存 | B | ✅已同步(shaping parity) | 见git | 移植5e29148跨帧固有宽度缓存:paragraph增metrics_*字段+cui__text_intrinsics+layout measure_w钩子(均CUI_TEXT_SHAPING守卫)。**本地active为DirectWrite(CUI_WIN_TEXT),shaping编译关闭,该缓存休眠**;DW路径已有跨帧字形advance缓存(adv_ascii[128]+dw advances[256])故无回归。shaping-ON编译验证rc=0;102断言+中文截图全过 |
 | focus_id/栈保护 | B | ✅已同步 | 见git | e961d50 cui_focus_id(公共API+core)；f0c11d9 id栈溢出计数(id_overflow+共享push helper)；26e5c79 disabled栈溢出(disabled_overflow)；10cefa6 clip栈溢出(clip_overflow+draw reset)；begin_frame/draw_reset清零。click-on-press(60f8253)属C级未移植。focus_stack_test 10项全过；line_plot 102断言全过(需按新cui_ctx ABI重编译widget) |
-| overlay 焦点/toast | B | 待同步 | | 保留本地toast |
+| overlay 焦点/toast | B | ✅焦点归还已同步;toast堆叠上游无对应提交 | 见git | 052629d/194b7b3/c1993e9/97dd3e6/c90f976：modal_state.opener+__modal_return_focus+__focus_index；core新增4参cui__layer_in_modal(closed_popups)并让tab helper委托；modal_begin开/闭挂钩+归还时request_redraw。**本地toast换行/自适应/CLIP定制未触碰**(diff仅+30/-1模态焦点)。v1.5..v1.6无toast堆叠/对齐提交,#276/#291不在跨度内。modal_focus_test 5项+focus_stack 10项+line_plot 102断言全过 |
 | 标题栏/背景/全屏 | C | 可选 | | D3D12 无 backdrop |
 | Wayland/SDL3/移动端 | D | 不同步 | | |

@@ -835,6 +835,7 @@ void cui__group_close(cui_ctx *ui, int row);
 void cui__overlay_end_frame(cui_ctx *ui);
 float cui__control_height(cui_ctx *ui, cui_control_size s);
 cui_popup *cui__popup_get(cui_ctx *ui, cui_id id, bool create);
+bool cui__layer_in_modal(cui_ctx *ui, cui_id layer, cui_id modal, bool closed_popups);
 bool cui__popup_begin(cui_ctx *ui, cui_id id, cui_id anchor, int placement, float width, float pad, float gap, bool menu);
 /* plain=true：不画面板（背景/边框/圆角/阴影/内边距全交给内容自己），
  * 用于"内容本身就是一个带边框的控件"的浮层，否则会套两层框。 */

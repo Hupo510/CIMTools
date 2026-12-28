@@ -876,9 +876,11 @@ static void cui__tooltip_render(cui_ctx *ui) {
 /* ------------------------------------------------------------------------ */
 
 /* 用户可移动和缩放的对话框在此保存其相对中心的偏移与尺寸；grab 是指针正抓住的部
- * 位（`CUI__GRAB_*`），rest 是抓取开始时的状态。 */
+ * 位（`CUI__GRAB_*`），rest 是抓取开始时的状态。opener 是模态打开时持有焦点的控件，
+ * 关闭时把焦点还给它（v1.6 052629d）。 */
 typedef struct {
     cui_spring t; uint64_t opened; bool was_open; int z;
+    cui_id opener;
     float dx, dy, w, h;
     int grab;
     float gx, gy, x0, y0, w0, h0;
@@ -972,6 +974,31 @@ static void cui__dialog_grip(cui_ctx *ui, cui__modal_state *st, cui_id id, cui_i
 }
 
 
+/* id 在某个焦点顺序（上一帧或本帧已构建部分）中的下标，未构建为 -1。 */
+static int cui__focus_index(const cui__focus_entry *order, int count, cui_id id) {
+    for (int i = 0; i < count; i++) if (order[i].id == id) return i;
+    return -1;
+}
+
+/* 模态关闭的那一帧把焦点还给打开时持有它的控件（平台对话框行为）。
+ * 焦点被应用/用户移出模态、或 opener 已不再构建时保持不动；本帧已不再构建的控件
+ * （模态内被移除，如 Save 变 spinner）仍视为模态内。另一模态仍打开且 opener 在其后时
+ * 也不归还（否则 Enter 会隔着 scrim 按下页面上的按钮）。v1.6 052629d/194b7b3/c1993e9。 */
+static void cui__modal_return_focus(cui_ctx *ui, cui_id modal, cui_id opener) {
+    if (ui->focus) {
+        int i = cui__focus_index(ui->prev_focus_order, ui->prev_focus_count, ui->focus);
+        if (i < 0 && cui__focus_index(ui->focus_order, ui->focus_count, ui->focus) >= 0) return;   /* 本帧新建、模态之前 */
+        if (i >= 0 && !cui__layer_in_modal(ui, ui->prev_focus_order[i].layer, modal, true)) return;
+    }
+    int at = opener ? cui__focus_index(ui->prev_focus_order, ui->prev_focus_count, opener) : -1;
+    if (at < 0) return;
+    cui_id above = ui->modal.id ? ui->modal.id : (ui->prev_modal.id != modal ? ui->prev_modal.id : 0);
+    if (above && !cui__layer_in_modal(ui, ui->prev_focus_order[at].layer, above, false)) return;
+    /* opener 多半在本帧早前已构建、没画焦点环：再画一帧（减弱动效时退出动画不会请求该帧）。c90f976 */
+    if (ui->focus != opener) cui_request_redraw(ui);
+    ui->focus = opener;
+}
+
 static bool cui__modal_begin(cui_ctx *ui, cui_id id, const char *title, bool *open, const char *description, float width,
                              bool persistent, bool close_button, int kind, cui_side side, int grip) {
     cui__modal_state *st = cui_state(ui, id, sizeof *st);
@@ -979,7 +1006,9 @@ static bool cui__modal_begin(cui_ctx *ui, cui_id id, const char *title, bool *op
     if (is_open && !st->was_open) {
         st->opened = ui->frame; st->z = CUI__Z_LAYER + ++ui->layer_seq;
         st->dx = st->dy = st->w = st->h = 0; st->grab = 0;   /* 对话框以其自身尺寸居中打开 */
+        st->opener = ui->focus;
     }
+    if (!is_open && st->was_open) cui__modal_return_focus(ui, id, st->opener);
     st->was_open = is_open;
     float target = is_open ? 1.0f : 0.0f;
     if (is_open) {

@@ -1941,14 +1941,20 @@ static void cui__compute_hot(cui_ctx *ui) {
  * @param modal 模态图层 id
  * @return 在同一作用域链上为 true；父链断裂或超深为 false
  */
-static bool cui__tab_layer_in_modal(cui_ctx *ui, cui_id layer, cui_id modal) {
+/* 判断图层是否落在模态作用域链上（v1.6 052629d/194b7b3/c1993e9 焦点归还共用）。
+ * closed_popups=true 时把本帧已关闭的弹出层也视为链上一环（关闭按钮同帧关掉弹层与模态）。 */
+bool cui__layer_in_modal(cui_ctx *ui, cui_id layer, cui_id modal, bool closed_popups) {
     for (int depth = 0; depth <= ui->popup_count; depth++) {
         if (layer == modal) return true;
         cui_popup *popup = cui__popup_get(ui, layer, false);
-        if (!popup || !popup->open) return false;
+        if (!popup || (!popup->open && !closed_popups)) return false;
         layer = popup->parent_layer;
     }
     return false;
+}
+
+static bool cui__tab_layer_in_modal(cui_ctx *ui, cui_id layer, cui_id modal) {
+    return cui__layer_in_modal(ui, layer, modal, false);
 }
 
 /**
