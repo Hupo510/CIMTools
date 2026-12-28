@@ -350,7 +350,7 @@ static void draw_settings_menu(app_state *s, cui_ctx *ui) {
     /* pad 6 与 cui_menu 一致：默认的 16 是给"内容型"气泡的，菜单用会把行缩得
      * 又窄又散。宽度按内容自适应（不写 width），min_width 只保证不窄到贴字；
      * 以后加更长的项，面板自己会长。 */
-    cui_popover(ui, SETTINGS_MENU, .placement = CUI_PLACE_BOTTOM, .pad = 6, .menu = true, .min_width = 200) {
+    cui_popover(ui, SETTINGS_MENU, .placement = CUI_PLACE_RIGHT, .pad = 6, .menu = true, .min_width = 200) {
         cui_menu_submenu(ui, "主题") { draw_theme_submenu(s, ui); }
         cui_menu_submenu(ui, "渲染器") { draw_renderer_submenu(s, ui); }
         cui_menu_separator(ui);
@@ -369,23 +369,6 @@ static void draw_settings_menu(app_state *s, cui_ctx *ui) {
 }
 
 /* 标题栏搜索浮层 id */
-/* 导航栏横排嵌入标题栏左侧：条目=图标+短名按钮（选中中性填充），设置=齿轮动作按钮。
- * 设置菜单紧跟齿轮调用（浮层锚在最后一个组件上）。 */
-static void draw_nav_in_bar(app_state *s, cui_ctx *ui) {
-    for (int i = 0; i < NAV_COUNT; i++) {
-        if (k_nav[i].kind == CUI_SIDENAV_ACTION) {
-            if (cui_icon_button(ui, k_nav[i].icon, .size = CUI_SIZE_SM, .tooltip = k_nav[i].label))
-                cui_popover_toggle(ui, SETTINGS_MENU);
-            draw_settings_menu(s, ui);
-        } else {
-            if (cui_button(ui, k_nav[i].compact_label, .icon = k_nav[i].icon, .size = CUI_SIZE_SM,
-                           .variant = (s->page == i ? CUI_BUTTON_SECONDARY : CUI_BUTTON_GHOST),
-                           .tooltip = k_nav[i].label))
-                s->page = i;
-        }
-    }
-}
-
 /* 当前页的文档标签条（嵌入标题栏，页面本体不再画它） */
 static void draw_page_tabs(app_state *s, cui_ctx *ui, int page) {
     switch (page) {
@@ -398,12 +381,10 @@ static void draw_page_tabs(app_state *s, cui_ctx *ui, int page) {
     }
 }
 
-/* 自绘标题栏：左=整个导航栏+当前页文档标签条；右=主题切换+系统窗口按钮。
- * 无程序图标/标题文本/搜索框；backdrop 已屏蔽（CUI_NO_BACKDROP）。 */
+/* 自绘标题栏（右上区域）：左=当前页文档标签条；右=主题切换+系统窗口按钮。
+ * 无程序图标/标题文本/搜索框；导航栏在左侧竖直独立占位；backdrop 已屏蔽。 */
 static void draw_title_bar(app_state *s, cui_ctx *ui) {
     cui_title_bar(ui, "main/tb") {
-        draw_nav_in_bar(s, ui);
-        cui_separator(ui);
         draw_page_tabs(s, ui, s->page);
         if (cui_icon_button(ui, s->light ? CUI_ICON_MOON : CUI_ICON_SUN, .size = CUI_SIZE_SM, .tooltip = "切换深色/浅色"))
             want_light(s, !s->light);
@@ -506,13 +487,24 @@ static void draw(app_state *s, cui_ctx *ui) {
      * 说了算，只有走到这里才知道最终意图。setter 在值没变时什么都不做。 */
     cim_config_set_light(s->light);
 
-    /* ---- ② 外壳：自绘标题栏（内嵌导航+当前页标签条）+ 页面区 ---- */
+    /* ---- ② 外壳：左竖直导航栏 + 右列（上标题栏[内嵌当前页标签条] / 下内容） ---- */
     if (s->page < 0 || s->page >= PAGE_COUNT) s->page = PAGE_UARTVIEW;
-    cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
-        draw_title_bar(s, ui);
-        /* 页面区：撑满全部宽度与剩余高度（导航与标签条都在标题栏里） */
-        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL) {
-            draw_page(s, ui, s->page);
+    cui_row(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
+        int nav_act = -1;
+        /* 侧边栏：竖直占左侧整列；selected 双向，点击写回 s->page。 */
+        cui_sidenav(ui, k_nav, NAV_COUNT,
+                    .id = "main/nav", .mode = &s->nav_mode, .selected = &s->page,
+                    .activated = &nav_act);
+        /* 设置被点亮：菜单开/关一次。紧跟侧栏调用是硬要求（浮层锚在侧栏条目上）。 */
+        if (nav_act == NAV_SETTINGS) cui_popover_toggle(ui, SETTINGS_MENU);
+        draw_settings_menu(s, ui);
+
+        /* 右列：上标题栏（右上）、下内容（右下） */
+        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
+            draw_title_bar(s, ui);
+            cui_column(ui, .width = CUI_FILL, .height = CUI_FILL) {
+                draw_page(s, ui, s->page);
+            }
         }
     }
 
