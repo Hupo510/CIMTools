@@ -3,8 +3,10 @@
  *
  * 结构参考 cui/src/cui_viz.c 的 candlestick：
  *   · 视图状态（first/span、轴宽、十字准线、自动滚动开关）存 cui_state；
- *   · 数据与系列配置归 cui_line_plot 自己所有，环形缓冲支持长期追加；
- *   · 绘制阶段仍把本帧可见的数值、刻度标签、提示行整理成 lp_paint 快照，
+ *   · 数据与系列配置归 cui_line_plot 自己所有，默认不丢历史、按需扩容；
+ *   · 视图用绝对 X 坐标（index=样本序号 / time=时间戳秒）定位，自动滚动关闭后
+ *     追加新点不移动视图，X 轴刻度与波形保持冻结；
+ *   · 绘制阶段把本帧可见的数值、X 坐标、刻度标签、提示行整理成 lp_paint 快照，
  *     再由画布节点的 paint 回调一次画出，不在回调里回头翻环形缓冲。
  */
 #include "cui_line_plot.h"
@@ -16,12 +18,25 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 /* ========================================================================== */
 /*  一、数据与追加（不依赖 ui）                                               */
 /* ========================================================================== */
 
 static float lp_norm(float v) { return (v == v && v <= FLT_MAX && v >= -FLT_MAX) ? v : NAN; }
+
+static double lp_now_seconds(void) {
+#ifdef _WIN32
+    return (double)GetTickCount64() / 1000.0;
+#else
+    return (double)clock() / (double)CLOCKS_PER_SEC;
+#endif
+}
 
 static void lp_free_labels(cui_line_plot *plot) {
     if (!plot || !plot->labels) return;
@@ -46,7 +61,9 @@ static bool lp_reserve(cui_line_plot *plot, int need) {
 
     float *nv[CUI_LINE_PLOT_MAX_SERIES];
     char **nl = NULL;
+    double *nx = (double *)malloc(sizeof(double) * (size_t)cap);
     memset(nv, 0, sizeof nv);
+    if (!nx) goto fail;
     for (int s = 0; s < plot->series_count; s++) {
         nv[s] = (float *)malloc(sizeof(float) * (size_t)cap);
         if (!nv[s]) goto fail;
@@ -60,6 +77,8 @@ static bool lp_reserve(cui_line_plot *plot, int need) {
         for (int s = 0; s < plot->series_count; s++)
             for (int i = 0; i < plot->point_count; i++)
                 nv[s][i] = plot->series[s].values[(plot->head + i) % oldcap];
+        for (int i = 0; i < plot->point_count; i++)
+            nx[i] = plot->xs[(plot->head + i) % oldcap];
         if (nl && plot->labels)
             for (int i = 0; i < plot->point_count; i++)
                 nl[i] = plot->labels[(plot->head + i) % oldcap];
@@ -68,9 +87,9 @@ static bool lp_reserve(cui_line_plot *plot, int need) {
         free(plot->series[s].values);
         plot->series[s].values = nv[s];
     }
+    free(plot->xs);
+    plot->xs = nx;
     if (plot->labels) {
-        /* 旧标签字符串的所有权已经逐个移到新数组（或落在 point_count 之外的
-         * 槽本来就是 NULL），只需释放旧指针数组本身。 */
         free(plot->labels);
         plot->labels = nl;
     }
@@ -81,12 +100,15 @@ static bool lp_reserve(cui_line_plot *plot, int need) {
 fail:
     for (int s = 0; s < plot->series_count; s++) free(nv[s]);
     free(nl);
+    free(nx);
     return false;
 }
 
-static bool lp_append(cui_line_plot *plot, const float *values, const char *label) {
+static bool lp_append_core(cui_line_plot *plot, const float *values, const char *label,
+                           bool use_ts, double ts) {
     if (!plot || plot->series_count <= 0 || plot->series_count > CUI_LINE_PLOT_MAX_SERIES || !values)
         return false;
+    if (use_ts && plot->x_mode != CUI_LINE_PLOT_X_TIME) return false;
 
     bool drop_old = plot->max_points > 0 && plot->point_count >= plot->max_points;
     if (drop_old) {
@@ -120,24 +142,43 @@ static bool lp_append(cui_line_plot *plot, const float *values, const char *labe
     int phys = (plot->head + plot->point_count) % plot->capacity;
     for (int s = 0; s < plot->series_count; s++)
         plot->series[s].values[phys] = lp_norm(values[s]);
+
+    double x;
+    if (plot->x_mode == CUI_LINE_PLOT_X_TIME) {
+        if (use_ts) x = ts;
+        else {
+            double now = lp_now_seconds();
+            if (plot->point_count == 0) plot->time_origin = now;
+            x = now - plot->time_origin;
+        }
+        if (plot->point_count > 0) {
+            double last = plot->xs[(plot->head + plot->point_count - 1) % plot->capacity];
+            if (x < last) x = last;   /* 单调不减，允许不等间隔 */
+        }
+    } else {
+        x = (double)plot->total;
+    }
+    plot->xs[phys] = x;
+    plot->total++;
+
     if (plot->labels) {
         free(plot->labels[phys]);
         plot->labels[phys] = copy;
     } else {
-        free(copy);   /* 没有标签数组时理论上不会走到（label 非空时上面已分配） */
+        free(copy);
     }
     plot->point_count++;
     return true;
 }
 
-bool cui_line_plot_init(cui_line_plot *plot, int series_count,
-                        const char *const *names, const cui_color *colors) {
+static bool lp_init(cui_line_plot *plot, int series_count, const char *const *names,
+                    const cui_color *colors, int x_mode) {
     if (!plot) return false;
     if (series_count < 1 || series_count > CUI_LINE_PLOT_MAX_SERIES) return false;
-    /* 约定调用方先清零，或传上一次 init 过的对象；先释放旧缓冲 */
     cui_line_plot_free(plot);
     memset(plot, 0, sizeof *plot);
     plot->series_count = series_count;
+    plot->x_mode = x_mode;
     for (int s = 0; s < series_count; s++) {
         if (names && names[s] && names[s][0])
             snprintf(plot->series[s].name, sizeof plot->series[s].name, "%s", names[s]);
@@ -146,6 +187,17 @@ bool cui_line_plot_init(cui_line_plot *plot, int series_count,
         if (colors) plot->series[s].color = colors[s];
     }
     return true;
+}
+
+bool cui_line_plot_init(cui_line_plot *plot, int series_count,
+                        const char *const *names, const cui_color *colors) {
+    return lp_init(plot, series_count, names, colors, CUI_LINE_PLOT_X_INDEX);
+}
+
+bool cui_line_plot_init_ex(cui_line_plot *plot, int series_count,
+                           const char *const *names, const cui_color *colors,
+                           cui_line_plot_x_mode x_mode) {
+    return lp_init(plot, series_count, names, colors, (int)x_mode);
 }
 
 void cui_line_plot_free(cui_line_plot *plot) {
@@ -157,6 +209,7 @@ void cui_line_plot_free(cui_line_plot *plot) {
         plot->series[s].values = NULL;
     }
     lp_free_labels(plot);
+    free(plot->xs);
     memset(plot, 0, sizeof *plot);
 }
 
@@ -170,6 +223,8 @@ void cui_line_plot_clear(cui_line_plot *plot) {
     plot->point_count = 0;
     plot->head = 0;
     plot->base = 0;
+    plot->total = 0;
+    plot->time_origin = 0;
 }
 
 bool cui_line_plot_set_limit(cui_line_plot *plot, int max_points) {
@@ -207,15 +262,92 @@ bool cui_line_plot_set_color(cui_line_plot *plot, int series, cui_color color) {
 }
 
 bool cui_line_plot_append(cui_line_plot *plot, const float *values) {
-    return lp_append(plot, values, NULL);
+    return lp_append_core(plot, values, NULL, false, 0);
 }
 
 bool cui_line_plot_append_label(cui_line_plot *plot, const float *values, const char *label) {
-    return lp_append(plot, values, label && label[0] ? label : NULL);
+    return lp_append_core(plot, values, label && label[0] ? label : NULL, false, 0);
+}
+
+bool cui_line_plot_append_ts(cui_line_plot *plot, const float *values, double ts) {
+    return lp_append_core(plot, values, NULL, true, ts);
+}
+
+bool cui_line_plot_append_ts_label(cui_line_plot *plot, const float *values, double ts,
+                                   const char *label) {
+    return lp_append_core(plot, values, label && label[0] ? label : NULL, true, ts);
+}
+
+/* ---- CSV 导出 ---- */
+
+static FILE *lp_fopen_utf8(const char *path, const char *mode) {
+#ifdef _WIN32
+    int wn = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
+    if (wn <= 0) return NULL;
+    wchar_t *wp = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)wn);
+    if (!wp) return NULL;
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, wp, wn);
+    wchar_t wm[8];
+    int mn = MultiByteToWideChar(CP_UTF8, 0, mode, -1, NULL, 0);
+    if (mn <= 0 || mn > 8) { free(wp); return NULL; }
+    MultiByteToWideChar(CP_UTF8, 0, mode, -1, wm, mn);
+    FILE *f = _wfopen(wp, wm);
+    free(wp);
+    return f;
+#else
+    return fopen(path, mode);
+#endif
+}
+
+static void lp_csv_field(FILE *f, const char *s) {
+    if (!s) return;
+    bool quote = strpbrk(s, ",\"\n\r") != NULL;
+    if (!quote) { fputs(s, f); return; }
+    fputc('"', f);
+    for (const char *p = s; *p; p++) {
+        if (*p == '"') fputc('"', f);
+        fputc(*p, f);
+    }
+    fputc('"', f);
+}
+
+bool cui_line_plot_export_csv(const cui_line_plot *plot, const char *path) {
+    if (!plot || !path || !path[0] || plot->series_count <= 0 ||
+        plot->series_count > CUI_LINE_PLOT_MAX_SERIES)
+        return false;
+    FILE *f = lp_fopen_utf8(path, "wb");
+    if (!f) return false;
+    fputs("\xEF\xBB\xBF", f);   /* BOM：Excel 直接识别 UTF-8 中文表头 */
+    fputs(plot->x_mode == CUI_LINE_PLOT_X_TIME ? "time_s" : "index", f);
+    if (plot->labels) fputs(",label", f);
+    for (int s = 0; s < plot->series_count; s++) {
+        fputc(',', f);
+        lp_csv_field(f, plot->series[s].name);
+    }
+    fputc('\n', f);
+    for (int i = 0; i < plot->point_count; i++) {
+        int phys = (plot->head + i) % plot->capacity;
+        if (plot->x_mode == CUI_LINE_PLOT_X_TIME)
+            fprintf(f, "%.3f", plot->xs[phys]);
+        else
+            fprintf(f, "%llu", (unsigned long long)(plot->base + (unsigned long long)i));
+        if (plot->labels) {
+            fputc(',', f);
+            lp_csv_field(f, plot->labels[phys]);
+        }
+        for (int s = 0; s < plot->series_count; s++) {
+            float v = plot->series[s].values[phys];
+            fputc(',', f);
+            if (v == v) fprintf(f, "%.6g", (double)v);
+        }
+        fputc('\n', f);
+    }
+    fclose(f);
+    return true;
 }
 
 /* ========================================================================== */
-/*  二、视图状态与绘制数据                                                    */
+/*  二、视图状态与绘制数据（绝对 X 坐标）                                      */
 /* ========================================================================== */
 
 #define LP_HEADER_H 30.0f
@@ -228,9 +360,6 @@ typedef struct {
     float ylo, yhi, axis_w;
     float press_x;
     double press_first;
-    double press_abs;             /* 按下时抓取的绝对样本下标（base + first），环形丢旧点也不漂 */
-    int last_count;
-    unsigned long long last_base;
     int cursor;
     int hover, shown;
     float hover_t;
@@ -251,6 +380,7 @@ typedef struct { float x; const char *s; } lp_label;
 typedef struct {
     int series_count;
     float *vals;              /* series_count * npts，已按环形顺序整理 */
+    double *xs;               /* npts 个绝对 X 坐标（非合并模式） */
     int npts, i0;
     bool merged;              /* 点太密：每个像素列取该列最后一个点 */
     double first, span;
@@ -293,14 +423,83 @@ static float lp_value_at(const cui_line_plot *plot, int series, int i) {
     return plot->series[series].values[(plot->head + i) % plot->capacity];
 }
 
+static double lp_x_at(const cui_line_plot *plot, int i) {
+    if (!plot || plot->capacity <= 0 || i < 0 || i >= plot->point_count) return 0;
+    return plot->xs[(plot->head + i) % plot->capacity];
+}
+
 static const char *lp_label_at(const cui_line_plot *plot, int i) {
     if (!plot || !plot->labels || plot->capacity <= 0) return NULL;
     if (i < 0 || i >= plot->point_count) return NULL;
     return plot->labels[(plot->head + i) % plot->capacity];
 }
 
-/* 给十字准线用的小提示面板：与 candlestick 的悬停气泡同一套样式
- * （圆角浮层 + 顶部阴影 + 系列色块 + 右对齐值）。 */
+static double lp_right_pad(const cui_line_plot *plot) {
+    return plot->x_mode == CUI_LINE_PLOT_X_INDEX ? 1.0 : 0.0;
+}
+static double lp_x_lo(const cui_line_plot *plot) {
+    return plot->point_count > 0 ? lp_x_at(plot, 0) : 0.0;
+}
+static double lp_x_hi(const cui_line_plot *plot) {
+    return plot->point_count > 0 ? lp_x_at(plot, plot->point_count - 1) + lp_right_pad(plot) : 0.0;
+}
+
+/* 第一个 xs >= x 的逻辑下标 */
+static int lp_lower_bound(const cui_line_plot *p, double x) {
+    int lo = 0, hi = p->point_count;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        if (lp_x_at(p, mid) < x) lo = mid + 1; else hi = mid;
+    }
+    return lo;
+}
+/* 第一个 xs > x 的逻辑下标 */
+static int lp_upper_bound(const cui_line_plot *p, double x) {
+    int lo = 0, hi = p->point_count;
+    while (lo < hi) {
+        int mid = (lo + hi) / 2;
+        if (lp_x_at(p, mid) <= x) lo = mid + 1; else hi = mid;
+    }
+    return lo;
+}
+
+/* 视图严格夹在现有数据范围内：不越最旧、不越最新，拖动/缩放不出现空白区。 */
+static void lp_clamp_first(lp_view *st, const cui_line_plot *plot) {
+    if (plot->point_count <= 0) { st->first = 0; return; }
+    double lo = lp_x_lo(plot);
+    double hi = lp_x_hi(plot) - st->span;
+    if (hi < lo) hi = lo;
+    st->first = CUI_CLAMP(st->first, lo, hi);
+}
+
+/* 时间戳刻度文字：epoch 秒显示时钟，否则相对秒。step<=0 表示全精度（悬停标题）。 */
+static const char *lp_fmt_time(cui_ctx *ui, double x, double step) {
+    char buf[48];
+    if (x >= 1e9) {
+        time_t sec = (time_t)x;
+        struct tm tm;
+#ifdef _WIN32
+        localtime_s(&tm, &sec);
+#else
+        localtime_r(&sec, &tm);
+#endif
+        if (step < 1.0) {
+            int ms = (int)((x - (double)sec) * 1000.0 + 0.5);
+            if (ms > 999) ms = 999;
+            snprintf(buf, sizeof buf, "%02d:%02d:%02d.%03d", tm.tm_hour, tm.tm_min, tm.tm_sec, ms);
+        } else {
+            snprintf(buf, sizeof buf, "%02d:%02d:%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
+        }
+    } else {
+        if (step <= 0.0) snprintf(buf, sizeof buf, "%.3fs", x);
+        else if (step >= 1.0) snprintf(buf, sizeof buf, "%.0fs", x);
+        else if (step >= 0.1) snprintf(buf, sizeof buf, "%.1fs", x);
+        else snprintf(buf, sizeof buf, "%.2fs", x);
+    }
+    return cui__frame_strdup(ui, buf, -1);
+}
+
+/* 给十字准线用的小提示面板：与 candlestick 的悬停气泡同一套样式。 */
 static void lp_tip_row(lp_tip *t, const char *label, const char *value, cui_color sw) {
     if (!t || t->n >= CUI_LINE_PLOT_MAX_SERIES) return;
     t->label[t->n] = label;
@@ -351,7 +550,7 @@ static void lp_tip_draw(cui_ctx *ui, const lp_tip *t) {
     cui__pop_xform(ui);
 }
 
-/* 图例前的小色条：与折线同色，12 点宽里居中画 2 点高的一小段。 */
+/* 图例前的小色条。 */
 static void lp_swatch_paint(cui_ctx *ui, cui_node *n, void *data) {
     cui_color c = *(const cui_color *)data;
     cui_rect r = n->rect;
@@ -381,7 +580,7 @@ static void lp_paint_fn(cui_ctx *ui, cui_node *n, void *data) {
         return;
     }
 
-    /* ---- Y 轴网格与右侧刻度（沿用 candlestick 的右侧轴布局） ---- */
+    /* ---- Y 轴网格与右侧刻度 ---- */
     float glo, ghi, gstep;
     cui__nice_range(p->ylo, p->yhi, CUI_MAX(2, (int)(g.plot.h / 40.0f)), &glo, &ghi, &gstep);
     if (gstep > 0)
@@ -394,7 +593,7 @@ static void lp_paint_fn(cui_ctx *ui, cui_node *n, void *data) {
                               CUI__AT_LEFT, muted, cui__fmt_value(ui, p->format, v), true);
         }
 
-    /* ---- X 轴竖线与标签（只有样本带 label 时才有） ---- */
+    /* ---- X 轴竖线与标签 ---- */
     for (int k = 0; k < p->nlab; k++) {
         float x = g.plot.x + p->lab[k].x;
         cui_draw_rect(ui, (cui_rect){ x - 0.5f, g.plot.y, 1, g.plot.h }, CUI_CORNERS(0),
@@ -405,7 +604,7 @@ static void lp_paint_fn(cui_ctx *ui, cui_node *n, void *data) {
     cui_draw_rect(ui, (cui_rect){ g.plot.x, g.plot.y + g.plot.h - 0.5f, g.plot.w, 1 }, CUI_CORNERS(0),
                   CUI_C(ui, BORDER));
 
-    /* ---- 折线：沿用 candlestick 的 overlay 绘制法（NAN 断线，按像素列合并） ---- */
+    /* ---- 折线（NAN 断线，按像素列合并） ---- */
     cui_push_clip(ui, g.plot);
     int cap = CUI_MAX(1, p->npts + 1);
     cui_vec2 *pts = cui__frame_alloc(ui, sizeof(cui_vec2) * (size_t)cap);
@@ -416,7 +615,7 @@ static void lp_paint_fn(cui_ctx *ui, cui_node *n, void *data) {
             float v = k < p->npts ? vals[k] : NAN;
             if (v == v) {
                 float x = p->merged ? g.plot.x + (float)k + 0.5f
-                                    : g.plot.x + ((float)(p->i0 + k) + 0.5f - (float)p->first) * g.cw;
+                                    : g.plot.x + (float)(p->xs[k] - p->first) * g.cw;
                 pts[m++] = (cui_vec2){ x, lp_y_of(p, &g, v) };
             } else {
                 if (m >= 2) cui_draw_polyline(ui, pts, m, 1.5f, p->col[s], false);
@@ -432,7 +631,13 @@ static void lp_paint_fn(cui_ctx *ui, cui_node *n, void *data) {
     /* ---- 十字准线、水平读数与提示气泡 ---- */
     if (p->hover >= 0 && p->tip.alpha > 0.01f) {
         cui_color hair = cui_alpha(CUI_C(ui, BORDER_STRONG), p->tip.alpha);
-        float x = g.plot.x + ((float)p->hover + 0.5f - (float)p->first) * g.cw;
+        float x;
+        if (p->merged) x = g.plot.x + (float)(p->hover - p->i0) + 0.5f;
+        else {
+            int k = p->hover - p->i0;
+            double hx = (p->xs && k >= 0 && k < p->npts) ? p->xs[k] : p->first;
+            x = g.plot.x + (float)(hx - p->first) * g.cw;
+        }
         if (x >= g.plot.x && x <= g.plot.x + g.plot.w)
             cui_draw_rect(ui, (cui_rect){ x - 0.5f, g.plot.y, 1, g.plot.h }, CUI_CORNERS(0), hair);
         if (p->hy && p->hover_y >= g.plot.y && p->hover_y <= g.plot.y + g.plot.h) {
@@ -452,15 +657,6 @@ static void lp_paint_fn(cui_ctx *ui, cui_node *n, void *data) {
 /* ========================================================================== */
 /*  四、构建一帧（布局 + 交互 + 快照）                                         */
 /* ========================================================================== */
-
-/* 视图严格夹在现有数据范围内：左缘不越过最旧保留点，右缘不越过最新点，
- * 拖动/缩放/环形丢弃都不会把视口推到没有波形的空白区。 */
-static void lp_clamp_first(lp_view *st, int count) {
-    if (count <= 0) { st->first = 0; return; }
-    double hi = (double)count - st->span;
-    if (hi < 0) hi = 0;
-    st->first = CUI_CLAMP(st->first, 0.0, hi);
-}
 
 cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot *plot,
                                       const cui_line_plot_opts *o) {
@@ -494,7 +690,6 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
     cui_interact r = cui__interact(ui, plot_id, CUI_IF_FOCUSABLE | CUI_IF_DRAG);
     cui_rect pr = cui__prev_rect(ui, plot_id);
 
-    /* height > 0 为固定高度；<= 0（默认）填满父容器剩余高度，画布随组件一起伸缩。 */
     float header_h = LP_HEADER_H;
     bool fixed_h = o->height > 0;
     float total_h = fixed_h ? o->height : 0.0f;
@@ -502,38 +697,32 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
     float plot_h = fixed_h ? total_h - header_h : (pr.h > 0 ? pr.h : 260.0f);
 
     int count = plot->point_count;
+    bool time_mode = plot->x_mode == CUI_LINE_PLOT_X_TIME;
+    double x_lo = lp_x_lo(plot), x_hi = lp_x_hi(plot);
+    double range = x_hi - x_lo;
     double axis_w_prev = st->axis_w > 0 ? (double)st->axis_w : 56.0;
     cui_rect rr = (pr.w > 0 && pr.h > 0) ? pr
                  : (cui_rect){ 0, 0, pr.w > 0 ? pr.w : 600, plot_h };
     lp_geo g = lp_geo_layout(rr, (float)axis_w_prev, st->span > 0 ? st->span : 1.0);
-    double default_span = g.plot.w / 9.0;
-    if (default_span < 1.0) default_span = 1.0;
-    double min_span = CUI_MIN(8.0, (double)CUI_MAX(1, count));
-    /* 最大跨度就是全部数据本身：缩放到最小时也不会在右侧留一块空白 */
-    double max_span = CUI_MAX(min_span, (double)CUI_MAX(1, count));
+    double default_span = time_mode ? 10.0 : g.plot.w / 9.0;
+    if (default_span < (time_mode ? 0.05 : 1.0)) default_span = time_mode ? 0.05 : 1.0;
+    double min_span = time_mode ? 0.05 : CUI_MIN(8.0, (double)CUI_MAX(1, count));
+    double max_span = CUI_MAX(min_span, range);
 
     bool first_layout = !st->sized && pr.w > 0;
     if (first_layout) st->sized = true;
 
-    /* ---- 数据变化：清空 / 环形丢旧点 / 自动铺满窗口 / 跟随最新 ---- */
-    if (plot->base < st->last_base) {         /* 被清空或重建：视图回到起点 */
-        st->first = 0;
-        st->auto_fit = true;
-    } else if (plot->base > st->last_base && !st->auto_scroll) {
-        st->first -= (double)(plot->base - st->last_base);
-    }
+    /* ---- 数据变化：清空 / 自动铺满窗口 / 跟随最新。关闭自动滚动时 first/span 不动。 ---- */
     if (count == 0) {
         st->first = 0;
         st->auto_fit = true;
         st->span = default_span;
     } else {
-        if (st->auto_fit) st->span = CUI_MIN((double)count, default_span);
-        if (st->span <= 0.0) st->span = CUI_MIN((double)count, default_span);
+        if (st->auto_fit) st->span = CUI_MIN(range > 0 ? range : default_span, default_span);
+        if (st->span <= 0.0) st->span = CUI_MIN(range > 0 ? range : default_span, default_span);
         st->span = CUI_CLAMP(st->span, min_span, max_span);
-        if (st->auto_scroll && (count != st->last_count || first_layout || st->auto_fit))
-            st->first = (double)count - st->span;
+        if (st->auto_scroll) st->first = x_hi - st->span;
     }
-    /* 还没有数据时保持一个可用跨度，首帧铺开时不留 0 除 */
     if (st->span <= 0.0) st->span = default_span;
     g = lp_geo_layout(rr, (float)axis_w_prev, st->span);
 
@@ -547,25 +736,20 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
         } else {
             double anchor = st->first + (double)at * st->span;
             st->span = CUI_CLAMP(st->span * pow(1.18, -(double)ui->scroll_dy), min_span, max_span);
-            st->first = st->auto_scroll ? (double)count - st->span
-                                        : anchor - (double)at * st->span;
+            st->first = st->auto_scroll ? x_hi - st->span : anchor - (double)at * st->span;
             st->auto_fit = false;
         }
         ui->scroll_dx = ui->scroll_dy = 0;
         g = lp_geo_layout(rr, (float)axis_w_prev, st->span);
     }
 
-    /* ---- 拖动平移（抓取偏移，越界拖动不积误差） ---- */
+    /* ---- 拖动平移（绝对坐标抓取偏移，越界不积误差） ---- */
     if (r.active && ui->mdown[0] && pr.w > 0) {
         if (ui->mpressed[0]) {
             st->press_x = ui->mx;
             st->press_first = st->first;
-            st->press_abs = (double)plot->base + st->first;
         }
-        /* 用绝对样本下标计算抓取偏移：拖动期间环形缓冲继续丢旧点时，抓在指针下
-         * 的那段历史波形不会跟着 base 漂移，也不会被拖进空白区。 */
-        double abs_first = st->press_abs - (double)(ui->mx - st->press_x) / (g.cw > 0 ? g.cw : 1.0f);
-        st->first = abs_first - (double)plot->base;
+        st->first = st->press_first - (double)(ui->mx - st->press_x) / (g.cw > 0 ? g.cw : 1.0f);
         cui__set_cursor(ui, CUI_CURSOR_MOVE);
     }
 
@@ -574,7 +758,7 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
         int step = (ui->mods & CUI_MOD_SHIFT) ? 10 : 1;
         bool moved = false;
         int cur = st->keys ? st->cursor
-                           : CUI_CLAMP((int)(st->first + st->span) - 1, 0, count - 1);
+                           : CUI_CLAMP(lp_upper_bound(plot, st->first + st->span) - 1, 0, count - 1);
         if (cui_key_pressed(ui, CUI_KEY_LEFT))  { cur -= step; moved = true; }
         if (cui_key_pressed(ui, CUI_KEY_RIGHT)) { cur += step; moved = true; }
         if (cui_key_pressed(ui, CUI_KEY_HOME))  { cur = 0; moved = true; }
@@ -582,39 +766,40 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
         if (cui_key_pressed(ui, CUI_KEY_EQUAL)) {
             double anchor = st->first + 0.5 * st->span;
             st->span = CUI_CLAMP(st->span / 1.4, min_span, max_span);
-            st->first = st->auto_scroll ? (double)count - st->span : anchor - 0.5 * st->span;
+            st->first = st->auto_scroll ? x_hi - st->span : anchor - 0.5 * st->span;
             st->auto_fit = false;
         }
         if (cui_key_pressed(ui, CUI_KEY_MINUS)) {
             double anchor = st->first + 0.5 * st->span;
             st->span = CUI_CLAMP(st->span * 1.4, min_span, max_span);
-            st->first = st->auto_scroll ? (double)count - st->span : anchor - 0.5 * st->span;
+            st->first = st->auto_scroll ? x_hi - st->span : anchor - 0.5 * st->span;
             st->auto_fit = false;
         }
         if (cui_key_pressed(ui, CUI_KEY_0)) {
-            st->span = CUI_MAX((double)count, min_span);
-            st->first = 0;
+            st->span = CUI_MAX(range, min_span);
+            st->first = x_lo;
             st->auto_fit = false;
         }
         if (moved) {
             st->cursor = CUI_CLAMP(cur, 0, count - 1);
             st->keys = true;
-            if ((double)st->cursor < st->first) st->first = (double)st->cursor;
-            if ((double)st->cursor + 1.0 > st->first + st->span)
-                st->first = (double)st->cursor + 1.0 - st->span;
+            double cx = lp_x_at(plot, st->cursor);
+            if (cx < st->first) st->first = cx;
+            if (cx + lp_right_pad(plot) > st->first + st->span)
+                st->first = cx + lp_right_pad(plot) - st->span;
         }
     }
     if (ui->mx != ui->pmx || ui->my != ui->pmy) st->keys = false;
-    if (count > 0) lp_clamp_first(st, count); else st->first = 0;
+    lp_clamp_first(st, plot);
 
-    /* 手动把视图挪离右缘：自动滚动开关跟着关掉（与 candlestick 的 follow 判定一致，
-     * 但显式开关的状态不被“恰好停在右缘”强行恢复）。 */
-    if (st->auto_scroll && count > 0 && st->first + st->span < (double)count - 0.01) {
+    /* 手动把视图挪离右缘：自动滚动开关跟着关掉。 */
+    double eps = 1e-6 * CUI_MAX(1.0, st->span);
+    if (st->auto_scroll && count > 0 && (x_hi - (st->first + st->span)) > eps) {
         st->auto_scroll = false;
         st->auto_fit = false;
     }
 
-    /* ---- 外框 + 顶部：右上角图例、最右上角自动滚动开关 ---- */
+    /* ---- 外框 + 顶部：导出按钮、右上角图例、最右上角自动滚动开关 ---- */
     const char *fmt = o->format ? cui__frame_strdup(ui, o->format, -1) : "%.2f";
     bool scroll_changed = false;
     lp_paint *p = cui__frame_alloc(ui, sizeof *p);
@@ -636,6 +821,10 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
     cui_row(ui, .id = "header", .width = CUI_FILL, .height = CUI_PX(header_h),
             .gap = 10, .pad_left = 2, .pad_right = 2, .align = CUI_ALIGN_CENTER) {
         cui_spacer(ui);
+        if (!o->no_export) {
+            if (cui_button(ui, "导出CSV", .size = CUI_SIZE_SM, .height = 22))
+                out.export_clicked = true;
+        }
         if (!o->no_legend) {
             cui_row(ui, .id = "legend", .width = CUI_FIT, .height = CUI_FIT,
                     .gap = 10, .align = CUI_ALIGN_CENTER) {
@@ -664,14 +853,13 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
     }
     if (scroll_changed) st->auto_fit = false;
     if (scroll_changed && st->auto_scroll) {
-        /* 重新拨开自动滚动：立刻对齐到最新，不用等下一个点追加 */
-        if (count > 0) st->first = (double)count - st->span;
+        if (count > 0) st->first = x_hi - st->span;
     }
-    if (count > 0) lp_clamp_first(st, count); else st->first = 0;
+    lp_clamp_first(st, plot);
 
     /* ---- 可见窗口的峰峰值自适应 Y 轴 ---- */
-    int i0 = CUI_MAX(0, (int)floor(st->first));
-    int i1 = CUI_MIN(count, (int)ceil(st->first + st->span) + 1);
+    int i0 = lp_lower_bound(plot, st->first);
+    int i1 = lp_upper_bound(plot, st->first + st->span);
     float lo = 1e30f, hi = -1e30f;
     for (int i = i0; i < i1; i++)
         for (int s = 0; s < plot->series_count; s++) {
@@ -689,7 +877,7 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
     st->ylo = lo;
     st->yhi = hi;
 
-    /* 右侧 Y 轴按最宽刻度预留宽度（至少 36，和 candlestick 的 22 余量同口径） */
+    /* 右侧 Y 轴按最宽刻度预留宽度 */
     float fs = cui__fs(ui, ui->theme.text_xs);
     float aw = ceilf(CUI_MAX(cui__text_width(ui, CUI_FONT_MEDIUM, fs, cui__fmt_value(ui, fmt, hi), -1, true),
                              cui__text_width(ui, CUI_FONT_MEDIUM, fs, cui__fmt_value(ui, fmt, lo), -1, true))) + 22.0f;
@@ -701,8 +889,9 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
     int hover = -1;
     if (r.hovered && !r.active && pr.w > 0 && ui->mx >= g.plot.x && ui->mx < g.plot.x + g.plot.w &&
         ui->my >= g.plot.y && ui->my < g.plot.y + g.plot.h) {
-        int idx = (int)floor(st->first + (double)(ui->mx - g.plot.x) / (g.cw > 0 ? g.cw : 1.0f));
-        if (idx >= 0 && idx < count) hover = idx;
+        double xm = st->first + (double)(ui->mx - g.plot.x) / (g.cw > 0 ? g.cw : 1.0f);
+        int idx = lp_upper_bound(plot, xm) - 1;
+        if (idx >= 0 && idx < count && xm >= x_lo && xm <= x_hi) hover = idx;
     }
     if (st->keys && r.focused && count > 0) hover = st->cursor;
     if (hover >= 0) st->shown = hover;
@@ -723,11 +912,14 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
 
     if (shown >= 0) {
         const char *lab = lp_label_at(plot, shown);
-        p->tip.title = lab && lab[0] ? cui__frame_strdup(ui, lab, -1)
-                                     : cui__frame_printf(ui, "#%d", shown + 1);
+        if (lab && lab[0]) p->tip.title = cui__frame_strdup(ui, lab, -1);
+        else if (time_mode) p->tip.title = lp_fmt_time(ui, lp_x_at(plot, shown), 0);
+        else p->tip.title = cui__frame_printf(ui, "#%llu",
+                                              (unsigned long long)(plot->base + (unsigned long long)shown + 1));
         p->tip.alpha = st->hover_t;
         p->tip.bounds = rr;
-        p->tip.x = st->keys ? g.plot.x + ((float)shown + 0.5f - (float)st->first) * g.cw : ui->mx;
+        double hx = lp_x_at(plot, shown);
+        p->tip.x = st->keys ? g.plot.x + (float)(hx - st->first) * g.cw : ui->mx;
         p->tip.y = st->keys ? g.plot.y + g.plot.h * 0.3f : ui->my;
         for (int s = 0; s < plot->series_count; s++) {
             float v = lp_value_at(plot, s, shown);
@@ -736,51 +928,80 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
         }
     }
 
-    /* ---- 可见数据快照：点很密时每像素列取该列最后一个点（与 candlestick overlay 一致） ---- */
+    /* ---- 可见数据快照：点很密时每像素列取该列最后一个点 ---- */
     p->i0 = i0;
     p->merged = g.cw < 2.5f;
     if (p->merged) {
         int cols = CUI_MAX(1, (int)g.plot.w);
         p->npts = cols;
+        p->xs = NULL;
         p->vals = cui__frame_alloc(ui, sizeof(float) * (size_t)cols * (size_t)plot->series_count);
         for (int s = 0; s < plot->series_count; s++)
             for (int k = 0; k < cols; k++) {
-                int a = (int)floor(st->first + (double)k / (g.cw > 0 ? g.cw : 1.0));
-                int b = (int)floor(st->first + (double)(k + 1) / (g.cw > 0 ? g.cw : 1.0));
-                if (b <= a) b = a + 1;
-                a = CUI_MAX(a, 0);
-                b = CUI_MIN(b, count);
+                double xa = st->first + (double)k / (g.cw > 0 ? g.cw : 1.0);
+                double xb = st->first + (double)(k + 1) / (g.cw > 0 ? g.cw : 1.0);
+                int idx = lp_upper_bound(plot, xb) - 1;
                 p->vals[(size_t)s * (size_t)cols + (size_t)k] =
-                    a < b ? lp_value_at(plot, s, b - 1) : NAN;
+                    (idx >= 0 && idx < count && lp_x_at(plot, idx) >= xa)
+                        ? lp_value_at(plot, s, idx) : NAN;
             }
     } else {
-        int nb = CUI_MAX(0, i1 - i0);
+        int a = CUI_MAX(0, i0 - 1);
+        int b = CUI_MIN(count, i1 + 1);
+        int nb = CUI_MAX(0, b - a);
+        p->i0 = a;
         p->npts = nb;
         p->vals = cui__frame_alloc(ui, sizeof(float) * (size_t)CUI_MAX(1, nb) * (size_t)plot->series_count);
+        p->xs = cui__frame_alloc(ui, sizeof(double) * (size_t)CUI_MAX(1, nb));
+        for (int k = 0; k < nb; k++) p->xs[k] = lp_x_at(plot, a + k);
         for (int s = 0; s < plot->series_count; s++)
             for (int k = 0; k < nb; k++)
-                p->vals[(size_t)s * (size_t)nb + (size_t)k] = lp_value_at(plot, s, i0 + k);
+                p->vals[(size_t)s * (size_t)nb + (size_t)k] = lp_value_at(plot, s, a + k);
     }
 
-    /* ---- X 轴标签（沿 candlestick 的整步长抽样；没标签时只画竖线网格） ---- */
-    if (plot->labels && count > 0) {
-        int step = CUI_MAX(1, (int)ceilf(90.0f / CUI_MAX(0.01f, g.cw)));
-        static const int nice[] = { 1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000,
-                                    2000, 5000, 10000, 20000, 50000, 100000 };
-        for (int k = 0; k < (int)(sizeof nice / sizeof nice[0]); k++)
-            if (nice[k] >= step) { step = nice[k]; break; }
-        for (int i = (i0 / step) * step; i < i1 && p->nlab < LP_MAX_LABELS; i += step) {
-            const char *lab = lp_label_at(plot, i);
-            if (i < i0 || !lab || !lab[0]) continue;
-            float x = ((float)i + 0.5f - (float)st->first) * g.cw;
-            if (x < 20.0f || x > g.plot.w - 20.0f) continue;
-            p->lab[p->nlab].x = x;
-            p->lab[p->nlab].s = cui__frame_strdup(ui, lab, -1);
-            p->nlab++;
+    /* ---- X 轴刻度（index 用样本序/标签，time 用时间戳；不等间隔也按真实坐标摆） ---- */
+    if (count > 0) {
+        if (!time_mode) {
+            int step = CUI_MAX(1, (int)ceilf(90.0f / CUI_MAX(0.01f, g.cw)));
+            static const int nice[] = { 1, 2, 5, 10, 20, 25, 50, 100, 200, 250, 500, 1000,
+                                        2000, 5000, 10000, 20000, 50000, 100000 };
+            for (int k = 0; k < (int)(sizeof nice / sizeof nice[0]); k++)
+                if (nice[k] >= step) { step = nice[k]; break; }
+            double a0 = ceil(st->first / step) * step;
+            for (double a = a0; a < st->first + st->span && p->nlab < LP_MAX_LABELS; a += step) {
+                long long li = (long long)a - (long long)plot->base;
+                if (li < 0 || li >= count) continue;
+                const char *lab = lp_label_at(plot, (int)li);
+                char tmp[24];
+                if (!lab || !lab[0]) {
+                    snprintf(tmp, sizeof tmp, "t%llu", (unsigned long long)a);
+                    lab = tmp;
+                }
+                float x = (float)(a - st->first) * g.cw;
+                if (x < 20.0f || x > g.plot.w - 20.0f) continue;
+                p->lab[p->nlab].x = x;
+                p->lab[p->nlab].s = cui__frame_strdup(ui, lab, -1);
+                p->nlab++;
+            }
+        } else {
+            double need = 90.0 / CUI_MAX(0.01f, g.cw);
+            static const double tsteps[] = { 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120,
+                                             300, 600, 1800, 3600, 7200, 21600, 43200, 86400 };
+            double step = tsteps[sizeof tsteps / sizeof tsteps[0] - 1];
+            for (int k = 0; k < (int)(sizeof tsteps / sizeof tsteps[0]); k++)
+                if (tsteps[k] >= need) { step = tsteps[k]; break; }
+            double a0 = ceil(st->first / step) * step;
+            for (double a = a0; a < st->first + st->span && p->nlab < LP_MAX_LABELS; a += step) {
+                float x = (float)(a - st->first) * g.cw;
+                if (x < 20.0f || x > g.plot.w - 20.0f) continue;
+                p->lab[p->nlab].x = x;
+                p->lab[p->nlab].s = lp_fmt_time(ui, a, step);
+                p->nlab++;
+            }
         }
     }
 
-    /* ---- 画布节点（放在外框列里，填满顶部行以下的剩余空间） ---- */
+    /* ---- 画布节点（填满顶部行以下的剩余空间） ---- */
     int node = cui__node_new(ui, plot_id);
     ui->nodes[node].w = CUI_FILL;
     ui->nodes[node].h = CUI_FILL;
@@ -793,9 +1014,6 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
     cui_box_end(ui);
     cui_pop_id(ui);
 
-    st->last_count = count;
-    st->last_base = plot->base;
-    out.hover = hover;
     out.auto_scroll = st->auto_scroll;
     out.scroll_changed = scroll_changed;
     out.first = st->first;

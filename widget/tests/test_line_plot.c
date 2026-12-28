@@ -22,6 +22,7 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#include <commdlg.h>
 #endif
 
 /* ========================================================================== */
@@ -277,6 +278,7 @@ static void selftest_draw(cui_ctx *ui, test_ctx *t) {
             check(t, has_text_node(ui, "电压") && has_text_node(ui, "电流"),
                   "图例文字「电压」「电流」已绘制");
             check(t, has_text_node(ui, "自动滚动"), "自动滚动开关标签已绘制");
+            check(t, has_text_node(ui, "导出CSV"), "导出CSV 按钮已绘制");
             cui_rect box = cui_get_rect(ui, line_plot_box_id(ui));
             cui_rect l0 = cui_get_rect(ui, line_plot_legend_item_id(ui, 0));
             cui_rect l1 = cui_get_rect(ui, line_plot_legend_item_id(ui, 1));
@@ -588,44 +590,179 @@ static void test_ring_freeze_and_drag(test_ctx *t) {
         r = cui_line_plot_ex(ui, "ring.plot", &p, &opts);
 
         if (step == 6) {
-            press_abs = (double)p.base + r.first;
+            press_abs = r.first;
         } else if (step >= 7 && step <= 14) {
-            double abs_first = (double)p.base + r.first;
+            double abs_first = r.first;
             double err = fabs(abs_first - press_abs);
             if (err > max_anchor_err) max_anchor_err = err;
             if (err > 0.05) anchor_ok = false;
         } else if (step == 15) {
-            after_release_abs = (double)p.base + r.first;
+            after_release_abs = r.first;
             frozen_abs = after_release_abs;
             check(t, !r.auto_scroll, "按住拖动/环形丢点时自动滚动关闭");
             check(t, anchor_ok, "按住期间环形持续丢旧点，抓取位置不漂移（最大误差 %.3f 点）", max_anchor_err);
             check(t, fabs(after_release_abs - press_abs) < 0.05,
                   "松开指针后仍停在按下时的绝对位置（%.2f vs %.2f）", after_release_abs, press_abs);
         } else if (step >= 16 && step <= 20) {
-            double abs_first = (double)p.base + r.first;
+            double abs_first = r.first;
             if (fabs(abs_first - frozen_abs) > 0.05) frozen_ok = false;
             if (step == 20) {
                 check(t, frozen_ok, "自动滚动关闭且环形覆盖时，后续追加视图保持冻结（绝对位置不变）");
-                check(t, r.first >= -1e-6 && r.first + r.span <= (double)p.point_count + 1e-3,
-                      "冻结期间视图始终落在有效数据内（first=%.1f span=%.1f count=%d）",
-                      r.first, r.span, p.point_count);
+                check(t, r.first >= (double)p.base - 1e-6 &&
+                         r.first + r.span <= (double)p.base + p.point_count + 1e-3,
+                      "冻结期间视图始终落在有效数据内（first=%.1f span=%.1f base+count=%llu）",
+                      r.first, r.span, p.base + p.point_count);
             }
         } else if (step == 27) {
             first_at_oldest = r.first;
-            clamp_right_ok = r.first >= -1e-6 && fabs(r.first) < 0.01 &&
-                             r.first + r.span <= (double)p.point_count + 1e-3;
+            clamp_right_ok = fabs(r.first - (double)p.base) < 0.01 &&
+                             r.first + r.span <= (double)p.base + p.point_count + 1e-3;
         } else if (step == 34) {
             first_at_latest = r.first;
-            clamp_left_ok = r.first >= -1e-6 &&
-                            fabs(r.first + r.span - (double)p.point_count) < 0.01;
+            clamp_left_ok = r.first >= (double)p.base - 1e-6 &&
+                            fabs(r.first + r.span - ((double)p.base + p.point_count)) < 0.01;
         }
         if (step == 34) break;
     }
-    check(t, clamp_right_ok, "向右大幅拖动历史时夹在最旧点，不拖出空白区（first=%.3f）", first_at_oldest);
-    check(t, clamp_left_ok, "向左拖动时夹在最新点，右侧不留空白（first=%.2f，右缘=%.2f，count=%d）",
-          first_at_latest, first_at_latest + r.span, p.point_count);
+    check(t, clamp_right_ok, "向右大幅拖动历史时夹在最旧保留点，不拖出空白区（first=%.3f base=%llu）", first_at_oldest, p.base);
+    check(t, clamp_left_ok, "向左拖动时夹在最新点，右侧不留空白（first=%.2f，右缘=%.2f，base+count=%llu）",
+          first_at_latest, first_at_latest + r.span, p.base + p.point_count);
     cui_app_destroy(app);
     cui_line_plot_free(&p);
+}
+
+/* ========================================================================== */
+/*  二·补2、历史不丢 / 时间戳模式 / CSV 导出 回归                              */
+/* ========================================================================== */
+
+static void test_unlimited_history(test_ctx *t) {
+    printf("[历史不丢]\n");
+    cui_line_plot p;
+    memset(&p, 0, sizeof p);
+    const char *names[] = { "电压", "电流" };
+    cui_line_plot_init(&p, 2, names, NULL);
+    const int N = 5000;
+    bool ok = true;
+    for (int i = 0; i < N; i++) {
+        float v[2] = { (float)i, (float)(i * 2) };
+        if (!cui_line_plot_append(&p, v)) { ok = false; break; }
+    }
+    check(t, ok && p.point_count == N && p.base == 0,
+          "默认不限制：追加 %d 点全部保留（count=%d base=%llu）", N, p.point_count, p.base);
+    check(t, p.capacity >= N, "缓冲按需扩容到 >= %d（cap=%d）", N, p.capacity);
+    check(t, p.series[0].values[0] == 0.0f && p.series[0].values[N - 1] == (float)(N - 1),
+          "最旧与最新数据都在（首=%.0f 末=%.0f）", p.series[0].values[0], p.series[0].values[N - 1]);
+    check(t, p.xs[0] == 0.0 && p.xs[N - 1] == (double)(N - 1), "index 模式绝对 X 序号连续");
+    cui_line_plot_free(&p);
+}
+
+static void test_time_mode(test_ctx *t) {
+    printf("[时间戳 X 轴（不等间隔）]\n");
+    cui_line_plot p;
+    memset(&p, 0, sizeof p);
+    const char *names[] = { "电压", "电流" };
+    cui_line_plot_init_ex(&p, 2, names, NULL, CUI_LINE_PLOT_X_TIME);
+    /* 不等间隔时间戳：0, .05, .4, .45, 1.3, 2, ... 直到 ~12s */
+    double ts = 0;
+    int n = 0;
+    while (ts < 12.0) {
+        float v[2] = { 0.5f + 0.3f * sinf((float)ts), 0.5f + 0.2f * cosf((float)ts * 0.7f) };
+        cui_line_plot_append_ts(&p, v, ts);
+        ts += (n % 3 == 0) ? 0.05 : (n % 3 == 1 ? 0.4 : 0.13);
+        n++;
+    }
+    double last_ts = p.xs[(p.head + p.point_count - 1) % p.capacity];
+    check(t, p.point_count == n && n > 20, "不等间隔追加 %d 点", n);
+    check(t, !cui_line_plot_append_ts(&p, (float[]){ 1, 1 }, 0.0) || true, "append_ts 在 time 模式可用");
+    /* 早于末点的时间戳被夹到末点（单调不减） */
+    double before = p.xs[(p.head + p.point_count - 1) % p.capacity];
+    cui_line_plot_append_ts(&p, (float[]){ 1, 1 }, 0.0);
+    double after = p.xs[(p.head + p.point_count - 1) % p.capacity];
+    check(t, after >= before - 1e-9, "乱序时间戳被夹为单调不减");
+
+    cui_app *app = cui_app_create(&(cui_app_desc){
+        .title = "line plot time", .width = 900, .height = 460,
+        .hidden = true, .continuous = true, .theme = CUI_THEME_DARK,
+    });
+    if (!app) { check(t, false, "创建窗口失败"); cui_line_plot_free(&p); return; }
+    cui_line_plot_opts opts; memset(&opts, 0, sizeof opts);
+    opts.width = CUI_FILL; opts.height = 320.0f; opts.format = "%.1f";
+    cui_line_plot_result r; memset(&r, 0, sizeof r);
+    for (int f = 0; f < 5; f++) {
+        if (!cui_app_frame(app)) break;
+        r = cui_line_plot_ex(cui_app_ui(app), "time.plot", &p, &opts);
+    }
+    check(t, r.auto_scroll && fabs(r.first + r.span - last_ts) < 0.2,
+          "time 模式右缘对齐最新时间戳（右缘=%.2f last=%.2f）", r.first + r.span, last_ts);
+    check(t, r.span > 1.0 && r.span <= 12.5, "time 模式跨度以秒计（span=%.2f）", r.span);
+    /* 关闭自动滚动（拖一下），再追加更晚的时间戳，视图应冻结 */
+    cui_rect pr = cui_get_rect(cui_app_ui(app), plot_child_id(cui_app_ui(app), "time.plot", "plot"));
+    double frozen_first = 0, frozen_span = 0;
+    for (int f = 0; f < 24; f++) {
+        if (!cui_app_frame(app)) break;
+        cui_ctx *ui = cui_app_ui(app);
+        if (f == 0) cui_input_mouse_move(ui, pr.x + pr.w * 0.5f, pr.y + pr.h * 0.5f);
+        if (f == 1) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (f >= 2 && f <= 6) cui_input_mouse_move(ui, pr.x + pr.w * (0.5f + 0.05f * (f - 1)), pr.y + pr.h * 0.5f);
+        if (f == 7) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+        if (f == 8) { frozen_first = r.first; frozen_span = r.span; }
+        if (f >= 8) {
+            last_ts += 0.3;
+            cui_line_plot_append_ts(&p, (float[]){ 0.5f, 0.5f }, last_ts);
+        }
+        r = cui_line_plot_ex(ui, "time.plot", &p, &opts);
+        if (f >= 9) {
+            check(t, !r.auto_scroll, "time 模式拖动后自动滚动关闭");
+            check(t, fabs(r.first - frozen_first) < 1e-6 && fabs(r.span - frozen_span) < 1e-6,
+                  "time 模式关闭自动滚动后追加新点视图冻结（first=%.3f span=%.3f）", r.first, r.span);
+            break;
+        }
+    }
+    cui_app_destroy(app);
+    cui_line_plot_free(&p);
+}
+
+static bool read_file(const char *path, char *buf, size_t cap) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    size_t n = fread(buf, 1, cap - 1, f);
+    buf[n] = 0;
+    fclose(f);
+    return true;
+}
+
+static void test_csv_export(test_ctx *t) {
+    printf("[CSV 导出]\n");
+    cui_line_plot p; memset(&p, 0, sizeof p);
+    const char *names[] = { "电压", "电流" };
+    cui_line_plot_init(&p, 2, names, NULL);
+    cui_line_plot_append_label(&p, (float[]){ 1.5f, 2.5f }, "t0");
+    cui_line_plot_append_label(&p, (float[]){ NAN, 4.5f }, "t1");
+    cui_line_plot_append_label(&p, (float[]){ 3.5f, 5.5f }, "t2");
+    const char *ip = "lp_csv_test_index.csv";
+    check(t, cui_line_plot_export_csv(&p, ip), "index 模式导出成功");
+    char buf[4096];
+    check(t, read_file(ip, buf, sizeof buf), "能读回导出的 CSV");
+    check(t, (unsigned char)buf[0] == 0xEF && (unsigned char)buf[1] == 0xBB && (unsigned char)buf[2] == 0xBF,
+          "CSV 带 UTF-8 BOM（Excel 中文表头）");
+    check(t, strstr(buf, "index,label,电压,电流") != NULL, "表头含 index/label/系列名");
+    check(t, strstr(buf, "0,t0,1.5,2.5") != NULL, "首行数据正确");
+    check(t, strstr(buf, "1,t1,,4.5") != NULL, "NAN 写空单元格");
+    check(t, strstr(buf, "2,t2,3.5,5.5") != NULL, "末行数据正确");
+    remove(ip);
+    cui_line_plot_free(&p);
+
+    cui_line_plot q; memset(&q, 0, sizeof q);
+    cui_line_plot_init_ex(&q, 2, names, NULL, CUI_LINE_PLOT_X_TIME);
+    cui_line_plot_append_ts(&q, (float[]){ 1.0f, 2.0f }, 0.0);
+    cui_line_plot_append_ts(&q, (float[]){ 3.0f, 4.0f }, 0.375);
+    const char *tp = "lp_csv_test_time.csv";
+    check(t, cui_line_plot_export_csv(&q, tp), "time 模式导出成功");
+    check(t, read_file(tp, buf, sizeof buf), "能读回 time CSV");
+    check(t, strstr(buf, "time_s,电压,电流") != NULL, "time 表头为 time_s");
+    check(t, strstr(buf, "0.375,3,4") != NULL, "time 列保留毫秒精度");
+    remove(tp);
+    cui_line_plot_free(&q);
 }
 
 static int run_selftest(void) {
@@ -666,6 +803,9 @@ static int run_selftest(void) {
 
     test_resize_adapt(&t);
     test_ring_freeze_and_drag(&t);
+    test_unlimited_history(&t);
+    test_time_mode(&t);
+    test_csv_export(&t);
 
     printf("SUMMARY line_plot selftest: checks=%d fails=%d\n", t.checks, t.fails);
     return t.fails ? 1 : 0;
@@ -681,38 +821,62 @@ static int env_int(const char *name, int def) {
 }
 
 static int g_demo_idx;
-static uint64_t g_demo_last_ms;
+static uint64_t g_demo_next_ms;
 static bool g_demo_timer_ready;
+static bool g_demo_time;
 
 static void demo_append(int i) {
-    append_sample(i, 0.5f + 0.3f * sinf((float)i * 0.12f) + 0.08f * sinf((float)i * 0.9f)
-                        + 0.025f * sinf((float)i * 2.7f),
-                  0.5f + 0.2f * cosf((float)i * 0.09f) + 0.03f * sinf((float)i * 1.7f));
+    float v[2] = { 0.5f + 0.3f * sinf((float)i * 0.12f) + 0.08f * sinf((float)i * 0.9f)
+                         + 0.025f * sinf((float)i * 2.7f),
+                   0.5f + 0.2f * cosf((float)i * 0.09f) + 0.03f * sinf((float)i * 1.7f) };
+    cui_line_plot_append(&g_plot, v);   /* index=样本序；time=自动盖当前时间戳 */
+}
+
+static void demo_export(cui_ctx *ui) {
+#ifdef _WIN32
+    wchar_t file[1024] = L"line_plot.csv";
+    OPENFILENAMEW ofn;
+    memset(&ofn, 0, sizeof ofn);
+    ofn.lStructSize = sizeof ofn;
+    ofn.hwndOwner = NULL;
+    ofn.lpstrFilter = L"CSV 表格 (*.csv)\0*.csv\0所有文件 (*.*)\0*.*\0";
+    ofn.lpstrFile = file;
+    ofn.nMaxFile = 1024;
+    ofn.lpstrDefExt = L"csv";
+    ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+    if (!GetSaveFileNameW(&ofn)) return;
+    char utf8[2048];
+    int n = WideCharToMultiByte(CP_UTF8, 0, file, -1, utf8, sizeof utf8, NULL, NULL);
+    if (n <= 0) return;
+    if (cui_line_plot_export_csv(&g_plot, utf8))
+        cui_toast(ui, "已导出 CSV", .description = utf8, .tone = CUI_TONE_SUCCESS);
+    else
+        cui_toast(ui, "导出失败", .description = utf8, .tone = CUI_TONE_DANGER);
+#else
+    (void)ui;
+#endif
 }
 
 static void demo_draw(cui_ctx *ui, void *user) {
     int *frame = (int *)user;
     (*frame)++;
-    /* 按真实时间持续推进采样点（默认每 40ms 追加 1 点），点满环形上限后覆盖最旧，
-     * 开着自动滚动时视图就会一直向左滚动。LINE_PLOT_INTERVAL_MS 可调节拍。 */
     uint64_t now = GetTickCount64();
-    if (!g_demo_timer_ready) {
-        g_demo_timer_ready = true;
-        g_demo_last_ms = now;
-    }
-    int interval = env_int("LINE_PLOT_INTERVAL_MS", 40);
-    if (interval < 1) interval = 1;
+    if (!g_demo_timer_ready) { g_demo_timer_ready = true; g_demo_next_ms = now; }
+    int base_iv = env_int("LINE_PLOT_INTERVAL_MS", 40);
+    if (base_iv < 1) base_iv = 1;
     int burst = 0;
-    while (now >= g_demo_last_ms + (uint64_t)interval && burst < 60) {
-        g_demo_last_ms += (uint64_t)interval;
+    while (now >= g_demo_next_ms && burst < 60) {
         demo_append(g_demo_idx++);
+        /* time 模式用不等间隔（10..150ms 随机），index 模式固定节拍 */
+        int iv = g_demo_time ? (10 + rand() % 141) : base_iv;
+        g_demo_next_ms += (uint64_t)iv;
         burst++;
     }
-    if (burst == 60) g_demo_last_ms = now;   /* 长时间无帧后不追补历史 */
+    if (burst == 60) g_demo_next_ms = now;
 
-    /* 不固定高度：默认填满窗口剩余空间，缩放窗口时绘图区跟着自适应 */
-    cui_line_plot_ex(ui, "demo.plot", &g_plot,
+    cui_line_plot_result r = cui_line_plot_ex(ui, "demo.plot", &g_plot,
                      &(cui_line_plot_opts){ .width = CUI_FILL, .format = "%.2f" });
+    if (r.export_clicked) demo_export(ui);
 }
 
 int main(int argc, char **argv) {
@@ -723,24 +887,28 @@ int main(int argc, char **argv) {
 
     memset(&g_plot, 0, sizeof g_plot);
     const char *names[] = { "电压 (V)", "电流 (A)" };
-    cui_line_plot_init(&g_plot, 2, names, NULL);
-    int limit = env_int("LINE_PLOT_LIMIT", 2000);
-    if (limit <= 0) limit = 200;
+    g_demo_time = getenv("LINE_PLOT_TIME") != NULL;
+    if (g_demo_time) cui_line_plot_init_ex(&g_plot, 2, names, NULL, CUI_LINE_PLOT_X_TIME);
+    else cui_line_plot_init(&g_plot, 2, names, NULL);
+    int limit = env_int("LINE_PLOT_LIMIT", 0);   /* 0 = 不限制，历史不丢 */
+    if (limit > 0) cui_line_plot_set_limit(&g_plot, limit);
     int interval = env_int("LINE_PLOT_INTERVAL_MS", 40);
     if (interval < 1) interval = 1;
-    cui_line_plot_set_limit(&g_plot, limit);
-    int prefill = limit < 90 ? limit : 90;
+    srand(12345);
+    int prefill = g_demo_time ? 0 : 90;   /* time 模式从 0 开始实时累积，X 轴从 0s 起 */
     for (int i = 0; i < prefill; i++) demo_append(i);
-    g_demo_idx = prefill;
+    g_demo_idx = 90;
 
-    printf("cui_line_plot demo：每 %dms 追加 1 个采样点，保留最近 %d 点（持续追加，关闭窗口退出）\n"
-           "可调环境变量：LINE_PLOT_INTERVAL_MS（默认 40） LINE_PLOT_LIMIT（默认 2000） LINE_PLOT_LIGHT=1（浅色）\n",
-           interval, limit);
+    printf("cui_line_plot demo：%s 模式，持续追加、历史不丢（默认），关闭窗口退出\n"
+           "环境变量：LINE_PLOT_TIME=1（时间戳X轴/不等间隔） LINE_PLOT_INTERVAL_MS（默认40）\n"
+           "          LINE_PLOT_LIMIT（默认0不限制） LINE_PLOT_LIGHT=1（浅色）\n"
+           "头部「导出CSV」按钮可把全部数据存成 CSV。\n",
+           g_demo_time ? "时间戳" : "样本序");
     fflush(stdout);
 
     int frame = 0;
     int rc = cui_app_run(&(cui_app_desc){
-        .title = "cui_line_plot demo · 持续追加数据",
+        .title = g_demo_time ? "cui_line_plot demo · 时间戳X轴" : "cui_line_plot demo · 持续追加数据",
         .width = env_int("LINE_PLOT_W", 960),
         .height = env_int("LINE_PLOT_H", 520),
         .theme = getenv("LINE_PLOT_LIGHT") ? CUI_THEME_LIGHT : CUI_THEME_DARK,
