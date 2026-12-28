@@ -228,6 +228,7 @@ typedef struct {
     float ylo, yhi, axis_w;
     float press_x;
     double press_first;
+    double press_abs;             /* 按下时抓取的绝对样本下标（base + first），环形丢旧点也不漂 */
     int last_count;
     unsigned long long last_base;
     int cursor;
@@ -452,11 +453,13 @@ static void lp_paint_fn(cui_ctx *ui, cui_node *n, void *data) {
 /*  四、构建一帧（布局 + 交互 + 快照）                                         */
 /* ========================================================================== */
 
+/* 视图严格夹在现有数据范围内：左缘不越过最旧保留点，右缘不越过最新点，
+ * 拖动/缩放/环形丢弃都不会把视口推到没有波形的空白区。 */
 static void lp_clamp_first(lp_view *st, int count) {
-    double lo = -st->span * 0.2;
-    double hi = (double)count - st->span * 0.8;
-    if (hi < lo) hi = lo;
-    st->first = CUI_CLAMP(st->first, lo, hi);
+    if (count <= 0) { st->first = 0; return; }
+    double hi = (double)count - st->span;
+    if (hi < 0) hi = 0;
+    st->first = CUI_CLAMP(st->first, 0.0, hi);
 }
 
 cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot *plot,
@@ -491,19 +494,23 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
     cui_interact r = cui__interact(ui, plot_id, CUI_IF_FOCUSABLE | CUI_IF_DRAG);
     cui_rect pr = cui__prev_rect(ui, plot_id);
 
-    float total_h = o->height > 0 ? o->height : 320.0f;
+    /* height > 0 为固定高度；<= 0（默认）填满父容器剩余高度，画布随组件一起伸缩。 */
     float header_h = LP_HEADER_H;
-    if (total_h < header_h + 60.0f) total_h = header_h + 60.0f;
-    float plot_h = total_h - header_h;
+    bool fixed_h = o->height > 0;
+    float total_h = fixed_h ? o->height : 0.0f;
+    if (fixed_h && total_h < header_h + 60.0f) total_h = header_h + 60.0f;
+    float plot_h = fixed_h ? total_h - header_h : (pr.h > 0 ? pr.h : 260.0f);
 
     int count = plot->point_count;
     double axis_w_prev = st->axis_w > 0 ? (double)st->axis_w : 56.0;
-    cui_rect rr = pr.w > 0 ? pr : (cui_rect){ 0, 0, 600, plot_h };
+    cui_rect rr = (pr.w > 0 && pr.h > 0) ? pr
+                 : (cui_rect){ 0, 0, pr.w > 0 ? pr.w : 600, plot_h };
     lp_geo g = lp_geo_layout(rr, (float)axis_w_prev, st->span > 0 ? st->span : 1.0);
     double default_span = g.plot.w / 9.0;
     if (default_span < 1.0) default_span = 1.0;
     double min_span = CUI_MIN(8.0, (double)CUI_MAX(1, count));
-    double max_span = CUI_MAX(8.0, (double)count * 1.1);
+    /* 最大跨度就是全部数据本身：缩放到最小时也不会在右侧留一块空白 */
+    double max_span = CUI_MAX(min_span, (double)CUI_MAX(1, count));
 
     bool first_layout = !st->sized && pr.w > 0;
     if (first_layout) st->sized = true;
@@ -553,8 +560,12 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
         if (ui->mpressed[0]) {
             st->press_x = ui->mx;
             st->press_first = st->first;
+            st->press_abs = (double)plot->base + st->first;
         }
-        st->first = st->press_first - (double)(ui->mx - st->press_x) / (g.cw > 0 ? g.cw : 1.0f);
+        /* 用绝对样本下标计算抓取偏移：拖动期间环形缓冲继续丢旧点时，抓在指针下
+         * 的那段历史波形不会跟着 base 漂移，也不会被拖进空白区。 */
+        double abs_first = st->press_abs - (double)(ui->mx - st->press_x) / (g.cw > 0 ? g.cw : 1.0f);
+        st->first = abs_first - (double)plot->base;
         cui__set_cursor(ui, CUI_CURSOR_MOVE);
     }
 
@@ -617,7 +628,7 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
     box.id = "box";
     box.dir = CUI_COLUMN;
     box.width = o->width.kind ? o->width : CUI_FILL;
-    box.height = CUI_PX(total_h);
+    box.height = fixed_h ? CUI_PX(total_h) : CUI_FILL;
     box.gap = 0;
     box.pad = 0;
     cui_box_begin(ui, &box);
@@ -769,10 +780,10 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
         }
     }
 
-    /* ---- 画布节点（放在外框列里，高度 = 总高 - 顶部行） ---- */
+    /* ---- 画布节点（放在外框列里，填满顶部行以下的剩余空间） ---- */
     int node = cui__node_new(ui, plot_id);
     ui->nodes[node].w = CUI_FILL;
-    ui->nodes[node].h = CUI_PX(plot_h);
+    ui->nodes[node].h = CUI_FILL;
     ui->nodes[node].paint = lp_paint_fn;
     ui->nodes[node].paint_data = p;
     ui->nodes[node].flags |= CUI_NF_PAINT_AFTER;

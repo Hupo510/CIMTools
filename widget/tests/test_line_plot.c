@@ -413,6 +413,221 @@ static void selftest_draw(cui_ctx *ui, test_ctx *t) {
     if (g_phase == 99) t->frame = 1000;
 }
 
+/* ========================================================================== */
+/*  二·补、自适应尺寸 / 环形回绕冻结 / 拖动边界 回归                            */
+/* ========================================================================== */
+
+static cui_id plot_child_id(cui_ctx *ui, const char *plot_id, const char *child) {
+    cui_push_id(ui, plot_id);
+    cui_id id = cui_make_id(ui, child);
+    cui_pop_id(ui);
+    return id;
+}
+
+static void test_resize_adapt(test_ctx *t) {
+    printf("[组件自适应尺寸]\n");
+    cui_line_plot p;
+    memset(&p, 0, sizeof p);
+    const char *names[] = { "电压", "电流" };
+    if (!cui_line_plot_init(&p, 2, names, NULL)) {
+        check(t, false, "init 失败");
+        return;
+    }
+    for (int i = 0; i < 80; i++) {
+        float v[2] = { 0.5f + 0.3f * sinf((float)i * 0.2f),
+                       0.5f + 0.2f * cosf((float)i * 0.15f) };
+        cui_line_plot_append(&p, v);
+    }
+    cui_app *app = cui_app_create(&(cui_app_desc){
+        .title = "line plot reshape",
+        .width = 800,
+        .height = 480,
+        .hidden = true,
+        .continuous = true,
+        .theme = CUI_THEME_DARK,
+    });
+    if (!app) {
+        check(t, false, "创建测试窗口失败");
+        cui_line_plot_free(&p);
+        return;
+    }
+    cui_rect b0 = { 0 }, c0 = { 0 }, b1 = { 0 }, c1 = { 0 };
+    bool have0 = false, have1 = false;
+    float ymin0 = 0, ymax0 = 0;
+    for (int f = 0; f < 26; f++) {
+        if (f == 6) cui_app_set_size(app, 1040, 720);
+        if (!cui_app_frame(app)) break;
+        cui_ctx *ui = cui_app_ui(app);
+        float v[2] = { 0.5f + 0.3f * sinf((float)(80 + f) * 0.2f),
+                       0.5f + 0.2f * cosf((float)(80 + f) * 0.15f) };
+        cui_line_plot_append(&p, v);
+        /* 不指定高度（<=0）：填满父容器；宽度 CUI_FILL。 */
+        cui_line_plot_result r = cui_line_plot_ex(ui, "fit.plot", &p,
+                                                  &(cui_line_plot_opts){ .width = CUI_FILL, .format = "%.2f" });
+        if (f == 5) {
+            b0 = cui_get_rect(ui, plot_child_id(ui, "fit.plot", "box"));
+            c0 = cui_get_rect(ui, plot_child_id(ui, "fit.plot", "plot"));
+            ymin0 = r.y_min; ymax0 = r.y_max;
+            have0 = b0.w > 0 && b0.h > 0 && c0.w > 0 && c0.h > 0;
+        }
+        if (f == 22) {
+            b1 = cui_get_rect(ui, plot_child_id(ui, "fit.plot", "box"));
+            c1 = cui_get_rect(ui, plot_child_id(ui, "fit.plot", "plot"));
+            have1 = b1.w > 0 && b1.h > 0 && c1.w > 0 && c1.h > 0;
+            check(t, r.y_min < r.y_max && ymin0 < ymax0, "窗口缩放后仍正常计算 Y 范围");
+        }
+    }
+    check(t, have0 && have1, "能取到外框与画布矩形（初始 %.0fx%.0f→%.0fx%.0f，缩放后 %.0fx%.0f→%.0fx%.0f）",
+          b0.w, b0.h, c0.w, c0.h, b1.w, b1.h, c1.w, c1.h);
+    if (have0 && have1) {
+        check(t, fabsf(c0.w - b0.w) < 1.0f && fabsf(c1.w - b1.w) < 1.0f,
+              "画布宽度始终填满组件宽度（%.0f/%.0f，%.0f/%.0f）", c0.w, b0.w, c1.w, b1.w);
+        check(t, fabsf(b0.h - c0.h - (b1.h - c1.h)) < 1.0f && (b0.h - c0.h) > 20.0f &&
+                 (b0.h - c0.h) < 48.0f,
+              "画布高度 = 组件高度 − 顶部图例行（余量 %.1f / %.1f）", b0.h - c0.h, b1.h - c1.h);
+        check(t, b0.h > 440.0f && b0.h < 520.0f,
+              "未指定高度时组件填满窗口高度（box.h=%.0f）", b0.h);
+        check(t, b1.w > b0.w + 180.0f && c1.w > c0.w + 180.0f,
+              "窗口变宽后组件与绘图区同步变宽（%.0f→%.0f / %.0f→%.0f）", b0.w, b1.w, c0.w, c1.w);
+        check(t, b1.h > b0.h + 180.0f && c1.h > c0.h + 180.0f,
+              "窗口变高后组件与绘图区同步变高（%.0f→%.0f / %.0f→%.0f）", b0.h, b1.h, c0.h, c1.h);
+    }
+    cui_app_destroy(app);
+    cui_line_plot_free(&p);
+}
+
+static void test_ring_freeze_and_drag(test_ctx *t) {
+    printf("[环形回绕冻结与拖动边界]\n");
+    cui_line_plot p;
+    memset(&p, 0, sizeof p);
+    const char *names[] = { "电压", "电流" };
+    if (!cui_line_plot_init(&p, 2, names, NULL)) {
+        check(t, false, "init 失败");
+        return;
+    }
+    cui_line_plot_set_limit(&p, 120);
+    for (int i = 0; i < 120; i++) {
+        float v[2] = { 0.5f + 0.3f * sinf((float)i * 0.2f),
+                       0.5f + 0.2f * cosf((float)i * 0.15f) };
+        cui_line_plot_append(&p, v);
+    }
+    cui_app *app = cui_app_create(&(cui_app_desc){
+        .title = "line plot ring",
+        .width = 900,
+        .height = 460,
+        .hidden = true,
+        .continuous = true,
+        .theme = CUI_THEME_DARK,
+    });
+    if (!app) {
+        check(t, false, "创建测试窗口失败");
+        cui_line_plot_free(&p);
+        return;
+    }
+    cui_line_plot_opts opts;
+    memset(&opts, 0, sizeof opts);
+    opts.width = CUI_FILL;
+    opts.height = 320.0f;
+    opts.format = "%.1f";
+    cui_rect pr = { 0 };
+    cui_line_plot_result r;
+    memset(&r, 0, sizeof r);
+    /* 预热：拿到画布矩形 */
+    for (int f = 0; f < 5; f++) {
+        if (!cui_app_frame(app)) break;
+        cui_ctx *ui = cui_app_ui(app);
+        r = cui_line_plot_ex(ui, "ring.plot", &p, &opts);
+        if (f == 4) pr = cui_get_rect(ui, plot_child_id(ui, "ring.plot", "plot"));
+    }
+    check(t, pr.w > 100 && pr.h > 100, "拿到绘图区矩形（%.0fx%.0f）", pr.w, pr.h);
+    check(t, r.auto_scroll && r.first + r.span >= (double)p.point_count - 0.01,
+          "初始自动滚动在最新点（first=%.1f span=%.1f count=%d）", r.first, r.span, p.point_count);
+
+    const float px = pr.x + pr.w * 0.5f, py = pr.y + pr.h * 0.5f;
+    double press_abs = 0.0, frozen_abs = 0.0;
+    bool anchor_ok = true, frozen_ok = true;
+    double max_anchor_err = 0.0;
+    double after_release_abs = 0.0;
+    double first_at_oldest = 0.0, first_at_latest = 0.0;
+    bool clamp_right_ok = false, clamp_left_ok = false;
+    /* 每帧都驱动：步骤 0..98 */
+    for (int step = 0; step < 100; step++) {
+        if (!cui_app_frame(app)) break;
+        cui_ctx *ui = cui_app_ui(app);
+        /* 预先准备本帧输入与数据追加 */
+        if (step == 5) cui_input_mouse_move(ui, px, py);
+        if (step == 6) {
+            cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+            float v[2] = { 0.5f, 0.5f };
+            cui_line_plot_append(&p, v);       /* 环形缓冲：丢 1 个最旧点 */
+        }
+        if (step >= 7 && step <= 15) {
+            float v[2] = { 0.5f + 0.01f * (float)step, 0.5f };
+            cui_line_plot_append(&p, v);       /* 按住期间持续追加，base 不断递增 */
+        }
+        if (step == 15) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+        if (step >= 16 && step <= 20) {
+            float v[2] = { 0.5f + 0.01f * (float)step, 0.5f };
+            cui_line_plot_append(&p, v);
+        }
+        if (step == 21) cui_input_mouse_move(ui, pr.x + pr.w * 0.15f, py);
+        if (step == 22) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (step >= 23 && step <= 26) {
+            float t2 = (float)(step - 22) / 4.0f;
+            cui_input_mouse_move(ui, pr.x + pr.w * (0.15f + 0.70f * t2), py);
+        }
+        if (step == 27) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+        if (step == 28) cui_input_mouse_move(ui, pr.x + pr.w * 0.85f, py);
+        if (step == 29) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (step >= 30 && step <= 33) {
+            float t2 = (float)(step - 29) / 4.0f;
+            cui_input_mouse_move(ui, pr.x + pr.w * (0.85f - 0.70f * t2), py);
+        }
+        if (step == 34) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+
+        r = cui_line_plot_ex(ui, "ring.plot", &p, &opts);
+
+        if (step == 6) {
+            press_abs = (double)p.base + r.first;
+        } else if (step >= 7 && step <= 14) {
+            double abs_first = (double)p.base + r.first;
+            double err = fabs(abs_first - press_abs);
+            if (err > max_anchor_err) max_anchor_err = err;
+            if (err > 0.05) anchor_ok = false;
+        } else if (step == 15) {
+            after_release_abs = (double)p.base + r.first;
+            frozen_abs = after_release_abs;
+            check(t, !r.auto_scroll, "按住拖动/环形丢点时自动滚动关闭");
+            check(t, anchor_ok, "按住期间环形持续丢旧点，抓取位置不漂移（最大误差 %.3f 点）", max_anchor_err);
+            check(t, fabs(after_release_abs - press_abs) < 0.05,
+                  "松开指针后仍停在按下时的绝对位置（%.2f vs %.2f）", after_release_abs, press_abs);
+        } else if (step >= 16 && step <= 20) {
+            double abs_first = (double)p.base + r.first;
+            if (fabs(abs_first - frozen_abs) > 0.05) frozen_ok = false;
+            if (step == 20) {
+                check(t, frozen_ok, "自动滚动关闭且环形覆盖时，后续追加视图保持冻结（绝对位置不变）");
+                check(t, r.first >= -1e-6 && r.first + r.span <= (double)p.point_count + 1e-3,
+                      "冻结期间视图始终落在有效数据内（first=%.1f span=%.1f count=%d）",
+                      r.first, r.span, p.point_count);
+            }
+        } else if (step == 27) {
+            first_at_oldest = r.first;
+            clamp_right_ok = r.first >= -1e-6 && fabs(r.first) < 0.01 &&
+                             r.first + r.span <= (double)p.point_count + 1e-3;
+        } else if (step == 34) {
+            first_at_latest = r.first;
+            clamp_left_ok = r.first >= -1e-6 &&
+                            fabs(r.first + r.span - (double)p.point_count) < 0.01;
+        }
+        if (step == 34) break;
+    }
+    check(t, clamp_right_ok, "向右大幅拖动历史时夹在最旧点，不拖出空白区（first=%.3f）", first_at_oldest);
+    check(t, clamp_left_ok, "向左拖动时夹在最新点，右侧不留空白（first=%.2f，右缘=%.2f，count=%d）",
+          first_at_latest, first_at_latest + r.span, p.point_count);
+    cui_app_destroy(app);
+    cui_line_plot_free(&p);
+}
+
 static int run_selftest(void) {
     test_ctx t;
     memset(&t, 0, sizeof t);
@@ -448,6 +663,9 @@ static int run_selftest(void) {
     }
     cui_app_destroy(app);
     cui_line_plot_free(&g_plot);
+
+    test_resize_adapt(&t);
+    test_ring_freeze_and_drag(&t);
 
     printf("SUMMARY line_plot selftest: checks=%d fails=%d\n", t.checks, t.fails);
     return t.fails ? 1 : 0;
@@ -492,8 +710,9 @@ static void demo_draw(cui_ctx *ui, void *user) {
     }
     if (burst == 60) g_demo_last_ms = now;   /* 长时间无帧后不追补历史 */
 
+    /* 不固定高度：默认填满窗口剩余空间，缩放窗口时绘图区跟着自适应 */
     cui_line_plot_ex(ui, "demo.plot", &g_plot,
-                     &(cui_line_plot_opts){ .width = CUI_FILL, .height = 480.0f, .format = "%.2f" });
+                     &(cui_line_plot_opts){ .width = CUI_FILL, .format = "%.2f" });
 }
 
 int main(int argc, char **argv) {
@@ -505,7 +724,7 @@ int main(int argc, char **argv) {
     memset(&g_plot, 0, sizeof g_plot);
     const char *names[] = { "电压 (V)", "电流 (A)" };
     cui_line_plot_init(&g_plot, 2, names, NULL);
-    int limit = env_int("LINE_PLOT_LIMIT", 200);
+    int limit = env_int("LINE_PLOT_LIMIT", 2000);
     if (limit <= 0) limit = 200;
     int interval = env_int("LINE_PLOT_INTERVAL_MS", 40);
     if (interval < 1) interval = 1;
@@ -515,7 +734,7 @@ int main(int argc, char **argv) {
     g_demo_idx = prefill;
 
     printf("cui_line_plot demo：每 %dms 追加 1 个采样点，保留最近 %d 点（持续追加，关闭窗口退出）\n"
-           "可调环境变量：LINE_PLOT_INTERVAL_MS（默认 40） LINE_PLOT_LIMIT（默认 200） LINE_PLOT_LIGHT=1（浅色）\n",
+           "可调环境变量：LINE_PLOT_INTERVAL_MS（默认 40） LINE_PLOT_LIMIT（默认 2000） LINE_PLOT_LIGHT=1（浅色）\n",
            interval, limit);
     fflush(stdout);
 

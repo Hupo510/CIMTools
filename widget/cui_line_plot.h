@@ -79,7 +79,7 @@ typedef struct cui_line_plot {
 typedef struct cui_line_plot_opts {
     int _;
     cui_size width;          /* 默认 CUI_FILL */
-    float height;            /* 组件总高（含顶部图例/开关行），默认 320 */
+    float height;            /* 组件总高（含顶部图例/开关行）；<= 0（默认）填满父容器高度 */
     const char *format;      /* Y 轴与悬停数值的 printf 格式，默认 "%.2f" */
     bool no_legend;          /* 不画右上角图例 */
     bool no_switch;          /* 不画最右上角的「自动滚动」开关（仍保留自动滚动状态） */
