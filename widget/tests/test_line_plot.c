@@ -876,11 +876,14 @@ static void demo_draw(cui_ctx *ui, void *user) {
 
     {
         int zoomn = env_int("LINE_PLOT_ZOOMOUT", getenv("LINE_PLOT_SHOWALL") ? 16 : 0);
-        if (zoomn > 0) {
+        int zoomin = env_int("LINE_PLOT_ZOOMIN", 0);
+        if (zoomn > 0 || zoomin > 0) {
             cui_rect zr = cui_get_rect(ui, plot_child_id(ui, "demo.plot", "plot"));
             if (*frame == 3) cui_input_mouse_move(ui, zr.x + zr.w * 0.5f, zr.y + zr.h * 0.5f);
-            if (*frame >= 5 && *frame < 5 + 2 * zoomn && (*frame - 5) % 2 == 0)
-                cui_input_scroll(ui, 0.0f, -1.0f);   /* 滚轮向下=缩小，绕指针 zoom out */
+            if (*frame >= 5 && (*frame - 5) % 2 == 0) {
+                if (zoomn > 0 && *frame < 5 + 2 * zoomn) cui_input_scroll(ui, 0.0f, -1.0f);
+                if (zoomin > 0 && *frame < 5 + 2 * zoomin) cui_input_scroll(ui, 0.0f, 1.0f);
+            }
         }
     }
     cui_line_plot_result r = cui_line_plot_ex(ui, "demo.plot", &g_plot,

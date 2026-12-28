@@ -353,6 +353,7 @@ bool cui_line_plot_export_csv(const cui_line_plot *plot, const char *path) {
 #define LP_HEADER_H 30.0f
 #define LP_AXIS_H   22.0f
 #define LP_MAX_LABELS 48
+#define LP_LINE_W   0.75f   /* 折线线宽（点）：原 1.5，应用户要求减半 */
 
 typedef struct {
     bool init, sized, auto_fit, auto_scroll, keys;
@@ -607,6 +608,9 @@ static void lp_paint_fn(cui_ctx *ui, cui_node *n, void *data) {
 
     /* ---- 折线：稀疏连真实点；密集用每像素列 min/max 包络且跨列连续 ---- */
     cui_push_clip(ui, g.plot);
+    /* 样本点圆圈：X 轴放大到点间距足够（cw>=8px）才显示；半径随 cw 同步增大，
+     * 到上限 4px 后不再增大（模仿参考波形组件）。密集包络模式不画点。 */
+    float marker_r = (!p->merged && g.cw >= 8.0f) ? CUI_CLAMP(g.cw * 0.12f, 1.5f, 4.0f) : 0.0f;
     int cap = p->merged ? (2 * p->npts + 2) : CUI_MAX(1, p->npts + 1);
     cui_vec2 *pts = cui__frame_alloc(ui, sizeof(cui_vec2) * (size_t)cap);
     for (int s = 0; s < p->series_count; s++) {
@@ -629,7 +633,7 @@ static void lp_paint_fn(cui_ctx *ui, cui_node *n, void *data) {
                 if (second != first) pts[m++] = (cui_vec2){ x, second };
                 prevY = second; have = true;
             }
-            if (m >= 2) cui_draw_polyline(ui, pts, m, 1.5f, p->col[s], false);
+            if (m >= 2) cui_draw_polyline(ui, pts, m, LP_LINE_W, p->col[s], false);
             else if (m == 1)
                 cui_draw_rect(ui, (cui_rect){ pts[0].x - 1.0f, pts[0].y - 1.0f, 2.0f, 2.0f },
                               CUI_CORNERS(1.0f), p->col[s]);
@@ -641,12 +645,29 @@ static void lp_paint_fn(cui_ctx *ui, cui_node *n, void *data) {
                     float x = g.plot.x + (float)(p->xs[k] - p->first) * g.cw;
                     pts[m++] = (cui_vec2){ x, lp_y_of(p, &g, v) };
                 } else {
-                    if (m >= 2) cui_draw_polyline(ui, pts, m, 1.5f, p->col[s], false);
+                    if (m >= 2) cui_draw_polyline(ui, pts, m, LP_LINE_W, p->col[s], false);
                     else if (m == 1)
                         cui_draw_rect(ui, (cui_rect){ pts[0].x - 1.0f, pts[0].y - 1.0f, 2.0f, 2.0f },
                                       CUI_CORNERS(1.0f), p->col[s]);
                     m = 0;
                 }
+            }
+        }
+    }
+    /* 空心圆点标记：外圈系列色 + 内圈背景色，盖在折线上，缩放越大圆越大（有上限）。 */
+    if (marker_r > 0) {
+        cui_color bg = CUI_C(ui, BACKGROUND);
+        float ir = marker_r - 1.0f; if (ir < 0.4f) ir = 0.4f;
+        for (int s = 0; s < p->series_count; s++) {
+            const float *vals = p->vals + (size_t)s * (size_t)p->npts;
+            for (int k = 0; k < p->npts; k++) {
+                float v = vals[k];
+                if (v != v) continue;
+                float x = g.plot.x + (float)(p->xs[k] - p->first) * g.cw;
+                float y = lp_y_of(p, &g, v);
+                cui_draw_rect(ui, (cui_rect){ x - marker_r, y - marker_r, marker_r * 2, marker_r * 2 },
+                              CUI_CORNERS(marker_r), p->col[s]);
+                cui_draw_rect(ui, (cui_rect){ x - ir, y - ir, ir * 2, ir * 2 }, CUI_CORNERS(ir), bg);
             }
         }
     }
