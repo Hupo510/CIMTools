@@ -174,7 +174,7 @@ Wayland、SDL3、Android、iOS、macOS 平台代码；web/docs/CI/工具链；me
 | 单线 refinement:开口/滚动淡出/实心细叉 | bug | ✅已修复 | dd560cb | ①**选中开口恢复**：49564d5的justify=CENTER使标签底(36)与栏底边(40)分离→开口被实线盖掉；改justify=END贴栏底,且**嵌入时doc_tabs不画自己的bar_edge**,底边交标题栏自身(在scroll外)→选中标签bg盖住其下栏底边=开口；②**滚动淡出断线**：原bar_edge在scroll col内随ss->fade边缘淡出→底线断段；底边移到标题栏(不随滚动淡出)后连续实线；③**实心细叉**：0.5px宽cui_draw_line靠AA半透明→发虚；改逐物理像素(px=1/scale)画两条对角rect,颜色g->c不混合→1物理像素实心清晰细叉。截图gx_home/gx_many(16标签滚动)验证；line_plot 102全过 |
 | 淡出仅线上/拖隙1.5x/叉晕边 | bug+应用 | ✅已修复 | 43f4bd9 | ①**右端底线仍被淡出**根因：col撑满栏高后横向fade渐变罩覆盖到栏底边行；scroll_state加`fade_bottom`(internal.h)，widgets横向fade的fy1减去它，doc_tabs嵌入时置1→淡出只作用分割线以上,底线连续(MQTT多标签实测)；②**拖动区1.5x**：mainspacer改cui_box(width=FILL,min_width=69=46*1.5)保证≥1.5系统按钮宽；③**叉仿系统**：核心两对角1物理像素实心不混合,仅左右邻像素加cui_alpha(g->c,0.35)晕边(先画晕边后画核心)→清晰+平滑系统观感。截图mq_many/mq_home；line_plot 102全过 |
 | 加号与关闭中心对齐 | bug | ✅已修复 | 3dc2761 | 嵌入标题栏后条带贴栏底(标签行顶=栏高-DTAB_H=8),而+基线仍按旧顶内边距算→中心偏上8。修复：build_new_tab嵌入时ybase+=(vr.h-DTAB_H)且rest=0(不再要顶内边距补偿)→+中心=标签关闭X中心。截图al_term验证；line_plot 102全过 |
-| 首页标签显示关闭X | bug | ✅已修复 | 218fea4 | 串口/HTTP/MQTT/工具首页tab原`no_close=true`隐藏X；改false显示X。**首页仍常驻**：各页close处理本就有守卫(uv tab_order<0、hv/mv s<0、tv r.close>0)忽略首页关闭请求,故显示X不破坏常驻语义。截图hx_uart/hx_tools/hx_mqtt；line_plot 102全过 |
+| 首页标签关闭X（显示→隐藏） | bug | ✅已修复(最终隐藏) | 218fea4→559e2af | **真正根因**：上游v1.6 chrome只看`opts.no_close`、**丢了per-tab`tb->no_close`**（本地备份有`closed=!o->no_close&&!tb->no_close`），平台同步后首页X意外出现；218fea4改no_close=false实为无效表象修改。559e2af在chrome恢复per-tab no_close（build_tab的sr/中键/want_x/pad/build_close/tooltip+Ctrl+W/Delete守卫），四首页保持`no_close=true`→**不显示X**。截图nx_uart；line_plot 102全过 |
 | Wayland/SDL3/移动端 | D | 不同步 | | |
 
 ---
@@ -198,12 +198,13 @@ Wayland、SDL3、Android、iOS、macOS 平台代码；web/docs/CI/工具链；me
 | 8 | 首页标签不显示关闭 X | 首页 tab `no_close=true`（常驻设计） | 218fea4 | 显示 X 与"常驻"可共存：靠各页 close 守卫忽略首页关闭请求；**改 no_close 前先确认 close 处理有守卫** |
 | 9 | 布局做成"导航横排进标题栏/去掉左导航"，与需求不符 | 需求歧义时自行发挥 | b86146b | **严格按用户字面空间描述实现**（左竖导航整列/右上标题栏/右下内容）；每页截图确认后再交付 |
 | 10 | Mica 默认让未画背景的标题栏透出白桌面 | backdrop 激活时 clear alpha=0，标题栏无 bg | 71e9265(默认NONE)→屏蔽 | 透明/backdrop 与"未画 bg 的区域"组合会露桌面；**默认不透明**，材料仅作可选体验 |
+| 11 | 首页标签意外出现关闭X；改 no_close 字段无效 | 上游 v1.6 chrome 只读 `opts.no_close`，**per-tab `tb->no_close` 被同步丢弃**；只改页面字段不恢复库侧语义=无效修改 | 559e2af | **同步后逐语义核对"字段是否仍被消费"**：no_close/new_tab 等本地语义要在 chrome 恢复（closed=!o->no_close&&!tb->no_close + Ctrl+W/Delete/中键守卫）；改字段前先确认库侧读它 |
 
 ### B.2 同步上游文件时的强制核对清单（防改坏既有功能）
 
 1. **先备份再替换**：`cp` 原文件到 /tmp/local_backup；替换后 `diff` 逐块核对，本地定制必须重挂。
 2. **本地扩展字段/钩子清单**（替换 chrome/app/win32/internal 时逐项确认仍在）：
-   - chrome：`doc_tabs_result.new_tab`、`doc_tabs_opts.new_tab/new_tab_width`、`cui__dtf_build_new_tab`、`status_fits_node/sep`、标题栏嵌入分支（in_bar）。
+   - chrome：`doc_tabs_result.new_tab`、`doc_tabs_opts.new_tab/new_tab_width`、**per-tab `tb->no_close`（closed=!o->no_close&&!tb->no_close + Ctrl+W/Delete/中键守卫）**、`cui__dtf_build_new_tab`、`status_fits_node/sep`、标题栏嵌入分支（in_bar）。
    - app.c：msg 钩子(register/unregister/dispatch)、bench/CUI_NO_VSYNC、renderer 查询、`set_sw_threads`、intercept_close、fullscreen、**pi 合并处拷贝所有 win32 钩子(window_frame/window_button/app_icon/…)**。
    - win32：DIB 零拷贝(sw_surface/present_part)、fullscreen、intercept、custom caption、**alpha_dib 属零拷贝不可当 backdrop 屏蔽**。
    - internal：title_bar_list/building.title_bar/click_on_press/active_clicked/scroll_state.fade_bottom。
