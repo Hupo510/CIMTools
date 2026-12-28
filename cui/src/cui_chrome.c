@@ -1509,9 +1509,17 @@ static void cui__dtf_build_new_tab(cui__dtf *f, float side) {
     if (f->count > 0 && f->have) x = f->left[f->count - 1] + f->wid[f->count - 1] - vr.x + 4;
     if (vr.w > 0) x = cui__clampf(x, 4.0f, CUI_MAX(4.0f, vr.w));
 
-    /* 静息时光秃秃的 + 下沉一个行内边距落在标签中心；悬停/按下时圆角底框淡入、+ 升进框中 */
+    /* 静息时光秃秃的 + 下沉一个行内边距落在标签中心；悬停/按下时圆角底框淡入、+ 升进框中。
+     * 嵌入标题栏时条带贴栏底（标签行顶 = 栏高 - DTAB_H），+ 的基线要跟着下移同样的量，
+     * 且不再需要顶部内边距补偿（rest=0），才能与标签关闭按钮中心对齐。 */
+    bool in_bar = ui->building.title_bar != NULL;
+    float ybase = (CUI__DTAB_H - side) * 0.5f;
     float rest = (1.0f - st->hover) * CUI__DTAB_TOPPAD;
-    int i = cui__absolute(ui, pid, x, (CUI__DTAB_H - side) * 0.5f, side, side);
+    if (in_bar) {
+        ybase += CUI_MAX(0.0f, vr.h - CUI__DTAB_H);
+        rest = 0.0f;
+    }
+    int i = cui__absolute(ui, pid, x, ybase, side, side);
     cui_node *n = &ui->nodes[i];
     n->flags |= CUI_NF_OVERLAY;   /* 盖在滚动区之上：标签不会渗到它下面 */
     n->dir = CUI_STACK; n->align = CUI_ALIGN_CENTER; n->justify = CUI_JUSTIFY_CENTER;
