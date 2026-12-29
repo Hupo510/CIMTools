@@ -671,27 +671,6 @@ static void rp_draw_settings(cui_ctx *ui, uv_port *a) {
             };
             char fid[64];
             snprintf(fid, sizeof fid, "%s.flags", base);
-            char sum[160];
-            cui_color sum_col = CUI_COLOR_TEXT_SECONDARY;
-            if (!rp->pattern[0]) {
-                snprintf(sum, sizeof sum, u8"输入正则后在此测试");
-                sum_col = CUI_COLOR_TEXT_MUTED;
-            } else if (!rp->compiled_once) {
-                snprintf(sum, sizeof sum, u8"编译中…");
-            } else if (!rp->compile_ok) {
-                snprintf(sum, sizeof sum, u8"正则无效");
-                sum_col = CUI_COLOR_DANGER;
-            } else if (rp->capture_count == 0) {
-                snprintf(sum, sizeof sum, u8"匹配但没有捕获组");
-                sum_col = CUI_COLOR_WARNING;
-            } else if (!rp->test_done) {
-                snprintf(sum, sizeof sum, u8"等待测试…");
-            } else if (rp->test_count == 0) {
-                snprintf(sum, sizeof sum, u8"没有匹配");
-            } else {
-                snprintf(sum, sizeof sum, rp->test_more ? u8"匹配 %d+ 处" : u8"匹配 %d 处",
-                         rp->test_count);
-            }
             cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8,
                     .align = CUI_ALIGN_CENTER) {
                 cui_text(ui, u8"正则测试", .font = CUI_FONT_MEDIUM, .size = 12,
@@ -705,7 +684,7 @@ static void rp_draw_settings(cui_ctx *ui, uv_port *a) {
                 cui_text(ui, u8"i 忽略大小写 · m 多行 · s 点匹配换行",
                          .size = 11, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
                 /* 常用数值正则示例：接在 flags 说明同一行的后面，用虚线分隔；
-                 * 点击直接填入顶部正则输入框（不另起一行，用户明确要求）。 */
+                 * 点击把公式追加到顶部正则输入框末尾（不覆盖已有内容，用户明确要求）。 */
                 cui_separator_dashed(ui, CUI_COLOR_BORDER, 3.0f, 3.0f, 4.0f);
                 cui_text(ui, u8"常用示例", .size = 11,
                          .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
@@ -718,13 +697,32 @@ static void rp_draw_settings(cui_ctx *ui, uv_port *a) {
                     if (cui_button(ui, ex[k].label, .variant = CUI_BUTTON_OUTLINE,
                                    .size = CUI_SIZE_SM, .height = 24.0f,
                                    .disabled = rp->running,
-                                   .tooltip = u8"点击填入此正则公式")) {
-                        snprintf(rp->pattern, sizeof rp->pattern, "%s", ex[k].pat);
-                        rp->dirty = true;
+                                   .tooltip = u8"点击在正则表达式末尾追加此公式")) {
+                        /* 追加到末尾，不覆盖已有正则；放不下（接近缓冲上限）就不改。 */
+                        size_t cur = strlen(rp->pattern);
+                        size_t add = strlen(ex[k].pat);
+                        if (cur + add < sizeof rp->pattern) {
+                            memcpy(rp->pattern + cur, ex[k].pat, add + 1);
+                            rp->dirty = true;
+                        }
                     }
                 }
                 cui_spacer(ui);
-                cui_text(ui, sum, .size = 11, .color = sum_col, .nowrap = true);
+                /* X 轴设置：占用原来右侧“输入正则后在此测试”的位置（用户要求移到此处）；
+                 * 模式说明改由悬停 TIP（cui_tooltip）提示，不再占一行文字。 */
+                char xid[64];
+                snprintf(xid, sizeof xid, "%s.xmode", base);
+                static const char *const xlabels[2] = { "Index", "Time" };
+                bool xv[2] = { rp->x_mode != CUI_LINE_PLOT_X_TIME,
+                               rp->x_mode == CUI_LINE_PLOT_X_TIME };
+                cui_text(ui, u8"X 轴", .font = CUI_FONT_MEDIUM, .size = 12,
+                         .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
+                if (cui_toggle_group(ui, xid, xlabels, 2, xv,
+                                     .exclusive = true, .size = CUI_SIZE_SM,
+                                     .tooltip = u8"Index：按匹配到的样本序号（等间隔）；Time：按每行到达时的本地时间（可不等间隔）")) {
+                    rp->x_mode = xv[1] ? CUI_LINE_PLOT_X_TIME : CUI_LINE_PLOT_X_INDEX;
+                    rp->dirty = true;
+                }
             }
 
             /* ── 测试文本编辑器：匹配与各组用颜色标出来 ── */
@@ -733,7 +731,10 @@ static void rp_draw_settings(cui_ctx *ui, uv_port *a) {
             cui_code_editor(ui, eid, rp->test_text, sizeof rp->test_text,
                             .lang = "text",
                             .width = CUI_FILL,
-                            .height = 112.0f,
+                            /* 默认 3 行高度：字号 12 → 行高 round(12*1.6)=19，3 行 57；
+                             * 加内边距后组件最小高 80（cui_editor 的 min_h），视图高 80-2-12=66，
+                             * 正好完整显示 3 行、第 4 行需滚动。 */
+                            .height = 80.0f,
                             .size = 12.0f,
                             .no_line_numbers = true,
                             .placeholder = u8"在这里输入或粘贴一段串口文本做测试（仅用于测试正则，不参与绘图）",
@@ -748,7 +749,13 @@ static void rp_draw_settings(cui_ctx *ui, uv_port *a) {
             } else if (rp->pattern[0] && rp->compile_ok && rp->capture_count == 0) {
                 cui_text(ui, u8"正则可以匹配，但没有捕获组：请用 ( ) 括起要绘图的数值，例如 电压=(\\d+(?:\\.\\d+)?)V",
                          .width = CUI_FILL, .size = 11, .color = CUI_COLOR_WARNING);
+            } else if (rp->pattern[0] && rp->compile_ok && rp->test_done && rp->test_count == 0) {
+                cui_text(ui, u8"没有匹配", .size = 11, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
             } else if (rp->pattern[0] && rp->compile_ok && rp->test_done && rp->test_count > 0) {
+                char cnt[64];
+                snprintf(cnt, sizeof cnt, rp->test_more ? u8"匹配 %d+ 处" : u8"匹配 %d 处",
+                         rp->test_count);
+                cui_text(ui, cnt, .size = 11, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
                 int show = rp->test_count < UV_RP_TEST_SHOW ? rp->test_count : UV_RP_TEST_SHOW;
                 for (int i = 0; i < show; i++) {
                     char line[448];
@@ -768,28 +775,6 @@ static void rp_draw_settings(cui_ctx *ui, uv_port *a) {
                     cui_text(ui, more, .width = CUI_FILL, .size = 11,
                              .color = CUI_COLOR_TEXT_MUTED);
                 }
-            }
-
-            /* ── X 轴模式 ── */
-            cui_separator(ui);
-            char xid[64];
-            snprintf(xid, sizeof xid, "%s.xmode", base);
-            static const char *const xlabels[2] = { "Index", "Time" };
-            bool xv[2] = { rp->x_mode != CUI_LINE_PLOT_X_TIME,
-                           rp->x_mode == CUI_LINE_PLOT_X_TIME };
-            cui_row(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 10,
-                    .align = CUI_ALIGN_CENTER) {
-                cui_text(ui, u8"X 轴", .font = CUI_FONT_MEDIUM, .size = 12,
-                         .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
-                if (cui_toggle_group(ui, xid, xlabels, 2, xv,
-                                     .exclusive = true, .size = CUI_SIZE_SM)) {
-                    rp->x_mode = xv[1] ? CUI_LINE_PLOT_X_TIME : CUI_LINE_PLOT_X_INDEX;
-                    rp->dirty = true;
-                }
-                cui_text(ui, rp->x_mode == CUI_LINE_PLOT_X_TIME
-                                 ? u8"Time：按每行到达时的本地时间（可不等间隔）"
-                                 : u8"Index：按匹配到的样本序号（等间隔）",
-                         .size = 11, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
             }
 
             /* ── 捕获组：启用 / 图例名称 / 单位 ── */

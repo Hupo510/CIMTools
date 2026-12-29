@@ -1559,6 +1559,7 @@ typedef struct cui_toggle_group_opts {
     bool exclusive;            /* 点击某项会开启它并关闭其他所有项，类似单选按钮 */
     bool icon_only;            /* 有图标的项只显示图标，其标签作为提示气泡 */
     cui_control_size size;
+    const char *tooltip;       /* 可选：悬停任意选项时显示的提示气泡 */
 } cui_toggle_group_opts;
 CUI_API bool cui_toggle_group_ex(cui_ctx *ui, const char *id, const char *const *labels, int count, bool *values, const cui_toggle_group_opts *opts);
 

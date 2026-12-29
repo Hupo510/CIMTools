@@ -159,6 +159,10 @@ bool cui_toggle_group_ex(cui_ctx *ui, const char *id_str, const char *const *lab
         if (icon_only && labels && labels[k]) {
             ui->last_id = iid;
             cui_tooltip(ui, cui__frame_strdup(ui, labels[k], cui__display_len(labels[k])));
+        } else if (o->tooltip) {
+            /* 整组共用的悬停提示：锚到当前项（组节点本身不可 hover，挂组 id 不会弹）。 */
+            ui->last_id = iid;
+            cui_tooltip(ui, o->tooltip);
         }
     }
     if (next_focus && ui->focus == move_from) {
