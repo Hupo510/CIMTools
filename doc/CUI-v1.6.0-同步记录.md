@@ -176,6 +176,7 @@ Wayland、SDL3、Android、iOS、macOS 平台代码；web/docs/CI/工具链；me
 | 加号与关闭中心对齐 | bug | ✅已修复 | 3dc2761 | 嵌入标题栏后条带贴栏底(标签行顶=栏高-DTAB_H=8),而+基线仍按旧顶内边距算→中心偏上8。修复：build_new_tab嵌入时ybase+=(vr.h-DTAB_H)且rest=0(不再要顶内边距补偿)→+中心=标签关闭X中心。截图al_term验证；line_plot 102全过 |
 | 首页标签关闭X（显示→隐藏） | bug | ✅已修复(最终隐藏) | 218fea4→559e2af | **真正根因**：上游v1.6 chrome只看`opts.no_close`、**丢了per-tab`tb->no_close`**（本地备份有`closed=!o->no_close&&!tb->no_close`），平台同步后首页X意外出现；218fea4改no_close=false实为无效表象修改。559e2af在chrome恢复per-tab no_close（build_tab的sr/中键/want_x/pad/build_close/tooltip+Ctrl+W/Delete守卫），四首页保持`no_close=true`→**不显示X**。截图nx_uart；line_plot 102全过 |
 | 标题栏/标签条底色+焦点tint | 应用+库 | ✅已实现 | da3fb1f | 新增主题token`CUI_TOKEN_CHROME`/`CUI_COLOR_CHROME`：**亮=#F4F4F4(gray 244/255,比白背景暗一点)、暗=BACKGROUND(0.18,保持原暗色观感)**；标题栏bar.bg与doc_tabs条带col.bg/fade均用CHROME(嵌入时取title_bar->bg含tint)；**选中tab=SURFACE(亮纯白/暗0.21)**与内容连通。**焦点tint**：亮聚焦更暗(mix chrome→black .035)/失焦更淡(mix→white .5)，暗相反(聚焦mix→white .10/失焦mix→black .17)，cui__tween平滑；title_bar_build加bg字段供doc_tabs共享。harness加`winfocus:0/1`测试钩子。截图fc_light_foc/light_unf/dark_foc/dark_unf四态；line_plot 102全过 |
+| 底色引入断线（改坏旧功能） | bug | ✅已修复 | da3fb1f→a79a523 | **根因**：给doc_tabs条带col加不透明bg后，col bg在绘制顺序上盖住了标题栏底边(bar的paint回调先于子节点)→未选中标签下方底线消失/断段。**修复**：条带始终自画`cui__bar_edge(col)`——paint回调在bg之后、子节点(标签)之前→线在底色之上、选中标签之下(开口保留)；与栏底边重合=单线。**教训入B.1#12/B.3#6/B.4**：给容器加不透明底色前必须核对它是否盖住依赖"透明穿透"的边线/内容。截图ln_light/ln_dark(4标签)；line_plot 102全过 |
 | Wayland/SDL3/移动端 | D | 不同步 | | |
 
 ---
@@ -200,6 +201,7 @@ Wayland、SDL3、Android、iOS、macOS 平台代码；web/docs/CI/工具链；me
 | 9 | 布局做成"导航横排进标题栏/去掉左导航"，与需求不符 | 需求歧义时自行发挥 | b86146b | **严格按用户字面空间描述实现**（左竖导航整列/右上标题栏/右下内容）；每页截图确认后再交付 |
 | 10 | Mica 默认让未画背景的标题栏透出白桌面 | backdrop 激活时 clear alpha=0，标题栏无 bg | 71e9265(默认NONE)→屏蔽 | 透明/backdrop 与"未画 bg 的区域"组合会露桌面；**默认不透明**，材料仅作可选体验 |
 | 11 | 首页标签意外出现关闭X；改 no_close 字段无效 | 上游 v1.6 chrome 只读 `opts.no_close`，**per-tab `tb->no_close` 被同步丢弃**；只改页面字段不恢复库侧语义=无效修改 | 559e2af | **同步后逐语义核对"字段是否仍被消费"**：no_close/new_tab 等本地语义要在 chrome 恢复（closed=!o->no_close&&!tb->no_close + Ctrl+W/Delete/中键守卫）；改字段前先确认库侧读它 |
+| 12 | 加底色后 doc_tabs 底部分割线断段（新功能改坏旧功能） | 给条带 col 加**不透明 bg** 后，绘制顺序 bg→paint→children 使 col bg 盖住标题栏底边（原先靠条带透明穿透显示） | a79a523 | **给任何容器加不透明底色前，核对它是否盖住依赖透明穿透的边线/下层内容**；条带须自画 bar_edge（paint 在 bg 后、标签前，开口保留）。改底色/背景类需求后必跑 B.4 的"亮+暗多标签底线连续"检查 |
 
 ### B.2 同步上游文件时的强制核对清单（防改坏既有功能）
 
@@ -222,6 +224,7 @@ Wayland、SDL3、Android、iOS、macOS 平台代码；web/docs/CI/工具链；me
 3. 「+」与关闭 X 中心对齐——嵌入 ybase+=栏高−DTAB_H、rest=0。
 4. 拖动区 ≥1.5×46=69（main `cui_box(min_width=69)`，**min_width 是 float 点数非 cui_size**）。
 5. 关闭叉核心实心+晕边、主题/图钉/窗口按钮顺序与置顶态。
+6. **不透明底色 vs 边线穿透**：条带/容器加不透明 bg 会盖住下层边线（绘制顺序 bg→paint→children）；条带必须自画 bar_edge，且选中标签 bg 盖线形成开口。改任何背景色后亮+暗两态都要看底线连续与开口。
 
 ### B.4 回归必跑清单（每次同步或改标题栏/标签后）
 
@@ -234,6 +237,8 @@ bash tools/build_app.sh && bash tools/build_app.sh --harness
 #    CIM_SCRIPT="70:click:30,<tileY>;110:nodes:0"  tileY: 串口30 日志95 终端160 HTTP225 MQTT290 工具355
 # 4) 溢出滚动：进入某页后连发 key:t,ctrl 十余次 → 底线连续、仅线上淡出、+与X对齐
 # 5) 交互：点+恰好+1标签；点首页X首页常驻；点图钉置顶态切换；主题切换
+# 6) 底线连续+开口（亮+暗各一次，多标签）：进页后 key:t,ctrl ×3 → 未选中标签下方有线、
+#    仅选中标签下方开口、线穿过+右侧拖动区；winfocus:0/1 各看一次焦点 tint
 ```
 
 ### B.5 测试/工具坑（避免误判）
