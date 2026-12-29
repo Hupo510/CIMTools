@@ -353,7 +353,7 @@ bool cui_line_plot_export_csv(const cui_line_plot *plot, const char *path) {
 #define LP_HEADER_H 30.0f
 #define LP_AXIS_H   22.0f
 #define LP_MAX_LABELS 48
-#define LP_LINE_W   0.75f   /* 折线线宽（点）：原 1.5，应用户要求减半 */
+#define LP_LINE_W   1.f   /* 折线线宽（点）：原 1.5，应用户要求减半 */
 
 /* 样本点圆圈半径（逻辑点）：X 轴放大到点间距 >=8px 才出现，随点间距增大到
  * 上限；圆圈描边粗细与折线一致（都用 LP_LINE_W），不会显得圈线比线粗。 */
@@ -905,8 +905,8 @@ static void lp_draw_disc(cui_ctx *ui, float cx, float cy, float r, cui_color col
                 if (!hits) continue;
                 cov = (float)hits * (1.0f / 16.0f);
             }
-            buf[n].x = (float)px;
-            buf[n].y = (float)py;
+            buf[n].x = px;
+            buf[n].y = py;
             buf[n].coverage = cov;
             if (++n == LP_DISC_CHUNK) {
                 cui_draw_pixel_samples(ui, buf, n, col);
