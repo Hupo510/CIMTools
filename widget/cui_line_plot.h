@@ -30,6 +30,9 @@
  *     聚焦后 Left/Right/Home/End 移动十字准线，+/- 缩放，0 显示全部。
  *   · Y 轴按当前可视窗口内全部系列的最小/最大值峰峰值自适应（7% 余量），
  *     平线时上下各扩 0.5 再留余量；标签格式由 `opts.format` 指定。
+ *   · 锁定 Y 轴：**左上角**是「锁定Y轴」开关。打开时冻结当前的 Y 轴范围
+ *     （开启瞬间显示的那一档刻度），此后追加数据、平移或缩放视图都不再自动
+ *     缩放 Y 轴；关闭后立即按当前可视窗口重新自适应。
  *   · 绘制降采样：稀疏（≤1 点/像素）直接连接真实样本点保证曲线连续；密集
  *     （>1 点/像素）按像素列取 min/max 包络并跨列连接，滚轮缩放到任意倍率都
  *     不会把曲线退化成散点/短竖线。
@@ -50,7 +53,7 @@
  *     ...
  *     cui_line_plot_free(&plot);              // 释放内部数据数组（不会自动调用）
  *
- * 身份与状态：视图（缩放位置、十字准线、自动滚动开关）按 `ui` + `id` 存在 CUI
+ * 身份与状态：视图（缩放位置、十字准线、自动滚动开关、Y 轴锁定开关）按 `ui` + `id` 存在 CUI
  * 的组件状态里，同一帧两个实例必须给不同 id；数据归 `cui_line_plot` 自己所有，
  * 不随组件状态过期而丢失。`init`/`append`/`clear` 不依赖 ui，可以在任意线程调用
  * （但绘制期间不要从别的线程改同一个 `plot`）。
@@ -106,6 +109,7 @@ typedef struct cui_line_plot_opts {
     const char *format;      /* Y 轴与悬停数值的 printf 格式，默认 "%.2f" */
     bool no_legend;          /* 不画右上角图例 */
     bool no_switch;          /* 不画最右上角的「自动滚动」开关（仍保留自动滚动状态） */
+    bool no_lock;            /* 不画左上角的「锁定Y轴」开关（仍保留锁定状态） */
     bool no_export;          /* 不画「导出CSV」按钮（仍可用 export_csv API） */
 } cui_line_plot_opts;
 
@@ -114,6 +118,8 @@ typedef struct cui_line_plot_result {
     int hover;               /* 十字准线当前指着的样本下标（0 起，逻辑下标），-1 = 无 */
     bool auto_scroll;        /* 本帧结束后的自动滚动开关状态 */
     bool scroll_changed;     /* 本帧用户拨动了自动滚动开关 */
+    bool y_locked;           /* 本帧结束后的 Y 轴锁定开关状态 */
+    bool lock_changed;       /* 本帧用户拨动了「锁定Y轴」开关 */
     bool export_clicked;     /* 本帧用户点击了「导出CSV」按钮 */
     double first, span;      /* 视图范围 [first, first + span)，绝对 X 坐标（index=样本序号，time=秒） */
     float y_min, y_max;      /* 本帧 Y 轴范围 */

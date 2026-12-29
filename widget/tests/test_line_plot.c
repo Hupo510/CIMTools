@@ -278,6 +278,7 @@ static void selftest_draw(cui_ctx *ui, test_ctx *t) {
             check(t, has_text_node(ui, "电压") && has_text_node(ui, "电流"),
                   "图例文字「电压」「电流」已绘制");
             check(t, has_text_node(ui, "自动滚动"), "自动滚动开关标签已绘制");
+            check(t, has_text_node(ui, "锁定Y轴"), "锁定Y轴开关标签已绘制");
             check(t, has_text_node(ui, "导出CSV"), "导出CSV 按钮已绘制");
             cui_rect box = cui_get_rect(ui, line_plot_box_id(ui));
             cui_rect l0 = cui_get_rect(ui, line_plot_legend_item_id(ui, 0));
@@ -631,6 +632,177 @@ static void test_ring_freeze_and_drag(test_ctx *t) {
     cui_line_plot_free(&p);
 }
 
+static cui_id plot_switch_id(cui_ctx *ui, const char *plot_id, const char *label) {
+    cui_push_id(ui, plot_id);
+    cui_id id = cui_make_id(ui, label) ^ 0x5D17C002u;
+    cui_pop_id(ui);
+    return id;
+}
+
+/* 左上角「锁定Y轴」开关：开启后冻结开启时的 Y 刻度，追加数据/缩放不再自动缩放，关闭后恢复自适应。 */
+static void test_y_lock(test_ctx *t) {
+    printf("[锁定 Y 轴]\n");
+    cui_line_plot p;
+    memset(&p, 0, sizeof p);
+    const char *names[] = { "电压", "电流" };
+    if (!cui_line_plot_init(&p, 2, names, NULL)) {
+        check(t, false, "init 失败");
+        return;
+    }
+    for (int i = 0; i < 80; i++) {
+        float v[2] = { 0.5f + 0.3f * sinf((float)i * 0.2f),
+                       0.5f + 0.2f * cosf((float)i * 0.15f) };
+        cui_line_plot_append(&p, v);
+    }
+    cui_app *app = cui_app_create(&(cui_app_desc){
+        .title = "line plot y lock",
+        .width = 900,
+        .height = 460,
+        .hidden = true,
+        .continuous = true,
+        .theme = CUI_THEME_DARK,
+    });
+    if (!app) {
+        check(t, false, "创建测试窗口失败");
+        cui_line_plot_free(&p);
+        return;
+    }
+    cui_line_plot_opts opts;
+    memset(&opts, 0, sizeof opts);
+    opts.width = CUI_FILL;
+    opts.height = 320.0f;
+    opts.format = "%.1f";
+    cui_rect box = { 0 }, lk = { 0 }, pr = { 0 };
+    cui_line_plot_result r;
+    memset(&r, 0, sizeof r);
+    bool label_ok = false;
+    for (int f = 0; f < 6; f++) {
+        if (!cui_app_frame(app)) break;
+        cui_ctx *ui = cui_app_ui(app);
+        r = cui_line_plot_ex(ui, "ylock.plot", &p, &opts);
+        if (f == 5) {
+            box = cui_get_rect(ui, plot_child_id(ui, "ylock.plot", "box"));
+            lk = cui_get_rect(ui, plot_switch_id(ui, "ylock.plot", "锁定Y轴"));
+            pr = cui_get_rect(ui, plot_child_id(ui, "ylock.plot", "plot"));
+            label_ok = has_text_node(ui, "锁定Y轴");
+        }
+    }
+    check(t, label_ok, "「锁定Y轴」开关标签已绘制");
+    check(t, box.w > 0 && lk.w > 0 && lk.h > 0 && pr.w > 0 && pr.h > 0,
+          "能取到组件外框、锁定开关与绘图区矩形（box=%.0fx%.0f，开关=%.0fx%.0f，绘图区=%.0fx%.0f）",
+          box.w, box.h, lk.w, lk.h, pr.w, pr.h);
+    check(t, lk.x >= box.x - 0.5f && lk.x - box.x < 30.0f &&
+             lk.y >= box.y - 0.5f && lk.y - box.y < 30.0f,
+          "锁定开关位于组件左上角（开关 %.0f,%.0f，组件左上角 %.0f,%.0f）",
+          lk.x, lk.y, box.x, box.y);
+    check(t, !r.y_locked && !r.lock_changed, "默认未锁定 Y 轴");
+    check(t, r.y_min < r.y_max, "初始 Y 轴按数据自适应（%.2f..%.2f）", r.y_min, r.y_max);
+
+    /* 点击左上角开关：锁定应冻结开启瞬间显示的那一档刻度 */
+    float cx = lk.x + lk.w * 0.5f, cy = lk.y + lk.h * 0.5f;
+    float prev_ymin = r.y_min, prev_ymax = r.y_max;
+    float lock_ymin = 0, lock_ymax = 0;
+    bool clicked_ok = false;
+    for (int step = 0; step < 24; step++) {
+        if (!cui_app_frame(app)) break;
+        cui_ctx *ui = cui_app_ui(app);
+        if (step == 0) cui_input_mouse_move(ui, cx, cy);
+        if (step == 2) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (step == 4) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+        r = cui_line_plot_ex(ui, "ylock.plot", &p, &opts);
+        if (!clicked_ok && r.y_locked) {
+            clicked_ok = true;
+            lock_ymin = r.y_min;
+            lock_ymax = r.y_max;
+            check(t, r.lock_changed, "点击开关后 lock_changed 置位");
+            check(t, fabsf(r.y_min - prev_ymin) < 1e-5f && fabsf(r.y_max - prev_ymax) < 1e-5f,
+                  "锁定瞬间 Y 轴刻度保持开启前显示的范围（%.3f..%.3f -> %.3f..%.3f）",
+                  prev_ymin, prev_ymax, r.y_min, r.y_max);
+        } else if (!clicked_ok && step > 10) {
+            break;
+        }
+        prev_ymin = r.y_min;
+        prev_ymax = r.y_max;
+    }
+    check(t, clicked_ok, "点击左上角开关打开锁定 Y 轴");
+
+    if (clicked_ok) {
+        /* 锁定期间追加极端尖峰：自动滚动跟到最新，Y 轴刻度必须保持不变 */
+        for (int k = 0; k < 6; k++) {
+            float v[2] = { (k % 2 == 0) ? 60.0f : -40.0f, 5.0f };
+            cui_line_plot_append(&p, v);
+        }
+        bool hold_ok = true, flag_ok = true;
+        for (int f = 0; f < 6; f++) {
+            if (!cui_app_frame(app)) break;
+            cui_ctx *ui = cui_app_ui(app);
+            r = cui_line_plot_ex(ui, "ylock.plot", &p, &opts);
+            if (!r.y_locked || r.lock_changed) flag_ok = false;
+            if (fabsf(r.y_min - lock_ymin) > 1e-5f || fabsf(r.y_max - lock_ymax) > 1e-5f)
+                hold_ok = false;
+        }
+        check(t, flag_ok, "锁定保持期间 y_locked 为真、lock_changed 不再置位");
+        check(t, hold_ok, "锁定后追加尖峰数据不再自动缩放（Y 仍为 %.2f..%.2f）",
+              r.y_min, r.y_max);
+        check(t, r.y_max < 60.0f && r.y_min > -40.0f, "尖峰被排除在锁定刻度之外（%.2f..%.2f）",
+              r.y_min, r.y_max);
+
+        /* 锁定期间滚轮缩放：X 跨度变化，Y 轴仍保持锁定 */
+        double span_before = r.span;
+        for (int f = 0; f < 10; f++) {
+            if (!cui_app_frame(app)) break;
+            cui_ctx *ui = cui_app_ui(app);
+            cui_rect prn = cui_get_rect(ui, plot_child_id(ui, "ylock.plot", "plot"));
+            if (f == 0) cui_input_mouse_move(ui, prn.x + prn.w * 0.5f, prn.y + prn.h * 0.5f);
+            else if (f == 3) cui_input_scroll(ui, 0.0f, 1.0f);
+            r = cui_line_plot_ex(ui, "ylock.plot", &p, &opts);
+            if (f >= 6) break;
+        }
+        check(t, r.span < span_before - 0.01, "锁定期间滚轮缩放仍改变 X 跨度（%.2f -> %.2f）",
+              span_before, r.span);
+        check(t, r.y_locked && fabsf(r.y_min - lock_ymin) < 1e-5f &&
+                 fabsf(r.y_max - lock_ymax) < 1e-5f,
+              "锁定期间缩放视图不改变 Y 轴刻度（%.2f..%.2f）", r.y_min, r.y_max);
+
+        /* 再次点击开关解锁：立即恢复自适应，范围覆盖尖峰 */
+        cui_ctx *ui_last = cui_app_ui(app);
+        cui_rect lk2 = cui_get_rect(ui_last, plot_switch_id(ui_last, "ylock.plot", "锁定Y轴"));
+        float ux = lk2.x + lk2.w * 0.5f, uy = lk2.y + lk2.h * 0.5f;
+        bool unlocked_ok = false;
+        for (int step = 0; step < 24; step++) {
+            if (!cui_app_frame(app)) break;
+            cui_ctx *ui = cui_app_ui(app);
+            if (step == 0) cui_input_mouse_move(ui, ux, uy);
+            if (step == 2) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+            if (step == 4) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+            r = cui_line_plot_ex(ui, "ylock.plot", &p, &opts);
+            if (!unlocked_ok && !r.y_locked && r.lock_changed) {
+                unlocked_ok = true;
+                check(t, r.y_max >= 60.0f - 1e-3f && r.y_min <= -40.0f + 1e-3f,
+                      "再次点击关闭锁定后立即按当前数据自适应（%.2f..%.2f）", r.y_min, r.y_max);
+            } else if (!unlocked_ok && step > 10) {
+                break;
+            }
+        }
+        check(t, unlocked_ok, "再次点击开关关闭锁定 Y 轴");
+        if (unlocked_ok) {
+            for (int k = 0; k < 3; k++) {
+                float v[2] = { (k % 2 == 0) ? 80.0f : -50.0f, 1.0f };
+                cui_line_plot_append(&p, v);
+            }
+            for (int f = 0; f < 4; f++) {
+                if (!cui_app_frame(app)) break;
+                r = cui_line_plot_ex(cui_app_ui(app), "ylock.plot", &p, &opts);
+            }
+            check(t, !r.y_locked && r.y_max >= 80.0f - 1e-3f && r.y_min <= -50.0f + 1e-3f,
+                  "解锁后追加新数据继续自动缩放（%.2f..%.2f）", r.y_min, r.y_max);
+        }
+    }
+
+    cui_app_destroy(app);
+    cui_line_plot_free(&p);
+}
+
 /* ========================================================================== */
 /*  二·补2、历史不丢 / 时间戳模式 / CSV 导出 回归                              */
 /* ========================================================================== */
@@ -803,6 +975,7 @@ static int run_selftest(void) {
 
     test_resize_adapt(&t);
     test_ring_freeze_and_drag(&t);
+    test_y_lock(&t);
     test_unlimited_history(&t);
     test_time_mode(&t);
     test_csv_export(&t);

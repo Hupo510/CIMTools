@@ -356,7 +356,7 @@ bool cui_line_plot_export_csv(const cui_line_plot *plot, const char *path) {
 #define LP_LINE_W   0.75f   /* 折线线宽（点）：原 1.5，应用户要求减半 */
 
 typedef struct {
-    bool init, sized, auto_fit, auto_scroll, keys;
+    bool init, sized, auto_fit, auto_scroll, keys, y_lock;
     double first, span;
     float ylo, yhi, axis_w;
     float press_x;
@@ -718,6 +718,9 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
         st->init = true;
         st->auto_fit = true;
         st->auto_scroll = true;
+        st->y_lock = false;
+        st->ylo = 0.0f;
+        st->yhi = 1.0f;
         st->axis_w = 56.0f;
         st->hover = st->shown = -1;
         st->span = 0;
@@ -840,7 +843,7 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
 
     /* ---- 外框 + 顶部：导出按钮、右上角图例、最右上角自动滚动开关 ---- */
     const char *fmt = o->format ? cui__frame_strdup(ui, o->format, -1) : "%.2f";
-    bool scroll_changed = false;
+    bool scroll_changed = false, lock_changed = false;
     lp_paint *p = cui__frame_alloc(ui, sizeof *p);
     memset(p, 0, sizeof *p);
     p->series_count = plot->series_count;
@@ -859,6 +862,10 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
 
     cui_row(ui, .id = "header", .width = CUI_FILL, .height = CUI_PX(header_h),
             .gap = 10, .pad_left = 2, .pad_right = 2, .align = CUI_ALIGN_CENTER) {
+        if (!o->no_lock) {
+            if (cui_switch(ui, "锁定Y轴", &st->y_lock))
+                lock_changed = true;
+        }
         cui_spacer(ui);
         if (!o->no_export) {
             if (cui_button(ui, "导出CSV", .size = CUI_SIZE_SM, .height = 22))
@@ -896,30 +903,35 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
     }
     lp_clamp_first(st, plot);
 
-    /* ---- 可见窗口的峰峰值自适应 Y 轴 ---- */
+    /* ---- 可见窗口的峰峰值自适应 Y 轴（锁定后冻结开启时的刻度，不再重算） ---- */
     int i0 = lp_lower_bound(plot, st->first);
     int i1 = lp_upper_bound(plot, st->first + st->span);
-    float lo = 1e30f, hi = -1e30f;
-    for (int i = i0; i < i1; i++)
-        for (int s = 0; s < plot->series_count; s++) {
-            float v = lp_value_at(plot, s, i);
-            if (v == v) {
-                lo = CUI_MIN(lo, v);
-                hi = CUI_MAX(hi, v);
+    if (!st->y_lock) {
+        float lo = 1e30f, hi = -1e30f;
+        for (int i = i0; i < i1; i++)
+            for (int s = 0; s < plot->series_count; s++) {
+                float v = lp_value_at(plot, s, i);
+                if (v == v) {
+                    lo = CUI_MIN(lo, v);
+                    hi = CUI_MAX(hi, v);
+                }
             }
-        }
-    if (lo > hi) { lo = 0.0f; hi = 1.0f; }
-    if (hi - lo < 1e-6f) { lo -= 0.5f; hi += 0.5f; }
-    float pad = (hi - lo) * 0.07f;
-    lo -= pad;
-    hi += pad;
-    st->ylo = lo;
-    st->yhi = hi;
+        if (lo > hi) { lo = 0.0f; hi = 1.0f; }
+        if (hi - lo < 1e-6f) { lo -= 0.5f; hi += 0.5f; }
+        float pad = (hi - lo) * 0.07f;
+        lo -= pad;
+        hi += pad;
+        st->ylo = lo;
+        st->yhi = hi;
+    } else if (!(st->yhi > st->ylo)) {
+        st->ylo = 0.0f;
+        st->yhi = 1.0f;
+    }
 
-    /* 右侧 Y 轴按最宽刻度预留宽度 */
+    /* 右侧 Y 轴按最宽刻度预留宽度（用最终生效的 Y 范围，锁定期间宽度也保持稳定） */
     float fs = cui__fs(ui, ui->theme.text_xs);
-    float aw = ceilf(CUI_MAX(cui__text_width(ui, CUI_FONT_MEDIUM, fs, cui__fmt_value(ui, fmt, hi), -1, true),
-                             cui__text_width(ui, CUI_FONT_MEDIUM, fs, cui__fmt_value(ui, fmt, lo), -1, true))) + 22.0f;
+    float aw = ceilf(CUI_MAX(cui__text_width(ui, CUI_FONT_MEDIUM, fs, cui__fmt_value(ui, fmt, st->yhi), -1, true),
+                             cui__text_width(ui, CUI_FONT_MEDIUM, fs, cui__fmt_value(ui, fmt, st->ylo), -1, true))) + 22.0f;
     if (aw < 36.0f) aw = 36.0f;
     st->axis_w = aw;
     g = lp_geo_layout(rr, st->axis_w, st->span);
@@ -1068,6 +1080,8 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
 
     out.auto_scroll = st->auto_scroll;
     out.scroll_changed = scroll_changed;
+    out.y_locked = st->y_lock;
+    out.lock_changed = lock_changed;
     out.first = st->first;
     out.span = st->span;
     out.y_min = st->ylo;
