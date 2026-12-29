@@ -175,6 +175,7 @@ Wayland、SDL3、Android、iOS、macOS 平台代码；web/docs/CI/工具链；me
 | 淡出仅线上/拖隙1.5x/叉晕边 | bug+应用 | ✅已修复 | 43f4bd9 | ①**右端底线仍被淡出**根因：col撑满栏高后横向fade渐变罩覆盖到栏底边行；scroll_state加`fade_bottom`(internal.h)，widgets横向fade的fy1减去它，doc_tabs嵌入时置1→淡出只作用分割线以上,底线连续(MQTT多标签实测)；②**拖动区1.5x**：mainspacer改cui_box(width=FILL,min_width=69=46*1.5)保证≥1.5系统按钮宽；③**叉仿系统**：核心两对角1物理像素实心不混合,仅左右邻像素加cui_alpha(g->c,0.35)晕边(先画晕边后画核心)→清晰+平滑系统观感。截图mq_many/mq_home；line_plot 102全过 |
 | 加号与关闭中心对齐 | bug | ✅已修复 | 3dc2761 | 嵌入标题栏后条带贴栏底(标签行顶=栏高-DTAB_H=8),而+基线仍按旧顶内边距算→中心偏上8。修复：build_new_tab嵌入时ybase+=(vr.h-DTAB_H)且rest=0(不再要顶内边距补偿)→+中心=标签关闭X中心。截图al_term验证；line_plot 102全过 |
 | 首页标签关闭X（显示→隐藏） | bug | ✅已修复(最终隐藏) | 218fea4→559e2af | **真正根因**：上游v1.6 chrome只看`opts.no_close`、**丢了per-tab`tb->no_close`**（本地备份有`closed=!o->no_close&&!tb->no_close`），平台同步后首页X意外出现；218fea4改no_close=false实为无效表象修改。559e2af在chrome恢复per-tab no_close（build_tab的sr/中键/want_x/pad/build_close/tooltip+Ctrl+W/Delete守卫），四首页保持`no_close=true`→**不显示X**。截图nx_uart；line_plot 102全过 |
+| 标题栏/标签条底色+焦点tint | 应用+库 | ✅已实现 | da3fb1f | 新增主题token`CUI_TOKEN_CHROME`/`CUI_COLOR_CHROME`：**亮=#F4F4F4(gray 244/255,比白背景暗一点)、暗=BACKGROUND(0.18,保持原暗色观感)**；标题栏bar.bg与doc_tabs条带col.bg/fade均用CHROME(嵌入时取title_bar->bg含tint)；**选中tab=SURFACE(亮纯白/暗0.21)**与内容连通。**焦点tint**：亮聚焦更暗(mix chrome→black .035)/失焦更淡(mix→white .5)，暗相反(聚焦mix→white .10/失焦mix→black .17)，cui__tween平滑；title_bar_build加bg字段供doc_tabs共享。harness加`winfocus:0/1`测试钩子。截图fc_light_foc/light_unf/dark_foc/dark_unf四态；line_plot 102全过 |
 | Wayland/SDL3/移动端 | D | 不同步 | | |
 
 ---
@@ -242,3 +243,4 @@ bash tools/build_app.sh && bash tools/build_app.sh --harness
 - 截图坐标以 1200×800 客户区为准；导航瓦片中心 y 见 B.4。
 - `min_width` 为 float 点数；`width/height` 才是 cui_size（CUI_PX/FILL）。
 - 半像素细线发虚 ≠ 颜色问题；要物理像素实心（见 B.1#6）。
+- 验收焦点/主题多态：harness `winfocus:0/1` 置焦点态；**主题会落盘 config，跨 run 复用同一 CIM_CONFIG_DIR 会继承上次主题**→每个状态用独立配置目录，别靠"点主题按钮"推断初始态。
