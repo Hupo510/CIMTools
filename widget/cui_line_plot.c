@@ -1301,6 +1301,28 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
             if (cui_switch(ui, "锁定Y轴", &st->y_lock))
                 lock_changed = true;
         }
+        {
+            /* 左上角区间读数（紧跟「锁定Y轴」）：ΔX 为画布当前可见 X 跨度，
+             * Index 取整（%d），Time 为秒并带单位 s（最多两位小数、去掉尾随 0）；
+             * ΔY 为当前 Y 轴显示范围，沿用数值格式 fmt。 */
+            char delta[96], dx[40];
+            if (time_mode) {
+                char num[32];
+                snprintf(num, sizeof num, "%.2f", st->span > 0 ? st->span : 0.0);
+                char *dot = strchr(num, '.');
+                if (dot) {
+                    char *e = num + strlen(num) - 1;
+                    while (e > dot && *e == '0') *e-- = 0;
+                    if (e == dot) *dot = 0;
+                }
+                snprintf(dx, sizeof dx, u8"ΔX: %ss", num);
+            } else {
+                snprintf(dx, sizeof dx, u8"ΔX: %d", (int)(st->span + 0.5));
+            }
+            snprintf(delta, sizeof delta, u8"%s  ΔY: %s", dx,
+                     cui__fmt_value(ui, fmt, st->yhi - st->ylo));
+            cui_text(ui, delta, .size = 11, .color = CUI_C(ui, TEXT_SECONDARY), .nowrap = true);
+        }
         cui_spacer(ui);
         if (!o->no_legend) {
             cui_row(ui, .id = "legend", .width = CUI_FIT, .height = CUI_FIT,

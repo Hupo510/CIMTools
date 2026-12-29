@@ -199,6 +199,14 @@ static bool has_text_node(cui_ctx *ui, const char *text) {
     return false;
 }
 
+static const char *find_text_contains(cui_ctx *ui, const char *needle) {
+    for (int i = 1; i < ui->node_count; i++) {
+        cui_node *n = &ui->nodes[i];
+        if ((n->flags & CUI_NF_TEXT) && n->text && strstr(n->text, needle)) return n->text;
+    }
+    return NULL;
+}
+
 static cui_id line_plot_legend_item_id(cui_ctx *ui, int s) {
     cui_push_id(ui, "plot.test");
     cui_push_id_int(ui, s);
@@ -280,6 +288,13 @@ static void selftest_draw(cui_ctx *ui, test_ctx *t) {
             check(t, has_text_node(ui, "自动滚动"), "自动滚动开关标签已绘制");
             check(t, has_text_node(ui, "锁定Y轴"), "锁定Y轴开关标签已绘制");
             check(t, has_text_node(ui, "导出CSV"), "导出CSV 按钮已绘制");
+            {
+                const char *delta = find_text_contains(ui, "ΔX: ");
+                int dxv = 0;
+                bool dx_fmt = delta && sscanf(delta, "ΔX: %d", &dxv) == 1 && dxv > 0 &&
+                              strstr(delta, "  ΔY: ") != NULL;
+                check(t, dx_fmt, "锁定Y轴后显示 ΔX/ΔY 区间读数（%s）", delta ? delta : "无");
+            }
             cui_rect box = cui_get_rect(ui, line_plot_box_id(ui));
             cui_rect l0 = cui_get_rect(ui, line_plot_legend_item_id(ui, 0));
             cui_rect l1 = cui_get_rect(ui, line_plot_legend_item_id(ui, 1));
@@ -869,6 +884,23 @@ static void test_time_mode(test_ctx *t) {
     }
     check(t, r.auto_scroll && fabs(r.first + r.span - last_ts) < 0.2,
           "time 模式右缘对齐最新时间戳（右缘=%.2f last=%.2f）", r.first + r.span, last_ts);
+    {
+        const char *delta = find_text_contains(cui_app_ui(app), "ΔX: ");
+        bool ok_dx = false, has_s = false;
+        if (delta) {
+            has_s = strstr(delta, " s") != NULL;
+            const char *q = delta + strlen("ΔX: ");
+            int prec = 0, digits = 0;
+            bool dot = false, legal = true;
+            for (; *q && *q != ' '; q++) {
+                if (*q == '.') { dot = true; if (prec) legal = false; }
+                else if (*q >= '0' && *q <= '9') { digits++; if (dot) prec++; }
+                else legal = false;
+            }
+            ok_dx = legal && digits > 0 && prec <= 2 && has_s && strstr(delta, "ΔY: ") != NULL;
+        }
+        check(t, ok_dx, "time 模式 ΔX 带时间单位且最多两位小数（%s）", delta ? delta : "无");
+    }
     check(t, r.span > 1.0 && r.span <= 12.5, "time 模式跨度以秒计（span=%.2f）", r.span);
     /* 关闭自动滚动（先放大一档留出拖动余量，再拖一下），再追加更晚的时间戳，视图应冻结 */
     cui_rect pr = cui_get_rect(cui_app_ui(app), plot_child_id(cui_app_ui(app), "time.plot", "plot"));

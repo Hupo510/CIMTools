@@ -96,7 +96,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `src/mqttview/` | **MQTT 客户端调试工作台**（导航第五项，短名「MQTT」）。`mqttview.h` / `mqttview_internal.h`（对外头与内部共享：`mv_cfg` / `mv_session` / `mqtt_page` 结构、枚举与上限）、`mv_page.c`（doc_tabs 外壳：固定首页 + 最多 12 个会话页、事件泵、自动重连调度）、`mv_home.c`（首页收藏列表：单击选中、双击打开、删除、新建）、`mv_session.c`（会话页连接行、订阅面板自绘标签与悬停卡片/红叉退订/计数、`cui_chat_message` 消息列表、发送窗口、mqttx 事件处理与重连状态机）、`mv_params.c`（`cui_expandable_card` 四页签参数卡片：基础/高级/用户属性/遗嘱消息；左标题（按文案实测最小宽）+ 右控件的紧凑行、按内容自适应高度（上限半窗、超出滚动）；卡片标题栏用 `.header` 回调内嵌连接行，与齿轮/箭头同一行）、`mv_store.c`（`%LOCALAPPDATA%\CIMTools\mqtt_sessions.json` 读写与按协议+地址+Client ID 去重）、`mv_common.c`（地址解析/主题通配符/预览/状态文案）、`mv_codec.c`（发布负载 6 种格式编解码：Plaintext/JSON/Base64/Hex/CBOR/MsgPack，含接收多格式解码与格式切换转换）；底层用 `mosquitto/ext/mqttx.h`（MQTT 3.1/3.1.1/5.0、TLS/ALPN/客户端证书、内置 WebSocket ws/wss、CONNECT 属性与用户属性、PUBLISH 属性 `mqttx_publish_v5`、遗嘱） |
 | `src/toolview/` | **开发小工具页面**（导航第六项，短名「工具」）。`toolview.h` / `toolview_internal.h`（对外 API `toolview_page_*` 与内部状态）、`tv_page.c`（doc_tabs 外壳：固定首页 + 9 个工具页签（同一工具只开一个，可关闭/拖动排序）、Win32 RCDATA 读取 PNG 资源（9 个工具图标 101..106/108/109/110 + 分压器电路图背景 107）并解码为 CUI 纹理、公共工具标题行）、`tv_home.c`（首页：`cui_image_card` 定宽卡片 280×78、可折行行容器居中排列）、`tv_tables.c`（由 tktools 的 Python 数据生成的 ASCII 0..255 全表、标准电容/耐压表、E6/E12/E24/E48/E96/E192 系列、电阻表 378 个合并单元格、`tv_vol_serie` 分压器原脚本 ResSerie.SERIE）、`tv_ref.c`（ASCII表可筛选 + 标准电容表两个表 + 标准电阻表六列合并单元格对照表（canvas 自绘、192 行滚动、表头固定））、`tv_crc.c`（15 种预置 CRC（下拉标签保留多项式公式）+ 自定义模型、ASCII/HEX/原生文件导入、HEX/BIN 结果与复制）、`tv_time.c`（Unix 秒/毫秒时间戳 ⇄ 日期时间、16 个固定偏移时区、当前秒/毫秒/所选时区时间每秒刷新、结果复制）、`tv_voltage.c`（按 tktools 画布坐标叠加在电路图 PNG 上的 Vin/R1/R2/Vout/RL 输入框与复选框、R1/R2、Vout/Vin、功率；Enter/离开输入框触发计算；右侧与画布等高结果面板列出全部标准电阻匹配结果与误差（序号/R1/R2/实际比例/相对误差，表内滚动，点击行应用或「下一组」））、`tv_hex.c`（HEX/ASCII 互转，仿 `hex_ascii.html`：智能识别/HEX→ASCII/ASCII→HEX 三模式、输入即转换、大小写/空格/转义选项、清空/粘贴/复制与状态行）、`tv_base64.c`（Base64 编解码：输入自动/ASCII/Hex/Base64（Base64 自动忽略空白），输出自动/ASCII/Hex/Base64（Hex 直接用 `cui_hex_view` 显示），共享字符编码；自动输出：输入 Base64 时解码显示 ASCII（不可打印回退 Hex），输入 ASCII/Hex 时编码为 Base64）、`tv_aes.c`（AES 加解密，Mbed TLS 4.3.0 Aes：AES-128/192/256 × CBC/ECB/CTR/CFB/OFB，CBC/ECB 可选 PKCS7、流模式不填充；密钥/IV 为 HEX；输入自动/ASCII/Hex/Base64、输出自动/ASCII/Hex/Base64，Hex 用 `cui_hex_view`；自动输出加密优先 Hex 视图、解密 ASCII/回退 Hex） |
 | `src/term/` | **lua 终端页**（导航第三项，短名「终端」）。`term_page.c`（页面：doc_tabs 多标签 + `cui_terminal` 输出区 + 命令分派 + Tab 补全 + 状态栏）、`term_fs.c`（**虚拟工作目录**：`cd` 只改自己那份字符串，绝不调 `_chdir`/`SetCurrentDirectory`；路径归一化、列目录、读写、建/删/改/复制、补全、`rm` 护栏）、`term_vm.c`（一条标签一个执行线程：Lua 作业队列 + Python 子进程作业队列 + 输出环形缓冲 + 中断；Python 作业自动加 `-X utf8 -u`，并在子进程环境块里设 `VIRTUAL_ENV`、前置 `venv\Scripts` 到 `PATH`、前置脚本根目录到 `PYTHONPATH`、设 `PYTHONUTF8=1`（不改本进程环境；不设人为 32K 上限），stdout/stderr 经管道实时流回终端，Ctrl+C 用 `TerminateProcess` 中断子进程）。三条约束写在各自文件头：① 命令只改虚拟机的执行环境，不改进程环境；② 虚拟机"谁建谁用"，界面线程只做 submit/interrupt/drain；③ Ctrl+C 有选区=复制、无选区=中断。**命令串行**：脚本没结束（`term_vm_alive`：正在跑、排队、还有没跑完的 `sys.task`）时输入行用 `cui_terminal` 的 `input_locked` 锁住，并以灰字显示正在跑的那条命令（`locked_text`）——不接受键入/Enter/Tab、不闪插入符，但仍可聚焦，Ctrl+C 照样能中断。**只挂 `sys.subscribe` 不锁输入**（脚本已结束，`term_vm_watching` 单独给状态栏显示"监听中"）。**输出实时刷新靠唤醒**：`term_page_set_waker` 把 `cui_app_wake` 挂到每条标签的 `term_vm` 上，终端线程每次写输出/推进协程/作业结束都投一条空消息叫醒帧循环——不挂的话界面静止时不出帧，`progress.lua` 这种 `sys.write` + `'\r'` 原地重画就只在光标闪烁（0.53 s）时跳一下，看着像"一秒才刷新一次"。投递是**合并**的（缓冲没被取空之前不重投），狂打印也灌不满消息队列。**每条命令结束补一个空行**：`term_exec` 返回"要不要补"，`term_page_tick` 在下一帧（脚本还要等 `term_vm_alive` 变假 + 输出搬干净）调 `term_gap`，让下一条命令的回显不会贴着上一条的输出 |
-| `widget/` | 可复用 CUI 组件；`cui_image_card.c/.h`（左侧 PNG 图标 `cui_texture` + 右侧大字标题/小字说明的圆角卡片，基于 `cui_card` 悬停/点击/焦点，返回点击；工具首页用），`cui_select_input.c/.h`（可输入 + 选项下拉选择的单行输入框：输入框内嵌箭头、选项弹层、聚焦边框高亮与四角完整、四周统一 `pad` 内边距默认 4、支持多实例 ID 隔离；MQTT 发布主题复用），`cui_logview*` 是日志引擎，`cui_status_ext` 是状态栏紧凑控件，`cui_path_select` 是路径栏式的文件选择器（`cui_path_bar` 的皮 + `cui_tree_table` 的列表，支持多级目录与「大小/修改时间/类型」详情列），`cui_line_plot.c/.h` 是可追加的多系列折线图（**完整说明见「折线图组件（widget/cui_line_plot）」一节**：视图/交互沿用 `cui_candlestick`；默认不丢历史、`set_limit` 可选封顶；`X_INDEX` / `X_TIME`（`append_ts` 允许不等间隔）；绝对 X 坐标视图；**折线走自绘胶囊光栅器 `lp_rast_polyline`（不用 `cui_draw_polyline`）**；点间距≥8px 画空心样本圆圈、十字线二维吸附并把该点画成实心；头部顺序固定为「锁定Y轴 → 图例 → 导出CSV → 自定义 actions → 自动滚动」；X 自动缩放 `auto_fit`（上限 `CUI_LINE_PLOT_AUTO_FIT_MAX`）；`cui_line_plot_export_csv()` 全量导出 UTF-8 带 BOM；测试 `widget/tests/test_line_plot.c`，`--selftest` 现 **132 项**断言） |
+| `widget/` | 可复用 CUI 组件；`cui_image_card.c/.h`（左侧 PNG 图标 `cui_texture` + 右侧大字标题/小字说明的圆角卡片，基于 `cui_card` 悬停/点击/焦点，返回点击；工具首页用），`cui_select_input.c/.h`（可输入 + 选项下拉选择的单行输入框：输入框内嵌箭头、选项弹层、聚焦边框高亮与四角完整、四周统一 `pad` 内边距默认 4、支持多实例 ID 隔离；MQTT 发布主题复用），`cui_logview*` 是日志引擎，`cui_status_ext` 是状态栏紧凑控件，`cui_path_select` 是路径栏式的文件选择器（`cui_path_bar` 的皮 + `cui_tree_table` 的列表，支持多级目录与「大小/修改时间/类型」详情列），`cui_line_plot.c/.h` 是可追加的多系列折线图（**完整说明见「折线图组件（widget/cui_line_plot）」一节**：视图/交互沿用 `cui_candlestick`；默认不丢历史、`set_limit` 可选封顶；`X_INDEX` / `X_TIME`（`append_ts` 允许不等间隔）；绝对 X 坐标视图；**折线走自绘胶囊光栅器 `lp_rast_polyline`（不用 `cui_draw_polyline`）**；点间距≥8px 画空心样本圆圈、十字线二维吸附并把该点画成实心；头部顺序固定为「锁定Y轴 → ΔX/ΔY 区间读数 → 图例 → 导出CSV → 自定义 actions → 自动滚动」；X 自动缩放 `auto_fit`（上限 `CUI_LINE_PLOT_AUTO_FIT_MAX`）；`cui_line_plot_export_csv()` 全量导出 UTF-8 带 BOM；测试 `widget/tests/test_line_plot.c`，`--selftest` 现 **134 项**断言） |
 | `serial/` | Windows SetupAPI 串口枚举、重叠 I/O 读写、设备通知 |
 | `cui/` | CUI 框架、Win32 平台、DirectWrite、示例和组件参考。**`cui/src` 是按需裁剪的**：`vcxproj` 只列用到的组件，用到新产品（例如 `cui_code_editor` 要 `cui_editor.c`、它依赖的语法表在 `cui_code.c`；`cui_tree_table` 要 `cui_treetable.c`，它建在数据网格上，所以还要 `cui_grid.c`）时，两处都得手动加进 `ClCompile`，否则 `--check` 单个文件能过、链接时才报 `LNK2019` |
 | `pcre2/` | 静态 PCRE2 源码 |
@@ -1143,11 +1143,15 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
 **头部布局（顺序是用户定的，别改）**
 
 ```text
-[锁定Y轴]  <spacer>  [图例…]  [导出CSV]  [自定义 actions…]  [自动滚动]
+[锁定Y轴]  [ΔX / ΔY 读数]  <spacer>  [图例…]  [导出CSV]  [自定义 actions…]  [自动滚动]
 ```
 
 - 图例在自定义按钮**左边**，「自动滚动」永远在**最右边**——用户明确要求"按钮在自动滚动
   的最边，图表的曲线说明在新增按钮的左边"。改顺序等于违背需求。
+- 「ΔX / ΔY 读数」在「锁定Y轴」**后面**（左上角），显示当前画布可见区间大小：
+  `ΔX: %d`（Index 模式取整）；Time 模式 `ΔX: <秒> s`（最多两位小数、去掉尾随 0）；
+  后面跟 `  ΔY: <yhi-ylo>`（用 `opts.format` 格式化）。它跟着缩放/锁定/自动缩放实时变化，
+  用 `cui_text(.size=11, TEXT_SECONDARY, nowrap)` 单行绘制（不参与点击；不要加 `###`）。
 - 自定义按钮走 `opts.actions` / `action_count` / `action_disabled`（上限
   `CUI_LINE_PLOT_MAX_ACTIONS` = 4），点击结果按位写进 `result.action_clicked`
   （`1u << i`）。**按钮 id 用 `cui_push_id(ui, "actions")` + `cui_push_id_int(ui, i)`**：
@@ -1242,6 +1246,8 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
    开启自动缩放；自动缩放有数据量上限，超限不再开启。
 8. 右侧 Y 轴刻度右边不能留大块空白：刻度右对齐贴组件右边界（与绘图区贴左边界等 pad），
    轴宽只按"实际要画的刻度文字"算，不多留。
+9. 头部左上角「锁定Y轴」后面显示画布当前区间大小：`ΔX: %d`，Time 模式带时间单位、最多
+   两位小数；同时显示 `ΔY`（当前 Y 轴显示跨度）。
 
 **验证**
 
@@ -1249,9 +1255,9 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
 cmd.exe //c "widget\\tests\\build_line_plot.bat run"   # 编 + 跑 test_line_plot --selftest
 ```
 
-当前 **132 项断言全过**（含组件缩放、环形回绕冻结、拖动边界、历史不丢、时间戳不等间隔、
-CSV 导出、`test_x_auto_fit` 的默认铺满/放大关闭/最小恢复/追加扩展/关自动滚动冻结/上限
-回退）。**改了默认窗口或缩放语义就要同步改用例里的旧假设**，否则自测会以"期望值过期"
+当前 **134 项断言全过**（含组件缩放、环形回绕冻结、拖动边界、历史不丢、时间戳不等间隔、
+CSV 导出、`ΔX/ΔY` 读数格式、`test_x_auto_fit` 的默认铺满/放大关闭/最小恢复/追加扩展/
+关自动滚动冻结/上限回退）。**改了默认窗口或缩放语义就要同步改用例里的旧假设**，否则自测会以"期望值过期"
 的方式红一片。`--selftest` 的退出码 = 失败数。
 
 ### 串口页「正则绘图」页签（src/uartview/uv_regexplot.c）
@@ -2185,7 +2191,7 @@ make env        # 只验证环境加载（where msbuild）
    不要只看"构建通过"。
 3. 组件级改动跑对应自测，退出码 = 失败数：
    `widget/tests/test_status_ext.exe --selftest`（38 项断言）、
-   `widget/tests/test_line_plot.exe --selftest`（132 项断言，编 + 跑用
+   `widget/tests/test_line_plot.exe --selftest`（134 项断言，编 + 跑用
    `cmd.exe //c "widget\\tests\\build_line_plot.bat run"`）。
    改默认窗口/缩放语义时**必须同步更新用例里的旧期望值**，否则自测会以"期望过期"红一片。
 4. 串口改动用本机活动端口或成对虚拟串口验证；成对串口可用时也可以编
