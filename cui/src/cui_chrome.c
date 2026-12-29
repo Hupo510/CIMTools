@@ -1614,7 +1614,9 @@ cui_doc_tabs_result cui_doc_tabs_ex(cui_ctx *ui, const char *id_str, const cui_d
     /* 嵌入标题栏：标签贴栏底（justify END），底边直线交给标题栏自身（不随滚动淡出）；
      * 选中标签的背景盖住其下方的栏底边 → 保留底部开口。条带内不再画自己的边线。 */
     if (in_bar) cn->justify = CUI_JUSTIFY_END;
-    if (!in_bar) cui__bar_edge(ui, col, false);
+    /* 条带自身底边必须画：col 有不透明底色会盖住标题栏底边，paint 回调在 bg 之后、
+     * 子节点(标签)之前 → 线在底色之上、选中标签之下(保留开口)。与栏底边重合=单线。 */
+    cui__bar_edge(ui, col, false);
     ss->fade = cn->bg;   /* 边缘淡出淡入条带自身底色 */
     /* 嵌入标题栏：横向淡出只作用于分割线以上，底线保持连续实线 */
     ss->fade_bottom = in_bar ? 1.0f : 0.0f;
