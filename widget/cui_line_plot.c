@@ -352,6 +352,7 @@ bool cui_line_plot_export_csv(const cui_line_plot *plot, const char *path) {
 
 #define LP_HEADER_H 30.0f
 #define LP_AXIS_H   22.0f
+#define LP_AXIS_GAP 8.0f   /* 绘图区右缘到右侧 Y 刻度文字的间隔 */
 #define LP_MAX_LABELS 48
 #define LP_LINE_W   1.f   /* 折线线宽（点）：原 1.5，应用户要求减半 */
 
@@ -409,6 +410,28 @@ typedef struct {
 } lp_paint;
 
 typedef struct { cui_rect plot; float cw; } lp_geo;
+
+/* 右侧 Y 轴刻度文字的最大宽度：按实际会画的 nice 刻度值测量。
+ * 不要拿 ylo/yhi 的格式串去量：它们带 7% 余量且小数位长，比取整后的刻度宽很多，
+ * 轴宽会虚胖出一大块右侧空白（用户报的"刻度右边还有很大空白"根因）。 */
+static float lp_axis_tick_width(cui_ctx *ui, float ylo, float yhi, const char *fmt, float plot_h) {
+    float fs = cui__fs(ui, ui->theme.text_xs);
+    float glo, ghi, gstep;
+    cui__nice_range(ylo, yhi, CUI_MAX(2, (int)(plot_h / 40.0f)), &glo, &ghi, &gstep);
+    float maxw = 0.0f;
+    if (gstep > 0.0f) {
+        for (float v = glo; v <= yhi + gstep * 0.01f; v += gstep) {
+            if (v < ylo - gstep * 0.01f) continue;
+            float w = cui__text_width(ui, CUI_FONT_BODY, fs, cui__fmt_value(ui, fmt, v), -1, true);
+            if (w > maxw) maxw = w;
+        }
+    }
+    if (maxw <= 0.0f) {
+        maxw = CUI_MAX(cui__text_width(ui, CUI_FONT_BODY, fs, cui__fmt_value(ui, fmt, yhi), -1, true),
+                       cui__text_width(ui, CUI_FONT_BODY, fs, cui__fmt_value(ui, fmt, ylo), -1, true));
+    }
+    return maxw;
+}
 
 static lp_geo lp_geo_layout(cui_rect r, float axis_w, double span) {
     lp_geo g;
@@ -948,8 +971,9 @@ static void lp_paint_fn(cui_ctx *ui, cui_node *n, void *data) {
             float y = lp_y_of(p, &g, v);
             cui_draw_rect(ui, (cui_rect){ g.plot.x, y - 0.5f, g.plot.w, 1 }, CUI_CORNERS(0),
                           CUI_C(ui, BORDER_SUBTLE));
-            cui__draw_text_at(ui, CUI_FONT_BODY, fs, g.plot.x + g.plot.w + 8, y,
-                              CUI__AT_LEFT, muted, cui__fmt_value(ui, p->format, v), true);
+            /* 右对齐到组件右边界（与绘图区贴左边界等 pad，右侧不再留空） */
+            cui__draw_text_at(ui, CUI_FONT_BODY, fs, r.x + r.w, y,
+                              CUI__AT_RIGHT, muted, cui__fmt_value(ui, p->format, v), true);
         }
 
     /* ---- X 轴竖线与标签 ---- */
@@ -1050,7 +1074,8 @@ static void lp_paint_fn(cui_ctx *ui, cui_node *n, void *data) {
             float v = p->ylo + (g.plot.y + g.plot.h - p->hover_y) / g.plot.h * (p->yhi - p->ylo);
             const char *s = cui__fmt_value(ui, p->format, v);
             float tw = cui__text_width(ui, CUI_FONT_MEDIUM, fs, s, -1, true) + 10.0f;
-            cui_rect tag = { g.plot.x + g.plot.w + 2, p->hover_y - 9, tw, 18 };
+            /* 读数标签右缘与刻度同齐：贴组件右边界，不越过边界（轴窄时向左压进绘图区一点） */
+            cui_rect tag = { r.x + r.w - tw, p->hover_y - 9, tw, 18 };
             cui_draw_rect(ui, tag, CUI_CORNERS(4), cui_alpha(CUI_C(ui, FOREGROUND), p->tip.alpha));
             cui__draw_text_at(ui, CUI_FONT_MEDIUM, fs, tag.x + 5, p->hover_y, CUI__AT_LEFT,
                               cui_alpha(CUI_C(ui, BACKGROUND), p->tip.alpha), s, true);
@@ -1363,12 +1388,11 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
         st->yhi = 1.0f;
     }
 
-    /* 右侧 Y 轴按最宽刻度预留宽度（用最终生效的 Y 范围，锁定期间宽度也保持稳定） */
-    float fs = cui__fs(ui, ui->theme.text_xs);
-    float aw = ceilf(CUI_MAX(cui__text_width(ui, CUI_FONT_MEDIUM, fs, cui__fmt_value(ui, fmt, st->yhi), -1, true),
-                             cui__text_width(ui, CUI_FONT_MEDIUM, fs, cui__fmt_value(ui, fmt, st->ylo), -1, true))) + 22.0f;
-    if (aw < 36.0f) aw = 36.0f;
-    st->axis_w = aw;
+    /* 右侧 Y 轴宽 = 实际最宽刻度文字 + 绘图区到刻度的间隔；刻度本身右对齐画到组件
+     * 右边界，所以轴宽里不再额外留右 pad（与绘图区贴左边界的 pad=0 对称）。
+     * 用最终生效的 Y 范围算，锁定 Y 期间宽度也保持稳定。 */
+    float y_plot_h = CUI_MAX(10.0f, rr.h - 4.0f - LP_AXIS_H);
+    st->axis_w = ceilf(lp_axis_tick_width(ui, st->ylo, st->yhi, fmt, y_plot_h)) + LP_AXIS_GAP;
     g = lp_geo_layout(rr, st->axis_w, st->span);
 
     /* ---- 十字准线与悬停气泡 ---- */
