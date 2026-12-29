@@ -1246,10 +1246,6 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
                 lock_changed = true;
         }
         cui_spacer(ui);
-        if (!o->no_export) {
-            if (cui_button(ui, "导出CSV", .size = CUI_SIZE_SM, .height = 22))
-                out.export_clicked = true;
-        }
         if (!o->no_legend) {
             cui_row(ui, .id = "legend", .width = CUI_FIT, .height = CUI_FIT,
                     .gap = 10, .align = CUI_ALIGN_CENTER) {
@@ -1270,6 +1266,27 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
                     cui_pop_id(ui);
                 }
             }
+        }
+        if (!o->no_export) {
+            if (cui_button(ui, "导出CSV", .size = CUI_SIZE_SM, .height = 22))
+                out.export_clicked = true;
+        }
+        /* 自定义头部操作按钮：紧跟图例右侧、自动滚动开关左侧；按钮 id 按位区分。 */
+        int nact = o->action_count;
+        if (nact < 0) nact = 0;
+        if (nact > CUI_LINE_PLOT_MAX_ACTIONS) nact = CUI_LINE_PLOT_MAX_ACTIONS;
+        if (o->actions && nact > 0) {
+            cui_push_id(ui, "actions");
+            for (int i = 0; i < nact; i++) {
+                const char *label = o->actions[i];
+                if (!label || !label[0]) continue;
+                cui_push_id_int(ui, i);
+                if (cui_button(ui, label, .size = CUI_SIZE_SM, .height = 22,
+                               .disabled = (o->action_disabled & (1u << i)) != 0))
+                    out.action_clicked |= (1u << i);
+                cui_pop_id(ui);
+            }
+            cui_pop_id(ui);
         }
         if (!o->no_switch) {
             if (cui_switch(ui, "自动滚动", &st->auto_scroll))

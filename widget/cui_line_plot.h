@@ -76,6 +76,7 @@ extern "C" {
 
 #define CUI_LINE_PLOT_MAX_SERIES 8
 #define CUI_LINE_PLOT_NAME_CAP   64
+#define CUI_LINE_PLOT_MAX_ACTIONS 4   /* 头部自定义操作按钮上限 */
 
 /* X 轴规划方式。 */
 typedef enum cui_line_plot_x_mode {
@@ -115,6 +116,11 @@ typedef struct cui_line_plot_opts {
     bool no_switch;          /* 不画最右上角的「自动滚动」开关（仍保留自动滚动状态） */
     bool no_lock;            /* 不画左上角的「锁定Y轴」开关（仍保留锁定状态） */
     bool no_export;          /* 不画「导出CSV」按钮（仍可用 export_csv API） */
+    /* 自定义头部操作按钮：画在图例右侧、自动滚动开关左侧（最多 CUI_LINE_PLOT_MAX_ACTIONS 个）。
+     * 点击后对应位（1u << i）写入 result.action_clicked；action_disabled 同位为 1 时禁用。 */
+    const char *const *actions;
+    int action_count;
+    unsigned action_disabled;
 } cui_line_plot_opts;
 
 /* 一帧的结果。不需要的字段可以直接忽略。 */
@@ -125,6 +131,7 @@ typedef struct cui_line_plot_result {
     bool y_locked;           /* 本帧结束后的 Y 轴锁定开关状态 */
     bool lock_changed;       /* 本帧用户拨动了「锁定Y轴」开关 */
     bool export_clicked;     /* 本帧用户点击了「导出CSV」按钮 */
+    unsigned action_clicked; /* 本帧点击的自定义操作按钮位掩码（1u << i） */
     double first, span;      /* 视图范围 [first, first + span)，绝对 X 坐标（index=样本序号，time=秒） */
     float y_min, y_max;      /* 本帧 Y 轴范围 */
 } cui_line_plot_result;

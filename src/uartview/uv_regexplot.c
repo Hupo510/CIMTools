@@ -832,6 +832,48 @@ static void rp_draw_settings(cui_ctx *ui, uv_port *a) {
 /* 绘制入口                                                                    */
 /* ------------------------------------------------------------------------ */
 
+/* 导出当前图表全部数据为 CSV：弹系统保存框选路径，未敲扩展名时自动补 .csv。 */
+static void rp_export_csv(cui_ctx *ui, uv_rp_state *rp) {
+    if (!rp || rp->plot.point_count <= 0) {
+        if (ui) cui_toast(ui, u8"暂无数据可导出", .tone = CUI_TONE_WARNING);
+        return;
+    }
+    SYSTEMTIME lt;
+    GetLocalTime(&lt);
+    char default_name[96];
+    snprintf(default_name, sizeof default_name, "regex_plot_%04d%02d%02d_%02d%02d%02d.csv",
+             lt.wYear, lt.wMonth, lt.wDay, lt.wHour, lt.wMinute, lt.wSecond);
+    cui_file_dialog_opts o;
+    memset(&o, 0, sizeof o);
+    o.kind = CUI_FILE_SAVE;
+    o.title = u8"导出正则绘图 CSV";
+    o.filter_name = u8"CSV 文件";
+    o.filter = "csv";
+    o.default_name = default_name;
+    char path[1024] = {0};
+    if (!cui_app_file_dialog(NULL, &o, path, (int)sizeof path) || !path[0]) return;
+    /* 用户没敲扩展名时补 .csv（与日志另存为的处理一致）。 */
+    char *leaf = path;
+    for (char *q = path; *q; q++) {
+        if (*q == '\\' || *q == '/') leaf = q + 1;
+    }
+    if (!strchr(leaf, '.') && strlen(path) + 4 < sizeof path) strcat(path, ".csv");
+    if (cui_line_plot_export_csv(&rp->plot, path))
+        cui_toast(ui, u8"已导出 CSV", .description = path, .tone = CUI_TONE_SUCCESS);
+    else
+        cui_toast(ui, u8"导出失败", .description = path, .tone = CUI_TONE_DANGER);
+}
+
+/* 清空画布：丢掉全部已绘制的样本点与计数；运行中则从零继续采集，不停止匹配。 */
+static void rp_clear_canvas(uv_rp_state *rp) {
+    if (!rp || !rp->plot_ready) return;
+    cui_line_plot_clear(&rp->plot);
+    rp->points = 0;
+    rp->matched_lines = 0;
+    rp->line_len = 0;
+    rp->line_since = 0;
+}
+
 static void rp_draw_placeholder(cui_ctx *ui, uv_port *a) {
     char id[48];
     snprintf(id, sizeof id, "uart.rp.%d.empty", a->slot);
@@ -854,6 +896,7 @@ void uv_draw_regex_plot(cui_ctx *ui, uv_port *a) {
     uv_rp_state *rp = &a->rp;
     char base[32];
     snprintf(base, sizeof base, "uart.rp.%d", a->slot);
+    static const char *const rp_actions[2] = { u8"导出CSV", u8"清空画布" };
 
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 4) {
         rp_draw_top(ui, a);
@@ -862,9 +905,16 @@ void uv_draw_regex_plot(cui_ctx *ui, uv_port *a) {
         } else if (rp->plot_ready) {
             char pid[64];
             snprintf(pid, sizeof pid, "%s.plot", base);
-            (void)cui_line_plot(ui, pid, &rp->plot,
-                                .format = "%.6g",
-                                .no_export = true);
+            unsigned disabled = rp->plot.point_count > 0 ? 0u : 3u;
+            cui_line_plot_result lr =
+                cui_line_plot(ui, pid, &rp->plot,
+                              .format = "%.6g",
+                              .no_export = true,
+                              .actions = rp_actions,
+                              .action_count = 2,
+                              .action_disabled = disabled);
+            if (lr.action_clicked & 1u) rp_export_csv(ui, rp);
+            if (lr.action_clicked & 2u) rp_clear_canvas(rp);
         } else {
             rp_draw_placeholder(ui, a);
         }
