@@ -704,6 +704,25 @@ static void rp_draw_settings(cui_ctx *ui, uv_port *a) {
                 }
                 cui_text(ui, u8"i 忽略大小写 · m 多行 · s 点匹配换行",
                          .size = 11, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
+                /* 常用数值正则示例：接在 flags 说明同一行的后面，用虚线分隔；
+                 * 点击直接填入顶部正则输入框（不另起一行，用户明确要求）。 */
+                cui_separator_dashed(ui, CUI_COLOR_BORDER, 3.0f, 3.0f, 4.0f);
+                cui_text(ui, u8"常用示例", .size = 11,
+                         .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
+                static const struct { const char *label; const char *pat; } ex[] = {
+                    { u8"正整数 (\\d+)",                        "(\\d+)" },
+                    { u8"整数 (-?\\d+)",                       "(-?\\d+)" },
+                    { u8"浮点数 (-?\\d+(?:\\.\\d+)?)",  "(-?\\d+(?:\\.\\d+)?)" }
+                };
+                for (int k = 0; k < (int)(sizeof ex / sizeof ex[0]); k++) {
+                    if (cui_button(ui, ex[k].label, .variant = CUI_BUTTON_OUTLINE,
+                                   .size = CUI_SIZE_SM, .height = 24.0f,
+                                   .disabled = rp->running,
+                                   .tooltip = u8"点击填入此正则公式")) {
+                        snprintf(rp->pattern, sizeof rp->pattern, "%s", ex[k].pat);
+                        rp->dirty = true;
+                    }
+                }
                 cui_spacer(ui);
                 cui_text(ui, sum, .size = 11, .color = sum_col, .nowrap = true);
             }
