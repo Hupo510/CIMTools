@@ -561,6 +561,224 @@ static void lp_swatch_paint(cui_ctx *ui, cui_node *n, void *data) {
 }
 
 /* ========================================================================== */
+/*  二点五、折线自绘光栅器（不经过 cui_draw_polyline）                          */
+/* ========================================================================== */
+/*
+ * 为什么不用 cui_draw_polyline：
+ *   它把折线展开成“每顶点法线均值”的一条三角带。尖峰/尖谷处相邻线段近乎
+ *   反向，两条法线均值长度 |avg| 趋近 0，而它的斜接公式用的是 1/d2（d2 是
+ *   均值长度的平方）：d2 很小时只把 1/d2 夹到 25、再乘一个本来就接近 0 的
+ *   均值，得到的外扩量仍然接近 0 —— 拐点处截面被捏成零，陡峭线段就断成
+ *   一节一节的虚线（用户截图的根因）。
+ *
+ * 这里改成像素级光栅化（与 widget/cui_logview_view.c 的标注虚线同一套思路）：
+ *   · 每条线段视作“圆头胶囊笔刷”：到线段距离 <= 线宽/2 的点都在笔刷内；
+ *   · 相邻线段共享端点，圆头在拐点处自然融合，180° 折返也不会出现缺口或
+ *     斜接拉长；胶囊是平移不变的，线宽严格恒为 2*radius；
+ *   · 对每个候选像素做 4×4 子采样统计面积覆盖率，写入本折线的覆盖率缓冲
+ *     并取并集（max）——重叠的线段不会重复叠加变深，最后一次性按物理像素
+ *     交给 cui_draw_pixel_samples（公开 API，主体像素实色、边缘按覆盖率
+ *     线性过渡）。
+ *   · 颜色走主题令牌/系列色原值，覆盖率只乘到 alpha 上，不改变线上颜色；
+ *     像素坐标按当前 DPI 缩放换算成物理像素，与裁剪区一致。
+ */
+
+#define LP_LINE_SS 4
+#define LP_LINE_SS_INV (1.0f / ((float)(LP_LINE_SS * LP_LINE_SS)))
+
+typedef struct lp_rast {
+    uint8_t *cov;             /* w*h 个像素的 4×4 命中计数（0..16） */
+    int w, h;                 /* 覆盖率缓冲尺寸（物理像素） */
+    int ox, oy;               /* 缓冲左上角对应的物理像素坐标 */
+    float scale;              /* 逻辑点 -> 物理像素 */
+} lp_rast;
+
+/* 点到线段距离的平方（退化线段按到端点距离算）。 */
+static float lp_dist2_seg(float px, float py, float ax, float ay, float bx, float by) {
+    float vx = bx - ax, vy = by - ay;
+    float l2 = vx * vx + vy * vy;
+    float t = l2 > 1e-8f ? ((px - ax) * vx + (py - ay) * vy) / l2 : 0.0f;
+    if (t < 0.0f) t = 0.0f;
+    else if (t > 1.0f) t = 1.0f;
+    float dx = px - (ax + vx * t), dy = py - (ay + vy * t);
+    return dx * dx + dy * dy;
+}
+
+/* 分配/复用一个覆盖整个绘图区的覆盖率缓冲。分配失败返回 false（调用方跳过折线）。 */
+static bool lp_rast_begin(cui_ctx *ui, cui_rect plot, lp_rast *r) {
+    memset(r, 0, sizeof *r);
+    float s = cui_dpi_scale(ui);
+    if (s <= 0.0f) return false;
+    int x0 = (int)floorf(plot.x * s);
+    int y0 = (int)floorf(plot.y * s);
+    int x1 = (int)ceilf((plot.x + plot.w) * s);
+    int y1 = (int)ceilf((plot.y + plot.h) * s);
+    int w = x1 - x0, h = y1 - y0;
+    if (w <= 0 || h <= 0) return false;
+    /* 极端窗口尺寸下保护帧内存：超过约 8M 像素就不画折线（正常窗口远小于此） */
+    if ((long long)w * (long long)h > 8LL * 1024 * 1024) return false;
+    uint8_t *cov = (uint8_t *)cui__frame_alloc(ui, (size_t)w * (size_t)h);
+    if (!cov) return false;
+    r->cov = cov;
+    r->w = w;
+    r->h = h;
+    r->ox = x0;
+    r->oy = y0;
+    r->scale = s;
+    return true;
+}
+
+/* 把一个胶囊线段（圆头、半径 radius，物理像素坐标）累加进覆盖率缓冲。
+ * 沿主轴（水平/垂直）逐列/逐行扫，只检查线宽带内的候选像素；像素中心先做
+ * 一次距离粗筛，真正落在带内/边界的像素再做 4×4 子采样。 */
+static void lp_rast_segment(lp_rast *r, float ax, float ay, float bx, float by, float radius) {
+    uint8_t *cov = r->cov;
+    const int bw = r->w, bh = r->h, ox = r->ox, oy = r->oy;
+    const float r2 = radius * radius;
+    const float reach2 = (radius + 0.60f) * (radius + 0.60f);
+    const float pad = radius + 1.0f;
+    float dx = bx - ax, dy = by - ay;
+
+    if (fabsf(dx) >= fabsf(dy)) {
+        /* 横向为主：逐像素列扫，列内按 1px 宽的竖带取候选行 */
+        float xmin = fminf(ax, bx) - pad, xmax = fmaxf(ax, bx) + pad;
+        int lx0 = (int)floorf(xmin) - ox;
+        int lx1 = (int)ceilf(xmax) - ox;
+        if (lx0 < 0) lx0 = 0;
+        if (lx1 > bw - 1) lx1 = bw - 1;
+        for (int lx = lx0; lx <= lx1; lx++) {
+            float px0 = (float)(ox + lx);
+            float cx = px0 + 0.5f;
+            float t = fabsf(dx) > 1e-6f ? (cx - ax) / dx : 0.0f;
+            if (t < 0.0f) t = 0.0f;
+            else if (t > 1.0f) t = 1.0f;
+            float cy = ay + dy * t;
+            int ly0 = (int)floorf(cy - pad) - oy;
+            int ly1 = (int)ceilf(cy + pad) - oy;
+            if (ly0 < 0) ly0 = 0;
+            if (ly1 > bh - 1) ly1 = bh - 1;
+            for (int ly = ly0; ly <= ly1; ly++) {
+                float py0 = (float)(oy + ly);
+                float ccy = py0 + 0.5f;
+                if (lp_dist2_seg(cx, ccy, ax, ay, bx, by) > reach2) continue;
+                int sum = 0;
+                for (int sy = 0; sy < LP_LINE_SS; sy++) {
+                    float py = py0 + ((float)sy + 0.5f) * (1.0f / (float)LP_LINE_SS);
+                    for (int sx = 0; sx < LP_LINE_SS; sx++) {
+                        float px = px0 + ((float)sx + 0.5f) * (1.0f / (float)LP_LINE_SS);
+                        if (lp_dist2_seg(px, py, ax, ay, bx, by) <= r2) sum++;
+                    }
+                }
+                if (sum > 0) {
+                    int idx = ly * bw + lx;
+                    if (sum > (int)cov[idx]) cov[idx] = (uint8_t)sum;
+                }
+            }
+        }
+    } else {
+        /* 纵向为主：逐像素行扫，行内按 1px 宽的横带取候选列 */
+        float ymin = fminf(ay, by) - pad, ymax = fmaxf(ay, by) + pad;
+        int ly0 = (int)floorf(ymin) - oy;
+        int ly1 = (int)ceilf(ymax) - oy;
+        if (ly0 < 0) ly0 = 0;
+        if (ly1 > bh - 1) ly1 = bh - 1;
+        for (int ly = ly0; ly <= ly1; ly++) {
+            float py0 = (float)(oy + ly);
+            float cy = py0 + 0.5f;
+            float t = fabsf(dy) > 1e-6f ? (cy - ay) / dy : 0.0f;
+            if (t < 0.0f) t = 0.0f;
+            else if (t > 1.0f) t = 1.0f;
+            float cx = ax + dx * t;
+            int lx0 = (int)floorf(cx - pad) - ox;
+            int lx1 = (int)ceilf(cx + pad) - ox;
+            if (lx0 < 0) lx0 = 0;
+            if (lx1 > bw - 1) lx1 = bw - 1;
+            for (int lx = lx0; lx <= lx1; lx++) {
+                float px0 = (float)(ox + lx);
+                float ccx = px0 + 0.5f;
+                if (lp_dist2_seg(ccx, cy, ax, ay, bx, by) > reach2) continue;
+                int sum = 0;
+                for (int sy = 0; sy < LP_LINE_SS; sy++) {
+                    float py = py0 + ((float)sy + 0.5f) * (1.0f / (float)LP_LINE_SS);
+                    for (int sx = 0; sx < LP_LINE_SS; sx++) {
+                        float px = px0 + ((float)sx + 0.5f) * (1.0f / (float)LP_LINE_SS);
+                        if (lp_dist2_seg(px, py, ax, ay, bx, by) <= r2) sum++;
+                    }
+                }
+                if (sum > 0) {
+                    int idx = ly * bw + lx;
+                    if (sum > (int)cov[idx]) cov[idx] = (uint8_t)sum;
+                }
+            }
+        }
+    }
+}
+
+/* 把覆盖率缓冲里的非零像素按块提交给 cui_draw_pixel_samples。调用方给出
+ * 需要扫描的逻辑像素包围盒（已转成缓冲内局部下标），避免全图扫描。 */
+static void lp_rast_emit(cui_ctx *ui, const lp_rast *r, cui_color col,
+                         int lx0, int ly0, int lx1, int ly1) {
+    if (lx0 < 0) lx0 = 0;
+    if (ly0 < 0) ly0 = 0;
+    if (lx1 > r->w - 1) lx1 = r->w - 1;
+    if (ly1 > r->h - 1) ly1 = r->h - 1;
+    if (lx0 > lx1 || ly0 > ly1) return;
+    enum { LP_SAMPLE_CHUNK = 1024 };
+    cui_pixel_sample buf[LP_SAMPLE_CHUNK];
+    int n = 0;
+    for (int ly = ly0; ly <= ly1; ly++) {
+        const uint8_t *row = r->cov + (size_t)ly * (size_t)r->w;
+        for (int lx = lx0; lx <= lx1; lx++) {
+            uint8_t s = row[lx];
+            if (!s) continue;
+            buf[n].x = r->ox + lx;
+            buf[n].y = r->oy + ly;
+            buf[n].coverage = (float)s * LP_LINE_SS_INV;
+            if (++n == LP_SAMPLE_CHUNK) {
+                cui_draw_pixel_samples(ui, buf, n, col);
+                n = 0;
+            }
+        }
+    }
+    if (n > 0) cui_draw_pixel_samples(ui, buf, n, col);
+}
+
+/* 画一条折线（逻辑点坐标）：清覆盖率缓冲 -> 逐段胶囊光栅化 -> 整条一次提交。
+ * 线宽换算成物理像素后交给半径，粗细在全线（含尖角、端点）严格一致。 */
+static void lp_rast_polyline(cui_ctx *ui, lp_rast *r, const cui_vec2 *pts, int n,
+                             float thick, cui_color col) {
+    if (!r->cov || n < 2) return;
+    float radius = thick * r->scale * 0.5f;
+    if (radius <= 0.05f) return;
+    float minx = pts[0].x, maxx = pts[0].x, miny = pts[0].y, maxy = pts[0].y;
+    for (int i = 1; i < n; i++) {
+        minx = CUI_MIN(minx, pts[i].x); maxx = CUI_MAX(maxx, pts[i].x);
+        miny = CUI_MIN(miny, pts[i].y); maxy = CUI_MAX(maxy, pts[i].y);
+    }
+    /* 只需要清包围盒内的像素；先把包围盒换算成缓冲内下标并夹到边界 */
+    float pad = radius + 1.0f;
+    int lx0 = (int)floorf(minx * r->scale - pad) - r->ox;
+    int ly0 = (int)floorf(miny * r->scale - pad) - r->oy;
+    int lx1 = (int)ceilf(maxx * r->scale + pad) - r->ox;
+    int ly1 = (int)ceilf(maxy * r->scale + pad) - r->oy;
+    if (lx0 < 0) lx0 = 0;
+    if (ly0 < 0) ly0 = 0;
+    if (lx1 > r->w - 1) lx1 = r->w - 1;
+    if (ly1 > r->h - 1) ly1 = r->h - 1;
+    if (lx0 > lx1 || ly0 > ly1) return;
+    for (int ly = ly0; ly <= ly1; ly++)
+        memset(r->cov + (size_t)ly * (size_t)r->w + (size_t)lx0, 0,
+               (size_t)(lx1 - lx0 + 1));
+
+    for (int i = 0; i + 1 < n; i++) {
+        float ax = pts[i].x * r->scale, ay = pts[i].y * r->scale;
+        float bx = pts[i + 1].x * r->scale, by = pts[i + 1].y * r->scale;
+        lp_rast_segment(r, ax, ay, bx, by, radius);
+    }
+    lp_rast_emit(ui, r, col, lx0, ly0, lx1, ly1);
+}
+
+/* ========================================================================== */
 /*  三、画布绘制                                                              */
 /* ========================================================================== */
 
@@ -606,8 +824,12 @@ static void lp_paint_fn(cui_ctx *ui, cui_node *n, void *data) {
     cui_draw_rect(ui, (cui_rect){ g.plot.x, g.plot.y + g.plot.h - 0.5f, g.plot.w, 1 }, CUI_CORNERS(0),
                   CUI_C(ui, BORDER));
 
-    /* ---- 折线：稀疏连真实点；密集用每像素列 min/max 包络且跨列连续 ---- */
+    /* ---- 折线：稀疏连真实点；密集用每像素列 min/max 包络且跨列连续 ----
+     * 用本地自绘光栅器（lp_rast_polyline）而不是 cui_draw_polyline：详见
+     * 「二点五、折线自绘光栅器」的说明（尖角不再被斜接捏成虚线）。 */
     cui_push_clip(ui, g.plot);
+    lp_rast rast;
+    bool have_rast = lp_rast_begin(ui, g.plot, &rast);
     /* 样本点圆圈：X 轴放大到点间距足够（cw>=8px）才显示；半径随 cw 同步增大，
      * 到上限 4px 后不再增大（模仿参考波形组件）。密集包络模式不画点。 */
     float marker_r = (!p->merged && g.cw >= 8.0f) ? CUI_CLAMP(g.cw * 0.12f, 1.5f, 4.0f) : 0.0f;
@@ -633,8 +855,9 @@ static void lp_paint_fn(cui_ctx *ui, cui_node *n, void *data) {
                 if (second != first) pts[m++] = (cui_vec2){ x, second };
                 prevY = second; have = true;
             }
-            if (m >= 2) cui_draw_polyline(ui, pts, m, LP_LINE_W, p->col[s], false);
-            else if (m == 1)
+            if (m >= 2) {
+                if (have_rast) lp_rast_polyline(ui, &rast, pts, m, LP_LINE_W, p->col[s]);
+            } else if (m == 1)
                 cui_draw_rect(ui, (cui_rect){ pts[0].x - 1.0f, pts[0].y - 1.0f, 2.0f, 2.0f },
                               CUI_CORNERS(1.0f), p->col[s]);
         } else {
@@ -645,8 +868,9 @@ static void lp_paint_fn(cui_ctx *ui, cui_node *n, void *data) {
                     float x = g.plot.x + (float)(p->xs[k] - p->first) * g.cw;
                     pts[m++] = (cui_vec2){ x, lp_y_of(p, &g, v) };
                 } else {
-                    if (m >= 2) cui_draw_polyline(ui, pts, m, LP_LINE_W, p->col[s], false);
-                    else if (m == 1)
+                    if (m >= 2) {
+                        if (have_rast) lp_rast_polyline(ui, &rast, pts, m, LP_LINE_W, p->col[s]);
+                    } else if (m == 1)
                         cui_draw_rect(ui, (cui_rect){ pts[0].x - 1.0f, pts[0].y - 1.0f, 2.0f, 2.0f },
                                       CUI_CORNERS(1.0f), p->col[s]);
                     m = 0;
