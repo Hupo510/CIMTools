@@ -355,14 +355,22 @@ bool cui_line_plot_export_csv(const cui_line_plot *plot, const char *path) {
 #define LP_MAX_LABELS 48
 #define LP_LINE_W   0.75f   /* 折线线宽（点）：原 1.5，应用户要求减半 */
 
+/* 样本点圆圈半径（逻辑点）：X 轴放大到点间距 >=8px 才出现，随点间距增大到
+ * 上限；圆圈描边粗细与折线一致（都用 LP_LINE_W），不会显得圈线比线粗。 */
+static float lp_marker_radius(float cw) {
+    if (!(cw >= 8.0f)) return 0.0f;
+    return CUI_CLAMP(cw * 0.16f, 2.2f, 5.0f);
+}
+
 typedef struct {
-    bool init, sized, auto_fit, auto_scroll, keys, y_lock;
+    bool init, sized, auto_fit, auto_scroll, keys, y_lock, snap;
     double first, span;
     float ylo, yhi, axis_w;
     float press_x;
     double press_first;
     int cursor;
     int hover, shown;
+    int hover_s;                /* 十字线吸附到的系列（-1 = 未吸附） */
     float hover_t;
 } lp_view;
 
@@ -390,6 +398,7 @@ typedef struct {
     lp_label lab[LP_MAX_LABELS];
     int nlab;
     int hover;
+    int hover_s;                /* 吸附高亮的系列下标；-1 = 无（圆圈保持空心） */
     float hover_x, hover_y;
     bool hy;
     lp_tip tip;
@@ -855,6 +864,59 @@ static void lp_rast_polyline(cui_ctx *ui, lp_rast *r, const cui_vec2 *pts, int n
     lp_rast_emit(ui, r, col, lx0, ly0, lx1, ly1);
 }
 
+/* 圆点标记的像素级抗锯齿圆盘：内部像素整覆盖、边界像素 4×4 子采样统计
+ * 落在圆内的比例，按物理像素交给 cui_draw_pixel_samples。外圈实心圆与空心
+ * 圆圈（实心圆盘 + 背景色内圆盘）共用这一条路径，边缘比圆角矩形更圆润，
+ * 也与折线光栅器一样不受 DPI 缩放影响。 */
+static void lp_draw_disc(cui_ctx *ui, float cx, float cy, float r, cui_color col) {
+    float s = cui_dpi_scale(ui);
+    if (s <= 0.0f) return;
+    float pcx = cx * s, pcy = cy * s, pr = r * s;
+    if (pr <= 0.04f) return;
+    int x0 = (int)floorf(pcx - pr) - 1, x1 = (int)ceilf(pcx + pr) + 1;
+    int y0 = (int)floorf(pcy - pr) - 1, y1 = (int)ceilf(pcy + pr) + 1;
+    const float full_r = pr - 0.71f;
+    const float none_r = pr + 0.71f;
+    const float full2 = full_r > 0.0f ? full_r * full_r : -1.0f;
+    const float none2 = none_r * none_r;
+    const float r2 = pr * pr;
+    enum { LP_DISC_CHUNK = 256 };
+    cui_pixel_sample buf[LP_DISC_CHUNK];
+    int n = 0;
+    for (int py = y0; py <= y1; py++) {
+        for (int px = x0; px <= x1; px++) {
+            float dx = (float)px + 0.5f - pcx;
+            float dy = (float)py + 0.5f - pcy;
+            float d2 = dx * dx + dy * dy;
+            float cov;
+            if (d2 <= full2) {
+                cov = 1.0f;
+            } else if (d2 >= none2) {
+                continue;
+            } else {
+                int hits = 0;
+                for (int sy = 0; sy < 4; sy++) {
+                    float syy = (float)py + ((float)sy + 0.5f) * 0.25f - pcy;
+                    for (int sx = 0; sx < 4; sx++) {
+                        float sxx = (float)px + ((float)sx + 0.5f) * 0.25f - pcx;
+                        if (sxx * sxx + syy * syy <= r2) hits++;
+                    }
+                }
+                if (!hits) continue;
+                cov = (float)hits * (1.0f / 16.0f);
+            }
+            buf[n].x = (float)px;
+            buf[n].y = (float)py;
+            buf[n].coverage = cov;
+            if (++n == LP_DISC_CHUNK) {
+                cui_draw_pixel_samples(ui, buf, n, col);
+                n = 0;
+            }
+        }
+    }
+    if (n > 0) cui_draw_pixel_samples(ui, buf, n, col);
+}
+
 /* ========================================================================== */
 /*  三、画布绘制                                                              */
 /* ========================================================================== */
@@ -907,9 +969,6 @@ static void lp_paint_fn(cui_ctx *ui, cui_node *n, void *data) {
     cui_push_clip(ui, g.plot);
     lp_rast rast;
     bool have_rast = lp_rast_begin(ui, g.plot, &rast);
-    /* 样本点圆圈：X 轴放大到点间距足够（cw>=8px）才显示；半径随 cw 同步增大，
-     * 到上限 4px 后不再增大（模仿参考波形组件）。密集包络模式不画点。 */
-    float marker_r = (!p->merged && g.cw >= 8.0f) ? CUI_CLAMP(g.cw * 0.12f, 1.5f, 4.0f) : 0.0f;
     int cap = p->merged ? (2 * p->npts + 2) : CUI_MAX(1, p->npts + 1);
     cui_vec2 *pts = cui__frame_alloc(ui, sizeof(cui_vec2) * (size_t)cap);
     for (int s = 0; s < p->series_count; s++) {
@@ -955,20 +1014,26 @@ static void lp_paint_fn(cui_ctx *ui, cui_node *n, void *data) {
             }
         }
     }
-    /* 空心圆点标记：外圈系列色 + 内圈背景色，盖在折线上，缩放越大圆越大（有上限）。 */
+    /* 空心圆点标记：外圈系列色 + 内圈背景色，盖在折线上，缩放越大圆越大（有上限）。
+     * 鼠标吸附高亮的那一个点留到十字线之后画成实心，避免准线把圆心切暗。 */
+    float marker_r = lp_marker_radius(g.cw);
     if (marker_r > 0) {
         cui_color bg = CUI_C(ui, BACKGROUND);
-        float ir = marker_r - 1.0f; if (ir < 0.4f) ir = 0.4f;
+        float ir = marker_r - LP_LINE_W;   /* 圈线粗细与折线一致 */
+        if (ir < 0.4f) ir = 0.4f;
         for (int s = 0; s < p->series_count; s++) {
             const float *vals = p->vals + (size_t)s * (size_t)p->npts;
             for (int k = 0; k < p->npts; k++) {
                 float v = vals[k];
                 if (v != v) continue;
+                if (p->hover_s == s && p->hover == p->i0 + k) continue;
                 float x = g.plot.x + (float)(p->xs[k] - p->first) * g.cw;
                 float y = lp_y_of(p, &g, v);
-                cui_draw_rect(ui, (cui_rect){ x - marker_r, y - marker_r, marker_r * 2, marker_r * 2 },
-                              CUI_CORNERS(marker_r), p->col[s]);
-                cui_draw_rect(ui, (cui_rect){ x - ir, y - ir, ir * 2, ir * 2 }, CUI_CORNERS(ir), bg);
+                if (x < g.plot.x - marker_r || x > g.plot.x + g.plot.w + marker_r ||
+                    y < g.plot.y - marker_r || y > g.plot.y + g.plot.h + marker_r)
+                    continue;
+                lp_draw_disc(ui, x, y, marker_r, p->col[s]);
+                lp_draw_disc(ui, x, y, ir, bg);
             }
         }
     }
@@ -989,6 +1054,19 @@ static void lp_paint_fn(cui_ctx *ui, cui_node *n, void *data) {
             cui_draw_rect(ui, tag, CUI_CORNERS(4), cui_alpha(CUI_C(ui, FOREGROUND), p->tip.alpha));
             cui__draw_text_at(ui, CUI_FONT_MEDIUM, fs, tag.x + 5, p->hover_y, CUI__AT_LEFT,
                               cui_alpha(CUI_C(ui, BACKGROUND), p->tip.alpha), s, true);
+        }
+    }
+    /* 吸附点的实心圆点：画在十字线之上，与参考波形一致（悬浮圆圈变实心）。 */
+    if (marker_r > 0 && p->hover_s >= 0 && p->hover_s < p->series_count &&
+        p->hover >= p->i0 && p->hover < p->i0 + p->npts) {
+        int k = p->hover - p->i0;
+        float v = p->vals[(size_t)p->hover_s * (size_t)p->npts + (size_t)k];
+        if (v == v) {
+            float x = g.plot.x + (float)(p->xs[k] - p->first) * g.cw;
+            float y = lp_y_of(p, &g, v);
+            cui_push_clip(ui, g.plot);
+            lp_draw_disc(ui, x, y, marker_r, p->col[p->hover_s]);
+            cui_pop_clip(ui);
         }
     }
     lp_tip_draw(ui, &p->tip);
@@ -1238,15 +1316,58 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
     g = lp_geo_layout(rr, st->axis_w, st->span);
 
     /* ---- 十字准线与悬停气泡 ---- */
+    float marker_r = lp_marker_radius(g.cw);
     int hover = -1;
+    int snap_s = -1;
+    bool snap = false;
     if (r.hovered && !r.active && pr.w > 0 && ui->mx >= g.plot.x && ui->mx < g.plot.x + g.plot.w &&
         ui->my >= g.plot.y && ui->my < g.plot.y + g.plot.h) {
         double xm = st->first + (double)(ui->mx - g.plot.x) / (g.cw > 0 ? g.cw : 1.0f);
         int idx = lp_upper_bound(plot, xm) - 1;
+        /* 未吸附时取 X 方向更近的一侧样本，避免准线总是停在左侧点。 */
+        if (idx + 1 < count && idx >= 0) {
+            if (fabs(lp_x_at(plot, idx + 1) - xm) < fabs(xm - lp_x_at(plot, idx))) idx++;
+        }
         if (idx >= 0 && idx < count && xm >= x_lo && xm <= x_hi) hover = idx;
+        /* 指针靠近某个数据圆圈（2D 距离 <= 圆半径 + 5px）：十字准线吸附到该点，
+         * 竖向/横向准线与右侧读数都对齐圆心，对应圆点由绘制阶段画成实心。 */
+        if (marker_r > 0.0f && count > 0) {
+            float hit = marker_r + 5.0f;
+            float best2 = hit * hit;
+            int a = CUI_MAX(0, i0 - 1);
+            int b = CUI_MIN(count, i1 + 1);
+            float yspan = st->yhi - st->ylo;
+            if (yspan <= 0.0f) yspan = 1.0f;
+            for (int i = a; i < b; i++) {
+                float sx = g.plot.x + (float)(lp_x_at(plot, i) - st->first) * g.cw;
+                if (sx < g.plot.x - marker_r || sx > g.plot.x + g.plot.w + marker_r) continue;
+                for (int s = 0; s < plot->series_count; s++) {
+                    float v = lp_value_at(plot, s, i);
+                    if (v != v) continue;
+                    float sy = g.plot.y + g.plot.h - (v - st->ylo) / yspan * g.plot.h;
+                    if (sy < g.plot.y - marker_r || sy > g.plot.y + g.plot.h + marker_r) continue;
+                    float dx = ui->mx - sx, dy = ui->my - sy;
+                    float d2 = dx * dx + dy * dy;
+                    if (d2 < best2) {
+                        best2 = d2;
+                        snap = true;
+                        snap_s = s;
+                        hover = i;
+                    }
+                }
+            }
+        }
     }
-    if (st->keys && r.focused && count > 0) hover = st->cursor;
-    if (hover >= 0) st->shown = hover;
+    if (st->keys && r.focused && count > 0) {
+        hover = st->cursor;
+        snap = false;
+        snap_s = -1;
+    }
+    if (hover >= 0) {
+        st->shown = hover;
+        st->snap = snap;
+        st->hover_s = snap ? snap_s : -1;
+    }
     cui__tween(ui, &st->hover_t, hover >= 0 ? 1.0f : 0.0f, hover >= 0 ? 0.12f : 0.2f);
     int shown = st->hover_t > 0.01f && st->shown >= 0 && st->shown < count ? st->shown : -1;
 
@@ -1258,6 +1379,7 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
     p->format = fmt;
     p->hover = shown;
     p->hover_y = ui->my;
+    p->hover_s = -1;
     p->hy = hover >= 0 && !st->keys;
     p->wheel = wid;
     p->wheel_on = r.hovered || r.focused;
@@ -1272,8 +1394,20 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
         p->tip.bounds = rr;
         double hx = lp_x_at(plot, shown);
         p->hover_x = g.plot.x + (float)(hx - st->first) * g.cw;
-        p->tip.x = st->keys ? g.plot.x + (float)(hx - st->first) * g.cw : ui->mx;
-        p->tip.y = st->keys ? g.plot.y + g.plot.h * 0.3f : ui->my;
+        /* 吸附状态：十字线横线对齐圆心，气泡贴在吸附点上；淡出阶段沿用上次吸附信息。 */
+        bool snap_on = st->snap && !st->keys && st->hover_s >= 0 && st->hover_s < plot->series_count;
+        if (snap_on) {
+            float v = lp_value_at(plot, st->hover_s, shown);
+            if (v == v) {
+                p->hover_y = lp_y_of(p, &g, v);
+                p->hover_s = st->hover_s;
+                p->hy = true;
+            } else {
+                snap_on = false;
+            }
+        }
+        p->tip.x = snap_on ? p->hover_x : (st->keys ? p->hover_x : ui->mx);
+        p->tip.y = snap_on ? p->hover_y : (st->keys ? g.plot.y + g.plot.h * 0.3f : ui->my);
         for (int s = 0; s < plot->series_count; s++) {
             float v = lp_value_at(plot, s, shown);
             lp_tip_row(&p->tip, plot->series[s].name,
