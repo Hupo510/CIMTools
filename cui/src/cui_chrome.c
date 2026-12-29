@@ -984,7 +984,7 @@ void cui_status_bar_progress_ex(cui_ctx *ui, float value, const cui_status_progr
 #define CUI__WINDOW_BUTTON_W 46.0f   /* as wide as the system's own on Windows */
 #define CUI__TITLE_BARS (int)(sizeof ((cui__title_bar_list *)0)->bars / sizeof (cui_id))
 
-typedef struct { cui_window_frame frame; bool buttons, dim; } cui__title_bar_build;
+typedef struct { cui_window_frame frame; bool buttons, dim; cui_color bg; } cui__title_bar_build;
 typedef struct { cui_window_button kind; cui_color c; } cui__window_glyph;
 
 /* A whole number of device pixels, so the glyph's lines stay sharp. */
@@ -1101,6 +1101,18 @@ void cui_title_bar_begin(cui_ctx *ui, const char *id_str, const cui_title_bar_op
     int bar = cui__bar_row(ui, id, 0, 0, !o->no_border, false);
     ui->nodes[bar].h = CUI_PX(CUI__TITLE_BAR_H);
     ui->nodes[bar].gap = 0;
+    /* 本地定制：标题栏底色随焦点变化——亮色聚焦更暗/失焦更淡，暗色相反；平滑过渡。 */
+    {
+        float *ft = cui_state(ui, id ^ 0x7B1u, sizeof *ft);
+        cui__tween(ui, ft, ui->window_focused ? 1.0f : 0.0f, CUI__T_HOVER);
+        cui_color chrome = CUI_C(ui, CHROME);
+        cui_color black = cui__rgba(0, 0, 0, 255), white = cui__rgba(255, 255, 255, 255);
+        bool dark = ui->mode == CUI_THEME_DARK;
+        cui_color unf = dark ? cui_mix(chrome, black, 0.17f) : cui_mix(chrome, white, 0.5f);
+        cui_color foc = dark ? cui_mix(chrome, white, 0.10f) : cui_mix(chrome, black, 0.035f);
+        b->bg = cui_mix(unf, foc, *ft);
+    }
+    ui->nodes[bar].bg = b->bg;
     cui__open(ui, bar);
     cui_push_id(ui, id_str);
 
@@ -1598,11 +1610,12 @@ cui_doc_tabs_result cui_doc_tabs_ex(cui_ctx *ui, const char *id_str, const cui_d
     cui_node *cn = &ui->nodes[col];
     cn->flags &= ~(uint32_t)CUI_NF_SCROLL_Y;
     cn->self_align = CUI_ALIGN_STRETCH;
+    cn->bg = in_bar ? ((cui__title_bar_build *)ui->building.title_bar)->bg : CUI_C(ui, CHROME);   /* 与标题栏底色一致(含焦点 tint) */
     /* 嵌入标题栏：标签贴栏底（justify END），底边直线交给标题栏自身（不随滚动淡出）；
      * 选中标签的背景盖住其下方的栏底边 → 保留底部开口。条带内不再画自己的边线。 */
     if (in_bar) cn->justify = CUI_JUSTIFY_END;
     if (!in_bar) cui__bar_edge(ui, col, false);
-    ss->fade = cui__backdrop(ui);   /* the strip has no fill of its own: fade into what it sits on */
+    ss->fade = cn->bg;   /* 边缘淡出淡入条带自身底色 */
     /* 嵌入标题栏：横向淡出只作用于分割线以上，底线保持连续实线 */
     ss->fade_bottom = in_bar ? 1.0f : 0.0f;
     int row = cui__node_new(ui, f.id ^ 0x5707u);

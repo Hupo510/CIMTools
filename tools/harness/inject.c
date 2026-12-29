@@ -429,6 +429,9 @@ static void cim_run(cui_ctx *ui, int f, int post) {
                     fprintf(stderr, "cim: size 参数看不懂：%s\n", arg);
             } else if (!strcmp(body, "devchg")) {
                 cim_fake_devchg(cim_hwnd, arg);
+            } else if (!strcmp(body, "winfocus")) {
+                /* winfocus:0/1 —— 测试钩子：直接置窗口焦点态，验收标题栏焦点 tint */
+                ui->window_focused = atoi(arg) != 0;
             } else if (!strcmp(body, "nodes")) {
                 cim_print_hits(ui, arg[0] ? (float)atof(arg) : 0.0f);
             } else if (!strcmp(body, "log")) {

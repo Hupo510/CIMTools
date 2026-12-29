@@ -282,6 +282,7 @@ void cui__theme_build(cui_theme *t, cui_theme_mode mode, cui_accent accent) {
         c[CUI_TOKEN_SURFACE] = cui__gray(1.0f);
         c[CUI_TOKEN_SURFACE_RAISED] = cui__gray(1.0f);
         c[CUI_TOKEN_SURFACE_MUTED] = cui__gray(0.978f);
+        c[CUI_TOKEN_CHROME] = cui__gray(244.0f / 255.0f);   /* #F4F4F4：标题栏/标签条比白背景暗一点 */
         c[CUI_TOKEN_FOREGROUND] = cui__gray(0.15f);
         c[CUI_TOKEN_TEXT_SECONDARY] = cui__gray(0.46f);
         c[CUI_TOKEN_TEXT_MUTED] = cui__gray(0.565f);
@@ -307,6 +308,7 @@ void cui__theme_build(cui_theme *t, cui_theme_mode mode, cui_accent accent) {
         c[CUI_TOKEN_SURFACE] = cui__gray(0.21f);
         c[CUI_TOKEN_SURFACE_RAISED] = cui__gray(0.24f);
         c[CUI_TOKEN_SURFACE_MUTED] = cui__gray(0.26f);
+        c[CUI_TOKEN_CHROME] = cui__gray(0.18f);   /* 暗色与 BACKGROUND 同值，保持原有暗色观感 */
         c[CUI_TOKEN_FOREGROUND] = cui__gray(0.96f);
         c[CUI_TOKEN_TEXT_SECONDARY] = cui__gray(0.77f);
         c[CUI_TOKEN_TEXT_MUTED] = cui__gray(0.64f);
