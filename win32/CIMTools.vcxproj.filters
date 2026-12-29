@@ -303,6 +303,9 @@
     <ClCompile Include="..\src\uartview\uv_tabs.c">
       <Filter>源文件\src\uartview</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\uartview\uv_regexplot.c">
+      <Filter>源文件\src\uartview</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\term\term_fs.c">
       <Filter>源文件\src\term</Filter>
     </ClCompile>
@@ -750,6 +753,9 @@
       <Filter>头文件\src\uartview</Filter>
     </ClInclude>
     <ClInclude Include="..\src\uartview\uartview_internal.h">
+      <Filter>头文件\src\uartview</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\uartview\uv_regexplot.h">
       <Filter>头文件\src\uartview</Filter>
     </ClInclude>
     <ClInclude Include="..\widget\cui_sidenav.h">

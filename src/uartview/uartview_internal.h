@@ -28,6 +28,7 @@
 #include "win_listports.h"
 #include "win_serial.h"
 #include "rawlog.h"      /* 原始字节落盘：数据面不依赖界面 */
+#include "uv_regexplot.h"/* 正则绘图页签的状态与接口（uv_port::rp） */
 
 #include <math.h>      /* floorf：分割线对齐像素 */
 #include <stdarg.h>
@@ -416,7 +417,7 @@ typedef struct uv_port {
      * 且正好就是配置里的那个数（见 cim_config_set_fn_split）。0 既是"收起"
      * 也是有效值，展开时用一个默认高度兜底，见 CIM_CONFIG_FN_SPLIT_DEF。 */
     int fn_permille;
-    int fn_tab;                      /* 功能面板的页签：0 单条发送 / 1 多条发送 / 2 输出日志 */
+    int fn_tab;                      /* 功能面板的页签：0 单条发送 / 1 多条发送 / 2 输出日志 / 3 Lua脚本 / 4 正则绘图 */
     /* 功能面板是否收起（0 高）。收起后上段吃满，页签与整块发送区都不建；但分隔条
      * 还在原地，光标放上去仍是上下箭头、往上拖就从最小高度重新长出来。
      * fn_permille 不被清除：再展开时先回到最小高度，接着拖才按新的比例来——从底部
@@ -438,6 +439,10 @@ typedef struct uv_port {
     /* 这一路正在跑哪个脚本（相对脚本根的路径）。运行按钮、日志里的"脚本退出"
      * 都要说得清是哪一个；虚拟机一关就清空，留着会让下一条消息认错人。 */
     char lua_script[UV_LUA_REL_CAP];
+
+    /* 功能面板第 5 个页签「正则绘图」：每路串口一份（匹配的是这一路自己的原始
+     * 接收流，图表数据也归这一路）。见 uv_regexplot.h。 */
+    uv_rp_state rp;
 
     struct uv_page *owner;           /* 所属页面：收包线程借它叫醒界面 */
     ULONGLONG last_wake;             /* 上次叫醒的时刻，用来节流 */

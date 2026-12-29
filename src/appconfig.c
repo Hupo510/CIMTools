@@ -179,7 +179,8 @@ static const char *const k_accent_names[] = {
 #define CFG_SDIRTY_SEND     0x08u   /* send.single：文本/编码/追加/RTS/DTR */
 #define CFG_SDIRTY_MULTI    0x10u   /* send.multi：指令表 + 周期 */
 #define CFG_SDIRTY_LUASCRIPT 0x20u
-#define CFG_SDIRTY_ALL      0x3Fu
+#define CFG_SDIRTY_RP       0x40u   /* uart.regex_plot：正则绘图历史 */
+#define CFG_SDIRTY_ALL      0x7Fu
 
 /* 老版本写进 config.json 的状态字段。迁移时从这里搬到 state.json，之后只要
  * config.json 被写一次就把它们删掉（见 cfg_patch_shared 末尾的 prune）。 */
@@ -243,6 +244,11 @@ typedef struct {
     /* 串口页「Lua脚本」页签上次打开的那个文件：相对 script 根，空串 = 没记录。
      * 只在首帧扫描时被读一次，所以别的实例改它不会打断正在编辑的缓冲。 */
     char lua_script[CIM_CONFIG_LUA_SCRIPT_CAP];
+
+    /* 串口页「正则绘图」历史（MRU，0 号最近使用）。存 state.json 的
+     * uart.regex_plot，见 appconfig.h 的说明。 */
+    cim_rp_entry rp_history[CIM_CONFIG_RP_HISTORY_MAX];
+    int rp_count;
 
     cui_logview_history *history;
     unsigned long long history_rev;   /* 已经写进文件的历史版本 */
@@ -547,6 +553,7 @@ static void cfg_apply_uart_state(const json_t *root) {
     g.baud_last = 0;
     g.fn_split = CIM_CONFIG_FN_SPLIT_DEF;
     g.lua_script[0] = 0;
+    g.rp_count = 0;
     json_t *uart = json_object_get(root, "uart");
     if (!json_is_object(uart)) return;
 
@@ -589,6 +596,58 @@ static void cfg_apply_uart_state(const json_t *root) {
             if (dup) continue;
             snprintf(g.ports[g.port_count], sizeof g.ports[0], "%s", name);
             g.port_count++;
+        }
+    }
+
+    /* 正则绘图历史：每项独立对象；缺 pattern 的跳过，重复的只留第一条（靠前即更新）。
+     * 未知字段忽略；x_mode/flags 钳到合法范围，组字符串按容量截断。 */
+    json_t *rpl = json_object_get(uart, "regex_plot");
+    if (json_is_array(rpl)) {
+        size_t n = json_array_size(rpl);
+        for (size_t i = 0; i < n && g.rp_count < CIM_CONFIG_RP_HISTORY_MAX; i++) {
+            json_t *item = json_array_get(rpl, i);
+            if (!json_is_object(item)) continue;
+            json_t *pat = json_object_get(item, "pattern");
+            if (!json_is_string(pat) || !json_string_length(pat)) continue;
+            const char *ps = json_string_value(pat);
+            size_t plen = json_string_length(pat);
+            if (!ps || plen >= CIM_CONFIG_RP_PATTERN_CAP || strlen(ps) != plen) continue;
+            bool dup = false;
+            for (int k = 0; k < g.rp_count; k++)
+                if (!strcmp(g.rp_history[k].pattern, ps)) { dup = true; break; }
+            if (dup) continue;
+            cim_rp_entry *e = &g.rp_history[g.rp_count];
+            memset(e, 0, sizeof *e);
+            snprintf(e->pattern, sizeof e->pattern, "%s", ps);
+            json_t *xm = json_object_get(item, "x_mode");
+            if (json_is_integer(xm)) e->x_mode = json_integer_value(xm) == 1 ? 1 : 0;
+            json_t *fl = json_object_get(item, "flags");
+            if (json_is_integer(fl))
+                e->flags = (int)json_integer_value(fl)
+                         & (CUI_REGEX_ICASE | CUI_REGEX_MULTILINE | CUI_REGEX_DOTALL);
+            json_t *gr = json_object_get(item, "groups");
+            if (json_is_array(gr)) {
+                size_t gn = json_array_size(gr);
+                if (gn > CIM_CONFIG_RP_GROUPS) gn = CIM_CONFIG_RP_GROUPS;
+                for (size_t k = 0; k < gn; k++) {
+                    json_t *gj = json_array_get(gr, k);
+                    if (!json_is_object(gj)) continue;
+                    cim_rp_group *dst = &e->groups[e->group_count++];
+                    json_t *on = json_object_get(gj, "on");
+                    dst->enabled = on ? json_is_true(on) : true;
+                    json_t *nm = json_object_get(gj, "name");
+                    if (json_is_string(nm)) {
+                        const char *v = json_string_value(nm);
+                        snprintf(dst->name, sizeof dst->name, "%s", v ? v : "");
+                    }
+                    json_t *un = json_object_get(gj, "unit");
+                    if (json_is_string(un)) {
+                        const char *v = json_string_value(un);
+                        snprintf(dst->unit, sizeof dst->unit, "%s", v ? v : "");
+                    }
+                }
+            }
+            g.rp_count++;
         }
     }
 }
@@ -1360,6 +1419,39 @@ static void cfg_patch_send_single(json_t *root) {
     json_object_set_new(send, "single", single);
 }
 
+/* 正则绘图历史（本机状态）：整表按 MRU 顺序覆盖写（顺序即语义，没有并集）。
+ * 每个条目带 X 轴模式、正则标志与捕获组名称/单位，选历史时一并恢复。 */
+static void cfg_patch_regex_plot(json_t *root) {
+    json_t *uart = json_object_get(root, "uart");
+    if (!json_is_object(uart)) {
+        uart = json_object();
+        json_object_set_new(root, "uart", uart);
+    }
+    json_t *arr = json_array();
+    for (int i = 0; i < g.rp_count; i++) {
+        const cim_rp_entry *e = &g.rp_history[i];
+        json_t *o = json_object();
+        json_object_set_new(o, "pattern", json_string(e->pattern));
+        json_object_set_new(o, "x_mode", json_integer(e->x_mode == 1 ? 1 : 0));
+        json_object_set_new(o, "flags", json_integer(e->flags & 7));
+        json_t *groups = json_array();
+        int gn = e->group_count;
+        if (gn < 0) gn = 0;
+        if (gn > CIM_CONFIG_RP_GROUPS) gn = CIM_CONFIG_RP_GROUPS;
+        for (int k = 0; k < gn; k++) {
+            const cim_rp_group *gr = &e->groups[k];
+            json_t *go = json_object();
+            json_object_set_new(go, "on", json_boolean(gr->enabled));
+            json_object_set_new(go, "name", json_string(gr->name));
+            json_object_set_new(go, "unit", json_string(gr->unit));
+            json_array_append_new(groups, go);
+        }
+        json_object_set_new(o, "groups", groups);
+        json_array_append_new(arr, o);
+    }
+    json_object_set_new(uart, "regex_plot", arr);
+}
+
 /* state.json 是整份覆盖写的，所以这里不看 sdirty：把当前状态全部摆一遍。
  * 字段总量固定（几个整数 + 一段文本 + 一张指令表），dump 出来一两千字节，
  * 比读盘再合并省事。 */
@@ -1372,6 +1464,7 @@ static void cfg_patch_state(json_t *root) {
     cfg_patch_ports(root);
     cfg_patch_send_multi(root);
     cfg_patch_send_single(root);
+    cfg_patch_regex_plot(root);
 }
 
 /* 收藏卡：整表覆盖（顺序即语义，没有"并集"可言）。写在 uart 下面：
@@ -2336,6 +2429,60 @@ bool cim_config_set_lua_script(const char *rel) {
     if (!g.path_w[0] || !strcmp(g.lua_script, rel)) return false;
     snprintf(g.lua_script, sizeof g.lua_script, "%s", rel);
     g.sdirty |= CFG_SDIRTY_LUASCRIPT;
+    cfg_commit_state();
+    return true;
+}
+
+/* ---- 正则绘图历史（MRU） ---- */
+int cim_config_rp_history_count(void) {
+    cim_config_load();
+    return g.rp_count;
+}
+
+const cim_rp_entry *cim_config_rp_history_at(int index) {
+    cim_config_load();
+    if (index < 0 || index >= g.rp_count) return NULL;
+    return &g.rp_history[index];
+}
+
+bool cim_config_rp_history_upsert(const cim_rp_entry *entry) {
+    cim_config_load();
+    if (!entry) return false;
+    size_t plen = strlen(entry->pattern);
+    if (!plen || plen >= CIM_CONFIG_RP_PATTERN_CAP) return false;
+    if (!g.path_w[0]) return false;
+
+    cim_rp_entry e;
+    memset(&e, 0, sizeof e);
+    memcpy(e.pattern, entry->pattern, plen + 1);
+    e.x_mode = entry->x_mode == 1 ? 1 : 0;
+    e.flags = entry->flags & (CUI_REGEX_ICASE | CUI_REGEX_MULTILINE | CUI_REGEX_DOTALL);
+    int gn = entry->group_count;
+    if (gn < 0) gn = 0;
+    if (gn > CIM_CONFIG_RP_GROUPS) gn = CIM_CONFIG_RP_GROUPS;
+    e.group_count = gn;
+    for (int k = 0; k < gn; k++) {
+        e.groups[k].enabled = entry->groups[k].enabled;
+        snprintf(e.groups[k].name, sizeof e.groups[k].name, "%s", entry->groups[k].name);
+        snprintf(e.groups[k].unit, sizeof e.groups[k].unit, "%s", entry->groups[k].unit);
+    }
+
+    int found = -1;
+    for (int i = 0; i < g.rp_count; i++)
+        if (!strcmp(g.rp_history[i].pattern, e.pattern)) { found = i; break; }
+    if (found == 0 && !memcmp(&g.rp_history[0], &e, sizeof e)) return false;
+
+    if (found >= 0) {
+        memmove(&g.rp_history[found], &g.rp_history[found + 1],
+                sizeof g.rp_history[0] * (size_t)(g.rp_count - found - 1));
+        g.rp_count--;
+    }
+    if (g.rp_count < CIM_CONFIG_RP_HISTORY_MAX) g.rp_count++;
+    if (g.rp_count > 1)
+        memmove(&g.rp_history[1], &g.rp_history[0],
+                sizeof g.rp_history[0] * (size_t)(g.rp_count - 1));
+    g.rp_history[0] = e;
+    g.sdirty |= CFG_SDIRTY_RP;
     cfg_commit_state();
     return true;
 }

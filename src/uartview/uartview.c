@@ -159,6 +159,8 @@ void uartview_page_tick(cui_ctx *ui, uv_page *p) {
         /* 之前因 reader 线程超时未退出而挂起的停止请求：每帧看一次，线程退出后补完收尾 */
         uv_port_stop_step(ui, p, a);
         if (!a->used) continue;
+        /* 正则绘图：编译/测试/待启动/超时刷半行（与这一页是否可见无关） */
+        uv_rp_tick(ui, a, now);
         /* 清理请求：换文件/清视图都要在这里做（帧首、绘制之前），不阻塞界面 */
         uv_clear_step(ui, p, a);
         /* 后台标签也要推进视图的 IO 队列：它不绘制，append 的完成项就没人取，
@@ -397,6 +399,7 @@ void uartview_page_destroy(uv_page *p) {
         uv_port *a = &p->slots[i];
         if (a->used || a->reader || a->serial || a->reader_pending_stop)
             uv_port_stop(p, a, false);
+        uv_rp_reset(a);   /* 图表/编译对象不依赖视图，先释放（幂等） */
         if (a->reader_pending_stop || a->reader || a->serial) {
             /* reader 线程超时仍未退出：绝不能销毁它还在用的 rx_lock / wake_evt / rx / raw /
              * 槽位内存（也不能 free 整页）。程序马上就要退出，故意保留这页内存由系统回收，

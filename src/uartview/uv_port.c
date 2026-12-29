@@ -120,6 +120,7 @@ uv_port *uv_slot_alloc(uv_page *p) {
         a->send_busy_until = 0;
         uv_send_restore(a);
         uv_multi_restore(a);
+        uv_rp_init(a);
         return a;
     }
     return NULL;
@@ -739,7 +740,7 @@ void uv_port_toggle_power(cui_ctx *ui, uv_page *p, uv_port *a, bool on) {
  * 脚本运行中改走虚拟机（serial/rx 主题），**不刷日志视图**——此时屏幕上只有
  * 脚本自己的 print，这正是"脚本接管这一路"该有的样子。 */
 void uv_port_drain(uv_port *a) {
-    if (!a->view && !a->lua_vm) return;
+    if (!a->view && !a->lua_vm && !a->rp.running) return;
 
     size_t total = 0;
     ULONGLONG now = 0;
@@ -757,10 +758,19 @@ void uv_port_drain(uv_port *a) {
         LeaveCriticalSection(&a->rx_lock);
         if (!take) break;
         now = GetTickCount64();
+        /* 正则绘图吃的是设备原始字节（在显示格式化与 Lua 接管之前）：按行匹配
+         * 原始文本，与界面上是否带时间戳 / 是否 HEX 显示无关。 */
+        uv_rp_feed(a, a->drain, take, now);
         if (a->lua_vm) {
             /* 脚本接管：字节进虚拟机的 serial/rx，界面一条都不显示。
              * 没有订阅者时这些字节就丢掉（脚本可以只拿来做别的判断）。 */
             lua_ext_feed_rx(a->lua_vm, (const char *)a->drain, take);
+            a->last_rx_tick = now;
+            total += take;
+            continue;
+        }
+        if (!a->view) {
+            /* 没有显示视图（创建失败）但正则绘图在跑：只喂数据，不再排显示格式化 */
             a->last_rx_tick = now;
             total += take;
             continue;
@@ -819,6 +829,8 @@ static void uv_port_stop_finish(uv_page *p, uv_port *a, bool announce) {
         a->log_path_w[0] = 0;
     }
     a->log_path[0] = 0;
+    /* 正则绘图：停匹配、释放折线图与编译对象（槽位复用时会重新从历史恢复） */
+    uv_rp_reset(a);
     /* 关闭是「这一路已经不在了」，所以这条消息不再属于某个槽位 */
     if (announce) uv_msg(p, "已关闭 %s", a->name);
     else if (p->msg_slot == a->slot) p->msg_slot = -1;   /* 槽位会被下一路复用，别把旧消息带过去 */

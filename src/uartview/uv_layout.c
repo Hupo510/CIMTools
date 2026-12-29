@@ -188,10 +188,11 @@ void uv_draw_events(cui_ctx *ui, uv_page *p, uv_port *a) {
  * 它上不接日志区、下就是内容区，基线在这里只是凭空多一道灰线，还让标题条比正文
  * 更"重"。分界交给面板自己的边框去说。 */
 void uv_draw_functions(cui_ctx *ui, uv_page *p, uv_port *a) {
-    static const char *const tabs[4] = { "单条发送", "多条发送", "输出日志", "Lua脚本" };
-    static const char *const icons[4] = { CUI_CODICON_SEND, CUI_CODICON_LIST_UNORDERED,
-                                          CUI_CODICON_OUTPUT, CUI_CODICON_CODE };
-    if (a->fn_tab < 0 || a->fn_tab > 3) a->fn_tab = 0;
+    static const char *const tabs[5] = { "单条发送", "多条发送", "输出日志", "Lua脚本", "正则绘图" };
+    static const char *const icons[5] = { CUI_CODICON_SEND, CUI_CODICON_LIST_UNORDERED,
+                                          CUI_CODICON_OUTPUT, CUI_CODICON_CODE,
+                                          CUI_CODICON_GRAPH_LINE };
+    if (a->fn_tab < 0 || a->fn_tab > 4) a->fn_tab = 0;
 
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
         /* 页签条这一行：左边页签、右边工具按钮。 */
@@ -199,7 +200,7 @@ void uv_draw_functions(cui_ctx *ui, uv_page *p, uv_port *a) {
                 .align = CUI_ALIGN_CENTER) {
             /* 页签吃掉剩余宽度，工具区才被挤到右端 */
             cui_row(ui, .width = CUI_GROW(1), .height = CUI_FIT, .gap = 0) {
-                cui_tabs(ui, "uart.fn.tabs", tabs, 4, &a->fn_tab, .icons = icons,
+                cui_tabs(ui, "uart.fn.tabs", tabs, 5, &a->fn_tab, .icons = icons,
                          .size = CUI_SIZE_SM, .pad = 8, .gap = 2, .no_rule = true);
             }
             /* 右侧工具区。以后要加的（清屏、复制、更多…）都往这个 row 里排，
@@ -222,7 +223,8 @@ void uv_draw_functions(cui_ctx *ui, uv_page *p, uv_port *a) {
          * 只剩框了。 */
         cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .pad_x = 4, .pad_y = 2,
                    .gap = 2) {
-            if (a->fn_tab == 3) uv_draw_lua(ui, p, a);
+            if (a->fn_tab == 4) uv_draw_regex_plot(ui, a);
+            else if (a->fn_tab == 3) uv_draw_lua(ui, p, a);
             else if (a->fn_tab == 2) uv_draw_events(ui, p, a);
             else if (a->fn_tab == 1) uv_draw_multi_send(ui, p, a);
             else uv_draw_single_send(ui, p, a);

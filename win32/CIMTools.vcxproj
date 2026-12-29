@@ -168,6 +168,7 @@
     <ClCompile Include="..\src\uartview\uv_setup.c" />
     <ClCompile Include="..\src\uartview\uv_status.c" />
     <ClCompile Include="..\src\uartview\uv_tabs.c" />
+    <ClCompile Include="..\src\uartview\uv_regexplot.c" />
     <ClCompile Include="..\src\term\term_fs.c" />
     <ClCompile Include="..\src\term\term_vm.c" />
     <ClCompile Include="..\src\term\term_page.c" />
@@ -442,6 +443,7 @@
     <ClInclude Include="..\src\toolview\toolview.h" />
     <ClInclude Include="..\src\toolview\toolview_internal.h" />
     <ClInclude Include="..\src\uartview\uartview_internal.h" />
+    <ClInclude Include="..\src\uartview\uv_regexplot.h" />
     <ClInclude Include="..\pcre2\include\pcre2.h" />
     <ClInclude Include="..\pcre2\src\config.h" />
     <ClInclude Include="..\pcre2\src\pcre2_compile.h" />

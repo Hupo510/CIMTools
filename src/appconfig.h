@@ -379,6 +379,40 @@ const char *cim_config_lua_script(void);
  * 或没变返回 false。 */
 bool cim_config_set_lua_script(const char *rel);
 
+/* ---- 串口页「正则绘图」页签：历史正则与绘图设置 ----
+ * 每条历史条目保存：正则表达式、X 轴模式（index / time）、正则标志（i/m/s）以及
+ * 最多 8 个捕获组的启用状态、图例名称与单位。历史按 MRU 排列（0 号最近使用），
+ * 点击「运行」成功时把当前设置写回该表并置顶；重复的表达式只更新内容不新增。
+ *
+ * 属于**状态**（state.json 的 uart.regex_plot）：谁最近在这台机器上画过什么图，
+ * 多开时各记各的，不需要跨实例同步。 */
+#define CIM_CONFIG_RP_HISTORY_MAX 16
+#define CIM_CONFIG_RP_PATTERN_CAP 256
+#define CIM_CONFIG_RP_GROUPS      8      /* 与 CUI_LINE_PLOT_MAX_SERIES 一致 */
+#define CIM_CONFIG_RP_NAME_CAP    32
+#define CIM_CONFIG_RP_UNIT_CAP    16
+
+typedef struct {
+    bool enabled;                         /* 是否绘制这条曲线 */
+    char name[CIM_CONFIG_RP_NAME_CAP];    /* 图例名称（空则用「组 N」） */
+    char unit[CIM_CONFIG_RP_UNIT_CAP];    /* 单位，图例里附在名字后面 */
+} cim_rp_group;
+
+typedef struct {
+    char pattern[CIM_CONFIG_RP_PATTERN_CAP];
+    int x_mode;                           /* 0 = index，1 = time（见 cui_line_plot_x_mode） */
+    int flags;                            /* CUI_REGEX_ICASE / MULTILINE / DOTALL 的位或 */
+    int group_count;                      /* groups 里有效的条数，0..CIM_CONFIG_RP_GROUPS */
+    cim_rp_group groups[CIM_CONFIG_RP_GROUPS];
+} cim_rp_entry;
+
+/* 历史条目数量与按 MRU 顺序读取（0 = 最近使用）。越界返回 NULL。 */
+int cim_config_rp_history_count(void);
+const cim_rp_entry *cim_config_rp_history_at(int index);
+/* 新增或更新一条并置顶（同 pattern 的旧条目会被替换并提到最前）。pattern 为空
+ * 或过长返回 false。 */
+bool cim_config_rp_history_upsert(const cim_rp_entry *entry);
+
 #ifdef __cplusplus
 }
 #endif
