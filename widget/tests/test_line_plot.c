@@ -313,9 +313,9 @@ static void selftest_draw(cui_ctx *ui, test_ctx *t) {
     case 1:
         if (g_pf == 3) {
             check(t, r.auto_scroll, "追加后自动滚动仍为开");
-            check(t, r.first > g_first_before && r.first + r.span >= (double)g_plot.point_count - 0.01,
-                  "自动滚动把视图推到最新（first %.1f -> %.1f，span=%.1f）",
-                  g_first_before, r.first, r.span);
+            check(t, r.auto_fit && r.first + r.span >= (double)g_plot.point_count - 0.01,
+                  "自动滚动 + X自动缩放跟随最新（first %.1f，span=%.1f，count=%d）",
+                  r.first, r.span, g_plot.point_count);
             check(t, r.y_max >= 40.0f && r.y_min <= -12.0f,
                   "Y 轴随可见峰峰值扩展到尖峰（%.1f..%.1f）", r.y_min, r.y_max);
 
@@ -558,6 +558,9 @@ static void test_ring_freeze_and_drag(test_ctx *t) {
         if (!cui_app_frame(app)) break;
         cui_ctx *ui = cui_app_ui(app);
         /* 预先准备本帧输入与数据追加 */
+        /* 默认 X 自动缩放会铺满画布，先滚轮放大一档留出平移余量，再验证拖动冻结。 */
+        if (step == 0) cui_input_mouse_move(ui, px, py);
+        if (step == 2) cui_input_scroll(ui, 0.0f, 1.0f);
         if (step == 5) cui_input_mouse_move(ui, px, py);
         if (step == 6) {
             cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
@@ -867,8 +870,16 @@ static void test_time_mode(test_ctx *t) {
     check(t, r.auto_scroll && fabs(r.first + r.span - last_ts) < 0.2,
           "time 模式右缘对齐最新时间戳（右缘=%.2f last=%.2f）", r.first + r.span, last_ts);
     check(t, r.span > 1.0 && r.span <= 12.5, "time 模式跨度以秒计（span=%.2f）", r.span);
-    /* 关闭自动滚动（拖一下），再追加更晚的时间戳，视图应冻结 */
+    /* 关闭自动滚动（先放大一档留出拖动余量，再拖一下），再追加更晚的时间戳，视图应冻结 */
     cui_rect pr = cui_get_rect(cui_app_ui(app), plot_child_id(cui_app_ui(app), "time.plot", "plot"));
+    for (int k = 0; k < 8; k++) {
+        if (!cui_app_frame(app)) break;
+        cui_ctx *ui = cui_app_ui(app);
+        if (k == 0) cui_input_mouse_move(ui, pr.x + pr.w * 0.5f, pr.y + pr.h * 0.5f);
+        if (k == 2) cui_input_scroll(ui, 0.0f, 1.0f);
+        r = cui_line_plot_ex(ui, "time.plot", &p, &opts);
+    }
+    check(t, !r.auto_fit, "time 模式放大一档后关闭 X 自动缩放");
     double frozen_first = 0, frozen_span = 0;
     for (int f = 0; f < 24; f++) {
         if (!cui_app_frame(app)) break;
@@ -889,6 +900,200 @@ static void test_time_mode(test_ctx *t) {
                   "time 模式关闭自动滚动后追加新点视图冻结（first=%.3f span=%.3f）", r.first, r.span);
             break;
         }
+    }
+    cui_app_destroy(app);
+    cui_line_plot_free(&p);
+}
+
+/* ========================================================================== */
+/*  二·补3、X 自动缩放（全部波形铺满）与数据量上限回归                         */
+/* ========================================================================== */
+
+static bool xfit_click_auto_scroll(cui_app *app, const char *plot_id, cui_line_plot *p,
+                                   const cui_line_plot_opts *opts, cui_line_plot_result *out) {
+    cui_ctx *ui = cui_app_ui(app);
+    cui_rect sw = cui_get_rect(ui, plot_switch_id(ui, plot_id, "自动滚动"));
+    if (sw.w <= 0) return false;
+    float cx = sw.x + sw.w * 0.5f, cy = sw.y + sw.h * 0.5f;
+    bool clicked = false;
+    for (int k = 0; k < 16; k++) {
+        if (!cui_app_frame(app)) break;
+        ui = cui_app_ui(app);
+        if (k == 0) cui_input_mouse_move(ui, cx, cy);
+        if (k == 2) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (k == 4) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+        *out = cui_line_plot_ex(ui, plot_id, p, opts);
+        if (out->scroll_changed) { clicked = true; break; }
+    }
+    return clicked;
+}
+
+static void test_x_auto_fit(test_ctx *t) {
+    printf("[X 自动缩放与上限]\n");
+    cui_line_plot p;
+    memset(&p, 0, sizeof p);
+    const char *names[] = { "电压" };
+    if (!cui_line_plot_init(&p, 1, names, NULL)) {
+        check(t, false, "init 失败");
+        return;
+    }
+    for (int i = 0; i < 300; i++) {
+        float v = 0.5f + 0.3f * sinf((float)i * 0.1f);
+        cui_line_plot_append(&p, &v);
+    }
+    cui_app *app = cui_app_create(&(cui_app_desc){
+        .title = "line plot x auto fit",
+        .width = 900,
+        .height = 460,
+        .hidden = true,
+        .continuous = true,
+        .theme = CUI_THEME_DARK,
+    });
+    if (!app) {
+        check(t, false, "创建测试窗口失败");
+        cui_line_plot_free(&p);
+        return;
+    }
+    cui_line_plot_opts opts;
+    memset(&opts, 0, sizeof opts);
+    opts.width = CUI_FILL;
+    opts.height = 320.0f;
+    opts.format = "%.1f";
+    const char *pid = "xfit.plot";
+    cui_line_plot_result r;
+    memset(&r, 0, sizeof r);
+    cui_rect pr = { 0 };
+    for (int f = 0; f < 6; f++) {
+        if (!cui_app_frame(app)) break;
+        r = cui_line_plot_ex(cui_app_ui(app), pid, &p, &opts);
+        if (f == 5) pr = cui_get_rect(cui_app_ui(app), plot_child_id(cui_app_ui(app), pid, "plot"));
+    }
+    check(t, r.auto_scroll && r.auto_fit && fabs(r.span - 300.0) < 0.01 && fabs(r.first) < 0.01,
+          "默认未缩放：自动滚动 + X自动缩放铺满全部波形（first=%.2f span=%.2f）", r.first, r.span);
+
+    /* 滚轮放大一档：关闭自动缩放，自动滚动仍让右缘对齐最新 */
+    float px = pr.x + pr.w * 0.5f, py = pr.y + pr.h * 0.5f;
+    for (int k = 0; k < 4; k++) {
+        if (!cui_app_frame(app)) break;
+        cui_ctx *ui = cui_app_ui(app);
+        if (k == 0) cui_input_mouse_move(ui, px, py);
+        if (k == 2) cui_input_scroll(ui, 0.0f, 1.0f);
+        r = cui_line_plot_ex(ui, pid, &p, &opts);
+    }
+    check(t, !r.auto_fit && r.span < 299.0 && r.first > 0.0 && fabs(r.first + r.span - 300.0) < 0.05,
+          "放大一档后关闭X自动缩放，右缘仍跟随最新（first=%.2f span=%.2f）", r.first, r.span);
+
+    /* 连续缩放到最小：自动滚动开着 => 重新开启 X 自动缩放，铺满全部波形 */
+    for (int k = 0; k < 16; k++) {
+        if (!cui_app_frame(app)) break;
+        cui_input_scroll(cui_app_ui(app), 0.0f, -1.0f);
+        r = cui_line_plot_ex(cui_app_ui(app), pid, &p, &opts);
+    }
+    check(t, r.auto_scroll && r.auto_fit && fabs(r.span - 300.0) < 0.01 && fabs(r.first) < 0.01,
+          "缩放到最小时重新开启X自动缩放铺满画布（first=%.2f span=%.2f auto_fit=%d）",
+          r.first, r.span, r.auto_fit ? 1 : 0);
+
+    /* 追加新点：自动缩放继续扩展跨度，全部波形仍在画布内 */
+    float nv = 0.4f;
+    cui_line_plot_append(&p, &nv);
+    for (int k = 0; k < 2; k++) {
+        if (!cui_app_frame(app)) break;
+        r = cui_line_plot_ex(cui_app_ui(app), pid, &p, &opts);
+    }
+    check(t, r.auto_fit && fabs(r.span - 301.0) < 0.01 && fabs(r.first) < 0.01,
+          "自动缩放随新数据扩展跨度（first=%.2f span=%.2f）", r.first, r.span);
+
+    /* 关闭自动滚动：自动缩放一并关闭，追加数据视图冻结 */
+    bool ok = xfit_click_auto_scroll(app, pid, &p, &opts, &r);
+    check(t, ok && !r.auto_scroll && !r.auto_fit, "关闭自动滚动后X自动缩放同步关闭");
+    double f0 = r.first, s0 = r.span;
+    for (int k = 0; k < 5; k++) {
+        float v = 0.5f + 0.01f * (float)k;
+        cui_line_plot_append(&p, &v);
+    }
+    for (int k = 0; k < 2; k++) {
+        if (!cui_app_frame(app)) break;
+        r = cui_line_plot_ex(cui_app_ui(app), pid, &p, &opts);
+    }
+    check(t, !r.auto_scroll && !r.auto_fit && fabs(r.first - f0) < 1e-6 && fabs(r.span - s0) < 1e-6,
+          "关闭自动滚动后追加新点视图冻结（first=%.2f span=%.2f）", r.first, r.span);
+
+    /* 自动滚动关闭时缩放到最小：不开启自动缩放；再打开自动滚动才开启 */
+    for (int k = 0; k < 4; k++) {
+        if (!cui_app_frame(app)) break;
+        cui_ctx *ui = cui_app_ui(app);
+        if (k == 0) cui_input_mouse_move(ui, px, py);
+        if (k == 2) cui_input_scroll(ui, 0.0f, -1.0f);
+        r = cui_line_plot_ex(ui, pid, &p, &opts);
+    }
+    for (int k = 0; k < 12; k++) {
+        if (!cui_app_frame(app)) break;
+        cui_input_scroll(cui_app_ui(app), 0.0f, -1.0f);
+        r = cui_line_plot_ex(cui_app_ui(app), pid, &p, &opts);
+    }
+    check(t, !r.auto_scroll && !r.auto_fit && r.span >= 305.99 && fabs(r.first) < 0.05,
+          "自动滚动关闭时缩放到最小也不开启自动缩放（span=%.2f auto_fit=%d）",
+          r.span, r.auto_fit ? 1 : 0);
+    ok = xfit_click_auto_scroll(app, pid, &p, &opts, &r);
+    check(t, ok && r.auto_scroll && r.auto_fit && fabs(r.span - 306.0) < 0.05 && fabs(r.first) < 0.05,
+          "打开自动滚动时若已在最小缩放则开启X自动缩放（span=%.2f auto_fit=%d）",
+          r.span, r.auto_fit ? 1 : 0);
+
+    /* 数据量上限：超过上限后自动缩放不再开启，退回默认窗口滚动 */
+    cui_line_plot q;
+    memset(&q, 0, sizeof q);
+    if (!cui_line_plot_init(&q, 1, names, NULL)) {
+        check(t, false, "cap init 失败");
+    } else {
+        for (int i = 0; i < 200; i++) {
+            float v = 0.5f + 0.2f * sinf((float)i * 0.2f);
+            cui_line_plot_append(&q, &v);
+        }
+        cui_line_plot_opts qo = opts;
+        qo.auto_fit_limit = 200;
+        const char *qid = "xfit.cap";
+        for (int f = 0; f < 6; f++) {
+            if (!cui_app_frame(app)) break;
+            r = cui_line_plot_ex(cui_app_ui(app), qid, &q, &qo);
+            if (f == 5) pr = cui_get_rect(cui_app_ui(app), plot_child_id(cui_app_ui(app), qid, "plot"));
+        }
+        check(t, r.auto_fit && fabs(r.span - 200.0) < 0.01, "达到上限前仍自动缩放（span=%.2f）", r.span);
+        float nv2 = 0.5f;
+        cui_line_plot_append(&q, &nv2);
+        for (int k = 0; k < 2; k++) {
+            if (!cui_app_frame(app)) break;
+            r = cui_line_plot_ex(cui_app_ui(app), qid, &q, &qo);
+        }
+        check(t, !r.auto_fit && r.span < 150.0 && r.first + r.span >= 201.0 - 0.05,
+              "超过上限后关闭X自动缩放并退回默认窗口滚动（span=%.2f first=%.2f）", r.span, r.first);
+        /* 超上限后缩放到最小也不会再开启自动缩放 */
+        px = pr.x + pr.w * 0.5f;
+        py = pr.y + pr.h * 0.5f;
+        for (int k = 0; k < 4; k++) {
+            if (!cui_app_frame(app)) break;
+            cui_ctx *ui = cui_app_ui(app);
+            if (k == 0) cui_input_mouse_move(ui, px, py);
+            if (k == 2) cui_input_scroll(ui, 0.0f, -1.0f);
+            r = cui_line_plot_ex(ui, qid, &q, &qo);
+        }
+        for (int k = 0; k < 12; k++) {
+            if (!cui_app_frame(app)) break;
+            cui_input_scroll(cui_app_ui(app), 0.0f, -1.0f);
+            r = cui_line_plot_ex(cui_app_ui(app), qid, &q, &qo);
+        }
+        check(t, !r.auto_fit && r.span >= 200.99,
+              "超过上限后缩放到最小仍不开启自动缩放（span=%.2f auto_fit=%d）",
+              r.span, r.auto_fit ? 1 : 0);
+        double s_old = r.span;
+        float nv3 = 0.5f;
+        cui_line_plot_append(&q, &nv3);
+        for (int k = 0; k < 2; k++) {
+            if (!cui_app_frame(app)) break;
+            r = cui_line_plot_ex(cui_app_ui(app), qid, &q, &qo);
+        }
+        check(t, !r.auto_fit && fabs(r.span - s_old) < 0.01 && r.span < 202.0 - 0.01,
+              "超过上限后新数据不再扩展跨度（span=%.2f auto_fit=%d）", r.span, r.auto_fit ? 1 : 0);
+        cui_line_plot_free(&q);
     }
     cui_app_destroy(app);
     cui_line_plot_free(&p);
@@ -978,6 +1183,7 @@ static int run_selftest(void) {
     test_y_lock(&t);
     test_unlimited_history(&t);
     test_time_mode(&t);
+    test_x_auto_fit(&t);
     test_csv_export(&t);
 
     printf("SUMMARY line_plot selftest: checks=%d fails=%d\n", t.checks, t.fails);

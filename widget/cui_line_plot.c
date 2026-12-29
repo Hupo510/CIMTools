@@ -1129,18 +1129,31 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
     if (default_span < (time_mode ? 0.05 : 1.0)) default_span = time_mode ? 0.05 : 1.0;
     double min_span = time_mode ? 0.05 : CUI_MIN(8.0, (double)CUI_MAX(1, count));
     double max_span = CUI_MAX(min_span, range);
+    int fit_limit = o->auto_fit_limit > 0 ? o->auto_fit_limit : CUI_LINE_PLOT_AUTO_FIT_MAX;
+    bool fit_allowed = count > 0 && count <= fit_limit;
+    double fit_eps = 1e-6 * CUI_MAX(1.0, range);
 
     bool first_layout = !st->sized && pr.w > 0;
     if (first_layout) st->sized = true;
 
-    /* ---- 数据变化：清空 / 自动铺满窗口 / 跟随最新。关闭自动滚动时 first/span 不动。 ---- */
+    /* ---- 数据变化：清空 / X 自动缩放（全部波形铺满画布）/ 跟随最新 ----
+     * auto_fit 仅在 auto_scroll 开启且点数未超上限时有效；点数超过上限时自动关闭，
+     * 退回默认滚动窗口（index 为 plot 宽 / 9，time 为 10 秒），避免每帧渲染全部数据。
+     * 关闭自动滚动后 first/span 冻结，新点不改变视图。 */
     if (count == 0) {
         st->first = 0;
         st->auto_fit = true;
         st->span = default_span;
     } else {
-        if (st->auto_fit) st->span = CUI_MIN(range > 0 ? range : default_span, default_span);
-        if (st->span <= 0.0) st->span = CUI_MIN(range > 0 ? range : default_span, default_span);
+        if (st->auto_fit && (!fit_allowed || !st->auto_scroll)) {
+            st->auto_fit = false;
+            st->span = default_span;   /* 超上限或停自动滚动：回到默认窗口 */
+        }
+        if (st->auto_fit) {
+            st->span = range > 0 ? range : default_span;
+        } else if (st->span <= 0.0) {
+            st->span = CUI_MIN(range > 0 ? range : default_span, default_span);
+        }
         st->span = CUI_CLAMP(st->span, min_span, max_span);
         if (st->auto_scroll) st->first = x_hi - st->span;
     }
@@ -1154,11 +1167,19 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
         if (ui->scroll_dx != 0 || (ui->mods & CUI_MOD_SHIFT)) {
             double dx = (double)(ui->scroll_dx != 0 ? ui->scroll_dx : ui->scroll_dy) * st->span * 0.06;
             st->first -= dx;
+            st->auto_fit = false;
         } else {
             double anchor = st->first + (double)at * st->span;
             st->span = CUI_CLAMP(st->span * pow(1.18, -(double)ui->scroll_dy), min_span, max_span);
             st->first = st->auto_scroll ? x_hi - st->span : anchor - (double)at * st->span;
             st->auto_fit = false;
+            /* 缩放到最小（跨度到达全部数据范围）且自动滚动开着、点数未超上限：
+             * 重新开启 X 自动缩放，把所有波形呈现在画布中并随新数据继续铺满。 */
+            if (st->auto_scroll && fit_allowed && st->span >= max_span - fit_eps) {
+                st->auto_fit = true;
+                st->span = CUI_CLAMP(range > 0 ? range : default_span, min_span, max_span);
+                st->first = x_hi - st->span;
+            }
         }
         ui->scroll_dx = ui->scroll_dy = 0;
         g = lp_geo_layout(rr, (float)axis_w_prev, st->span);
@@ -1195,11 +1216,21 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
             st->span = CUI_CLAMP(st->span * 1.4, min_span, max_span);
             st->first = st->auto_scroll ? x_hi - st->span : anchor - 0.5 * st->span;
             st->auto_fit = false;
+            if (st->auto_scroll && fit_allowed && st->span >= max_span - fit_eps) {
+                st->auto_fit = true;
+                st->span = CUI_CLAMP(range > 0 ? range : default_span, min_span, max_span);
+                st->first = x_hi - st->span;
+            }
         }
         if (cui_key_pressed(ui, CUI_KEY_0)) {
             st->span = CUI_MAX(range, min_span);
             st->first = x_lo;
             st->auto_fit = false;
+            if (st->auto_scroll && fit_allowed) {
+                st->auto_fit = true;
+                st->span = CUI_CLAMP(range > 0 ? range : default_span, min_span, max_span);
+                st->first = x_hi - st->span;
+            }
         }
         if (moved) {
             st->cursor = CUI_CLAMP(cur, 0, count - 1);
@@ -1293,7 +1324,15 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
                 scroll_changed = true;
         }
     }
-    if (scroll_changed) st->auto_fit = false;
+    if (scroll_changed) {
+        st->auto_fit = false;
+        /* 重新打开自动滚动时，若当前已缩放到最小（跨度覆盖全部数据）且点数未超上限，
+         * 重新开启 X 自动缩放，让全部波形铺满画布。 */
+        if (st->auto_scroll && fit_allowed && st->span >= max_span - fit_eps) {
+            st->auto_fit = true;
+            st->span = CUI_CLAMP(range > 0 ? range : default_span, min_span, max_span);
+        }
+    }
     if (scroll_changed && st->auto_scroll) {
         if (count > 0) st->first = x_hi - st->span;
     }
@@ -1532,6 +1571,7 @@ cui_line_plot_result cui_line_plot_ex(cui_ctx *ui, const char *id, cui_line_plot
 
     out.auto_scroll = st->auto_scroll;
     out.scroll_changed = scroll_changed;
+    out.auto_fit = st->auto_fit;
     out.y_locked = st->y_lock;
     out.lock_changed = lock_changed;
     out.first = st->first;

@@ -19,10 +19,14 @@
  *     文字与波形都保持冻结；拖动以按下时的绝对坐标为锚点，越界自动夹在数据范围
  *     内，不会拖出无波形的空白区。
  *   · 图例：组件右上角列出各系列（短色条 + 名字）；系列名不设时显示「系列 N」。
- *   · 自动滚动：**最右上角**是「自动滚动」开关。打开时新追加的点把视图推到最新
- *     （右缘对齐末尾）；关闭后新点不改变视图。手动拖离右缘时开关会自己关掉，
- *     重新拨开立刻跳回最新。右缘停在末尾时视图跨度为默认窗口（index 模式
- *     `plot 宽 / 9`，time 模式 10 秒）；数据还不够一屏时先铺满整个窗口、满了再滚。
+ *   · 自动滚动与 X 自动缩放：**最右上角**是「自动滚动」开关，默认开启。未进行
+ *     手动 X 缩放时默认同时开启 X 自动缩放：把所有样本铺满画布（随新数据自动扩展
+ *     span，右缘跟随最新）；点数超过 `CUI_LINE_PLOT_AUTO_FIT_MAX`（或
+ *     `opts.auto_fit_limit`）后自动缩放不再开启，退回默认窗口（index 模式
+ *     `plot 宽 / 9`，time 模式 10 秒）自动滚动，避免渲染过多数据。手动滚轮/键盘
+ *     放大后自动缩放关闭；缩放到最小时（视图跨度为全部数据范围）若「自动滚动」仍
+ *     开启且点数未超上限，会重新开启 X 自动缩放，把所有波形呈现在画布中。关闭
+ *     「自动滚动」后视图冻结、自动缩放一并关闭；拖离右缘时自动滚动自动关掉。
  *   · 导出：头部「导出CSV」按钮（可用 `no_export` 隐藏）点击后 `result.export_clicked`
  *     置位，由调用方决定保存路径；`cui_line_plot_export_csv()` 把**全部保留数据**
  *     写成 UTF-8（带 BOM，Excel 可直接打开）表格：X 列 + 可选 label 列 + 各系列列。
@@ -77,6 +81,7 @@ extern "C" {
 #define CUI_LINE_PLOT_MAX_SERIES 8
 #define CUI_LINE_PLOT_NAME_CAP   64
 #define CUI_LINE_PLOT_MAX_ACTIONS 4   /* 头部自定义操作按钮上限 */
+#define CUI_LINE_PLOT_AUTO_FIT_MAX 10000 /* X 自动缩放（全部波形铺满画布）的最大点数 */
 
 /* X 轴规划方式。 */
 typedef enum cui_line_plot_x_mode {
@@ -121,6 +126,9 @@ typedef struct cui_line_plot_opts {
     const char *const *actions;
     int action_count;
     unsigned action_disabled;
+    /* X 自动缩放允许的最大点数；<=0 用默认 CUI_LINE_PLOT_AUTO_FIT_MAX。
+     * 点数超过上限时自动缩放不再开启，退回默认窗口自动滚动。 */
+    int auto_fit_limit;
 } cui_line_plot_opts;
 
 /* 一帧的结果。不需要的字段可以直接忽略。 */
@@ -128,6 +136,7 @@ typedef struct cui_line_plot_result {
     int hover;               /* 十字准线当前指着的样本下标（0 起，逻辑下标），-1 = 无 */
     bool auto_scroll;        /* 本帧结束后的自动滚动开关状态 */
     bool scroll_changed;     /* 本帧用户拨动了自动滚动开关 */
+    bool auto_fit;           /* 本帧结束后 X 自动缩放（全部波形铺满画布）是否开启 */
     bool y_locked;           /* 本帧结束后的 Y 轴锁定开关状态 */
     bool lock_changed;       /* 本帧用户拨动了「锁定Y轴」开关 */
     bool export_clicked;     /* 本帧用户点击了「导出CSV」按钮 */
