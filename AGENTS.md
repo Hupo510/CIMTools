@@ -8,6 +8,28 @@
 - 先给结论，再解释原因、修改位置和验证结果。
 - 不确定的内容明确写“不确定”，不要猜测成事实。
 
+## 文档维护（硬规则）
+
+**本文件是唯一的工程说明书，改代码就必须同步改它。** 每一轮改动在提交之前完成下面三件事，
+缺一件就算这轮没做完：
+
+1. **功能**：新增/改名的文件、函数、选项、页签、配置键，写进「目录职责」表和对应章节。
+   表里的描述要能被 `rg` 到真名（文件名、函数名、宏名），不要只写"某某功能"。
+2. **需求**：用户提的每条新需求（哪怕只是一句"圆圈太粗了"）记一条：要求是什么、
+   最终怎么实现的、验收口径是什么。需求被推翻或改口径时**不要删掉旧条目**，在后面补
+   "后来改成…"，这样才能看出为什么代码长这样。
+3. **避坑经验**：这轮踩到的坑（根因 + 现象 + 修法）写进「常用陷阱」或对应章节。
+   **只写"改好了"没有价值**，要写清"为什么以前是错的、怎么判断它错在哪"。踩坑记录是
+   这份文档最贵的部分——代码能重写，排查路径不能。
+
+其它约定：
+
+- 组件级改动（`widget/` 下的文件）必须在「目录职责」的 `widget/` 行里有条目，且在
+  「验证」一节写清怎么跑它的自测（exe 名、`--selftest`、当前断言数）。
+- 断言数、线宽、上限这类**易变数字**要跟着代码更新；写文档时以代码为准，不要抄旧文档。
+- 提交信息里带"文档"字样（`docs:` 或在正文写"同步 AGENTS.md"），方便回溯哪次改动
+  补了文档。
+
 ## 快速进入工程
 
 处理本仓库前按以下顺序读取，避免全量扫描：
@@ -58,11 +80,11 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | 路径 | 职责 |
 |---|---|
 | `src/main.c` | 应用外壳、侧栏导航、页面路由、主题同步、页面生命周期 |
-| `src/appconfig.c/.h` | **全部程序配置**的读写与多实例同步，分两份文件：`config.json`（共享设置：主题/强调色、渲染器 OpenGL/D3D12、Python DLL（`python.dll`）、词法规则、查找历史、自定义波特率、串口参数收藏、串口日志目录 `uart.log_dir`）实时同步；`state.json`（本机状态：分栏比例、默认波特率、最近串口、单条发送、多条发送、Lua 上次脚本）只在启动读一次 |
+| `src/appconfig.c/.h` | **全部程序配置**的读写与多实例同步，分两份文件：`config.json`（共享设置：主题/强调色、渲染器 OpenGL/D3D12、Python DLL（`python.dll`）、词法规则、查找历史、自定义波特率、串口参数收藏、串口日志目录 `uart.log_dir`）实时同步；`state.json`（本机状态：分栏比例、默认波特率、最近串口、单条发送、多条发送、Lua 上次脚本、正则绘图历史 `uart.regex_plot`）只在启动读一次 |
 | `src/logview.c/.h` | 日志查看器页面、多标签、文件操作、共享规则入口 |
 | `src/annotate.c/.h` | **标注菜单与标注会话**（串口页 / 日志页共用）：每页内嵌一份 `annot_session`；按 `lua_plugin` 注册表里 `type=annotate` 的菜单建多级菜单树（`cui_context_menu` + `cui_menu_submenu`，内置「手写标注」永远排在第一项，其余菜单全部来自插件；插件菜单项图标用 `CUI_ICON_PACKAGE`，只能展开子项的父菜单用 `CUI_ICON_FOLDER`，内置「手写标注」用 `CUI_ICON_PENCIL`），点击后按插件 `@param` 弹参数对话框（str/int/float/bool/enum + 范围校验）或内置多行输入对话框（`cui_dialog` + `cui_textarea_ex`），再经 `cui_logview_view_read_range` 异步读取选中原文 → `lua_plugin_call_async` 调用插件函数 → 按三种返回（nil 失败 / 字符串整段 / 字符串+区间数组）建卡片并归还请求槽位；等待期间显示取消对话框，失败弹「标注失败」 |
 | `src/lua_plugin.c/.h` | **Lua 插件注册表与异步运行宿主**（独立于串口脚本 VM）：启动时后台线程递归扫描 `%LOCALAPPDATA%\CIMTools\script\plugins\` 下所有 `.lua`（≤8 层、≤128 个、只读文件前 32 KiB），解析首行 `-- ==LuaPlugin==` 头部（`@name/@version/@author/@description/@namespace/@type`、`@menu[:类型] "菜单/路径":"函数名"`、`@param[:名] 类型[:约束] [default=值] 说明`），扫描完成经 waker 唤醒界面；调用时懒加载插件脚本（模块返回表或全局函数，按 `.` 查表，≤32 个模块缓存），在 `sys.task` 协程里 `pcall` 执行并推进 `lua_ext_pump`，宿主屏蔽插件输出、指令守卫 2000 条/次、`host.wake` 唤醒帧循环；`lua_plugin_tick` 每帧推进，结果经 `lua_plugin_call_poll` 交回（nil / 字符串 / 字符串+最多 256 个 `[offset,len]` 区间）。格式说明见 `lua/Plugin.md` |
-| `src/uartview/` | 串口调试器页面。**一个导航模块一个目录**：`uartview.c`（页面骨架与生命周期 + 对外 API）、`uartview.h`（对外头，外部只 include 它）、`uartview_internal.h`（内部头：常量、`uv_port`/`uv_page`、跨文件静态表与函数原型）。功能按页面分区拆成 `uv_setup.c`（主页与收藏）、`uv_logview.c`（接收日志页与右键菜单）、`uv_send.c` / `uv_send_multi.c`（两个发送页签）、`uv_event.c`（输出日志页签）、`uv_lua.c`（Lua 页签 + 脚本宿主）、`uv_status.c`（底部状态栏）、`uv_layout.c`（分栏与中段骨架）、`uv_tabs.c`（标签条）、`uv_port.c`（串口生命周期与收包）、`uv_device.c`（枚举与插拔）、`uv_params.c`（参数取值）、`uv_common.c`（消息/格式化等小工具） |
+| `src/uartview/` | 串口调试器页面。**一个导航模块一个目录**：`uartview.c`（页面骨架与生命周期 + 对外 API）、`uartview.h`（对外头，外部只 include 它）、`uartview_internal.h`（内部头：常量、`uv_port`/`uv_page`、跨文件静态表与函数原型）。功能按页面分区拆成 `uv_setup.c`（主页与收藏）、`uv_logview.c`（接收日志页与右键菜单）、`uv_send.c` / `uv_send_multi.c`（两个发送页签）、`uv_event.c`（输出日志页签）、`uv_lua.c`（Lua 页签 + 脚本宿主）、`uv_status.c`（底部状态栏）、`uv_layout.c`（分栏与中段骨架）、`uv_tabs.c`（标签条）、`uv_port.c`（串口生命周期与收包）、`uv_device.c`（枚举与插拔）、`uv_params.c`（参数取值）、`uv_common.c`（消息/格式化等小工具）、`uv_regexplot.c/.h`（「正则绘图」页签：PCRE2 逐行匹配串口**原始**字节流 → 捕获组取值 → `cui_line_plot` 画折线；状态在 `uv_port::rp`，编译/测试在 tick、匹配在 `uv_rp_feed`） |
 | `src/lexer_settings.c/.h` | 设置菜单里的「词法渲染规则」抽屉：草稿列表、拖动排序、试编译后才落盘 |
 | `src/char_encoding.c/.h` | **共享字符编码模块**（HEX/ASCII 与 Base64 工具共用）：48 项 VSCode 编码列表（`ce_encodings`，编码名 + libiconv 规范名）、`ce_encoding_select` 下拉封装（默认 UTF-8）、`ce_decode_bytes` / `ce_encode_text`（libiconv 1.19 流式编解码，返回 `CE_ERR_ENCODING/INVALID/OVERFLOW/OTHER`）、`ce_hex_parse` / `ce_hex_format` / `ce_looks_like_hex` / `ce_is_blank` / `ce_is_space`、`ce_base64_encode` / `ce_base64_decode` / `ce_looks_like_base64`（去空白、可省填充；自动识别时无显式 `=` 要求含数字或 `+ /` 以免把 `Hello AES` 这类英文误判为 Base64）、`ce_render_ascii`（转义控制字符、保留 tab/LF/CR、其余「·」并统计可打印数）。HEX/ASCII、Base64、AES 三个 UI 页面通过 `#include "char_encoding.h"` 复用，不再各自维护编码表与编解码逻辑 |
 | `src/plugin_settings.c/.h` | 设置菜单里的「插件参数…」抽屉（720 宽）+ 持久参数存储：抽屉内左右分栏——左侧 `cui_nav_item`（`cui_scroll` id `ps.nav`，宽 190，同组 `ps.nav` 共享滑动高亮）列出"声明过 `@param` 的插件"，点击切换 `sel_plugin` 并把右侧 `cui_scroll`（id `ps.detail`）滚回顶部；右侧显示选中插件的名称/相对路径·版本/描述与普通参数控件（输入框/数字/开关/下拉，id `ps.<插件下标>.<参数下标>`），临时参数（`@param` 带 `temp`）只列灰字"（临时参数，首次调用时询问）"。修改只写草稿并去抖 250 ms 落盘，关闭抽屉立即补写，写到 `%LOCALAPPDATA%\CIMTools\plugins.json`（`{"version":1,"plugins":{"<@namespace|相对路径>":{"<参数>":<按类型存的值>}}}`，写临时文件再原子替换）；插件目录后台扫描完成后自动同步（扫描中显示 spinner 占位），无任何参数插件时显示空提示 |
@@ -74,7 +96,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `src/mqttview/` | **MQTT 客户端调试工作台**（导航第五项，短名「MQTT」）。`mqttview.h` / `mqttview_internal.h`（对外头与内部共享：`mv_cfg` / `mv_session` / `mqtt_page` 结构、枚举与上限）、`mv_page.c`（doc_tabs 外壳：固定首页 + 最多 12 个会话页、事件泵、自动重连调度）、`mv_home.c`（首页收藏列表：单击选中、双击打开、删除、新建）、`mv_session.c`（会话页连接行、订阅面板自绘标签与悬停卡片/红叉退订/计数、`cui_chat_message` 消息列表、发送窗口、mqttx 事件处理与重连状态机）、`mv_params.c`（`cui_expandable_card` 四页签参数卡片：基础/高级/用户属性/遗嘱消息；左标题（按文案实测最小宽）+ 右控件的紧凑行、按内容自适应高度（上限半窗、超出滚动）；卡片标题栏用 `.header` 回调内嵌连接行，与齿轮/箭头同一行）、`mv_store.c`（`%LOCALAPPDATA%\CIMTools\mqtt_sessions.json` 读写与按协议+地址+Client ID 去重）、`mv_common.c`（地址解析/主题通配符/预览/状态文案）、`mv_codec.c`（发布负载 6 种格式编解码：Plaintext/JSON/Base64/Hex/CBOR/MsgPack，含接收多格式解码与格式切换转换）；底层用 `mosquitto/ext/mqttx.h`（MQTT 3.1/3.1.1/5.0、TLS/ALPN/客户端证书、内置 WebSocket ws/wss、CONNECT 属性与用户属性、PUBLISH 属性 `mqttx_publish_v5`、遗嘱） |
 | `src/toolview/` | **开发小工具页面**（导航第六项，短名「工具」）。`toolview.h` / `toolview_internal.h`（对外 API `toolview_page_*` 与内部状态）、`tv_page.c`（doc_tabs 外壳：固定首页 + 9 个工具页签（同一工具只开一个，可关闭/拖动排序）、Win32 RCDATA 读取 PNG 资源（9 个工具图标 101..106/108/109/110 + 分压器电路图背景 107）并解码为 CUI 纹理、公共工具标题行）、`tv_home.c`（首页：`cui_image_card` 定宽卡片 280×78、可折行行容器居中排列）、`tv_tables.c`（由 tktools 的 Python 数据生成的 ASCII 0..255 全表、标准电容/耐压表、E6/E12/E24/E48/E96/E192 系列、电阻表 378 个合并单元格、`tv_vol_serie` 分压器原脚本 ResSerie.SERIE）、`tv_ref.c`（ASCII表可筛选 + 标准电容表两个表 + 标准电阻表六列合并单元格对照表（canvas 自绘、192 行滚动、表头固定））、`tv_crc.c`（15 种预置 CRC（下拉标签保留多项式公式）+ 自定义模型、ASCII/HEX/原生文件导入、HEX/BIN 结果与复制）、`tv_time.c`（Unix 秒/毫秒时间戳 ⇄ 日期时间、16 个固定偏移时区、当前秒/毫秒/所选时区时间每秒刷新、结果复制）、`tv_voltage.c`（按 tktools 画布坐标叠加在电路图 PNG 上的 Vin/R1/R2/Vout/RL 输入框与复选框、R1/R2、Vout/Vin、功率；Enter/离开输入框触发计算；右侧与画布等高结果面板列出全部标准电阻匹配结果与误差（序号/R1/R2/实际比例/相对误差，表内滚动，点击行应用或「下一组」））、`tv_hex.c`（HEX/ASCII 互转，仿 `hex_ascii.html`：智能识别/HEX→ASCII/ASCII→HEX 三模式、输入即转换、大小写/空格/转义选项、清空/粘贴/复制与状态行）、`tv_base64.c`（Base64 编解码：输入自动/ASCII/Hex/Base64（Base64 自动忽略空白），输出自动/ASCII/Hex/Base64（Hex 直接用 `cui_hex_view` 显示），共享字符编码；自动输出：输入 Base64 时解码显示 ASCII（不可打印回退 Hex），输入 ASCII/Hex 时编码为 Base64）、`tv_aes.c`（AES 加解密，Mbed TLS 4.3.0 Aes：AES-128/192/256 × CBC/ECB/CTR/CFB/OFB，CBC/ECB 可选 PKCS7、流模式不填充；密钥/IV 为 HEX；输入自动/ASCII/Hex/Base64、输出自动/ASCII/Hex/Base64，Hex 用 `cui_hex_view`；自动输出加密优先 Hex 视图、解密 ASCII/回退 Hex） |
 | `src/term/` | **lua 终端页**（导航第三项，短名「终端」）。`term_page.c`（页面：doc_tabs 多标签 + `cui_terminal` 输出区 + 命令分派 + Tab 补全 + 状态栏）、`term_fs.c`（**虚拟工作目录**：`cd` 只改自己那份字符串，绝不调 `_chdir`/`SetCurrentDirectory`；路径归一化、列目录、读写、建/删/改/复制、补全、`rm` 护栏）、`term_vm.c`（一条标签一个执行线程：Lua 作业队列 + Python 子进程作业队列 + 输出环形缓冲 + 中断；Python 作业自动加 `-X utf8 -u`，并在子进程环境块里设 `VIRTUAL_ENV`、前置 `venv\Scripts` 到 `PATH`、前置脚本根目录到 `PYTHONPATH`、设 `PYTHONUTF8=1`（不改本进程环境；不设人为 32K 上限），stdout/stderr 经管道实时流回终端，Ctrl+C 用 `TerminateProcess` 中断子进程）。三条约束写在各自文件头：① 命令只改虚拟机的执行环境，不改进程环境；② 虚拟机"谁建谁用"，界面线程只做 submit/interrupt/drain；③ Ctrl+C 有选区=复制、无选区=中断。**命令串行**：脚本没结束（`term_vm_alive`：正在跑、排队、还有没跑完的 `sys.task`）时输入行用 `cui_terminal` 的 `input_locked` 锁住，并以灰字显示正在跑的那条命令（`locked_text`）——不接受键入/Enter/Tab、不闪插入符，但仍可聚焦，Ctrl+C 照样能中断。**只挂 `sys.subscribe` 不锁输入**（脚本已结束，`term_vm_watching` 单独给状态栏显示"监听中"）。**输出实时刷新靠唤醒**：`term_page_set_waker` 把 `cui_app_wake` 挂到每条标签的 `term_vm` 上，终端线程每次写输出/推进协程/作业结束都投一条空消息叫醒帧循环——不挂的话界面静止时不出帧，`progress.lua` 这种 `sys.write` + `'\r'` 原地重画就只在光标闪烁（0.53 s）时跳一下，看着像"一秒才刷新一次"。投递是**合并**的（缓冲没被取空之前不重投），狂打印也灌不满消息队列。**每条命令结束补一个空行**：`term_exec` 返回"要不要补"，`term_page_tick` 在下一帧（脚本还要等 `term_vm_alive` 变假 + 输出搬干净）调 `term_gap`，让下一条命令的回显不会贴着上一条的输出 |
-| `widget/` | 可复用 CUI 组件；`cui_image_card.c/.h`（左侧 PNG 图标 `cui_texture` + 右侧大字标题/小字说明的圆角卡片，基于 `cui_card` 悬停/点击/焦点，返回点击；工具首页用），`cui_select_input.c/.h`（可输入 + 选项下拉选择的单行输入框：输入框内嵌箭头、选项弹层、聚焦边框高亮与四角完整、四周统一 `pad` 内边距默认 4、支持多实例 ID 隔离；MQTT 发布主题复用），`cui_logview*` 是日志引擎，`cui_status_ext` 是状态栏紧凑控件，`cui_path_select` 是路径栏式的文件选择器（`cui_path_bar` 的皮 + `cui_tree_table` 的列表，支持多级目录与「大小/修改时间/类型」详情列），`cui_line_plot.c/.h` 是可追加的多系列折线图（视图/交互沿用 `cui_candlestick`：滚轮缩放、拖动平移、十字准线、Y 轴按可视窗口峰峰值自适应；`height<=0`（默认）填满父容器、固定高度传正数；**默认不丢历史**、按需扩容，`set_limit` 为可选内存封顶；两种 X 轴：`X_INDEX` 一条数据一个 t 步、`X_TIME` 按输入时间戳规划且允许不等间隔（`append_ts`，epoch 秒显示时钟刻度）；视图用绝对 X 坐标，自动滚动关闭后追加新点视图与 X 轴刻度保持冻结，拖动绝对锚点且夹在数据范围内不出现空白；绘制降采样稀疏连真实点、密集按像素列 min/max 包络跨列连续，滚轮缩放不退化散点；点间距≥8px 时画空心样本圆圈、半径随放大增大至 4px 上限、缩小隐藏；线宽 `LP_LINE_W=0.75`；头部「导出CSV」按钮（`result.export_clicked`）+ `cui_line_plot_export_csv()` 全量导出 UTF-8 带 BOM 表格；右上角图例、最右上角「自动滚动」开关；测试在 `widget/tests/test_line_plot.c`，`--selftest` 跑 102 项断言，含组件缩放、环形回绕冻结、拖动边界、历史不丢、时间戳不等间隔与 CSV 导出回归） |
+| `widget/` | 可复用 CUI 组件；`cui_image_card.c/.h`（左侧 PNG 图标 `cui_texture` + 右侧大字标题/小字说明的圆角卡片，基于 `cui_card` 悬停/点击/焦点，返回点击；工具首页用），`cui_select_input.c/.h`（可输入 + 选项下拉选择的单行输入框：输入框内嵌箭头、选项弹层、聚焦边框高亮与四角完整、四周统一 `pad` 内边距默认 4、支持多实例 ID 隔离；MQTT 发布主题复用），`cui_logview*` 是日志引擎，`cui_status_ext` 是状态栏紧凑控件，`cui_path_select` 是路径栏式的文件选择器（`cui_path_bar` 的皮 + `cui_tree_table` 的列表，支持多级目录与「大小/修改时间/类型」详情列），`cui_line_plot.c/.h` 是可追加的多系列折线图（**完整说明见「折线图组件（widget/cui_line_plot）」一节**：视图/交互沿用 `cui_candlestick`；默认不丢历史、`set_limit` 可选封顶；`X_INDEX` / `X_TIME`（`append_ts` 允许不等间隔）；绝对 X 坐标视图；**折线走自绘胶囊光栅器 `lp_rast_polyline`（不用 `cui_draw_polyline`）**；点间距≥8px 画空心样本圆圈、十字线二维吸附并把该点画成实心；头部顺序固定为「锁定Y轴 → 图例 → 导出CSV → 自定义 actions → 自动滚动」；X 自动缩放 `auto_fit`（上限 `CUI_LINE_PLOT_AUTO_FIT_MAX`）；`cui_line_plot_export_csv()` 全量导出 UTF-8 带 BOM；测试 `widget/tests/test_line_plot.c`，`--selftest` 现 **132 项**断言） |
 | `serial/` | Windows SetupAPI 串口枚举、重叠 I/O 读写、设备通知 |
 | `cui/` | CUI 框架、Win32 平台、DirectWrite、示例和组件参考。**`cui/src` 是按需裁剪的**：`vcxproj` 只列用到的组件，用到新产品（例如 `cui_code_editor` 要 `cui_editor.c`、它依赖的语法表在 `cui_code.c`；`cui_tree_table` 要 `cui_treetable.c`，它建在数据网格上，所以还要 `cui_grid.c`）时，两处都得手动加进 `ClCompile`，否则 `--check` 单个文件能过、链接时才报 `LNK2019` |
 | `pcre2/` | 静态 PCRE2 源码 |
@@ -848,8 +870,8 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
 
 ### 串口页的三段布局（接收日志 / 功能面板 / 状态栏）
 
-- 三段自上而下：`cui_logview` 接收区、功能面板（`cui_tabs`：单条发送 / 多条发送）、
-  底部状态栏。前两段的高度是**同一份比例**分出来的，状态栏固定高度不参与。
+- 三段自上而下：`cui_logview` 接收区、功能面板（`cui_tabs`：单条发送 / 多条发送 /
+  输出日志 / Lua脚本 / 正则绘图，共 5 个页签，`fn_tab` 0..4）、底部状态栏。前两段的高度是**同一份比例**分出来的，状态栏固定高度不参与。
 - **中段只属于一路具体的串口，首页没有它。** 每路串口各记一份比例与页签
   （`uv_port::fn_permille` / `uv_port::fn_tab`），互相独立；`uv_active_port()` 返回 NULL
   （停在「主页」标签）时，`uartview_page_draw()` 里**整块中段与分隔条都不建**，
@@ -1093,6 +1115,180 @@ CUI_SCREENSHOT=build/verify/shot.png CUI_SCREENSHOT_FRAMES=1500 ./build/verify/<
 - `Ctrl+Enter` 发送只在焦点真在那个输入框时认（`cui_focused_id` 比对 id）：
   输入框里的回车是换行，别让在别处按的 Ctrl+Enter 也甩一条出去。它和发送按钮
   走同一个入口 `uv_send_now()`，所以两条路都会转那一圈。
+
+### 折线图组件（widget/cui_line_plot）
+
+`widget/cui_line_plot.c/.h`：可追加数据的多系列折线图，串口页「正则绘图」在用。
+**改这个组件前先读完这一节**——它有过三次"看起来像玄学"的绘制问题，根因都不在数据。
+
+**能力一览**
+
+- 多系列（≤ `CUI_LINE_PLOT_MAX_SERIES` = 8）：`cui_line_plot_append` 一次追加一个点，
+  `values[0..series_count)` 是各系列在该点的值；非有限值存 NAN，折线在此断开（缺测）。
+- **默认不丢历史**：缓冲按需扩容，全部历史保留；`cui_line_plot_set_limit` 才是可选的
+  环形内存封顶（满后丢最旧，`base` 记已丢点数）。长期采集靠导出 CSV 归档，不要习惯性
+  加 limit。
+- 两种 X 轴：`CUI_LINE_PLOT_X_INDEX`（一条数据一个 t 步）、`CUI_LINE_PLOT_X_TIME`
+  （按时间戳规划，**允许不等间隔**；`append_ts` 传绝对时间戳，epoch 秒会画成
+  `HH:MM:SS` 时钟刻度）。
+- 视图用**绝对 X 坐标**：自动滚动关闭后追加新点视图与刻度都冻结；拖动以按下时的绝对
+  坐标为锚点，越界夹在数据范围内，不会拖出空白区。
+- Y 轴按可视窗口内全部系列的峰峰值自适应（7% 余量）；左上角「锁定Y轴」开关冻结当前
+  那一档刻度。
+- 交互沿用 `cui_candlestick`：滚轮以指针为中心缩放、拖动（或 Shift+滚轮）平移、
+  Left/Right/Home/End 移十字线、`+/-` 缩放、`0` 显示全部。
+- `cui_line_plot_export_csv()` 把**全部保留数据**写成 UTF-8（带 BOM，Excel 直接打开）
+  表格：X 列 + 可选 label 列 + 各系列列，NAN 写空单元格。
+
+**头部布局（顺序是用户定的，别改）**
+
+```text
+[锁定Y轴]  <spacer>  [图例…]  [导出CSV]  [自定义 actions…]  [自动滚动]
+```
+
+- 图例在自定义按钮**左边**，「自动滚动」永远在**最右边**——用户明确要求"按钮在自动滚动
+  的最边，图表的曲线说明在新增按钮的左边"。改顺序等于违背需求。
+- 自定义按钮走 `opts.actions` / `action_count` / `action_disabled`（上限
+  `CUI_LINE_PLOT_MAX_ACTIONS` = 4），点击结果按位写进 `result.action_clicked`
+  （`1u << i`）。**按钮 id 用 `cui_push_id(ui, "actions")` + `cui_push_id_int(ui, i)`**：
+  多个实例同帧绘制时 id 撞车会互相吞点击。
+- 组件自带的「导出CSV」用 `opts.no_export` 隐藏（正则绘图就是这么做的：它自己用
+  `actions` 传「导出CSV / 清空画布」，因为导出要弹保存框、默认值带时间戳，组件内做不了）。
+
+**折线绘制：自绘胶囊光栅器（关键）**
+
+折线**不走 `cui_draw_polyline`**，走本文件里的 `lp_rast_polyline`。原因（用户截图报的是
+"斜率高的线段看起来变成虚线"）：
+
+- `cui_draw_polyline` 把折线展开成"每顶点法线均值"的三角带。尖峰/尖谷处相邻线段近乎
+  反向，两条法线的均值长度趋近 0，而它的斜接公式用 `1/d2`（`d2` 是均值长度的平方）并
+  只把 `1/d2` 夹到 25 —— 夹完再乘一个本来就接近 0 的均值，外扩量仍然接近 0，**拐点处
+  截面被捏成零**，陡峭线段就断成一节一节的虚线。
+- 现在每条线段视作**圆头胶囊笔刷**（到线段距离 ≤ 线宽/2 即在笔刷内），相邻线段共享
+  端点、圆头在拐点自然融合，180° 折返也不会缺口或斜接拉长；胶囊平移不变，**线宽严格
+  恒定**。
+- 覆盖率缓冲取 **max（并集）**而不是叠加，重叠线段不会重复变深；最后按物理像素交给
+  `cui_draw_pixel_samples`（公开 API：主体像素实色、边缘按覆盖率线性过渡）。颜色用
+  主题令牌/系列色原值，覆盖率只乘 alpha。
+- 像素坐标按 `cui_dpi_scale` 换算成物理像素，与裁剪区一致；覆盖率缓冲用
+  `cui__frame_alloc`（帧内内存，不 malloc），超过约 8M 像素直接不画折线（保护帧内存）。
+
+**为什么覆盖率不能只靠固定网格子采样（第二个坑）**
+
+第一版用 4×4 子采样，结果用户报"小角度的斜线粗细不均、有点糊"。根因：固定网格把覆盖率
+**量化成 0.25 级台阶**，斜率一变相邻像素就整档跳变，视觉上就是忽粗忽细。
+
+现在的做法分两段：
+
+- **线段中段**（像素完整落在两端垂面之间）用**解析覆盖率**：把像素看作单位正方形，算它
+  与"半宽 radius 的无限长条带"的面积交集。像素在法线方向的投影是两个独立均匀分布之和
+  `U[-a,a] + U[-b,b]`（`a=|nx|/2`、`b=|ny|/2`），其 CDF 是分段二次函数
+  （`lp_sum_cdf`），覆盖率随斜率**连续**变化，与斜率无关。
+- **端帽/拐点**那少量像素用 8×8 子采样求圆头胶囊的精确覆盖率（`LP_CAP_SS`）。
+
+两条路径都写进同一张覆盖率缓冲取 max。**别退回"整条线统一子采样"**：要么台阶回来，
+要么采样数翻倍拖慢每帧。
+
+**样本圆圈与十字线吸附**
+
+- 点间距 `cw >= 8px` 才画空心样本圆圈（`lp_marker_radius`，随点间距增大、有上限，缩小
+  后隐藏）；画法是 `lp_draw_disc` 外圈系列色 + 内圈背景色，内圆半径 = 外半径 −
+  `LP_LINE_W`。
+- **圆圈描边与折线用同一个线宽常量 `LP_LINE_W`**：用户明确反馈过"圆圈画得太粗了，要和
+  线条的粗细一致"。改线宽只改这一个常量，两处一起变。
+- 十字线吸附：指针与某个圆心的**二维距离 ≤ 圆半径 + 5px** 时吸附到该点 —— 竖/横准线与
+  右侧 Y 读数都对齐圆心、气泡跟随该点，该圆点画成**实心**。不在圆圈附近时仍按 X 方向
+  更近的一侧样本定位（`lp_upper_bound - 1` 再与右邻比距离），避免准线永远偏左。
+- 吸附到的实心圆**必须画在十字线之后**（绘制函数末尾单独画）：画在准线之前会被准线
+  从圆心切过去，看着像圆被压暗。空心圆阶段要跳过这一个点（`p->hover_s == s &&
+  p->hover == i0 + k` 时 `continue`），否则实心圆底下还会透出一个空心圈。
+
+**X 自动缩放（`auto_fit`）**
+
+- 默认**自动滚动 + X 自动缩放**同时开启：视图跨度等于全部数据范围，所有波形铺满画布，
+  追加新数据时自动扩展跨度、右缘跟随最新。
+- 手动滚轮 / 键盘 `+/-` / `0` 放大后 `auto_fit` 关闭；**缩放到最小**（跨度达到全部数据
+  范围）且「自动滚动」仍开着、点数未超上限时重新开启，把所有波形呈现在画布中。
+- 关闭「自动滚动」→ 视图冻结、`auto_fit` 一并关闭；重新打开时若已处于最小缩放且未超
+  上限则恢复。手动把视图拖离右缘也会关掉自动滚动（随之关 `auto_fit`）。
+- **有数据量上限**：默认 `CUI_LINE_PLOT_AUTO_FIT_MAX` = 10000，可用 `opts.auto_fit_limit`
+  覆盖。超上限后不再开启自动缩放，退回默认滚动窗口（index 为 plot 宽/9，time 为 10 秒）
+  自动滚动，避免每帧渲染全部数据；超上限后即使缩到最小也不再自动开。
+- `result.auto_fit` 反映本帧结束后的状态。
+
+**需求记录（按时间）**
+
+1. 串口功能区新增「正则绘图」页，PCRE2 匹配日志取捕获组数值绘图，X 轴 index/time。
+2. 折线陡峭段变虚线 → 不用 CUI 底层折线，自绘一个"不粗细不均、不连续"的光栅器
+   （可借鉴 `cui_logview` 标注虚线的像素级画法）。
+3. 小角度斜线粗细不均、发糊 → 中段解析覆盖率 + 端帽 8×8 子采样。
+4. 十字线在数据圆圈附近自动定位到该圆圈，悬浮时圆圈变实心。
+5. 圆圈描边与折线同粗（`LP_LINE_W`）。
+6. plot 头部加「导出CSV」「清空画布」；**图例在按钮左、自动滚动在最右**。
+7. 未手动缩放 X 时默认自动滚动 + X 自动缩放铺满全部波形；缩到最小且自动滚动开着则
+   开启自动缩放；自动缩放有数据量上限，超限不再开启。
+
+**验证**
+
+```bash
+cmd.exe //c "widget\\tests\\build_line_plot.bat run"   # 编 + 跑 test_line_plot --selftest
+```
+
+当前 **132 项断言全过**（含组件缩放、环形回绕冻结、拖动边界、历史不丢、时间戳不等间隔、
+CSV 导出、`test_x_auto_fit` 的默认铺满/放大关闭/最小恢复/追加扩展/关自动滚动冻结/上限
+回退）。**改了默认窗口或缩放语义就要同步改用例里的旧假设**，否则自测会以"期望值过期"
+的方式红一片。`--selftest` 的退出码 = 失败数。
+
+### 串口页「正则绘图」页签（src/uartview/uv_regexplot.c）
+
+功能面板第 5 个页签（`fn_tab` 0..4，页签表在 `uv_layout.c`）。上排水平依次是
+**正则输入（`cui_select_input`，下拉是历史）→ 设置 → 运行/停止**；下排是 `cui_line_plot`，
+点「设置」时换成同样占满下排的设置面板（与 plot 同一块空间）。**运行期间输入、历史、
+设置全部禁用**（`.disabled = rp->running`）。
+
+**数据从哪来（别接错地方）**
+
+`uv_port_drain` 把串口**原始接收字节**先喂给 `uv_rp_feed`，位置在**显示格式化与 Lua 接管
+之前** —— 所以正则匹配的是设备原始行，不带界面时间戳、也不受 HEX 显示影响。按 `\r` /
+`\n` 切行，每行用 PCRE2 匹配一次（**只取第一个匹配**），每个启用的捕获组把子串按
+`strtod` 规则解析成一个样本点；非数值/未参与的组存 NAN（该系列在此断开）。一行里**一个
+有限数值都没有就不占样本**。半行超过 `UV_RP_LINE_IDLE_MS`（250 ms）没后续字节就当一行
+结束，否则不带换行的设备输出永远进不了图。
+
+**编译与测试在 tick，不在 draw**
+
+`uv_rp_tick`（由 `uartview_page_tick` 每帧调用，与页面是否可见无关）负责：pattern/flags
+变了才重编一次、设置面板开着时按测试文本重算高亮与匹配结果、处理「运行」按钮的
+`pending_start`、超时冲刷半行。draw 只读快照 —— 绘制路径上**没有 `pcre2_compile` 这类
+创建型调用**，输入时也不会逐键编译卡界面。
+
+**运行时的校验顺序**（`rp_try_start`，任何一步不过就展开设置面板 + toast，不启动）
+
+空正则 → 正则无效 → 没有捕获组 → 一个组都没启用。启动成功后按启用的组
+`cui_line_plot_init_ex` 建图、`set_limit(UV_RP_MAX_POINTS)`（10 万点），并把当前设置
+写回历史（MRU 置顶）。
+
+**历史持久化**：`state.json` 的 `uart.regex_plot`，最多 `CIM_CONFIG_RP_HISTORY_MAX` = 16 条，
+每条存正则、X 轴模式、flags 与各组的启用/名称/单位。属**本机状态**，不参与多开同步。
+
+**头部两个自定义按钮**
+
+- 「导出CSV」：弹系统保存框，默认名 `regex_plot_YYYYMMDD_HHMMSS.csv`，用户没敲扩展名
+  时自动补 `.csv`，成功后 toast 显示路径。
+- 「清空画布」：`cui_line_plot_clear` + 计数与半行缓冲归零；**运行中继续采集**，不停止
+  匹配。
+- 无数据时两个按钮都禁用（`action_disabled`）；组件自带的导出用 `.no_export = true`
+  隐藏，避免出现两个「导出CSV」。
+
+**这一页的坑**
+
+- `UV_RP_MAX_GROUPS` 必须等于 `CUI_LINE_PLOT_MAX_SERIES`（文件里有 `typedef char
+  uv_rp_assert_series[...]` 静态断言），否则数组越界。改任一边都要看这个断言。
+- pcre2 指针在 `uv_regexplot.h` 里留成 `void*`，免得内部头把 `pcre2.h` 带到每个页面文件
+  里。
+- 图表 `set_limit(UV_RP_MAX_POINTS)` 是 10 万点，但组件的 **X 自动缩放上限默认 1 万点**：
+  采到 1 万点以上自动缩放会关掉、退回默认滚动窗口，这是组件的有意设计（避免每帧渲染
+  全部数据），不是 bug。
 
 ### HTTP 接口调试页（src/httpview）
 
@@ -1972,8 +2168,11 @@ make env        # 只验证环境加载（where msbuild）
 1. `bash tools/build_app.sh` 全量构建 0 错误；自己的文件 0 警告。
 2. UI 改动必须有截图，并且**看一眼**（`ViewImage` / `measure_png.py zoom`），
    不要只看"构建通过"。
-3. 组件级改动跑 `widget/tests/test_status_ext.exe --selftest`（38 项断言，
-   退出码 = 失败数）。
+3. 组件级改动跑对应自测，退出码 = 失败数：
+   `widget/tests/test_status_ext.exe --selftest`（38 项断言）、
+   `widget/tests/test_line_plot.exe --selftest`（132 项断言，编 + 跑用
+   `cmd.exe //c "widget\\tests\\build_line_plot.bat run"`）。
+   改默认窗口/缩放语义时**必须同步更新用例里的旧期望值**，否则自测会以"期望过期"红一片。
 4. 串口改动用本机活动端口或成对虚拟串口验证；成对串口可用时也可以编
    `serial/tests/test_loopback.c` 做双向完整性测试。
 5. 验收截图放 `build/verify/`，临时脚本与中间文件随手删（`build/` 整个可删）。
@@ -2216,6 +2415,20 @@ timeout 60 env CIM_WINDOW=900x640 CIM_SCRIPT="40:click:484,482" \
   把行尾改回 CRLF，否则 `git diff` 会显示整文件重写。
 - 工作区可能已有用户改动。不要执行 `git reset --hard`、`git checkout --` 或覆盖无关文件。
 - 不要因为构建需要而删除用户已有的 `.vscode/`、脚本或未提交修改。
+- **折线/图表的"粗细不均、断成虚线"先怀疑光栅化，别怀疑数据**：`cui_draw_polyline`
+  的斜接在尖角处会把截面捏成零（法线均值趋近 0，`1/d2` 只夹到 25 救不回来），表现就是
+  陡峭线段变虚线；`widget/cui_line_plot.c` 因此自绘胶囊光栅器。第二个坑是**固定网格
+  子采样把覆盖率量化成台阶**（4×4 就是 0.25 一档），小角度斜线立刻忽粗忽细 —— 中段要
+  用解析覆盖率（像素与无限条带的面积交集），只有端帽那点像素才子采样。
+- **覆盖率缓冲取 max，不要叠加**：相邻线段在拐点重叠，叠加会让拐点比直线段深一截，
+  看着像线在那里"打了个结"。
+- **图表里"高亮的那一个点"要画在准线之后**：十字线从上到下切过圆心，画在准线之前
+  会被切成两半、圆心发暗；空心圆阶段还要跳过它，否则底下透出一个空心圈。
+- **按钮顺序属于需求**：`cui_line_plot` 头部固定为「锁定Y轴 → 图例 → 导出CSV →
+  自定义 actions → 自动滚动」，图例在自定义按钮左、自动滚动在最右。改顺序就是改需求。
+- **多个同类按钮同帧绘制要给 id 加前缀**：`cui_line_plot` 的自定义 actions 用
+  `cui_push_id(ui, "actions")` + `cui_push_id_int(ui, i)`，同帧两个图表实例不加会互相
+  吞点击。
 
 ## 提交身份：AI 与用户分开
 
@@ -2305,7 +2518,8 @@ git -c user.name="DeepSeek-V4.1-Flash" \
 - 功能区的比例随配置走（`uart.fn_split` = 1000 × 功能区 / 串口页总高度，0 = 收起）：
   松手 / 收起 / 展开时落盘，重启后按它恢复；新开的一路串口也用这个值，收起状态
   同样是"上次退出时什么样，这次就什么样"。
-- 功能面板用 `cui_tabs` 分「单条发送」「多条发送」「输出日志」「Lua脚本」：单条 = 等宽多行输入框 + 一行
+- 功能面板用 `cui_tabs` 分「单条发送」「多条发送」「输出日志」「Lua脚本」「正则绘图」（页签表在
+  `uv_layout.c`，`fn_tab` 0..4）：单条 = 等宽多行输入框 + 一行
   选项（Hex编码 / Esc转义 / 追加 CRLF·LF·CR·无 / 定时发送 + 周期 ms / Tx 字节数 /
   RTS / DTR / 发送）。中间那一格 `Tx:` 撑开并居中，左右两组各靠一边；「追加」是
   状态栏族的紧凑下拉（标签与值同一个底）；发送按钮是带状态的 28 点按钮，点下转圈
