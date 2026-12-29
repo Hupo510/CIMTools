@@ -575,23 +575,36 @@ static void lp_swatch_paint(cui_ctx *ui, cui_node *n, void *data) {
  *   · 每条线段视作“圆头胶囊笔刷”：到线段距离 <= 线宽/2 的点都在笔刷内；
  *   · 相邻线段共享端点，圆头在拐点处自然融合，180° 折返也不会出现缺口或
  *     斜接拉长；胶囊是平移不变的，线宽严格恒为 2*radius；
- *   · 对每个候选像素做 4×4 子采样统计面积覆盖率，写入本折线的覆盖率缓冲
- *     并取并集（max）——重叠的线段不会重复叠加变深，最后一次性按物理像素
- *     交给 cui_draw_pixel_samples（公开 API，主体像素实色、边缘按覆盖率
- *     线性过渡）。
+ *   · 线段中段（像素完整落在两端垂面之间）用解析覆盖率：把像素看成一个
+ *     单位正方形，计算它与半宽 radius 的无限长条带的面积交集。相邻法线
+ *     投影是两段均匀分布之和，其 CDF 是分段二次函数，覆盖率连续变化、
+ *     与斜率无关——小角度斜线不会像固定 4×4 网格那样被量化成 0.25 级
+ *     台阶（忽粗忽细/发糊）；弯折端帽处像素很少，用 8×8 子采样计算圆头
+ *     胶囊覆盖率。两条路径都写进本折线的覆盖率缓冲并取并集（max），重叠
+ *     线段不会重复叠加变深，最后按物理像素交给 cui_draw_pixel_samples
+ *     （公开 API，主体像素实色、边缘按覆盖率线性过渡）。
  *   · 颜色走主题令牌/系列色原值，覆盖率只乘到 alpha 上，不改变线上颜色；
  *     像素坐标按当前 DPI 缩放换算成物理像素，与裁剪区一致。
  */
 
-#define LP_LINE_SS 4
-#define LP_LINE_SS_INV (1.0f / ((float)(LP_LINE_SS * LP_LINE_SS)))
+#define LP_CAP_SS 8
 
 typedef struct lp_rast {
-    uint8_t *cov;             /* w*h 个像素的 4×4 命中计数（0..16） */
+    uint8_t *cov;             /* w*h 个像素的覆盖率（0..255） */
     int w, h;                 /* 覆盖率缓冲尺寸（物理像素） */
     int ox, oy;               /* 缓冲左上角对应的物理像素坐标 */
     float scale;              /* 逻辑点 -> 物理像素 */
 } lp_rast;
+
+/* 一条线段的预计算几何：单位方向、单位法线、长度与端帽像素判定用的半宽。 */
+typedef struct lp_seg_geom {
+    float ax, ay, bx, by;
+    float len, ux, uy, nx, ny;  /* 单位方向与单位法线 */
+    float half;                 /* 像素投影到线段方向上的半宽（像素） */
+    float radius;               /* 胶囊半径（像素） */
+    float r2;
+    float cdf_a, cdf_b;         /* 法线方向上单位像素投影的两个半宽（a >= b） */
+} lp_seg_geom;
 
 /* 点到线段距离的平方（退化线段按到端点距离算）。 */
 static float lp_dist2_seg(float px, float py, float ax, float ay, float bx, float by) {
@@ -628,16 +641,94 @@ static bool lp_rast_begin(cui_ctx *ui, cui_rect plot, lp_rast *r) {
     return true;
 }
 
+/* 两段均匀分布 U[-a,a] + U[-b,b]（a >= b >= 0）的累积分布函数。
+ * 它正好是“单位像素在法线方向上的投影”分布：像素内的点对法线坐标的贡献
+ * 就是两个独立均匀量之和，所以条带与像素的面积交集可直接用 CDF 相减。 */
+static float lp_sum_cdf(float w, float a, float b) {
+    if (a <= 1e-6f) return w < 0.0f ? 0.0f : 1.0f;
+    if (b <= 1e-6f) {
+        float t = (w + a) / (2.0f * a);
+        return t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+    }
+    float s = a + b;
+    if (w <= -s) return 0.0f;
+    if (w >= s) return 1.0f;
+    if (w <= b - a) {
+        float t = w + s;
+        return (t * t) / (8.0f * a * b);
+    }
+    if (w <= a - b) return (w + a) / (2.0f * a);
+    float t = s - w;
+    return 1.0f - (t * t) / (8.0f * a * b);
+}
+
+/* 像素（中心到线段有符号距离 d）被半宽 radius 无限长条带覆盖的面积比例。 */
+static float lp_strip_coverage(const lp_seg_geom *g, float d) {
+    float hi = lp_sum_cdf(g->radius - d, g->cdf_a, g->cdf_b);
+    float lo = lp_sum_cdf(-g->radius - d, g->cdf_a, g->cdf_b);
+    float c = hi - lo;
+    if (c < 0.0f) c = 0.0f;
+    else if (c > 1.0f) c = 1.0f;
+    return c;
+}
+
+/* 单个物理像素对胶囊线段的覆盖率（0..255）。
+ * 像素完全落在线段两端垂面之间时用解析条带覆盖率（连续、无采样台阶）；
+ * 靠近端点/端帽的少量像素用 8×8 子采样求圆头胶囊的精确覆盖率。 */
+static uint8_t lp_cover_pixel(const lp_seg_geom *g, float px0, float py0) {
+    float cx = px0 + 0.5f, cy = py0 + 0.5f;
+    if (g->len > 1e-4f) {
+        float s = (cx - g->ax) * g->ux + (cy - g->ay) * g->uy;
+        if (s - g->half >= 0.0f && s + g->half <= g->len) {
+            float d = (cx - g->ax) * g->nx + (cy - g->ay) * g->ny;
+            int v = (int)(lp_strip_coverage(g, d) * 255.0f + 0.5f);
+            return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+        }
+    }
+    int sum = 0;
+    for (int sy = 0; sy < LP_CAP_SS; sy++) {
+        float py = py0 + ((float)sy + 0.5f) * (1.0f / (float)LP_CAP_SS);
+        for (int sx = 0; sx < LP_CAP_SS; sx++) {
+            float px = px0 + ((float)sx + 0.5f) * (1.0f / (float)LP_CAP_SS);
+            if (lp_dist2_seg(px, py, g->ax, g->ay, g->bx, g->by) <= g->r2) sum++;
+        }
+    }
+    if (sum <= 0) return 0;
+    return (uint8_t)((sum * 255 + 32) / (LP_CAP_SS * LP_CAP_SS));
+}
+
 /* 把一个胶囊线段（圆头、半径 radius，物理像素坐标）累加进覆盖率缓冲。
  * 沿主轴（水平/垂直）逐列/逐行扫，只检查线宽带内的候选像素；像素中心先做
- * 一次距离粗筛，真正落在带内/边界的像素再做 4×4 子采样。 */
+ * 一次距离粗筛，真正落在带内/边界的像素再算精确覆盖率。 */
 static void lp_rast_segment(lp_rast *r, float ax, float ay, float bx, float by, float radius) {
     uint8_t *cov = r->cov;
     const int bw = r->w, bh = r->h, ox = r->ox, oy = r->oy;
-    const float r2 = radius * radius;
-    const float reach2 = (radius + 0.60f) * (radius + 0.60f);
+    const float reach = radius + 0.75f;
+    const float reach2 = reach * reach;
     const float pad = radius + 1.0f;
     float dx = bx - ax, dy = by - ay;
+
+    lp_seg_geom g;
+    memset(&g, 0, sizeof g);
+    g.ax = ax; g.ay = ay; g.bx = bx; g.by = by;
+    g.radius = radius;
+    g.r2 = radius * radius;
+    g.len = sqrtf(dx * dx + dy * dy);
+    if (g.len > 1e-4f) {
+        g.ux = dx / g.len;
+        g.uy = dy / g.len;
+    } else {
+        g.ux = 1.0f;
+        g.uy = 0.0f;
+        g.len = 0.0f;
+    }
+    g.nx = -g.uy;
+    g.ny = g.ux;
+    g.half = 0.5f * (fabsf(g.ux) + fabsf(g.uy));
+    /* 像素在法线方向的投影：两段均匀分布半宽为 |nx|/2 与 |ny|/2。 */
+    float na = fabsf(g.nx) * 0.5f, nb = fabsf(g.ny) * 0.5f;
+    g.cdf_a = na > nb ? na : nb;
+    g.cdf_b = na > nb ? nb : na;
 
     if (fabsf(dx) >= fabsf(dy)) {
         /* 横向为主：逐像素列扫，列内按 1px 宽的竖带取候选行 */
@@ -661,17 +752,10 @@ static void lp_rast_segment(lp_rast *r, float ax, float ay, float bx, float by, 
                 float py0 = (float)(oy + ly);
                 float ccy = py0 + 0.5f;
                 if (lp_dist2_seg(cx, ccy, ax, ay, bx, by) > reach2) continue;
-                int sum = 0;
-                for (int sy = 0; sy < LP_LINE_SS; sy++) {
-                    float py = py0 + ((float)sy + 0.5f) * (1.0f / (float)LP_LINE_SS);
-                    for (int sx = 0; sx < LP_LINE_SS; sx++) {
-                        float px = px0 + ((float)sx + 0.5f) * (1.0f / (float)LP_LINE_SS);
-                        if (lp_dist2_seg(px, py, ax, ay, bx, by) <= r2) sum++;
-                    }
-                }
-                if (sum > 0) {
+                uint8_t v = lp_cover_pixel(&g, px0, py0);
+                if (v) {
                     int idx = ly * bw + lx;
-                    if (sum > (int)cov[idx]) cov[idx] = (uint8_t)sum;
+                    if (v > cov[idx]) cov[idx] = v;
                 }
             }
         }
@@ -697,17 +781,10 @@ static void lp_rast_segment(lp_rast *r, float ax, float ay, float bx, float by, 
                 float px0 = (float)(ox + lx);
                 float ccx = px0 + 0.5f;
                 if (lp_dist2_seg(ccx, cy, ax, ay, bx, by) > reach2) continue;
-                int sum = 0;
-                for (int sy = 0; sy < LP_LINE_SS; sy++) {
-                    float py = py0 + ((float)sy + 0.5f) * (1.0f / (float)LP_LINE_SS);
-                    for (int sx = 0; sx < LP_LINE_SS; sx++) {
-                        float px = px0 + ((float)sx + 0.5f) * (1.0f / (float)LP_LINE_SS);
-                        if (lp_dist2_seg(px, py, ax, ay, bx, by) <= r2) sum++;
-                    }
-                }
-                if (sum > 0) {
+                uint8_t v = lp_cover_pixel(&g, px0, py0);
+                if (v) {
                     int idx = ly * bw + lx;
-                    if (sum > (int)cov[idx]) cov[idx] = (uint8_t)sum;
+                    if (v > cov[idx]) cov[idx] = v;
                 }
             }
         }
@@ -733,7 +810,7 @@ static void lp_rast_emit(cui_ctx *ui, const lp_rast *r, cui_color col,
             if (!s) continue;
             buf[n].x = r->ox + lx;
             buf[n].y = r->oy + ly;
-            buf[n].coverage = (float)s * LP_LINE_SS_INV;
+            buf[n].coverage = (float)s * (1.0f / 255.0f);
             if (++n == LP_SAMPLE_CHUNK) {
                 cui_draw_pixel_samples(ui, buf, n, col);
                 n = 0;
