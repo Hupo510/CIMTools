@@ -166,6 +166,8 @@ struct httpx_req {
     size_t  max_head;
     httpx_progress_fn progress;   /* 可选，uv 线程调用 */
     void             *progress_user;
+    httpx_sink_fn     sink;       /* 可选，uv 线程调用；给了就不进 body_buf */
+    void             *sink_user;
 
     /* 只有后台线程读写 */
     CURL              *easy;

@@ -105,6 +105,11 @@ typedef struct httpx_result {
  * NULL = 不报告进度（默认，既有调用方零影响）。 */
 typedef void (*httpx_progress_fn)(void *user, long long dltotal, long long dlnow);
 
+/* 可选的流式接收回调。**在 uv 线程调用**：数据块到达即交付，不再进内存
+ * body_buf。返回非 0 继续，返回 0 中止传输（结果 status 为 HTTPX_ERR_WRITE）。
+ * 与 progress 一样，NULL = 不启用（默认，既有调用方零影响）。 */
+typedef int (*httpx_sink_fn)(void *user, const char *data, size_t len);
+
 typedef struct httpx_opts {
     const char  *url;        /* 必填。http:// 或 https:// */
 
@@ -139,6 +144,9 @@ typedef struct httpx_opts {
 
     httpx_progress_fn progress;        /* 可选进度回调，见上 */
     void             *progress_user;
+
+    httpx_sink_fn     sink;            /* 可选流式接收，见上；给了就不缓存 body */
+    void             *sink_user;
 } httpx_opts;
 
 /* 把 opts 填成默认值（全部字段 0 其实也等价，但 follow / verify 的 0 有歧义，

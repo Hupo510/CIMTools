@@ -13,7 +13,7 @@
 
 #define CIM_VER_MAJOR 1
 #define CIM_VER_MINOR 0
-#define CIM_VER_PATCH 0
+#define CIM_VER_PATCH 1
 
 #define CIM_VER_JOIN3_(a, b, c) #a "." #b "." #c
 #define CIM_VER_JOIN3(a, b, c)  CIM_VER_JOIN3_(a, b, c)

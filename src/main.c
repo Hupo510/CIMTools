@@ -687,7 +687,7 @@ static void draw(app_state *s, cui_ctx *ui) {
             }
             if (us->state == UP_ERROR && us->err[0])
                 cui_text(ui, us->err, .color = CUI_COLOR_DANGER);
-            cui_muted(ui, "自动更新会重启本程序；其它已打开的实例需自行重启后生效。");
+            cui_muted(ui, "自动更新会重启本程序；下载中断会从已下载部分续传；其它已打开的实例需自行重启后生效。");
             cui_dialog_footer(ui) {
                 if (us->state == UP_AVAILABLE && us->exe_url[0]) {
                     if (cui_button(ui, "立即更新", .variant = CUI_BUTTON_PRIMARY))
@@ -697,6 +697,9 @@ static void draw(app_state *s, cui_ctx *ui) {
                         s->update_background = true;
                         s->update_open = false;
                     }
+                } else if (us->state == UP_ERROR && us->exe_url[0]) {
+                    if (cui_button(ui, "重试", .variant = CUI_BUTTON_PRIMARY))
+                        updater_download();
                 } else if (us->state == UP_DOWNLOADING) {
                     cui_button(ui, "正在下载…", .loading = true, .disabled = true);
                 } else if (us->state == UP_READY) {

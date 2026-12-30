@@ -11,7 +11,10 @@
 #  Assets produced (names are a contract with src/updater.c):
 #    CIMTools-v<ver>-win-x64.zip   (CIMTools.exe + Licenses.txt, for web download)
 #    CIMTools.exe                (bare exe; updater downloads THIS asset name)
-#    SHA256SUMS.txt              (sha256 of zip and bare exe, for manual checks)
+#    CIMTools.exe.deflate        (raw DEFLATE of the bare exe; updater prefers it,
+#                                 decompresses with cui_inflate_raw, then verifies
+#                                 the bare exe's sha256 digest)
+#    SHA256SUMS.txt              (sha256 of zip, bare exe and .deflate)
 #
 #  Version comes ONLY from src/version.h; the exe's FileVersion must match it
 #  (guards against publishing a stale build). GitHub computes the asset digest
@@ -60,12 +63,18 @@ Copy-Item $exe "$stage/CIMTools.exe" -Force
 Copy-Item Licenses.txt "$stage/Licenses.txt" -Force
 Compress-Archive -Path "$stage/CIMTools.exe", "$stage/Licenses.txt" `
     -DestinationPath "$stage/$zipName" -Force
+# raw DEFLATE（wbits=-15，无 zlib 头），与 updater 的 cui_inflate_raw 对应
+& python -c "import sys, zlib; d = open(sys.argv[1], 'rb').read(); c = zlib.compressobj(9, zlib.DEFLATED, -15); open(sys.argv[2], 'wb').write(c.compress(d) + c.flush())" `
+    "$stage/CIMTools.exe" "$stage/CIMTools.exe.deflate"
+if ($LASTEXITCODE -ne 0) { throw 'deflate compression failed' }
 $hashZip = (Get-FileHash "$stage/$zipName" -Algorithm SHA256).Hash.ToLower()
 $hashExe = (Get-FileHash "$stage/CIMTools.exe" -Algorithm SHA256).Hash.ToLower()
+$hashDeflate = (Get-FileHash "$stage/CIMTools.exe.deflate" -Algorithm SHA256).Hash.ToLower()
 Set-Content -Path "$stage/SHA256SUMS.txt" -Encoding ascii `
-    -Value "$hashZip  $zipName`n$hashExe  CIMTools.exe"
+    -Value "$hashZip  $zipName`n$hashExe  CIMTools.exe`n$hashDeflate  CIMTools.exe.deflate"
 Write-Host "staged: $stage/$zipName"
 Write-Host "staged: $stage/CIMTools.exe"
+Write-Host "staged: $stage/CIMTools.exe.deflate"
 Write-Host "staged: $stage/SHA256SUMS.txt"
 
 # ---- 4. release notes ----------------------------------------------------------
@@ -84,7 +93,8 @@ if ($Publish) {
         throw "gh not found; assets are staged in $stage -- upload them manually"
     }
     $ghArgs = @('release', 'create', $tag,
-        "$stage/$zipName", "$stage/CIMTools.exe", "$stage/SHA256SUMS.txt",
+        "$stage/$zipName", "$stage/CIMTools.exe", "$stage/CIMTools.exe.deflate",
+        "$stage/SHA256SUMS.txt",
         '--title', "CIMTools $tag", '--notes-file', $notes)
     if ($Draft) { $ghArgs += '--draft' }
     & gh @ghArgs

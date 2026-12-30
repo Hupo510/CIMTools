@@ -5,7 +5,9 @@
 #  push tag v*  ：构建 → 校验版本与 tag 一致 → 打包 → 创建 GitHub Release。
 #
 #  资产名是与 src/updater.c 的硬约定（见 AGENTS.md「发布与自动更新」）：
-#    CIMTools-<tag>-win-x64.zip / 裸 CIMTools.exe / SHA256SUMS.txt
+#    CIMTools-<tag>-win-x64.zip / 裸 CIMTools.exe / CIMTools.exe.deflate /
+#    SHA256SUMS.txt。.deflate 是裸 exe 的 raw DEFLATE（无 zlib 头），updater
+#    优先下载它并用 cui_inflate_raw 解压；解压后仍按裸 exe 的 digest 校验。
 #
 #  本地构建走 tools/build_app.sh（Git Bash + cl/link）；CI 走 MSBuild，
 #  工程文件 win32/CIMTools.vcxproj 是唯一权威源清单，两条路编同一份源码。
@@ -68,10 +70,15 @@ jobs:
           Copy-Item Licenses.txt "$stage/Licenses.txt" -Force
           Compress-Archive -Path "$stage/CIMTools.exe", "$stage/Licenses.txt" `
             -DestinationPath "$stage/CIMTools-$tag-win-x64.zip" -Force
+          # raw DEFLATE（wbits=-15，无 zlib 头），与 updater 的 cui_inflate_raw 对应
+          python -c "import sys, zlib; d = open(sys.argv[1], 'rb').read(); c = zlib.compressobj(9, zlib.DEFLATED, -15); open(sys.argv[2], 'wb').write(c.compress(d) + c.flush())" `
+            "$stage/CIMTools.exe" "$stage/CIMTools.exe.deflate"
+          if ($LASTEXITCODE -ne 0) { throw 'deflate compression failed' }
           $hz = (Get-FileHash "$stage/CIMTools-$tag-win-x64.zip" -Algorithm SHA256).Hash.ToLower()
           $he = (Get-FileHash "$stage/CIMTools.exe" -Algorithm SHA256).Hash.ToLower()
+          $hd = (Get-FileHash "$stage/CIMTools.exe.deflate" -Algorithm SHA256).Hash.ToLower()
           Set-Content -Path "$stage/SHA256SUMS.txt" -Encoding ascii `
-            -Value "$hz  CIMTools-$tag-win-x64.zip`n$he  CIMTools.exe"
+            -Value "$hz  CIMTools-$tag-win-x64.zip`n$he  CIMTools.exe`n$hd  CIMTools.exe.deflate"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -88,5 +95,6 @@ jobs:
           gh release create $tag `
             "build/release/CIMTools-$tag-win-x64.zip" `
             "build/release/CIMTools.exe" `
+            "build/release/CIMTools.exe.deflate" `
             "build/release/SHA256SUMS.txt" `
             --title "CIMTools $tag" --generate-notes

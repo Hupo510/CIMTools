@@ -57,8 +57,10 @@ void updater_shutdown(void);
 void updater_tick(void);
 /* 触发一次检查。正在查时忽略；manual=false 走自动检查的开关与间隔约束。 */
 void updater_check(bool manual);
-/* 下载 UP_AVAILABLE 快照里的裸 exe 资产到 <配置目录>\update\，SHA256 校验
- * （期望值来自 Release 资产的 digest；缺失则拒绝下载）。完成转 UP_READY。 */
+/* 下载新版本到 <配置目录>\update\：优先下 CIMTools.exe.deflate（raw DEFLATE）
+ * 解压，没有则下裸 CIMTools.exe；流式写 .part + Range 断点续传，网络失败自动
+ * 重试。最终按裸 exe 的 SHA256（Release 资产 digest，缺失则拒绝下载）校验后
+ * 转 UP_READY。UP_ERROR 状态下也可调用（手动重试，沿用已有 .part）。 */
 void updater_download(void);
 /* 安装 UP_READY 的新版本：探测本 exe 目录可写 → 启动新 exe 的 --apply-update
  * 模式（等本进程退出后替换并重启）。返回 true 表示更新进程已启动，调用方

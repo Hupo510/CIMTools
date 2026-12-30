@@ -68,6 +68,8 @@ void hbuf_free(hbuf *b) {
 static size_t on_write(char *ptr, size_t size, size_t nmemb, void *userp) {
     httpx_req *r = (httpx_req *)userp;
     size_t n = size * nmemb;
+    if (r->sink)
+        return r->sink(r->sink_user, ptr, n) ? n : 0;
     if (!hbuf_add(&r->body_buf, ptr, n, r->max_body)) {
         r->overflow = 1;
         return 0;                             /* → CURLE_WRITE_ERROR */
@@ -352,6 +354,8 @@ httpx_req *httpx_request(httpx_client *c, const httpx_opts *o,
     r->max_head           = o->max_head        > 0 ? o->max_head        : HTTPX_MAX_HEAD_DEF;
     r->progress           = o->progress;
     r->progress_user      = o->progress_user;
+    r->sink               = o->sink;
+    r->sink_user          = o->sink_user;
 
     if (!r->url || !r->method || !r->ua || (o->body && !r->body) ||
         (o->headers && o->nheaders > 0 && !r->headers)) {
