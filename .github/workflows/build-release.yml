@@ -1,0 +1,92 @@
+# ============================================================================
+#  build-release.yml —— CI 自动构建 + tag 触发发布
+# ----------------------------------------------------------------------------
+#  push main / PR：MSBuild 构建 Release x64 并上传 exe 产物（构建验证）。
+#  push tag v*  ：构建 → 校验版本与 tag 一致 → 打包 → 创建 GitHub Release。
+#
+#  资产名是与 src/updater.c 的硬约定（见 AGENTS.md「发布与自动更新」）：
+#    CIMTools-<tag>-win-x64.zip / 裸 CIMTools.exe / SHA256SUMS.txt
+#
+#  本地构建走 tools/build_app.sh（Git Bash + cl/link）；CI 走 MSBuild，
+#  工程文件 win32/CIMTools.vcxproj 是唯一权威源清单，两条路编同一份源码。
+#  assets/lua.pak 不入库（assets/.gitignore 忽略 *.pak），CI 先跑
+#  lua/resource/make_pack.py（纯标准库）从 lua/ 源码重新生成。
+# ============================================================================
+name: build-release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: microsoft/setup-msbuild@v2
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Pack lua resources (assets/lua.pak)
+        run: python lua/resource/make_pack.py
+
+      - name: Build Release x64
+        run: msbuild win32/CIMTools.vcxproj /p:Configuration=Release /p:Platform=x64 /m /v:m
+
+      - name: Verify exe version matches tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $vh = Get-Content src/version.h -Raw
+          $maj = [regex]::Match($vh, 'CIM_VER_MAJOR\s+(\d+)').Groups[1].Value
+          $min = [regex]::Match($vh, 'CIM_VER_MINOR\s+(\d+)').Groups[1].Value
+          $pat = [regex]::Match($vh, 'CIM_VER_PATCH\s+(\d+)').Groups[1].Value
+          $ver = "$maj.$min.$pat"
+          $tag = '${{ github.ref_name }}'
+          if ($tag -ne "v$ver") { throw "tag $tag != version.h v$ver" }
+          $fv = (Get-Item win32/x64/Release/CIMTools.exe).VersionInfo.FileVersion
+          if ($fv -ne $ver) { throw "exe FileVersion $fv != version.h $ver" }
+
+      - name: Package release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $tag = '${{ github.ref_name }}'
+          $stage = 'build/release'
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item win32/x64/Release/CIMTools.exe "$stage/CIMTools.exe" -Force
+          Copy-Item Licenses.txt "$stage/Licenses.txt" -Force
+          Compress-Archive -Path "$stage/CIMTools.exe", "$stage/Licenses.txt" `
+            -DestinationPath "$stage/CIMTools-$tag-win-x64.zip" -Force
+          $hz = (Get-FileHash "$stage/CIMTools-$tag-win-x64.zip" -Algorithm SHA256).Hash.ToLower()
+          $he = (Get-FileHash "$stage/CIMTools.exe" -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path "$stage/SHA256SUMS.txt" -Encoding ascii `
+            -Value "$hz  CIMTools-$tag-win-x64.zip`n$he  CIMTools.exe"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CIMTools-win-x64
+          path: win32/x64/Release/CIMTools.exe
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = '${{ github.ref_name }}'
+          gh release create $tag `
+            "build/release/CIMTools-$tag-win-x64.zip" `
+            "build/release/CIMTools.exe" `
+            "build/release/SHA256SUMS.txt" `
+            --title "CIMTools $tag" --generate-notes
