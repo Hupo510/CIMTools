@@ -2130,6 +2130,12 @@ build/
 `C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools`；
 特殊安装位置用环境变量 `CIM_VSDIR`（Git Bash 风格路径）显式指定。
 
+**GitHub 走 PAC 系统代理**：本机直连 `github.com` 间歇不通；系统 PAC
+（`http://127.0.0.1:1182/proxy.pac`）把 `*github.com` / `*githubusercontent.com`
+指向 `PROXY 127.0.0.1:1181`。gh（Go）与 git 不读 PAC，命令行操作 GitHub 前设
+`HTTPS_PROXY=http://127.0.0.1:1181`（`HTTP_PROXY` 同），否则设备码/推送会
+超时或被重置。
+
 ```bash
 bash tools/build_app.sh                # 正式构建 → win32/x64/Release/CIMTools.exe
 bash tools/build_app.sh --harness      # 注入版调试构建 → build/harness/CIMTools.exe
