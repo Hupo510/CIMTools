@@ -98,7 +98,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `src/term/` | **lua 终端页**（导航第三项，短名「终端」）。`term_page.c`（页面：doc_tabs 多标签 + `cui_terminal` 输出区 + 命令分派 + Tab 补全 + 状态栏）、`term_fs.c`（**虚拟工作目录**：`cd` 只改自己那份字符串，绝不调 `_chdir`/`SetCurrentDirectory`；路径归一化、列目录、读写、建/删/改/复制、补全、`rm` 护栏）、`term_vm.c`（一条标签一个执行线程：Lua 作业队列 + Python 子进程作业队列 + 输出环形缓冲 + 中断；Python 作业自动加 `-X utf8 -u`，并在子进程环境块里设 `VIRTUAL_ENV`、前置 `venv\Scripts` 到 `PATH`、前置脚本根目录到 `PYTHONPATH`、设 `PYTHONUTF8=1`（不改本进程环境；不设人为 32K 上限），stdout/stderr 经管道实时流回终端，Ctrl+C 用 `TerminateProcess` 中断子进程）。三条约束写在各自文件头：① 命令只改虚拟机的执行环境，不改进程环境；② 虚拟机"谁建谁用"，界面线程只做 submit/interrupt/drain；③ Ctrl+C 有选区=复制、无选区=中断。**命令串行**：脚本没结束（`term_vm_alive`：正在跑、排队、还有没跑完的 `sys.task`）时输入行用 `cui_terminal` 的 `input_locked` 锁住，并以灰字显示正在跑的那条命令（`locked_text`）——不接受键入/Enter/Tab、不闪插入符，但仍可聚焦，Ctrl+C 照样能中断。**只挂 `sys.subscribe` 不锁输入**（脚本已结束，`term_vm_watching` 单独给状态栏显示"监听中"）。**输出实时刷新靠唤醒**：`term_page_set_waker` 把 `cui_app_wake` 挂到每条标签的 `term_vm` 上，终端线程每次写输出/推进协程/作业结束都投一条空消息叫醒帧循环——不挂的话界面静止时不出帧，`progress.lua` 这种 `sys.write` + `'\r'` 原地重画就只在光标闪烁（0.53 s）时跳一下，看着像"一秒才刷新一次"。投递是**合并**的（缓冲没被取空之前不重投），狂打印也灌不满消息队列。**每条命令结束补一个空行**：`term_exec` 返回"要不要补"，`term_page_tick` 在下一帧（脚本还要等 `term_vm_alive` 变假 + 输出搬干净）调 `term_gap`，让下一条命令的回显不会贴着上一条的输出 |
 | `widget/` | 可复用 CUI 组件；`cui_image_card.c/.h`（左侧 PNG 图标 `cui_texture` + 右侧大字标题/小字说明的圆角卡片，基于 `cui_card` 悬停/点击/焦点，返回点击；工具首页用），`cui_select_input.c/.h`（可输入 + 选项下拉选择的单行输入框：输入框内嵌箭头、选项弹层、聚焦边框高亮与四角完整、四周统一 `pad` 内边距默认 4、支持多实例 ID 隔离；MQTT 发布主题复用；**`cui_select_input_insert()` 在光标处插入文本、有选区则替换选区**（取 `<id>.in` 的 `cui_edit_state`，改完光标落到插入内容末尾、聚焦输入框并请求重绘，带撤销点；必须与绘制同 id 同 id 作用域调用）），`cui_logview*` 是日志引擎，`cui_status_ext` 是状态栏紧凑控件，`cui_path_select` 是路径栏式的文件选择器（`cui_path_bar` 的皮 + `cui_tree_table` 的列表，支持多级目录与「大小/修改时间/类型」详情列），`cui_line_plot.c/.h` 是可追加的多系列折线图（**完整说明见「折线图组件（widget/cui_line_plot）」一节**：视图/交互沿用 `cui_candlestick`；默认不丢历史、`set_limit` 可选封顶；`X_INDEX` / `X_TIME`（`append_ts` 允许不等间隔）；绝对 X 坐标视图；**折线走自绘胶囊光栅器 `lp_rast_polyline`（不用 `cui_draw_polyline`）**；点间距≥8px 画空心样本圆圈、十字线二维吸附并把该点画成实心；头部顺序固定为「锁定Y轴 → ΔX/ΔY 区间读数 → 图例 → 导出CSV → 自定义 actions → 自动滚动」；X 自动缩放 `auto_fit`（上限 `CUI_LINE_PLOT_AUTO_FIT_MAX`）；`cui_line_plot_export_csv()` 全量导出 UTF-8 带 BOM；测试 `widget/tests/test_line_plot.c`，`--selftest` 现 **134 项**断言） |
 | `serial/` | Windows SetupAPI 串口枚举、重叠 I/O 读写、设备通知 |
-| `cui/` | CUI 框架、Win32 平台、DirectWrite、示例和组件参考。**`cui/src` 是按需裁剪的**：`vcxproj` 只列用到的组件，用到新产品（例如 `cui_code_editor` 要 `cui_editor.c`、它依赖的语法表在 `cui_code.c`；`cui_tree_table` 要 `cui_treetable.c`，它建在数据网格上，所以还要 `cui_grid.c`）时，两处都得手动加进 `ClCompile`，否则 `--check` 单个文件能过、链接时才报 `LNK2019` |
+| `cui/` | CUI 框架、Win32 平台、DirectWrite、示例和组件参考。**`cui/src` 是按需裁剪的**：`vcxproj` 只列用到的组件，用到新产品（例如 `cui_code_editor` 要 `cui_editor.c`、它依赖的语法表在 `cui_code.c`；`cui_tree_table` 要 `cui_treetable.c`，它建在数据网格上，所以还要 `cui_grid.c`）时，两处都得手动加进 `ClCompile`，否则 `--check` 单个文件能过、链接时才报 `LNK2019`。Win32 后端的自绘标题栏窗口缩放边与光标见「自绘标题栏与窗口缩放边（Win32 后端）」（`cui_app_win32.c` 的 `cui__win32_top_resize_band` / `cui__win32_set_cursor` / `cui__win32_frame_message`） |
 | `pcre2/` | 静态 PCRE2 源码 |
 | `libiconv/` | **GNU libiconv 1.19 静态源码**（LGPL-2.1，`Licenses.txt` 已登记）。仅移植库本体：`lib/iconv.c`（编码表/别名/转换循环）、`lib/compat.c`、`libcharset/lib/localcharset.c`（Windows 走 `GetACP`/`GetOEMCP`）及 `lib/*.h|*.def` 表（281 个）。`include/iconv.h` 由 `iconv.h.build.in` 填值生成（`HAVE_VISIBILITY=0`、`DLL_VARIABLE` 空、`ICONV_CONST` 空、`USE_MBSTATE_T=1`、`BROKEN_WCHAR_H=0`、`EILSEQ=42`）；`lib/config.h` 为手工 MSVC 配置（`WORDS_LITTLEENDIAN=1`、`ENABLE_EXTRA=0`、`ICONV_CONST` 空、`HAVE_MBRTOWC/WCRTOMB/MBSINIT=1`、`USE_DOS` 由 `_MSC_VER` 自动开）。唯一上游源改动：`localcharset.c` 的 `<config.h>` → `"config.h"` + `libcharset/lib/config.h` 转发头，避免与 `mosquitto/config.h` 争抢 include 路径。构建：`vcxproj`/`build_app.sh` 追加 include 目录（`libiconv/include`、`libiconv/lib`、`libiconv/libcharset/include`），3 个 `.c` 显式列在工程，脚本归 `1i/4 C(iconv)` `/W0`、obj 子目录 `_iconv`；详见 `libiconv/README.md` |
 | `jansson/` | 静态 Jansson 2.15.1 源码；`include/` 放公开头与 MSVC 配置头，`src/` 放内部实现 |
@@ -216,6 +216,30 @@ main()
   结束时调用，否则主题一改就是"客户区浅色、标题栏还是深色"。
 - 标题栏是浅色时用的是 Windows 的窗口颜色（个性化里的主题色），不是我们的
   `BACKGROUND`，所以它会带一点点系统色偏，这是系统行为，不要去追。
+
+### 自绘标题栏与窗口缩放边（Win32 后端）
+
+- `main.c` 用 `desc.custom_title_bar = true` 打开 CUI 的自绘标题栏（`cui_title_bar`，id `main/tb`）：
+  标题栏里放当前页文档标签条（`draw_page_tabs`）+ 窗口置顶/主题按钮 + 系统的最小化/最大化/关闭按钮。
+  Win32 后端（`cui/src/platform/cui_app_win32.c`）在 `cui__win32_frame_message` 的
+  `WM_NCCALCSIZE` 里把上边框让给内容，只在左右和底部保留系统缩放边框
+  （`cui__win32_frame_at`：`SM_CXSIZEFRAME/CYSIZEFRAME + SM_CXPADDEDBORDER`）。
+- **上边界缩放带**：上边框成了内容，`DefWindowProc` 的命中测试找不到它，`WM_NCHITTEST` 里用
+  `cui__win32_top_resize_band` 显式给出 `HTTOP`：屏幕点落在窗口顶部 `SM_CYSIZEFRAME +
+  SM_CXPADDEDBORDER` 像素内（与左右/底边框同宽；layered 窗口没有系统边框，仍只用
+  `SM_CYSIZEFRAME`），最大化/全屏/无 `WS_THICKFRAME` 时不返回。
+- **光标归属**：`cui__win32_set_cursor` 每帧末尾被 `cui_end_frame` 调用，指针在客户矩形内就
+  `SetCursor`。上边界缩放带在客户矩形内（内容从窗口顶开始），所以同样用
+  `cui__win32_top_resize_band` 跳过，把 `IDC_SIZENS` 留给 Windows；否则每帧都会把它覆写成箭头。
+
+**需求记录**
+
+1. 标题栏上边界很难触发上下缩放，鼠标上下箭头闪一下就消失 →
+   上边界命中带从只有 `SM_CYSIZEFRAME`（100% 缩放 4 px）加宽到 `SM_CYSIZEFRAME +
+   SM_CXPADDEDBORDER`（8 px，与左右/底边一致）；`cui__win32_set_cursor` 在上边界带内不调
+   `SetCursor`。验收：窗口顶部中央逐像素发 `WM_NCHITTEST`，y=0..7 返回 `HTTOP(12)`、y=8
+   起不再返回；指针移入该带并跨帧/静止 0.5 s 后 `GetCursorInfo` 的 `hCursor` 仍等于
+   `IDC_SIZENS`，移到标题栏拖动区/客户区恢复箭头。
 
 ### 渲染器（OpenGL / Direct3D 12）
 
@@ -2392,6 +2416,14 @@ timeout 60 env CIM_WINDOW=900x640 CIM_SCRIPT="40:click:484,482" \
 
 ## 常用陷阱
 
+- **自绘标题栏窗口的"上边界"是客户区**：`WM_NCCALCSIZE` 把上边框让给内容后，上边缩放带
+  落在客户矩形内，于是有两个坑：① `WM_NCHITTEST` 里不能指望 `DefWindowProc` 给 `HTTOP`，
+  要自己按 `SM_CYSIZEFRAME + SM_CXPADDEDBORDER` 判（与左右/底边框同宽；只算
+  `SM_CYSIZEFRAME` 会只剩 4 px，手稍偏就抓不到）；② `cui__win32_set_cursor` 每帧按
+  "指针是否在客户矩形内"调 `SetCursor`，上边界带正好在里面，会把 Windows 设的
+  `IDC_SIZENS` 覆写回箭头，表现就是"光标闪一下就消失"。判断方法：指针进上边界带后
+  用 `GetCursorInfo` 取 `hCursor` 的掩码位图对比 `IDC_SIZENS`，若一帧内就变回箭头即命中；
+  Win32 后端两处共用 `cui__win32_top_resize_band`（`cui_app_win32.c`）判上边界带。
 - **编译产物露到根目录**：任何 `*.obj`、`*.log`、测试 exe 只能出现在 `build/`
   下（详见「构建」）。不要再建 `obj/`、`obju/` 这类平行目录；临时脚本用完就删。
 - **GUI 进程一定要 `timeout` 包一层**：脚本化的帧号没走到就截图、或脚本写错，
@@ -2511,6 +2543,10 @@ git -c user.name="DeepSeek-V4.1-Flash" \
   不一致是正常的。
 - 切浅色/深色时窗口标题栏（非客户区）跟着变，任何一个入口切都一样；
   做法见「主题（含窗口标题栏）」。
+- 自绘标题栏（`desc.custom_title_bar = true`，`main.c` 的 `draw_title_bar`，id `main/tb`）：
+  内嵌当前页文档标签条 + 窗口置顶/主题按钮 + 系统最小化/最大化/关闭；窗口上边界由
+  `cui__win32_top_resize_band` 判定，缩放带与左右/底边同宽（`SM_CYSIZEFRAME +
+  SM_CXPADDEDBORDER`），悬停保持上下缩放光标。详见「自绘标题栏与窗口缩放边（Win32 后端）」。
 - HTTP 接口调试（导航短名「HTTP」）：`cui_doc_tabs` 固定首页（API Explorer 列出
   `request.json` 里的收藏接口，可展开看参数、点 Try it 克隆为新请求页、删除选中或新建
   空白请求）+ 最多 12 个请求页；请求页上段方法/URL/Send/收藏星标，中段 Params /

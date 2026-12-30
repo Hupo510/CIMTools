@@ -120,6 +120,7 @@ static bool cui__win32_present_layered(cui_app *app, const void *bgra, int width
 static bool cui__win32_set_backdrop_frame(cui_app *app, bool layered, bool material);
 static void *cui__win32_sw_surface(cui_app *app, int width, int height, int *stride);
 static bool cui__win32_sw_surface_holds(cui_app *app, int width, int height);
+static bool cui__win32_top_resize_band(cui_app *app, HWND hwnd, POINT screen);
 
 double cui__plat_now(void) {
     static LARGE_INTEGER freq;
@@ -367,10 +368,16 @@ static void cui__win32_set_cursor(void *user, cui_cursor c) {
     cui__win32 *w = cui__w(app);
     if ((int)c < 0 || c >= CUI_CURSOR_COUNT) return;
     w->cursor = c;
-    POINT p;
-    GetCursorPos(&p);
+    POINT screen;
+    if (!GetCursorPos(&screen)) return;
+    POINT p = screen;
     ScreenToClient(w->hwnd, &p);
-    if (p.x >= 0 && p.y >= 0 && p.x < w->width && p.y < w->height) SetCursor(w->cursors[c]);
+    if (p.x >= 0 && p.y >= 0 && p.x < w->width && p.y < w->height) {
+        /* The top edge of a window without the system's title bar lies inside the
+         * content, yet it is the vertical sizing band: Windows' sizing cursor is up
+         * there and a frame ending on this edge must not paint the app's cursor over it. */
+        if (!cui__win32_top_resize_band(app, w->hwnd, screen)) SetCursor(w->cursors[c]);
+    }
 }
 
 static void cui__win32_set_clip(void *user, const char *utf8) {
@@ -694,6 +701,22 @@ static void cui__win32_nc_pointer(cui_app *app, HWND hwnd, LPARAM lp) {
     cui_input_mouse_move(app->ui, (float)p.x / cui__w(app)->scale, (float)p.y / cui__w(app)->scale);
 }
 
+/* The resize band along the top edge of a window whose title bar the app draws. The
+ * window keeps the system's frame on its sides and bottom, but the top, where the
+ * system's title bar was, is content, so Windows' own hit test finds no border there
+ * and the band has to be given: as thick as the frame the sides keep. */
+static bool cui__win32_top_resize_band(cui_app *app, HWND hwnd, POINT screen) {
+    cui__win32 *w = cui__w(app);
+    if (!w || !app->title_bar || w->full.on) return false;
+    if (IsZoomed(hwnd) || !(GetWindowLongW(hwnd, GWL_STYLE) & WS_THICKFRAME)) return false;
+    RECT r;
+    if (!GetWindowRect(hwnd, &r) || !PtInRect(&r, screen)) return false;
+    UINT dpi = cui__win32_dpi(hwnd);
+    int y = cui__win32_metric(SM_CYSIZEFRAME, dpi);
+    if (!cui__win32_layered(hwnd)) y += cui__win32_metric(SM_CXPADDEDBORDER, dpi);
+    return screen.y - r.top < y;
+}
+
 /* The messages that differ when Windows doesn't draw the title bar. Returns
  * true with *out set when it handled msg. */
 static bool cui__win32_frame_message(cui_app *app, HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, LRESULT *out) {
@@ -754,6 +777,7 @@ static bool cui__win32_frame_message(cui_app *app, HWND hwnd, UINT msg, WPARAM w
     case WM_NCHITTEST: {
         if (w->full.on) { *out = HTCLIENT; return true; }   /* the app's bar neither moves the window nor offers snap layouts */
         POINT p = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+        POINT screen = p;
         if (w->composition && !IsZoomed(hwnd) && (GetWindowLongW(hwnd, GWL_STYLE) & WS_THICKFRAME)) {
             RECT r;
             UINT dpi = cui__win32_dpi(hwnd);
@@ -774,8 +798,7 @@ static bool cui__win32_frame_message(cui_app *app, HWND hwnd, UINT msg, WPARAM w
         *out = layered ? cui__win32_layered_hit(hwnd, p) : DefWindowProcW(hwnd, msg, wp, lp);
         if (*out != HTCLIENT || !app->title_bar) return true;
         /* The top edge sizes the window, as the border above the system's title bar does. */
-        if (!layered && !IsZoomed(hwnd) && (GetWindowLongW(hwnd, GWL_STYLE) & WS_THICKFRAME) &&
-            p.y < cui__win32_metric(SM_CYSIZEFRAME, cui__win32_dpi(hwnd))) {
+        if (!layered && cui__win32_top_resize_band(app, hwnd, screen)) {
             *out = HTTOP;
             return true;
         }
