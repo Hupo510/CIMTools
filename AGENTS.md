@@ -79,7 +79,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 
 | 路径 | 职责 |
 |---|---|
-| `src/main.c` | 应用外壳、侧栏导航、页面路由、主题同步、页面生命周期 |
+| `src/main.c` | 应用外壳、侧栏导航、页面路由、主题同步、页面生命周期；`--version` 输出版本即退出（`want_version`/`print_version`，GUI 子系统先 `AttachConsole` 到父控制台写 stdout，无父控制台退化 MessageBox）；设置菜单「关于…」对话框（`about_open`：`CIM_VER_STR` 版本号 + 仓库链接 `cui_link` + 许可说明） |
 | `src/version.h` | **程序版本号唯一来源**：`CIM_VER_MAJOR/MINOR/PATCH` 三个数字 + 拼接宏 `CIM_VER_STR`（"1.0.0"）。消费方：`assets/app.rc` 的 `VS_VERSION_INFO`、`--version` 与「关于」页、`src/updater.c` 的版本比较、`tools/release.ps1` 的 tag/资产名。发版只改这一个文件 |
 | `src/appconfig.c/.h` | **全部程序配置**的读写与多实例同步，分两份文件：`config.json`（共享设置：主题/强调色、渲染器 OpenGL/D3D12、Python DLL（`python.dll`）、词法规则、查找历史、自定义波特率、串口参数收藏、串口日志目录 `uart.log_dir`）实时同步；`state.json`（本机状态：分栏比例、默认波特率、最近串口、单条发送、多条发送、Lua 上次脚本、正则绘图历史 `uart.regex_plot`）只在启动读一次 |
 | `src/logview.c/.h` | 日志查看器页面、多标签、文件操作、共享规则入口 |
@@ -2548,6 +2548,18 @@ timeout 60 env CIM_WINDOW=900x640 CIM_SCRIPT="40:click:484,482" \
 - 查询途径：资源管理器右键 exe → 属性 → 详细信息；
   `(Get-Item CIMTools.exe).VersionInfo`；程序内 `--version` 与「关于」（后续步骤）。
 
+**程序内查询（步骤 2 已落地）**
+
+- `CIMTools.exe --version`：`main()` 最前面处理（早于 `cim_config_load`/建窗口），
+  输出 `CIMTools v1.0.0` 后退出。GUI 子系统没有控制台：`AttachConsole(ATTACH_PARENT_PROCESS)`
+  成功就写 stdout（cmd/PowerShell 里可见），失败（双击运行）弹 MessageBox。
+- 设置菜单底部新增「关于…」（`CUI_CODICON_INFO`，与抽屉入口之间加分隔线）：
+  `cui_dialog`（宽 420）显示大号版本号、一句话简介、仓库链接（`cui_link` 点击
+  `ShellExecuteW` 打开 <https://github.com/Hupo510/CIMTools>）、许可说明；
+  footer 只有「关闭」。「检查更新」按钮在步骤 3 加入。
+- 窗口标题不带版本号：自绘标题栏（`draw_title_bar`）本来就不画标题文本，
+  加了也看不见，不做。
+
 **避坑经验**
 
 - **rc.exe 默认按 ANSI 代码页读源文件**：app.rc 是 UTF-8，版本信息里的中文
@@ -2610,7 +2622,7 @@ git -c user.name="DeepSeek-V4.1-Flash" \
 
 - 侧栏顺序为「串口」「日志」「终端」「HTTP」「MQTT」在上、「设置」钉在底部，启动默认停在串口页；
   长名称「串口调试器/日志查看器/lua终端/HTTP接口调试/MQTT客户端」，短名称「串口/日志/终端/HTTP/MQTT」。
-- 侧栏「设置」弹出的一级菜单包含「主题」「渲染器」两个二级面板，以及「插件参数…」「词法渲染规则…」「Python 运行环境…」「串口参数…」四个抽屉入口。指针落在「主题」
+- 侧栏「设置」弹出的一级菜单包含「主题」「渲染器」两个二级面板，以及「插件参数…」「词法渲染规则…」「Python 运行环境…」「串口参数…」四个抽屉入口和「关于…」对话框（版本号/仓库链接/许可）。指针落在「主题」
   上自动展开右侧二级面板（`cui_menu_submenu`，右方向键同样展开，Esc 只收二级），
   面板里是明暗分段控件 + 8 个强调色色点；点色点/分段不关菜单，可以连着试。
   强调色与主题一样写进配置，多开同步走 `chg.theme`。

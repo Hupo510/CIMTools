@@ -87,6 +87,7 @@
 #include "mqttview/mqttview.h"  /* MQTT 客户端调试工作台：首页收藏 + 会话/订阅/消息 */
 #include "toolview/toolview.h"  /* 开发小工具：6 个 tktools 移植工具（卡片首页 + 工具页签） */
 #include "appconfig.h"   /* 主题/强调色、高亮规则、查找历史、波特率、最近串口都在这 */
+#include "version.h"     /* 版本号唯一来源：--version 与「关于」页用 CIM_VER_STR */
 #include "lua_pack.h"    /* 内嵌的 script 资源包（api 说明 + examples 示例） */
 #include "lua_plugin.h"  /* 插件框架：后台扫描 script\plugins 并执行 annotate 插件 */
 #include "lexer_settings.h"   /* 设置菜单里的词法渲染规则抽屉 */
@@ -188,6 +189,7 @@ typedef struct {
     bool python_settings_open;          /* Python 抽屉的开合意图 */
     serial_panel *serial_settings;      /* 串口参数设置抽屉：自定义波特率、日志目录与清理 */
     bool serial_settings_open;          /* 串口参数设置抽屉的开合意图 */
+    bool about_open;                    /* 「关于」对话框的开合意图（设置菜单 → 关于…） */
     bool py_venv_was_ready;             /* venv 就绪状态翻转：补一次 sys.path 刷新 */
 
     int page;                           /* 当前页面下标，双向绑定到 sidenav */
@@ -366,6 +368,9 @@ static void draw_settings_menu(app_state *s, cui_ctx *ui) {
             s->python_settings_open = true;
         if (cui_menu_item(ui, "串口参数…", .icon = CUI_CODICON_PLUG))
             s->serial_settings_open = true;
+        cui_menu_separator(ui);
+        if (cui_menu_item(ui, "关于…", .icon = CUI_CODICON_INFO))
+            s->about_open = true;
     }
 }
 
@@ -537,6 +542,23 @@ static void draw(app_state *s, cui_ctx *ui) {
     /* ---- ③·再补串口参数设置抽屉（设置菜单 → 串口参数…）---- */
     serial_panel_draw(ui, s->serial_settings, &s->serial_settings_open);
 
+    /* ---- ③·再补「关于」对话框（设置菜单 → 关于…）----
+     * 版本号直接取 CIM_VER_STR（与 exe 资源同源，见 version.h），不读 PE 资源。
+     * 无条件调用：关闭时要靠它跑完退场动画。 */
+    cui_dialog(ui, "关于 CIMTools", &s->about_open, .width = 420) {
+        cui_column(ui, .gap = 6) {
+            cui_text(ui, "CIMTools v" CIM_VER_STR, .size = 18.0f);
+            cui_text(ui, "串口 / 日志 / 协议调试工具箱", .color = CUI_COLOR_TEXT_SECONDARY);
+            if (cui_link(ui, "github.com/Hupo510/CIMTools"))
+                ShellExecuteW(NULL, L"open", L"https://github.com/Hupo510/CIMTools",
+                              NULL, NULL, SW_SHOWNORMAL);
+            cui_muted(ui, "许可：MIT + STRICT NO CLAUDE（MITNC-2.0-STRICT）；第三方组件见 Licenses.txt");
+        }
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, "关闭")) s->about_open = false;
+        }
+    }
+
     /* ---- ④ 收尾 ----
      * 查找历史与跨实例同步都在帧首的 cim_config_tick() 里做（见 ⓪），这里不再重复。
      * 历史晚一帧落盘，人眼看不出差别，但换来的是"帧内只有一个入口改配置"。 */
@@ -578,7 +600,43 @@ static void parse_arguments(app_state *s, char *path, size_t cap) {
 /* 收包线程的唤醒回调：只投一条空消息，任意线程可调。 */
 static void app_wake(void *user) { cui_app_wake((cui_app *)user); }
 
+#ifdef _WIN32
+/* --version：查询命令，不是启动应用——必须在 cim_config_load / 建窗口之前处理。
+ * GUI 子系统没有自己的控制台：先 AttachConsole 到父进程（cmd/PowerShell）写
+ * stdout；没有父控制台（双击运行）就退化成 MessageBox。 */
+static bool want_version(void) {
+    int argc = 0;
+    wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv) return false;
+    bool want = false;
+    for (int i = 1; i < argc; i++)
+        if (!wcscmp(argv[i], L"--version")) { want = true; break; }
+    LocalFree(argv);
+    return want;
+}
+
+static int print_version(void) {
+    char line[64];
+    snprintf(line, sizeof line, "CIMTools v%s\n", CIM_VER_STR);
+    if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+        HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+        DWORD n = 0;
+        if (out && out != INVALID_HANDLE_VALUE)
+            WriteFile(out, line, (DWORD)strlen(line), &n, NULL);
+        FreeConsole();
+    } else {
+        wchar_t w[64];
+        MultiByteToWideChar(CP_UTF8, 0, line, -1, w, 64);
+        MessageBoxW(NULL, w, L"CIMTools", MB_OK | MB_ICONINFORMATION);
+    }
+    return 0;
+}
+#endif
+
 int main(void) {
+#ifdef _WIN32
+    if (want_version()) return print_version();
+#endif
     app_state s;
     memset(&s, 0, sizeof s);
     s.page = PAGE_UARTVIEW;
