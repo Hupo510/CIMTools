@@ -2616,6 +2616,10 @@ timeout 60 env CIM_WINDOW=900x640 CIM_SCRIPT="40:click:484,482" \
 - exe `FileVersion` 与 version.h 不一致时脚本拒绝打包（防发旧构建）。
 - 不做 GitHub Actions 自动构建：本工程依赖仓库内裁剪库与本机 MSVC 环境，
   CI 化是另一个工程（方案里已确认跳过）。
+- **线上验收已完成（2026-12-30）**：v1.0.0 已发布（Releases Latest）；用临时
+  v1.0.1 测试版实测「自动检查 → toast → 下载 → SHA256 → 自动安装重启」全链路
+  通过后删除测试版。过程与踩坑见 `doc/发布与自动更新-实现记录.md` 步骤 7。
+  发布机已装 GitHub CLI（winget）并登录 Hupo510，`gh auth setup-git` 已配置。
 
 **避坑经验**
 
