@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|x64">
@@ -428,6 +428,7 @@
     <ClInclude Include="..\src\annotate.h" />
     <ClInclude Include="..\src\lua_plugin.h" />
     <ClInclude Include="..\src\appconfig.h" />
+    <ClInclude Include="..\src\version.h" />
     <ClInclude Include="..\src\char_encoding.h" />
     <ClInclude Include="..\src\lexer_settings.h" />
     <ClInclude Include="..\src\plugin_settings.h" />
@@ -502,10 +503,12 @@
        路径相对 assets/ 解析，所以不用额外加 /I。
        AdditionalInputs 是必须的：MSBuild 只按 .rc 的时间戳判断要不要重跑资源
        编译器，lua.pak 变了它不知道；列进来才会重编 .res，否则 exe 里还是上一
-       版脚本包。 -->
+       版脚本包。version.h 同理：改版本号必须触发重编。
+       /c65001：app.rc 是 UTF-8（版本信息含中文），rc 默认按 ANSI 读会乱码。 -->
   <ItemGroup>
     <ResourceCompile Include="..\assets\app.rc">
-      <AdditionalInputs>..\assets\lua.pak;%(AdditionalInputs)</AdditionalInputs>
+      <AdditionalInputs>..\assets\lua.pak;..\src\version.h;%(AdditionalInputs)</AdditionalInputs>
+      <AdditionalOptions>/c65001 %(AdditionalOptions)</AdditionalOptions>
     </ResourceCompile>
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

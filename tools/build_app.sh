@@ -92,9 +92,20 @@ fi
 
 # ---- 定位 MSVC 与 Windows SDK ----------------------------------------------
 
-VSDIR="/c/Program Files/Microsoft Visual Studio/2022/Community"
+# VS 安装位置因机器而异（Community/BuildTools/Professional…）：按候选探测，
+# CIM_VSDIR 可显式指定（Git Bash 风格路径）。
+VSDIR="${CIM_VSDIR:-}"
+if [ -z "$VSDIR" ]; then
+    for c in "/c/Program Files/Microsoft Visual Studio/2022/Community" \
+             "/c/Program Files (x86)/Microsoft Visual Studio/2022/BuildTools" \
+             "/c/Program Files/Microsoft Visual Studio/2022/BuildTools" \
+             "/c/Program Files/Microsoft Visual Studio/2022/Professional" \
+             "/c/Program Files/Microsoft Visual Studio/2022/Enterprise"; do
+        if [ -d "$c/VC/Tools/MSVC" ]; then VSDIR="$c"; break; fi
+    done
+fi
 KIT="/c/Program Files (x86)/Windows Kits/10"
-[ -d "$VSDIR/VC/Tools/MSVC" ] || { echo "找不到 MSVC：$VSDIR" >&2; exit 1; }
+[ -n "$VSDIR" ] && [ -d "$VSDIR/VC/Tools/MSVC" ] || { echo "找不到 MSVC（可用 CIM_VSDIR 指定 VS 目录）" >&2; exit 1; }
 [ -d "$KIT/Include" ] || { echo "找不到 Windows SDK：$KIT" >&2; exit 1; }
 
 VC="$(ls -d "$VSDIR"/VC/Tools/MSVC/14.* 2>/dev/null | sort -V | tail -1)"
@@ -325,11 +336,13 @@ fi
 # （cui_app_win32.c 注册窗口类时 LoadIconW(inst, MAKEINTRESOURCEW(1))）。
 # /I 指到 assets/ 是给 .rc 里的 "icons\\icon.ico" 兜底：rc.exe 会先找 .rc
 # 所在目录，但脚本这边的工作目录是仓库根，显式给一条搜索路径更稳。
+# /c65001：app.rc 是 UTF-8，版本信息里有中文 FileDescription；rc 默认按 ANSI
+# 代码页读，不加这个开关字符串会乱码。
 RES=""
 if [ -f assets/app.rc ]; then
     mkdir -p "$OBJDIR/res"
     RES="$(win "$OBJDIR/res/app.res")"
-    run_step "2b/4 rc" rc /nologo "/I$(win assets)" "/fo$RES" "$(win assets/app.rc)"
+    run_step "2b/4 rc" rc /nologo /c65001 "/I$(win assets)" "/fo$RES" "$(win assets/app.rc)"
 fi
 
 WARN_N=$(grep -c "warning C" "$LOG" 2>/dev/null || true)

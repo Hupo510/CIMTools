@@ -58,3 +58,44 @@ LUA_PACK RCDATA "lua.pak"
 108 RCDATA "images\\tool_hex.png"
 109 RCDATA "images\\tool_base64.png"
 110 RCDATA "images\\tool_aes.png"
+
+// 四、版本信息（VS_VERSION_INFO）
+//
+//   版本号唯一来源是 src/version.h 的三个数字，发版只改那里。资源管理器
+//   右键 exe → 属性 → 详细信息、PowerShell (Get-Item …).VersionInfo 读的就是
+//   这一块；程序内 --version 与「关于」页用同一个宏，不读资源。
+//
+//   本文件是 UTF-8：rc.exe 默认按 ANSI 代码页读源文件，中文字符串必须配
+//   /c65001（build_app.sh 的 rc 步骤与 vcxproj 的 ResourceCompile 都已加），
+//   否则 FileDescription 会变成乱码。
+#include "winres.h"
+#include "../src/version.h"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION    CIM_VER_MAJOR,CIM_VER_MINOR,CIM_VER_PATCH,0
+ PRODUCTVERSION CIM_VER_MAJOR,CIM_VER_MINOR,CIM_VER_PATCH,0
+ FILEFLAGSMASK  VS_FFI_FILEFLAGSMASK
+ FILEFLAGS      0
+ FILEOS         VOS_NT_WINDOWS32
+ FILETYPE       VFT_APP
+ FILESUBTYPE    0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404b0"   // 简体中文 + Unicode（与下面 Translation 一致）
+        BEGIN
+            VALUE "CompanyName",      "Hupo510"
+            VALUE "FileDescription",  "CIMTools 串口/日志/协议调试工具箱"
+            VALUE "FileVersion",      CIM_VER_STR
+            VALUE "InternalName",     "CIMTools"
+            VALUE "LegalCopyright",   "Copyright (c) 2026 Hupo510@github.com (MITNC-2.0-STRICT)"
+            VALUE "OriginalFilename", "CIMTools.exe"
+            VALUE "ProductName",      "CIMTools"
+            VALUE "ProductVersion",   CIM_VER_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0804, 1200
+    END
+END

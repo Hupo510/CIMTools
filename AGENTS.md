@@ -80,6 +80,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | 路径 | 职责 |
 |---|---|
 | `src/main.c` | 应用外壳、侧栏导航、页面路由、主题同步、页面生命周期 |
+| `src/version.h` | **程序版本号唯一来源**：`CIM_VER_MAJOR/MINOR/PATCH` 三个数字 + 拼接宏 `CIM_VER_STR`（"1.0.0"）。消费方：`assets/app.rc` 的 `VS_VERSION_INFO`、`--version` 与「关于」页、`src/updater.c` 的版本比较、`tools/release.ps1` 的 tag/资产名。发版只改这一个文件 |
 | `src/appconfig.c/.h` | **全部程序配置**的读写与多实例同步，分两份文件：`config.json`（共享设置：主题/强调色、渲染器 OpenGL/D3D12、Python DLL（`python.dll`）、词法规则、查找历史、自定义波特率、串口参数收藏、串口日志目录 `uart.log_dir`）实时同步；`state.json`（本机状态：分栏比例、默认波特率、最近串口、单条发送、多条发送、Lua 上次脚本、正则绘图历史 `uart.regex_plot`）只在启动读一次 |
 | `src/logview.c/.h` | 日志查看器页面、多标签、文件操作、共享规则入口 |
 | `src/annotate.c/.h` | **标注菜单与标注会话**（串口页 / 日志页共用）：每页内嵌一份 `annot_session`；按 `lua_plugin` 注册表里 `type=annotate` 的菜单建多级菜单树（`cui_context_menu` + `cui_menu_submenu`，内置「手写标注」永远排在第一项，其余菜单全部来自插件；插件菜单项图标用 `CUI_ICON_PACKAGE`，只能展开子项的父菜单用 `CUI_ICON_FOLDER`，内置「手写标注」用 `CUI_ICON_PENCIL`），点击后按插件 `@param` 弹参数对话框（str/int/float/bool/enum + 范围校验）或内置多行输入对话框（`cui_dialog` + `cui_textarea_ex`），再经 `cui_logview_view_read_range` 异步读取选中原文 → `lua_plugin_call_async` 调用插件函数 → 按三种返回（nil 失败 / 字符串整段 / 字符串+区间数组）建卡片并归还请求槽位；等待期间显示取消对话框，失败弹「标注失败」 |
@@ -116,13 +117,13 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `curl/ext/` | **异步 HTTP 客户端**：`httpx.h`（公开 API）、`httpx_client.c`（线程 / 作业队列 / 完成队列 / 生命周期）、`httpx_multi.c`（socket / timer 回调、`uv_poll` 生命周期、完成收割）、`httpx_request.c`（一次性请求：setopt / 收数据 / 结果翻译）、`httpx_ws.c`（持久 WebSocket：`CURLOPT_CONNECT_ONLY=2` 握手、`uv_poll` 驱动 `curl_ws_recv/send`、事件队列；WS 握手 DONE 不摘 easy）。铁律：**所有 libcurl 调用只在 uv 线程**，**用户回调只在创建线程**（`httpx_client_pump` 的调用线程） |
 | `libuv/` | **libuv 1.53.0 源码**（只编 `src/*.c` + `src/win/*.c`，`src/unix/` 不参与）。`curl/ext` 的事件循环就是它 |
 | `tools/build_http.sh` | 把 `curl/tests`、`curl/examples` 下的单文件程序编成**控制台** exe（`build/http/*.exe`）。第三方库按目录分组缓存 `.obj`，改一行测试只重编那一个文件。`--run` 编完直接跑 |
-| `assets/app.rc` | **资源脚本**：`1 ICON "icons\\icon.ico"`（ID 1 同时是 PE 程序图标与窗口图标，换图标只替换 `assets/icons/icon.ico`）、`LUA_PACK RCDATA "lua.pak"`（内嵌脚本包）、9 个工具 PNG 图标 `101..106` / `108` / `109` / `110 RCDATA "images\\tool_*.png"`，以及分压器电路图背景 `107 RCDATA "images\\tool_voltage_bg.png"`（均由 `src/toolview/tv_page.c` 用 `FindResourceW` + `LockResource` 取出、经 CUI `cui__png_decode` 解码为纹理） |
+| `assets/app.rc` | **资源脚本**：`1 ICON "icons\\icon.ico"`（ID 1 同时是 PE 程序图标与窗口图标，换图标只替换 `assets/icons/icon.ico`）、`LUA_PACK RCDATA "lua.pak"`（内嵌脚本包）、9 个工具 PNG 图标 `101..106` / `108` / `109` / `110 RCDATA "images\\tool_*.png"`，以及分压器电路图背景 `107 RCDATA "images\\tool_voltage_bg.png"`（均由 `src/toolview/tv_page.c` 用 `FindResourceW` + `LockResource` 取出、经 CUI `cui__png_decode` 解码为纹理）；`VS_VERSION_INFO` 版本信息（`#include "../src/version.h"`，简体中文 `080404b0`，文件/产品版本、描述、版权；**UTF-8 源必须配 rc `/c65001`**，`build_app.sh` 与 vcxproj `ResourceCompile` 都已加，`AdditionalInputs` 含 `version.h`） |
 | `assets/images/` | 工具卡片 PNG 图标（`tool_ascii.png` / `tool_cond.png` / `tool_crc.png` / `tool_res.png` / `tool_timestamp.png` / `tool_voltage.png`），从 `C:/Programs/tktools` 各脚本的 `ICON`（b85 编码 PNG）原样还原；`tool_voltage_bg.png`（138×228）由 `voltage_divider.py` 的 `PNG` 变量还原，作为分压器电路图背景；`tool_hex.png`（64×64 RGBA，透明底：蓝底 `0x41` + 青色 `A` + 双向箭头）为 HEX/ASCII 工具图标（由用户提供 `Hex-ASCII.png` 复制而来）；`tool_base64.png`（64×64 RGBA，透明底：蓝色 Base64 底牌 + 右上/左下箭头）为 Base64 编解码工具图标（由用户提供 `Base64-v2.png` 复制而来）；`tool_aes.png`（64×64 RGBA，透明底：蓝色 AES 锁 + 底部双向箭头）为 AES 加解密工具图标（由用户提供 `AES.png` 复制而来）。改图后重新还原并构建即可（app.rc 的 RCDATA 101..110 自动编进 exe） |
 | `assets/icons/` | 图标源文件：`icon.png`（256×256 源稿，**改图标只改它**）、`icon.ico`（由 `tools/make_icon.py` 生成，9 档 16/20/24/32/40/48/64/128/256；≤64 走 BMP 兼容老外壳，128/256 走 PNG）、`icon.svg`（矢量源） |
 | `tools/make_icon.py` | `icon.png` → `icon.ico` 的生成器。`--dry-run` 只打印尺寸表与体积，`--sizes 16,32,256` 可裁。**不要手工往 .ico 里塞尺寸**，改源稿后重跑它 |
 | `assets/fonts/` | 应用字体和图标字体 |
 | `win32/CIMTools.vcxproj` | VS2022 主工程和显式源文件清单 |
-| `tools/build_app.sh` | 命令行全量构建（cl/link 直编），中间物一律进 `build/` |
+| `tools/build_app.sh` | 命令行全量构建（cl/link 直编），中间物一律进 `build/`；VS 目录按候选探测（Community/BuildTools/Professional/Enterprise，`CIM_VSDIR` 可覆盖）；rc 步骤带 `/c65001`（app.rc 是 UTF-8）。**要用 Git Bash 跑**，PATH 里的 `bash` 是 WSL 会失败，见「构建」 |
 | `tools/harness/inject.c` | 调试用的点击/键盘注入器，只在 `--harness` 构建里参与编译 |
 | `tools/cap_window.ps1` | 抓整窗（含标题栏/边框）截图；内置截图只有客户区 |
 | `tools/memwatch.ps1` | 长时间挂机采样内存/CPU/句柄/线程/临时文件，出 CSV；可选 cdb 快照 |
@@ -2117,6 +2118,15 @@ build/
 
 ### 快速构建（本机首选，不需要 msbuild）
 
+**必须用 Git Bash，不能用 PATH 里的 `bash`**：本机 `C:\Windows\system32\bash.exe`
+是 WSL（Linux 环境，看不到 `/c/…` 的 Windows 路径，也没有 cl.exe），脚本会在
+"找不到 MSVC" 处退出。正确调用：
+`& 'C:\Program Files\Git\bin\bash.exe' tools/build_app.sh`（PowerShell 里）。
+脚本按候选目录探测 VS（Community / BuildTools / Professional / Enterprise，
+含 x86 安装路径），本机命中的是
+`C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools`；
+特殊安装位置用环境变量 `CIM_VSDIR`（Git Bash 风格路径）显式指定。
+
 ```bash
 bash tools/build_app.sh                # 正式构建 → win32/x64/Release/CIMTools.exe
 bash tools/build_app.sh --harness      # 注入版调试构建 → build/harness/CIMTools.exe
@@ -2506,6 +2516,46 @@ timeout 60 env CIM_WINDOW=900x640 CIM_SCRIPT="40:click:484,482" \
 - **量轴宽要量实际画出来的刻度，不是原始数据极值**：`ylo/yhi` 是带余量的浮点，格式化后
   比 nice 刻度长一截；拿它算右轴宽度会多留一大块空白。图里"右边空着没用"类问题先看
   轴宽公式和文字对齐方式。
+
+## 发布与自动更新（GitHub Releases）
+
+仓库 <https://github.com/Hupo510/CIMTools>，发布渠道为 GitHub Releases。
+逐步实现记录在 `doc/发布与自动更新-实现记录.md`（每步一条：改了什么、怎么验证、
+踩了什么坑），本节只留最终形态与硬约束。
+
+**需求记录**
+
+1. 2026-12-30：用户要求把编译好的 exe 发布到 GitHub 仓库，程序自动检查版本更新、
+   实现自动更新，并给 exe 加版本信息方便查询本地版本；先出详细方案再实现。
+   方案要点：版本唯一来源 `src/version.h` + `VS_VERSION_INFO`；Releases tag
+   `vX.Y.Z`，资产 zip + 裸 exe + `SHA256SUMS.txt`；检查更新走
+   `api.github.com/repos/Hupo510/CIMTools/releases/latest`（httpx + jansson，
+   启动延迟自动查 + 每天至多一次 + 手动）；自动更新用"下载 → SHA256 校验 →
+   新 exe `--apply-update` 等旧进程退出 → 旧 exe 改名 `.bak` → 新 exe 移入 →
+   重启"，不引第三方更新框架。验收：exe 属性/`--version` 可查版本；旧版能
+   自动升到测试 Release；哈希不符拒绝替换；断网静默、手动报错；只读目录回退
+   打开下载页。
+2. 同日：用户要求按方案完整实现，**每一步做一次记录和代码提交，提交角色用
+   模型名**（遵守「提交身份：AI 与用户分开」，`-c user.name=<模型名>`）。
+
+**版本信息（步骤 1 已落地）**
+
+- `src/version.h`：`CIM_VER_MAJOR/MINOR/PATCH`（当前 1.0.0）+ `CIM_VER_STR`
+  拼接宏。发版只改三个数字；rc、C 代码、发布脚本共用，不手写第二份字符串。
+- `assets/app.rc` 末尾 `VS_VERSION_INFO`：`FILEVERSION`/`PRODUCTVERSION` 用
+  三个宏 + 第四段 0；字符串块 `080404b0`（简体中文 + Unicode），
+  `Translation 0x0804,1200`；`FileDescription` 为中文。
+- 查询途径：资源管理器右键 exe → 属性 → 详细信息；
+  `(Get-Item CIMTools.exe).VersionInfo`；程序内 `--version` 与「关于」（后续步骤）。
+
+**避坑经验**
+
+- **rc.exe 默认按 ANSI 代码页读源文件**：app.rc 是 UTF-8，版本信息里的中文
+  `FileDescription` 不加 `/c65001` 会被按 936 误解码成乱码写进资源。修法：
+  `build_app.sh` 的 rc 步骤与 vcxproj `ResourceCompile` 的 `AdditionalOptions`
+  都加 `/c65001`。判断方法：`(Get-Item exe).VersionInfo.FileDescription` 看
+  中文是否正常。另：MSBuild 只按 .rc 时间戳决定重编资源，`version.h` 必须列进
+  `AdditionalInputs`，否则改版本号后 exe 里还是旧版本。
 
 ## 开源许可（MIT + NO CLAUDE）
 
