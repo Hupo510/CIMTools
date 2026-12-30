@@ -17,7 +17,7 @@ CIMTools 把嵌入式与物联网研发中最常用的调试能力集中到同�
 
 > 一套界面，串起“设备 ↔ 串口 ↔ 日志 ↔ 脚本 ↔ HTTP/WebSocket/MQTT”的完整调试链路。
 
-快速导航：[为什么选择 CIMTools](#为什么选择-cimtools) · [功能总览](#六大工作台) · [串口](#串口调试器) · [日志与标注](#日志查看器与插件标注) · [Lua / Python](#lua-终端与-python-自动化) · [HTTP / WebSocket](#http-与-websocket-调试) · [MQTT](#mqtt-客户端) · [开发小工具](#开发小工具) · [构建](#构建与运行)
+快速导航：[为什么选择 CIMTools](#为什么选择-cimtools) · [下载与更新](#下载与更新) · [功能总览](#六大工作台) · [串口](#串口调试器) · [日志与标注](#日志查看器与插件标注) · [Lua / Python](#lua-终端与-python-自动化) · [HTTP / WebSocket](#http-与-websocket-调试) · [MQTT](#mqtt-客户端) · [开发小工具](#开发小工具) · [构建](#构建与运行)
 
 ## 为什么选择 CIMTools
 
@@ -26,6 +26,23 @@ CIMTools 把嵌入式与物联网研发中最常用的调试能力集中到同�
 - **数据可靠、过程可追溯**：串口原始字节优先落盘，再进入有界显示缓冲；状态栏明确区分落盘与显示统计；配置、收藏、插件参数和会话记录持久化到本机。
 - **高度可扩展**：内置 Lua 插件系统、9 个常用 Lua 扩展模块、Python 虚拟环境与 Lua↔Python 桥，既能调用现成能力，也能编写自己的协议解析与自动化流程。
 - **原生 Windows 体验**：基于 CUI 1.5 即时模式界面和 DirectWrite，支持深色/浅色主题、8 种强调色、OpenGL/Direct3D 12 渲染器以及多实例配置同步。
+
+## 下载与更新
+
+- **下载**：到 [Releases](https://github.com/Hupo510/CIMTools/releases) 页面下载
+  `CIMTools-v<版本>-win-x64.zip`，解压到任意**可写目录**（如 `D:\Tools\CIMTools`）
+  即可运行，无需安装。压缩包内附 `Licenses.txt`；`SHA256SUMS.txt` 提供 zip 与
+  裸 exe 的 SHA256，供手动校验。
+- **查版本**：资源管理器右键 `CIMTools.exe` → 属性 → 详细信息；或命令行
+  `CIMTools.exe --version`；或程序内「设置 → 关于…」。
+- **自动检查更新**：默认开启，启动约 5 秒后检查一次、之后每天至多一次；
+  发现新版本弹出提示，可在「关于」页关闭自动检查或手动「检查更新」。
+- **自动更新**：在「发现新版本」对话框点「立即更新」，程序后台下载新版 exe、
+  按 GitHub 提供的 SHA256 校验（不符即拒绝安装），然后自动重启完成替换；
+  旧版本保留为 `CIMTools.exe.bak` 并在下次启动时清理。程序目录不可写时
+  （如放在受保护位置）回退为打开下载页手动更新。多开的其它实例需自行重启。
+- **跳过版本**：更新对话框可「跳过此版本」，自动检查不再提醒该版本。
+- 未签名的 exe 首次运行可能触发 Windows SmartScreen 提示，选择「仍要运行」即可。
 
 ## 六大工作台
 
@@ -212,7 +229,8 @@ CIMTools 的标注菜单、协议解析和参数面板由 Lua 插件驱动，用
 - **渲染器选择**：支持 OpenGL 与 Direct3D 12，切换后重启生效；若 D3D12 在当前环境不可用，会自动提示并回退 OpenGL。
 - **设置抽屉**：词法渲染规则、插件参数、Python 运行环境、串口参数与日志清理均采用就地抽屉，不打断当前工作区。
 - **多实例协作**：`config.json` 中的共享设置会在多个 CIMTools 实例之间实时同步；`state.json` 保存本机独立状态，互不覆盖。
-- **命令行入口**：支持以 `--light` 启动浅色主题，或直接传入日志文件路径打开日志查看器。
+- **命令行入口**：支持以 `--light` 启动浅色主题，或直接传入日志文件路径打开日志查看器；`--version` 输出版本、`--selftest` 跑更新器自测。
+- **版本与更新**：「设置 → 关于…」显示版本号、仓库链接、自动检查更新开关与手动检查；发现新版本可查看更新日志并一键自动更新（详见[下载与更新](#下载与更新)）。
 
 ## 典型使用场景
 
@@ -234,6 +252,7 @@ CIMTools 的标注菜单、协议解析和参数面板由 Lua 插件驱动，用
 | `request.json` | HTTP API Explorer 收藏请求。 |
 | `mqtt_sessions.json` | MQTT 收藏会话，按协议、地址和 Client ID 归并。 |
 | `logs\` | 未配置 `uart.log_dir` 时的默认串口原始日志目录。 |
+| `update\` | 自动更新下载的新版 exe（校验通过后用于替换，安装后清理）。 |
 | `script\plugins\` | 用户 Lua 插件。 |
 | `script\.venv\<版本>\` | 按 Python 版本隔离的虚拟环境。 |
 
@@ -267,7 +286,7 @@ CIMTools 的标注菜单、协议解析和参数面板由 Lua 插件驱动，用
 
 - Windows x64。
 - Visual Studio 2022 的 MSVC x64 工具链与 Windows SDK。
-- 使用 `tools/build_app.sh` 时需要 Git Bash；脚本默认查找 Visual Studio 2022 Community 的安装路径。
+- 使用 `tools/build_app.sh` 时需要 **Git Bash**（注意不是 WSL 的 bash）；脚本按候选目录自动探测 Visual Studio 2022（Community / BuildTools / Professional / Enterprise），特殊位置可用环境变量 `CIM_VSDIR` 指定。
 
 ### 使用构建脚本
 
@@ -286,6 +305,19 @@ win32/x64/Release/CIMTools.exe
 
 界面调试构建输出到 `build/harness/CIMTools.exe`，可配合 `tools/harness/inject.c` 和 `CIM_SCRIPT` 自动点击、切换页面并截图验证。
 
+### 发布到 GitHub Releases
+
+版本号唯一来源是 [`src/version.h`](src/version.h)（改三个数字即可）。发版：
+
+```powershell
+pwsh tools/release.ps1 -Publish -NotesFile CHANGELOG.md   # 构建 + 打包 + gh release create
+pwsh tools/release.ps1 -SkipBuild                         # 只打包到 build/release/（不发布）
+```
+
+脚本产出 `CIMTools-v<版本>-win-x64.zip`、裸 `CIMTools.exe`（自动更新下载用）与
+`SHA256SUMS.txt`，并校验 exe 文件版本与 `version.h` 一致。`-Publish` 需要已安装
+并登录 [GitHub CLI](https://cli.github.com/)；未安装时只打包并提示手动上传。
+
 ### 使用 Visual Studio / MSBuild
 
 也可以打开 [`win32/CIMTools.vcxproj`](win32/CIMTools.vcxproj) 构建 Release x64，或执行：
@@ -300,6 +332,7 @@ msbuild .\win32\CIMTools.vcxproj /p:Configuration=Release /p:Platform=x64 /m
 .\win32\x64\Release\CIMTools.exe
 .\win32\x64\Release\CIMTools.exe --light
 .\win32\x64\Release\CIMTools.exe D:\logs\device.log
+.\win32\x64\Release\CIMTools.exe --version
 ```
 
 ## 目录结构
