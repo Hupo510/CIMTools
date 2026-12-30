@@ -125,6 +125,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `assets/fonts/` | 应用字体和图标字体 |
 | `win32/CIMTools.vcxproj` | VS2022 主工程和显式源文件清单 |
 | `tools/build_app.sh` | 命令行全量构建（cl/link 直编），中间物一律进 `build/`；VS 目录按候选探测（Community/BuildTools/Professional/Enterprise，`CIM_VSDIR` 可覆盖）；rc 步骤带 `/c65001`（app.rc 是 UTF-8）。**要用 Git Bash 跑**，PATH 里的 `bash` 是 WSL 会失败，见「构建」 |
+| `tools/release.ps1` | **发布脚本**：从 `src/version.h` 读版本 → `build_app.sh` 构建（`-SkipBuild` 复用产物）→ 校验 exe `FileVersion` 与版本一致 → 打包到 `build/release/`：`CIMTools-v<ver>-win-x64.zip`（exe + Licenses.txt）、裸 `CIMTools.exe`（**资产名是与 updater 的约定**）、`SHA256SUMS.txt`（zip 与 exe 两行哈希）→ `-Publish` 时 `gh release create v<ver>`（`-Draft` 草稿、`-NotesFile` 更新日志，缺省生成 notes.md 模板）。无 gh 只打包并提示手动上传 |
 | `tools/harness/inject.c` | 调试用的点击/键盘注入器，只在 `--harness` 构建里参与编译 |
 | `tools/cap_window.ps1` | 抓整窗（含标题栏/边框）截图；内置截图只有客户区 |
 | `tools/memwatch.ps1` | 长时间挂机采样内存/CPU/句柄/线程/临时文件，出 CSV；可选 cdb 快照 |
@@ -2604,6 +2605,17 @@ timeout 60 env CIM_WINDOW=900x640 CIM_SCRIPT="40:click:484,482" \
   loading 禁用；READY→安装并退出）；`UP_READY` 翻转自动打开对话框；
   下载失败（上一态 DOWNLOADING）也弹警告 toast；对话框内红字显示 err、
   灰字提示"其它已打开的实例需自行重启后生效"。
+
+**发布流程（步骤 5 已落地）**
+
+- `tools/release.ps1`：见目录职责表。发版动作 = 改 `src/version.h` 三个数字 →
+  提交 → `pwsh tools/release.ps1 -Publish -NotesFile <更新日志>`。
+- 资产命名是与 updater 的**硬约定**：裸 exe 资产必须叫 `CIMTools.exe`
+  （`UP_EXE_ASSET`），zip 叫 `CIMTools-v<ver>-win-x64.zip`；tag 必须
+  `vX.Y.Z` 三段数字（`ver_parse` 只认这个）。
+- exe `FileVersion` 与 version.h 不一致时脚本拒绝打包（防发旧构建）。
+- 不做 GitHub Actions 自动构建：本工程依赖仓库内裁剪库与本机 MSVC 环境，
+  CI 化是另一个工程（方案里已确认跳过）。
 
 **避坑经验**
 
