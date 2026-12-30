@@ -21,6 +21,8 @@
  *      串口日志目录      原始串口日志写入目录（uart.log_dir，空/缺省 = <配置目录>\logs）
  *      Python 运行环境   选中的 Python DLL 路径（python.dll），虚拟环境按版本建在
  *                        %LOCALAPPDATA%\CIMTools\script\.venv\<版本>\ 下
+ *      更新检查          update.auto_check（启动自动检查开关）、
+ *                        update.skip_version（被跳过的版本号，src/updater.c 用）
  *
  *  state.json —— 只在本进程启动时读一次
  *      默认波特率        上次真正用过的速率：主页"打开串口"预填它
@@ -29,6 +31,7 @@
  *      单条发送面板      输入框内容、编码、追加、RTS/DTR（见 cim_send_state）
  *      多条发送的指令表  第二个发送页签的条目（文本/备注/编码/追加/勾选）与周期
  *      Lua 上次选中的脚本 串口页「Lua脚本」页签上次打开的是哪个文件（相对路径）
+ *      更新检查时间      update.last_check（上次成功检查的 Unix 秒，自动检查节流用）
  *
  *  周期只有一个数（两个发送页签说的是同一件事），所以它跟着**多条**那条表走，
  *  存在 state.json 的 send.multi.period_ms 里；state.json 的 send.single 里没有
@@ -174,6 +177,16 @@ bool cim_config_set_renderer(int renderer);
  * python.dll，随共享设置同步；虚拟环境由 src/python_env.c 按版本创建。 */
 const char *cim_config_python_dll(void);
 bool cim_config_set_python_dll(const char *dll);
+
+/* ---- 更新检查（src/updater.c）----
+ * auto_check / skip_version 是共享设置（config.json 的 update 子树）；
+ * last_check 是本机状态（state.json），只在启动读一次。 */
+bool cim_config_update_auto_check(void);          /* 默认 true */
+void cim_config_set_update_auto_check(bool on);
+const char *cim_config_update_skip(void);         /* 空串 = 没跳过任何版本 */
+void cim_config_set_update_skip(const char *ver); /* 空串/NULL = 清除 */
+long long cim_config_update_last_check(void);     /* Unix 秒，0 = 从没查过 */
+void cim_config_set_update_last_check(long long unix_sec);
 
 /* ---- 词法渲染规则（全局共用一套）----
  * 返回的表在进程生命周期内有效，`pattern` 指向模块内部存储；没有配置时是

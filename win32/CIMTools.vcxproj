@@ -134,6 +134,7 @@
     <ClCompile Include="..\src\annotate.c" />
     <ClCompile Include="..\src\lua_plugin.c" />
     <ClCompile Include="..\src\appconfig.c" />
+    <ClCompile Include="..\src\updater.c" />
     <ClCompile Include="..\src\char_encoding.c" />
     <ClCompile Include="..\src\lexer_settings.c" />
     <ClCompile Include="..\src\plugin_settings.c" />
@@ -429,6 +430,7 @@
     <ClInclude Include="..\src\lua_plugin.h" />
     <ClInclude Include="..\src\appconfig.h" />
     <ClInclude Include="..\src\version.h" />
+    <ClInclude Include="..\src\updater.h" />
     <ClInclude Include="..\src\char_encoding.h" />
     <ClInclude Include="..\src\lexer_settings.h" />
     <ClInclude Include="..\src\plugin_settings.h" />

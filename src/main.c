@@ -95,6 +95,7 @@
 #include "python_env.h"       /* Python 运行环境：按版本建 venv、pip 检查与库列表 */
 #include "python_settings.h"  /* 设置菜单里的 Python 运行环境抽屉 */
 #include "serial_settings.h"  /* 设置菜单里的串口参数设置抽屉（波特率/日志目录与清理） */
+#include "updater.h"          /* GitHub Releases 检查更新（只查不装，下载见步骤 4） */
 #include "lua_python.h"       /* Lua↔Python 桥的预热/刷新/回收 */
 
 #include <stdio.h>
@@ -190,6 +191,9 @@ typedef struct {
     serial_panel *serial_settings;      /* 串口参数设置抽屉：自定义波特率、日志目录与清理 */
     bool serial_settings_open;          /* 串口参数设置抽屉的开合意图 */
     bool about_open;                    /* 「关于」对话框的开合意图（设置菜单 → 关于…） */
+    bool update_open;                   /* 「发现新版本」对话框的开合意图 */
+    int up_toast;                       /* 发现新版本的 toast 句柄（点「查看」开更新对话框） */
+    int up_prev_state;                  /* 上一帧的 updater 状态，只在翻转时弹提示 */
     bool py_venv_was_ready;             /* venv 就绪状态翻转：补一次 sys.path 刷新 */
 
     int page;                           /* 当前页面下标，双向绑定到 sidenav */
@@ -485,6 +489,30 @@ static void draw(app_state *s, cui_ctx *ui) {
     /* 开发小工具：时间戳页每秒刷新当前时间（后台页签也推进）。 */
     toolview_page_tick(ui, s->tools);
 
+    /* 更新检查：泵 httpx 完成队列 + 启动延迟自动检查。状态翻转才弹提示，
+     * 不每帧重复 toast；自动检查发现新版只提示，不擅自弹对话框。 */
+    updater_tick();
+    {
+        const updater_info *us = updater_snapshot();
+        if (us->state != s->up_prev_state) {
+            if (us->state == UP_AVAILABLE) {
+                char t[64];
+                snprintf(t, sizeof t, "发现新版本 v%s", us->latest);
+                s->up_toast = cui_toast(ui, t, .tone = CUI_TONE_INFO,
+                                        .action = "查看", .duration = 8.0f);
+            } else if (us->state == UP_UPTODATE && us->manual) {
+                cui_toast(ui, "已是最新版本", .tone = CUI_TONE_SUCCESS);
+            } else if (us->state == UP_ERROR && us->manual) {
+                cui_toast(ui, "检查更新失败", .description = us->err, .tone = CUI_TONE_WARNING);
+            }
+            s->up_prev_state = us->state;
+        }
+        if (s->up_toast && cui_toast_action_clicked(ui, s->up_toast)) {
+            s->update_open = true;
+            s->up_toast = 0;
+        }
+    }
+
     /* ---- ② 主题：每帧最多切一次，且必须在任何绘制之前 ---- */
     bool page_light = logview_page_light(s->logview);
     if (page_light != s->light) {
@@ -552,10 +580,56 @@ static void draw(app_state *s, cui_ctx *ui) {
             if (cui_link(ui, "github.com/Hupo510/CIMTools"))
                 ShellExecuteW(NULL, L"open", L"https://github.com/Hupo510/CIMTools",
                               NULL, NULL, SW_SHOWNORMAL);
+            cui_separator(ui);
+            bool auto_ck = cim_config_update_auto_check();
+            if (cui_switch(ui, "自动检查更新", &auto_ck))
+                cim_config_set_update_auto_check(auto_ck);
+            cui_row(ui, .gap = 8) {
+                const updater_info *us = updater_snapshot();
+                if (cui_button(ui, "检查更新", .loading = us->state == UP_CHECKING))
+                    updater_check(true);
+                if (us->state == UP_CHECKING)
+                    cui_text(ui, "正在检查…", .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
+                else if (us->state == UP_UPTODATE)
+                    cui_text(ui, "已是最新版本", .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
+                else if (us->state == UP_AVAILABLE) {
+                    char t[48];
+                    snprintf(t, sizeof t, "发现新版本 v%s", us->latest);
+                    cui_text(ui, t, .color = CUI_COLOR_ACCENT, .nowrap = true);
+                } else if (us->state == UP_ERROR)
+                    cui_text(ui, us->err, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
+            }
             cui_muted(ui, "许可：MIT + STRICT NO CLAUDE（MITNC-2.0-STRICT）；第三方组件见 Licenses.txt");
         }
         cui_dialog_footer(ui) {
             if (cui_button(ui, "关闭")) s->about_open = false;
+        }
+    }
+
+    /* ---- ③·再补「发现新版本」对话框（toast「查看」打开）----
+     * 更新日志用 Release 正文原文；「立即更新」在步骤 4 加入，当前先给
+     * 打开下载页 / 跳过此版本 / 稍后三个出口。 */
+    {
+        const updater_info *us = updater_snapshot();
+        char title[64], desc[96];
+        snprintf(title, sizeof title, "发现新版本 v%s", us->latest[0] ? us->latest : "?");
+        snprintf(desc, sizeof desc, "当前 v%s → v%s", CIM_VER_STR, us->latest);
+        cui_dialog(ui, title, &s->update_open, .width = 560, .description = desc) {
+            cui_scroll(ui, .id = "up.notes", .height = CUI_PX(300)) {
+                cui_text(ui, us->notes[0] ? us->notes : "（该版本没有填写更新说明）");
+            }
+            cui_dialog_footer(ui) {
+                if (cui_button(ui, "打开下载页") && us->page_url[0]) {
+                    wchar_t w[1024];
+                    MultiByteToWideChar(CP_UTF8, 0, us->page_url, -1, w, 1024);
+                    ShellExecuteW(NULL, L"open", w, NULL, NULL, SW_SHOWNORMAL);
+                }
+                if (cui_button(ui, "跳过此版本")) {
+                    cim_config_set_update_skip(us->latest);
+                    s->update_open = false;
+                }
+                if (cui_button(ui, "稍后")) s->update_open = false;
+            }
         }
     }
 
@@ -601,23 +675,21 @@ static void parse_arguments(app_state *s, char *path, size_t cap) {
 static void app_wake(void *user) { cui_app_wake((cui_app *)user); }
 
 #ifdef _WIN32
-/* --version：查询命令，不是启动应用——必须在 cim_config_load / 建窗口之前处理。
- * GUI 子系统没有自己的控制台：先 AttachConsole 到父进程（cmd/PowerShell）写
- * stdout；没有父控制台（双击运行）就退化成 MessageBox。 */
-static bool want_version(void) {
+/* 命令行开关扫描（--version / --selftest 这类"查询即退出"的命令用）。 */
+static bool has_flag(const wchar_t *flag) {
     int argc = 0;
     wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv) return false;
-    bool want = false;
+    bool found = false;
     for (int i = 1; i < argc; i++)
-        if (!wcscmp(argv[i], L"--version")) { want = true; break; }
+        if (!wcscmp(argv[i], flag)) { found = true; break; }
     LocalFree(argv);
-    return want;
+    return found;
 }
 
-static int print_version(void) {
-    char line[64];
-    snprintf(line, sizeof line, "CIMTools v%s\n", CIM_VER_STR);
+/* GUI 子系统没有自己的控制台：先 AttachConsole 到父进程（cmd/PowerShell）写
+ * stdout；没有父控制台（双击运行）就退化成 MessageBox。 */
+static void console_out(const char *line) {
     if (AttachConsole(ATTACH_PARENT_PROCESS)) {
         HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
         DWORD n = 0;
@@ -625,17 +697,27 @@ static int print_version(void) {
             WriteFile(out, line, (DWORD)strlen(line), &n, NULL);
         FreeConsole();
     } else {
-        wchar_t w[64];
-        MultiByteToWideChar(CP_UTF8, 0, line, -1, w, 64);
+        wchar_t w[512];
+        MultiByteToWideChar(CP_UTF8, 0, line, -1, w, 512);
         MessageBoxW(NULL, w, L"CIMTools", MB_OK | MB_ICONINFORMATION);
     }
-    return 0;
 }
 #endif
 
 int main(void) {
 #ifdef _WIN32
-    if (want_version()) return print_version();
+    /* 查询命令：必须在 cim_config_load / 建窗口之前处理，不启动应用。 */
+    if (has_flag(L"--version")) {
+        console_out("CIMTools v" CIM_VER_STR "\n");
+        return 0;
+    }
+    if (has_flag(L"--selftest")) {
+        int fails = updater_selftest();
+        char line[128];
+        snprintf(line, sizeof line, "updater selftest: %d fails\n", fails);
+        console_out(line);
+        return fails ? 1 : 0;
+    }
 #endif
     app_state s;
     memset(&s, 0, sizeof s);
@@ -726,6 +808,10 @@ int main(void) {
      * 虚拟环境并读取已安装库；工作线程完成时通过 waker 叫醒界面刷新抽屉。 */
     python_env_init(cim_config_python_dll());
     python_env_set_waker(app_wake, s.app);
+
+    /* 更新检查：自己的 httpx 客户端，完成时同样经 waker 敲醒主循环。
+     * 自动检查的调度（启动 5 秒后、每天至多一次）在 updater_tick 里。 */
+    updater_init(app_wake, s.app);
 
     /* 页面：内部编译高亮规则，并自带一个空标签页，等用户点开或拖入文件 */
     s.logview = logview_page_create(s.light);
@@ -877,6 +963,7 @@ int main(void) {
     /* 所有 Lua 虚拟机（终端/串口/插件）都已销毁，再回收内嵌 Python 与工作线程。 */
     lex_python_shutdown();
     python_env_shutdown();
+    updater_shutdown();
     /* 先停配置目录监听（等待监听线程退出，期间它可能还会往主窗口 PostMessageW 叫醒），
      * 再销毁窗口与渲染后端：顺序反了会把消息投给已销毁的 HWND。 */
     cim_config_shutdown();

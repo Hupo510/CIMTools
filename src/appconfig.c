@@ -168,7 +168,8 @@ static const char *const k_accent_names[] = {
 #define CFG_DIRTY_RENDERER 0x040u
 #define CFG_DIRTY_PYTHON   0x080u
 #define CFG_DIRTY_UARTLOG  0x100u   /* config.json 的 uart.log_dir */
-#define CFG_DIRTY_ALL      0x01FFu
+#define CFG_DIRTY_UPDATE   0x200u   /* config.json 的 update.auto_check / skip_version */
+#define CFG_DIRTY_ALL      0x03FFu
 
 /* state.json 是整份覆盖写的，所以这几位**只表示"有东西变了、该写一次"**，
  * 具体哪一位并没有分别（不会按位补丁）。留着分开写是为了改代码时一眼看出
@@ -180,7 +181,8 @@ static const char *const k_accent_names[] = {
 #define CFG_SDIRTY_MULTI    0x10u   /* send.multi：指令表 + 周期 */
 #define CFG_SDIRTY_LUASCRIPT 0x20u
 #define CFG_SDIRTY_RP       0x40u   /* uart.regex_plot：正则绘图历史 */
-#define CFG_SDIRTY_ALL      0x7Fu
+#define CFG_SDIRTY_UPDATE   0x80u   /* update.last_check：上次成功检查更新的时间 */
+#define CFG_SDIRTY_ALL      0xFFu
 
 /* 老版本写进 config.json 的状态字段。迁移时从这里搬到 state.json，之后只要
  * config.json 被写一次就把它们删掉（见 cfg_patch_shared 末尾的 prune）。 */
@@ -207,6 +209,9 @@ typedef struct {
     int accent;                 /* cui_accent，默认 CUI_ACCENT_BLUE */
     int renderer;               /* 0=OpenGL，1=Direct3D 12 */
     char python_dll[CIM_CONFIG_PYTHON_DLL_CAP];  /* Python DLL 路径（UTF-8） */
+    bool update_auto_check;     /* 启动后自动检查更新（默认 true） */
+    char update_skip[32];       /* 被跳过的版本号，空串 = 没跳过 */
+    long long update_last_check; /* 上次成功检查的 Unix 秒（state.json） */
 
     wchar_t dir_w[512];
     wchar_t path_w[640];        /* config.json（共享） */
@@ -803,6 +808,19 @@ static void cfg_apply_shared(const json_t *root) {
             if (v) snprintf(g.python_dll, sizeof g.python_dll, "%s", v);
         }
     }
+    g.update_auto_check = true;
+    g.update_skip[0] = 0;
+    json_t *upd = json_object_get(root, "update");
+    if (json_is_object(upd)) {
+        json_t *ac = json_object_get(upd, "auto_check");
+        if (json_is_boolean(ac)) g.update_auto_check = json_is_true(ac);
+        json_t *sk = json_object_get(upd, "skip_version");
+        if (json_is_string(sk)) {
+            const char *v = json_string_value(sk);
+            if (v && json_string_length(sk) < sizeof g.update_skip)
+                snprintf(g.update_skip, sizeof g.update_skip, "%s", v);
+        }
+    }
     cfg_apply_rules(root);
     cfg_apply_history(root);
     cfg_apply_uart_shared(root);
@@ -816,6 +834,16 @@ static void cfg_apply_state(const json_t *root) {
     cfg_apply_uart_state(root);
     cfg_apply_send_multi(root);
     cfg_apply_send_state(root);
+    /* 更新检查时间：本机状态，启动读一次（自动检查的 24h 节流用）。 */
+    g.update_last_check = 0;
+    json_t *upd = json_object_get(root, "update");
+    if (json_is_object(upd)) {
+        json_t *lc = json_object_get(upd, "last_check");
+        if (json_is_integer(lc)) {
+            json_int_t v = json_integer_value(lc);
+            if (v > 0) g.update_last_check = (long long)v;
+        }
+    }
 }
 
 /* root 的 send 子树里有没有那张指令表。多条的指令表原先存在 config.json
@@ -1465,6 +1493,9 @@ static void cfg_patch_state(json_t *root) {
     cfg_patch_send_multi(root);
     cfg_patch_send_single(root);
     cfg_patch_regex_plot(root);
+    json_t *upd = json_object();
+    json_object_set_new(upd, "last_check", json_integer((json_int_t)g.update_last_check));
+    json_object_set_new(root, "update", upd);
 }
 
 /* 收藏卡：整表覆盖（顺序即语义，没有"并集"可言）。写在 uart 下面：
@@ -1534,6 +1565,18 @@ static void cfg_patch_shared(json_t *root, unsigned dirty) {
             json_object_set_new(uart, "log_dir", json_string(g.uart_log_dir));
         else
             json_object_del(uart, "log_dir");
+    }
+    if (dirty & CFG_DIRTY_UPDATE) {
+        json_t *upd = json_object_get(root, "update");
+        if (!json_is_object(upd)) {
+            upd = json_object();
+            json_object_set_new(root, "update", upd);
+        }
+        json_object_set_new(upd, "auto_check", json_boolean(g.update_auto_check));
+        if (g.update_skip[0])
+            json_object_set_new(upd, "skip_version", json_string(g.update_skip));
+        else
+            json_object_del(upd, "skip_version");
     }
 
     /* 老字段清理（见函数头）。state.json 里已有这些值时它们是多余的；
@@ -2051,6 +2094,49 @@ bool cim_config_set_python_dll(const char *dll) {
     g.dirty |= CFG_DIRTY_PYTHON;
     cfg_commit_shared();
     return true;
+}
+
+/* ---- 更新检查 ---- */
+
+bool cim_config_update_auto_check(void) {
+    cim_config_load();
+    return g.update_auto_check;
+}
+
+void cim_config_set_update_auto_check(bool on) {
+    cim_config_load();
+    if (g.update_auto_check == on) return;
+    g.update_auto_check = on;
+    g.dirty |= CFG_DIRTY_UPDATE;
+    cfg_commit_shared();
+}
+
+const char *cim_config_update_skip(void) {
+    cim_config_load();
+    return g.update_skip;
+}
+
+void cim_config_set_update_skip(const char *ver) {
+    cim_config_load();
+    const char *v = ver ? ver : "";
+    if (strlen(v) >= sizeof g.update_skip) return;
+    if (strcmp(g.update_skip, v) == 0) return;
+    snprintf(g.update_skip, sizeof g.update_skip, "%s", v);
+    g.dirty |= CFG_DIRTY_UPDATE;
+    cfg_commit_shared();
+}
+
+long long cim_config_update_last_check(void) {
+    cim_config_load();
+    return g.update_last_check;
+}
+
+void cim_config_set_update_last_check(long long unix_sec) {
+    cim_config_load();
+    if (unix_sec < 0 || g.update_last_check == unix_sec) return;
+    g.update_last_check = unix_sec;
+    g.sdirty |= CFG_SDIRTY_UPDATE;
+    cfg_commit_state();
 }
 
 /* ---- 词法规则 ---- */
