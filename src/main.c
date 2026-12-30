@@ -101,6 +101,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -192,6 +193,7 @@ typedef struct {
     bool serial_settings_open;          /* 串口参数设置抽屉的开合意图 */
     bool about_open;                    /* 「关于」对话框的开合意图（设置菜单 → 关于…） */
     bool update_open;                   /* 「发现新版本」对话框的开合意图 */
+    bool update_background;             /* 后台更新：下载中关闭对话框，用浮动圆环显示进度 */
     int up_toast;                       /* 发现新版本的 toast 句柄（点「查看」开更新对话框） */
     int up_prev_state;                  /* 上一帧的 updater 状态，只在翻转时弹提示 */
     bool py_venv_was_ready;             /* venv 就绪状态翻转：补一次 sys.path 刷新 */
@@ -206,6 +208,34 @@ typedef struct {
     bool d3d_available;                 /* 最近一次探测结果 */
     bool topmost;                       /* 窗口置顶意图（标题栏图钉按钮） */
 } app_state;
+
+#ifdef CIM_HARNESS
+static app_state *s_harness_state;   /* 测试钩子用：updlg 直接开更新对话框 */
+void cim_test_open_update_dialog(void) { if (s_harness_state) s_harness_state->update_open = true; }
+void cim_test_updater_state(void) {
+    const updater_info *u = updater_snapshot();
+    fprintf(stderr, "cim: updater state=%d open=%d dl=%lld/%lld err=%s\n",
+            u->state, s_harness_state ? s_harness_state->update_open : -1,
+            u->dl_now, u->dl_total, u->err);
+}
+void cim_test_apply_update(void) {
+    /* 验收钩子：READY 时走真实安装路径并退出；非 READY 无操作（脚本可多次重试） */
+    const updater_info *u = updater_snapshot();
+    fprintf(stderr, "cim: upinst state=%d\n", u->state);
+    if (u->state == UP_READY && s_harness_state) {
+        bool ok = updater_apply();
+        fprintf(stderr, "cim: apply=%d err=%s\n", ok ? 1 : 0, u->err);
+        if (ok) cui_app_quit(s_harness_state->app);
+    }
+}
+void cim_test_bg_download(void) {
+    if (updater_snapshot()->state == UP_AVAILABLE && s_harness_state) {
+        updater_download();
+        s_harness_state->update_background = true;
+        s_harness_state->update_open = false;
+    }
+}
+#endif
 
 /* ============================================================================
  *  三、页面路由
@@ -379,6 +409,25 @@ static void draw_settings_menu(app_state *s, cui_ctx *ui) {
 }
 
 /* 标题栏搜索浮层 id */
+/* 后台更新浮动圆环：右下角绝对定位覆盖层，画底圆+轨道+进度弧+百分比。
+ * 点击重新打开更新对话框（可转前台/安装）。仅下载中绘制。 */
+typedef struct { float frac; int pct; } up_ring_data;
+static void up_ring_paint(cui_ctx *ui, cui_rect r, void *user) {
+    const up_ring_data *d = user;
+    cui_vec2 c = { r.x + r.w / 2, r.y + r.h / 2 };
+    float rad = r.w / 2;
+    cui_draw_circle(ui, c, rad, cui_color_of(ui, CUI_COLOR_SURFACE));
+    cui_draw_arc(ui, c, rad - 3, 0, 2 * 3.14159265f, 4, cui_color_of(ui, CUI_COLOR_BORDER));
+    if (d->frac > 0)
+        cui_draw_arc(ui, c, rad - 3, -3.14159265f / 2,
+                     -3.14159265f / 2 + d->frac * 2 * 3.14159265f, 4,
+                     cui_color_of(ui, CUI_COLOR_ACCENT));
+    char t[16];
+    snprintf(t, sizeof t, "%d%%", d->pct);
+    cui_draw_text(ui, CUI_FONT_DISPLAY, 14, (cui_vec2){ c.x - 16, c.y - 8 },
+                  cui_color_of(ui, CUI_COLOR_FOREGROUND), t, -1);
+}
+
 /* 当前页的文档标签条（嵌入标题栏，页面本体不再画它） */
 static void draw_page_tabs(app_state *s, cui_ctx *ui, int page) {
     switch (page) {
@@ -507,6 +556,7 @@ static void draw(app_state *s, cui_ctx *ui) {
             } else if (us->state == UP_READY) {
                 /* 下载校验完成：把更新对话框带到前台，等用户按「立即更新」 */
                 s->update_open = true;
+                s->update_background = false;
             }
             s->up_prev_state = us->state;
         }
@@ -642,6 +692,11 @@ static void draw(app_state *s, cui_ctx *ui) {
                 if (us->state == UP_AVAILABLE && us->exe_url[0]) {
                     if (cui_button(ui, "立即更新", .variant = CUI_BUTTON_PRIMARY))
                         updater_download();
+                    if (cui_button(ui, "后台更新")) {
+                        updater_download();
+                        s->update_background = true;
+                        s->update_open = false;
+                    }
                 } else if (us->state == UP_DOWNLOADING) {
                     cui_button(ui, "正在下载…", .loading = true, .disabled = true);
                 } else if (us->state == UP_READY) {
@@ -662,6 +717,27 @@ static void draw(app_state *s, cui_ctx *ui) {
                 }
                 if (cui_button(ui, "稍后")) s->update_open = false;
             }
+        }
+        /* 下载中点右上角叉（或 Esc/点外）关闭对话框 → 自动转后台更新，
+         * 浮动圆环继续显示进度；下载本身不受影响。 */
+        if (us->state == UP_DOWNLOADING && !s->update_open)
+            s->update_background = true;
+    }
+
+    /* ---- ③·再补 后台更新浮动圆环（下载中且选择了后台）----
+     * 右下角绝对定位；点击重新打开更新对话框。 */
+    {
+        const updater_info *us = updater_snapshot();
+        if (s->update_background && us->state == UP_DOWNLOADING) {
+            cui_vec2 vs = cui_viewport_size(ui);
+            float sz = 56;
+            cui_rect rr = { vs.x - sz - 16, vs.y - sz - 16, sz, sz };
+            up_ring_data rd;
+            rd.frac = us->dl_total > 0 ? (float)((double)us->dl_now / (double)us->dl_total) : 0;
+            rd.pct = (int)(rd.frac * 100 + 0.5f);
+            cui_canvas_result cr = cui_overlay_canvas(ui, "up.ring", rr, up_ring_paint, &rd, sizeof rd);
+            cui_tooltip(ui, "后台下载更新中，点击查看");
+            if (cr.clicked) { s->update_open = true; s->update_background = false; }
         }
     }
 
@@ -828,6 +904,9 @@ int main(void) {
 #endif
     app_state s;
     memset(&s, 0, sizeof s);
+#ifdef CIM_HARNESS
+    s_harness_state = &s;
+#endif
     s.page = PAGE_UARTVIEW;
     s.nav_mode = CUI_SIDENAV_COMPACT;
 

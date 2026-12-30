@@ -82,6 +82,12 @@
 #include "win_devnotify.h"
 #include "win_listports.h"
 
+/* main.c 提供的测试钩子（仅 harness 构建存在） */
+void cim_test_open_update_dialog(void);
+void cim_test_updater_state(void);
+void cim_test_apply_update(void);
+void cim_test_bg_download(void);
+
 /* ---------------------------------------------------------------- 工具函数 */
 
 static float cim_num(const char *s, const char **end) {
@@ -397,6 +403,14 @@ static void cim_run(cui_ctx *ui, int f, int post) {
             } else if (!strcmp(body, "dclick") && cim_xy(arg, &x, &y)) {
                 cim_push(f, CIM_EV_MOVE, x, y);
                 cim_pc = (cim_pending_click){ .active = true, .x = x, .y = y, .kind = 1 };
+            } else if (!strcmp(body, "updlg")) {
+                cim_test_open_update_dialog();
+            } else if (!strcmp(body, "upstate")) {
+                cim_test_updater_state();
+            } else if (!strcmp(body, "upinst")) {
+                cim_test_apply_update();
+            } else if (!strcmp(body, "upbg")) {
+                cim_test_bg_download();
             } else if (!strcmp(body, "text")) {
                 cui_input_text(ui, arg);
             } else if (!strcmp(body, "scroll")) {
