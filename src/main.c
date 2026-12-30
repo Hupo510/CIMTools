@@ -621,6 +621,20 @@ static void draw(app_state *s, cui_ctx *ui) {
             cui_scroll(ui, .id = "up.notes", .height = CUI_PX(300)) {
                 cui_text(ui, us->notes[0] ? us->notes : "（该版本没有填写更新说明）");
             }
+            if (us->state == UP_DOWNLOADING) {
+                /* 进度来自 uv 线程的原子写；total 为 0（无 Content-Length）时
+                 * 退化为不确定态滚动条。 */
+                char lbl[96];
+                if (us->dl_total > 0)
+                    snprintf(lbl, sizeof lbl, "正在下载新版本（%.1f / %.1f MB）",
+                             (double)us->dl_now / 1048576.0, (double)us->dl_total / 1048576.0);
+                else
+                    snprintf(lbl, sizeof lbl, "正在下载新版本…");
+                float frac = us->dl_total > 0
+                    ? (float)((double)us->dl_now / (double)us->dl_total) : 0.0f;
+                cui_progress(ui, frac, .indeterminate = us->dl_total <= 0,
+                           .label = lbl, .show_value = us->dl_total > 0);
+            }
             if (us->state == UP_ERROR && us->err[0])
                 cui_text(ui, us->err, .color = CUI_COLOR_DANGER);
             cui_muted(ui, "自动更新会重启本程序；其它已打开的实例需自行重启后生效。");

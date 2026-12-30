@@ -91,11 +91,13 @@ static size_t on_header(char *ptr, size_t size, size_t nmemb, void *userp) {
 }
 
 /* 取消：前台把 cancelled 置起来，这里每个传输步都会被问一次，问到就中止。
- * 返回非 0 → curl 报 CURLE_ABORTED_BY_CALLBACK。 */
+ * 返回非 0 → curl 报 CURLE_ABORTED_BY_CALLBACK。
+ * 顺带把下载进度报给可选回调（uv 线程，调用方自行保证线程安全）。 */
 static int on_xferinfo(void *userp, curl_off_t dltotal, curl_off_t dlnow,
                        curl_off_t ultotal, curl_off_t ulnow) {
     httpx_req *r = (httpx_req *)userp;
-    (void)dltotal; (void)dlnow; (void)ultotal; (void)ulnow;
+    (void)ultotal; (void)ulnow;
+    if (r->progress) r->progress(r->progress_user, (long long)dltotal, (long long)dlnow);
     return r->cancelled ? 1 : 0;
 }
 
@@ -348,6 +350,8 @@ httpx_req *httpx_request(httpx_client *c, const httpx_opts *o,
     r->verify             = o->verify != 0;
     r->max_body           = o->max_body        > 0 ? o->max_body        : HTTPX_MAX_BODY_DEF;
     r->max_head           = o->max_head        > 0 ? o->max_head        : HTTPX_MAX_HEAD_DEF;
+    r->progress           = o->progress;
+    r->progress_user      = o->progress_user;
 
     if (!r->url || !r->method || !r->ua || (o->body && !r->body) ||
         (o->headers && o->nheaders > 0 && !r->headers)) {

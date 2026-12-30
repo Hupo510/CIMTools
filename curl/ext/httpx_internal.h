@@ -164,6 +164,8 @@ struct httpx_req {
     int     verify;
     size_t  max_body;
     size_t  max_head;
+    httpx_progress_fn progress;   /* 可选，uv 线程调用 */
+    void             *progress_user;
 
     /* 只有后台线程读写 */
     CURL              *easy;

@@ -100,6 +100,11 @@ typedef struct httpx_result {
  * 请求参数。字段全部为 0 就是"GET url，30 秒超时，跟随 5 次跳转，校验证书"。
  * 字符串/数组都在 httpx_request() 里**拷贝一份**，调用返回后即可释放。
  * --------------------------------------------------------------------------*/
+/* 可选的下载进度回调。**在 uv 线程调用**：只许做原子写/投消息这类轻量动作，
+ * 不许碰 UI、不许阻塞。dltotal 可能为 0（服务器没给 Content-Length）。
+ * NULL = 不报告进度（默认，既有调用方零影响）。 */
+typedef void (*httpx_progress_fn)(void *user, long long dltotal, long long dlnow);
+
 typedef struct httpx_opts {
     const char  *url;        /* 必填。http:// 或 https:// */
 
@@ -131,6 +136,9 @@ typedef struct httpx_opts {
     size_t       max_head;
 
     const char  *user_agent;           /* NULL = "CIMTools/1.0" */
+
+    httpx_progress_fn progress;        /* 可选进度回调，见上 */
+    void             *progress_user;
 } httpx_opts;
 
 /* 把 opts 填成默认值（全部字段 0 其实也等价，但 follow / verify 的 0 有歧义，

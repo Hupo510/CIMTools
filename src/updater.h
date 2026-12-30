@@ -43,6 +43,10 @@ typedef struct {
     long long exe_size;       /* 资产字节数，0 = 未知 */
     char err[256];            /* 失败原因（成功时为空串） */
     char new_exe[1024];       /* UP_READY 时：已校验的新 exe 完整路径（UTF-8） */
+    /* 下载进度：uv 线程经 InterlockedExchange64 写入，UI 逐帧读（显示用途，
+     * 两个值短暂不一致无碍）。dl_total 为 0 表示服务器没给 Content-Length。 */
+    long long dl_total;
+    long long dl_now;
 } updater_info;
 
 /* 建 httpx 客户端。wake 与其余模块相同：后台完成时敲醒主循环。 */

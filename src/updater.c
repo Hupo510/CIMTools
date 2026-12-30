@@ -222,7 +222,10 @@ void updater_shutdown(void) {
 }
 
 void updater_check(bool manual) {
-    if (!g_up.http || g_up.info.state == UP_CHECKING) return;
+    /* 下载/待安装期间不重查：updater_check 会 memset 快照，与 uv 线程的
+     * 进度写、以及 READY 的安装路径冲突。 */
+    if (!g_up.http || g_up.info.state == UP_CHECKING
+        || g_up.info.state == UP_DOWNLOADING || g_up.info.state == UP_READY) return;
     if (!manual) {
         if (!cim_config_update_auto_check()) return;
         long long last = cim_config_update_last_check();
@@ -258,6 +261,13 @@ const updater_info *updater_snapshot(void) {
 }
 
 /* ---- 下载与校验 ----------------------------------------------------------- */
+
+/* 进度回调（uv 线程）：只做原子写，UI 线程读快照画进度条。 */
+static void up_progress(void *user, long long dltotal, long long dlnow) {
+    (void)user;
+    InterlockedExchange64((volatile LONG64 *)&g_up.info.dl_total, dltotal);
+    InterlockedExchange64((volatile LONG64 *)&g_up.info.dl_now, dlnow);
+}
 
 /* 下载完成（主线程）：先校验再落盘——哈希不符绝不写文件。 */
 static void up_dl_done(void *user, httpx_req *req, const httpx_result *res) {
@@ -303,12 +313,14 @@ void updater_download(void) {
     if (!g_up.http || i->state != UP_AVAILABLE || !i->exe_url[0]) return;
     i->state = UP_DOWNLOADING;
     i->err[0] = 0;
+    i->dl_total = i->dl_now = 0;
     httpx_opts o;
     httpx_opts_default(&o);
     o.url = i->exe_url;
     o.timeout_ms = 120000;          /* 几 MB 的 exe，慢网给足两分钟 */
     o.max_body = 64u << 20;         /* 默认 8 MiB 不够：exe 可能更大 */
     o.user_agent = "CIMTools/" CIM_VER_STR;
+    o.progress = up_progress;
     if (!httpx_request(g_up.http, &o, up_dl_done, NULL))
         up_fail("下载请求提交失败");
 }
