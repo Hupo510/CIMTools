@@ -30,11 +30,17 @@
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
+#include <wchar.h>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #endif
+
+/* SHA256 用 mbedtls（与 lua_crypto.c 同一套）：4.x 里这些入口在 private 头，
+ * 需要 MBEDTLS_ALLOW_PRIVATE_ACCESS（只影响头声明，不改库）。 */
+#define MBEDTLS_ALLOW_PRIVATE_ACCESS
+#include "mbedtls/private/sha256.h"
 
 #define UP_API_URL "https://api.github.com/repos/Hupo510/CIMTools/releases/latest"
 #define UP_EXE_ASSET "CIMTools.exe"   /* 发布脚本上传的裸 exe 资产名（release.ps1） */
@@ -47,6 +53,63 @@ static struct {
     unsigned long long start;   /* init 时的 GetTickCount64 */
     bool auto_done;             /* 本次进程生命周期已触发过自动检查 */
 } g_up;
+
+/* ---- 小工具 --------------------------------------------------------------- */
+
+static void up_fail(const char *fmt, ...);
+
+/* 本 exe 完整路径（宽字符）。失败返回 false。 */
+static bool up_self_path(wchar_t *out, size_t cap) {
+    DWORD n = GetModuleFileNameW(NULL, out, (DWORD)cap);
+    return n > 0 && n < cap;
+}
+
+static void up_sha256_hex(const void *data, size_t n, char out[65]) {
+    unsigned char d[32];
+    mbedtls_sha256_context ctx;
+    mbedtls_sha256_init(&ctx);
+    mbedtls_sha256_starts(&ctx, 0);
+    mbedtls_sha256_update(&ctx, (const unsigned char *)data, n);
+    mbedtls_sha256_finish(&ctx, d);
+    mbedtls_sha256_free(&ctx);
+    for (int i = 0; i < 32; i++) snprintf(out + i * 2, 3, "%02x", d[i]);
+    out[64] = 0;
+}
+
+/* <配置目录>\update\ 建好（递归一层就够：配置目录本身已存在）。 */
+static bool up_update_dir(wchar_t *out, size_t cap) {
+    const wchar_t *cfg = cim_config_dir_w();
+    if (!cfg || !cfg[0]) return false;
+    _snwprintf(out, cap, L"%s\\update", cfg);
+    out[cap - 1] = 0;
+    CreateDirectoryW(out, NULL);   /* 已存在不算错 */
+    return GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES;
+}
+
+/* 启动清理：删上次更新留下的 .bak（别的实例还在跑就删不掉，忽略），
+ * 以及 update\ 里没下完的 .part。都在界面启动早期调，失败不影响启动。 */
+static void up_cleanup(void) {
+    wchar_t self[1024], bak[1100];
+    if (up_self_path(self, 1024)) {
+        _snwprintf(bak, 1100, L"%s.bak", self);
+        bak[1099] = 0;
+        DeleteFileW(bak);
+    }
+    wchar_t dir[1024], pat[1100];
+    if (!up_update_dir(dir, 1024)) return;
+    _snwprintf(pat, 1100, L"%s\\*.part", dir);
+    pat[1099] = 0;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        wchar_t full[2200];
+        _snwprintf(full, 2200, L"%s\\%s", dir, fd.cFileName);
+        full[2199] = 0;
+        DeleteFileW(full);
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+}
 
 /* ---- 版本解析与比较 ------------------------------------------------------ */
 
@@ -148,6 +211,7 @@ void updater_init(void (*wake)(void *user), void *user) {
     httpx_host host = { .user = user, .wake = wake };
     g_up.http = httpx_client_new(&host);
     g_up.start = GetTickCount64();
+    up_cleanup();
 }
 
 void updater_shutdown(void) {
@@ -193,6 +257,104 @@ const updater_info *updater_snapshot(void) {
     return &g_up.info;
 }
 
+/* ---- 下载与校验 ----------------------------------------------------------- */
+
+/* 下载完成（主线程）：先校验再落盘——哈希不符绝不写文件。 */
+static void up_dl_done(void *user, httpx_req *req, const httpx_result *res) {
+    (void)user; (void)req;
+    updater_info *i = &g_up.info;
+    if (res->status != HTTPX_OK) { up_fail("下载失败：%s", res->err[0] ? res->err : "未知错误"); return; }
+    if (res->http_status != 200) { up_fail("下载返回 HTTP %ld", res->http_status); return; }
+    if (!i->sha256[0]) { up_fail("该 Release 缺少 SHA256 校验信息，拒绝安装"); return; }
+    if (i->exe_size > 0 && (long long)res->body_len != i->exe_size) {
+        up_fail("下载大小不符（期望 %lld 字节，实收 %zu）", i->exe_size, res->body_len);
+        return;
+    }
+    char hex[65];
+    up_sha256_hex(res->body, res->body_len, hex);
+    if (_stricmp(hex, i->sha256)) { up_fail("SHA256 校验失败，文件已丢弃"); return; }
+
+    wchar_t dir[1024], part[1400], final[1400];
+    if (!up_update_dir(dir, 1024)) { up_fail("无法创建更新目录"); return; }
+    wchar_t ver_w[64];
+    MultiByteToWideChar(CP_UTF8, 0, i->latest, -1, ver_w, 64);
+    _snwprintf(final, 1400, L"%s\\CIMTools-%s.exe", dir, ver_w);
+    final[1399] = 0;
+    _snwprintf(part, 1400, L"%s.part", final);
+    part[1399] = 0;
+
+    HANDLE f = CreateFileW(part, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) { up_fail("无法写入更新文件"); return; }
+    DWORD written = 0;
+    BOOL ok = WriteFile(f, res->body, (DWORD)res->body_len, &written, NULL);
+    CloseHandle(f);
+    if (!ok || written != res->body_len) { DeleteFileW(part); up_fail("更新文件写入不完整"); return; }
+    if (!MoveFileExW(part, final, MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileW(part);
+        up_fail("无法就位更新文件");
+        return;
+    }
+    WideCharToMultiByte(CP_UTF8, 0, final, -1, i->new_exe, sizeof i->new_exe, NULL, NULL);
+    i->state = UP_READY;
+}
+
+void updater_download(void) {
+    updater_info *i = &g_up.info;
+    if (!g_up.http || i->state != UP_AVAILABLE || !i->exe_url[0]) return;
+    i->state = UP_DOWNLOADING;
+    i->err[0] = 0;
+    httpx_opts o;
+    httpx_opts_default(&o);
+    o.url = i->exe_url;
+    o.timeout_ms = 120000;          /* 几 MB 的 exe，慢网给足两分钟 */
+    o.max_body = 64u << 20;         /* 默认 8 MiB 不够：exe 可能更大 */
+    o.user_agent = "CIMTools/" CIM_VER_STR;
+    if (!httpx_request(g_up.http, &o, up_dl_done, NULL))
+        up_fail("下载请求提交失败");
+}
+
+/* ---- 安装（自替换的发起侧） ------------------------------------------------ */
+
+bool updater_apply(void) {
+    updater_info *i = &g_up.info;
+    if (i->state != UP_READY || !i->new_exe[0]) return false;
+
+    wchar_t self[1024], new_w[1024];
+    if (!up_self_path(self, 1024)) { up_fail("取不到本程序路径"); return false; }
+    MultiByteToWideChar(CP_UTF8, 0, i->new_exe, -1, new_w, 1024);
+    if (GetFileAttributesW(new_w) == INVALID_FILE_ATTRIBUTES) {
+        up_fail("更新文件不存在，请重新下载");
+        return false;
+    }
+
+    /* 目录可写探测：Program Files 这类位置普通权限写不进，回退手动下载。 */
+    wchar_t probe[1100];
+    _snwprintf(probe, 1100, L"%s.cim_write_test", self);
+    probe[1099] = 0;
+    HANDLE t = CreateFileW(probe, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (t == INVALID_HANDLE_VALUE) {
+        up_fail("程序目录不可写（可能在受保护位置），请手动下载更新");
+        return false;
+    }
+    CloseHandle(t);
+    DeleteFileW(probe);
+
+    /* 新 exe 以 --apply-update 模式启动：等本进程退出 → 旧 exe 改名 .bak →
+     * 新 exe 移入 → 重启。替换逻辑在 main.c 的 apply_update_mode。 */
+    wchar_t cmd[2400];
+    _snwprintf(cmd, 2400, L"\"%s\" --apply-update \"%s\" %lu", new_w, self, GetCurrentProcessId());
+    cmd[2399] = 0;
+    STARTUPINFOW si = { .cb = sizeof si };
+    PROCESS_INFORMATION pi;
+    if (!CreateProcessW(new_w, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        up_fail("启动更新进程失败（错误 %lu）", GetLastError());
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;   /* 调用方随即 cui_app_quit，更新进程等我们退出 */
+}
+
 /* ---- 自测 ----------------------------------------------------------------- */
 
 int updater_selftest(void) {
@@ -217,5 +379,9 @@ int updater_selftest(void) {
     if (ver_parse("-1.0.0", v)) fails++;       /* 负数 */
     if (ver_parse("", v)) fails++;
     if (!ver_parse("v12.34.56", v) || v[0] != 12 || v[1] != 34 || v[2] != 56) fails++;
+    /* SHA256 已知答案（FIPS 180-4 示例）："abc" */
+    char hex[65];
+    up_sha256_hex("abc", 3, hex);
+    if (strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")) fails++;
     return fails;
 }

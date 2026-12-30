@@ -79,10 +79,10 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 
 | 路径 | 职责 |
 |---|---|
-| `src/main.c` | 应用外壳、侧栏导航、页面路由、主题同步、页面生命周期；`--version` / `--selftest` 查询即退出（`has_flag`/`console_out`，GUI 子系统先 `AttachConsole` 到父控制台写 stdout，无父控制台退化 MessageBox）；设置菜单「关于…」对话框（`about_open`：版本号 + 仓库链接 + 自动检查更新开关 + 检查更新按钮）；「发现新版本」对话框（`update_open`：changelog + 打开下载页/跳过此版本/稍后）；updater 状态翻转 toast（`up_toast`/`up_prev_state`） |
+| `src/main.c` | 应用外壳、侧栏导航、页面路由、主题同步、页面生命周期；`--version` / `--selftest` 查询即退出（`has_flag`/`console_out`，GUI 子系统先 `AttachConsole` 到父控制台写 stdout，无父控制台退化 MessageBox）；`--apply-update <旧路径> <旧pid>` 更新器模式（`apply_update_mode`，早于配置加载：等旧进程退出≤30 s → 旧 exe 改名 `.bak` → 新 exe 移入（跨盘退化为复制）→ 重启旧路径，失败回滚）；设置菜单「关于…」对话框（`about_open`：版本号 + 仓库链接 + 自动检查更新开关 + 检查更新按钮）；「发现新版本」对话框（`update_open`：changelog + 立即更新/打开下载页/跳过此版本/稍后）；updater 状态翻转 toast（`up_toast`/`up_prev_state`，`UP_READY` 自动带出对话框） |
 | `src/version.h` | **程序版本号唯一来源**：`CIM_VER_MAJOR/MINOR/PATCH` 三个数字 + 拼接宏 `CIM_VER_STR`（"1.0.0"）。消费方：`assets/app.rc` 的 `VS_VERSION_INFO`、`--version` 与「关于」页、`src/updater.c` 的版本比较、`tools/release.ps1` 的 tag/资产名。发版只改这一个文件 |
 | `src/appconfig.c/.h` | **全部程序配置**的读写与多实例同步，分两份文件：`config.json`（共享设置：主题/强调色、渲染器 OpenGL/D3D12、Python DLL（`python.dll`）、词法规则、查找历史、自定义波特率、串口参数收藏、串口日志目录 `uart.log_dir`、更新检查 `update.auto_check`/`update.skip_version`）实时同步；`state.json`（本机状态：分栏比例、默认波特率、最近串口、单条发送、多条发送、Lua 上次脚本、正则绘图历史 `uart.regex_plot`、上次成功检查更新时间 `update.last_check`）只在启动读一次 |
-| `src/updater.c/.h` | **GitHub Releases 检查更新**（只查不装）：`updater_init/tick/shutdown/check/snapshot`，自己的 `httpx_client`（wake 挂 `cui_app_wake`），GET `api.github.com/repos/Hupo510/CIMTools/releases/latest`（Accept + UA 头、15 s 超时）；jansson 解析 `tag_name`（只认 `v?数字.数字.数字`，`ver_parse`/`ver_cmp` 三段整数比较）、`body`（changelog）、`html_url`、名为 `CIMTools.exe` 的裸 exe 资产（`browser_download_url`/`size`/`digest` 的 `sha256:`）；状态机 `UP_IDLE/CHECKING/AVAILABLE/UPTODATE/ERROR`，`updater_info` 快照供 UI 逐帧读；自动检查在 `updater_tick` 里调度（启动 5 s 后一次、`update.auto_check` 开关、`update.last_check` 24 h 节流），手动不受节流；跳过 `update.skip_version` 只对自动检查生效；成功检查才记 `last_check`；`updater_selftest()` 版本解析/比较自测（`--selftest` 跑，13 项）。**不画 UI**：toast/对话框在 `main.c` 按状态翻转画 |
+| `src/updater.c/.h` | **GitHub Releases 检查更新 + 下载安装**：`updater_init/tick/shutdown/check/download/apply/snapshot`，自己的 `httpx_client`（wake 挂 `cui_app_wake`），GET `api.github.com/repos/Hupo510/CIMTools/releases/latest`（Accept + UA 头、15 s 超时）；jansson 解析 `tag_name`（只认 `v?数字.数字.数字`，`ver_parse`/`ver_cmp` 三段整数比较）、`body`（changelog）、`html_url`、名为 `CIMTools.exe` 的裸 exe 资产（`browser_download_url`/`size`/`digest` 的 `sha256:`）；状态机 `UP_IDLE/CHECKING/AVAILABLE/UPTODATE/ERROR/DOWNLOADING/READY`，`updater_info` 快照供 UI 逐帧读；自动检查在 `updater_tick` 里调度（启动 5 s 后一次、`update.auto_check` 开关、`update.last_check` 24 h 节流），手动不受节流；跳过 `update.skip_version` 只对自动检查生效；成功检查才记 `last_check`。`updater_download`：`max_body` 64 MiB、120 s 超时，**先 SHA256 校验（mbedtls，`up_sha256_hex`）再写盘**，期望值缺失/大小不符/哈希不符一律拒绝；落到 `<配置目录>\update\CIMTools-<版本>.exe`（`.part` 写完改名）。`updater_apply`：探测本 exe 目录可写（临时文件试写）→ `CreateProcessW` 新 exe 的 `--apply-update` 模式 → 返回 true 由调用方 `cui_app_quit`；不可写回退手动下载。`updater_init` 顺带清理：删 exe 旁 `.bak` 与 `update\*.part`。`updater_selftest()` 版本解析/比较 + SHA256 已知答案（`--selftest` 跑，14 项）。**不画 UI**：toast/对话框在 `main.c` 按状态翻转画 |
 | `src/logview.c/.h` | 日志查看器页面、多标签、文件操作、共享规则入口 |
 | `src/annotate.c/.h` | **标注菜单与标注会话**（串口页 / 日志页共用）：每页内嵌一份 `annot_session`；按 `lua_plugin` 注册表里 `type=annotate` 的菜单建多级菜单树（`cui_context_menu` + `cui_menu_submenu`，内置「手写标注」永远排在第一项，其余菜单全部来自插件；插件菜单项图标用 `CUI_ICON_PACKAGE`，只能展开子项的父菜单用 `CUI_ICON_FOLDER`，内置「手写标注」用 `CUI_ICON_PENCIL`），点击后按插件 `@param` 弹参数对话框（str/int/float/bool/enum + 范围校验）或内置多行输入对话框（`cui_dialog` + `cui_textarea_ex`），再经 `cui_logview_view_read_range` 异步读取选中原文 → `lua_plugin_call_async` 调用插件函数 → 按三种返回（nil 失败 / 字符串整段 / 字符串+区间数组）建卡片并归还请求槽位；等待期间显示取消对话框，失败弹「标注失败」 |
 | `src/lua_plugin.c/.h` | **Lua 插件注册表与异步运行宿主**（独立于串口脚本 VM）：启动时后台线程递归扫描 `%LOCALAPPDATA%\CIMTools\script\plugins\` 下所有 `.lua`（≤8 层、≤128 个、只读文件前 32 KiB），解析首行 `-- ==LuaPlugin==` 头部（`@name/@version/@author/@description/@namespace/@type`、`@menu[:类型] "菜单/路径":"函数名"`、`@param[:名] 类型[:约束] [default=值] 说明`），扫描完成经 waker 唤醒界面；调用时懒加载插件脚本（模块返回表或全局函数，按 `.` 查表，≤32 个模块缓存），在 `sys.task` 协程里 `pcall` 执行并推进 `lua_ext_pump`，宿主屏蔽插件输出、指令守卫 2000 条/次、`host.wake` 唤醒帧循环；`lua_plugin_tick` 每帧推进，结果经 `lua_plugin_call_poll` 交回（nil / 字符串 / 字符串+最多 256 个 `[offset,len]` 区间）。格式说明见 `lua/Plugin.md` |
@@ -2577,9 +2577,33 @@ timeout 60 env CIM_WINDOW=900x640 CIM_SCRIPT="40:click:484,482" \
   （`update_open`，宽 560）：当前→新版本号、`cui_scroll`（id `up.notes`，高 300）
   里 Release 正文原文、footer「打开下载页 / 跳过此版本 / 稍后」。
   toast 句柄存 `app_state::up_toast`，`cui_toast_action_clicked` 命中开对话框。
-- `--selftest`：跑 `updater_selftest()`（版本比较 6 例 + 解析拒绝/接受 7 例），
-  打印 `updater selftest: N fails`，退出码 = 失败数。与 `--version` 一样在
-  `main()` 最前面处理（`has_flag`/`console_out` 共用）。
+- `--selftest`：跑 `updater_selftest()`（版本比较 6 例 + 解析拒绝/接受 7 例 +
+  SHA256 已知答案 1 例，共 14 项），打印 `updater selftest: N fails`，退出码 =
+  失败数。与 `--version` 一样在 `main()` 最前面处理（`has_flag`/`console_out` 共用）。
+
+**下载与自动安装（步骤 4 已落地）**
+
+- 下载：`updater_download()` 取快照里的 `exe_url`（裸 exe 资产），`max_body`
+  64 MiB（默认 8 MiB 不够）、120 s 超时；完成回调**先校验后写盘**：
+  digest 缺失 / 大小不符 / SHA256 不符一律 `UP_ERROR` 且不落文件。
+  校验用 mbedtls `mbedtls_sha256_*`（`#define MBEDTLS_ALLOW_PRIVATE_ACCESS` +
+  `mbedtls/private/sha256.h`，与 `lua_crypto.c` 同款）。文件落
+  `<配置目录>\update\CIMTools-<版本>.exe`（先 `.part` 再 `MoveFileExW` 改名）。
+  **不做 SHA256SUMS.txt 兜底**：那个文件记的是 zip 的哈希，裸 exe 的哈希只有
+  API digest 一个来源；GitHub 上传资产时自动算 digest，缺失即拒绝安装。
+- 安装：`updater_apply()` 先在本 exe 旁建临时文件探测目录可写（Program Files
+  这类位置写不进 → toast 回退「打开下载页」）；可写则 `CreateProcessW` 新 exe
+  带 `--apply-update "<旧exe路径>" <旧pid>`，返回 true 后 `main.c` 调
+  `cui_app_quit`。替换在 `apply_update_mode()`（`main()` 最前面，早于配置加载，
+  不读配置不建窗口不碰锁）：等旧进程退出（≤30 s，超时取消不杀进程）→
+  `DeleteFileW` 残留 `.bak` → 旧 exe 改名 `.bak`（**运行中的 exe 不能覆盖但
+  可以改名**，多开其它实例仍跑旧版）→ 新 exe `MoveFileExW` 移入（跨盘失败
+  退化 `CopyFileW`+删源）→ 失败把 `.bak` 改回（回滚）→ `CreateProcessW` 旧路径
+  重启。`.bak` 与 `update\*.part` 由下次正常启动的 `updater_init` 清理。
+- UI：更新对话框 footer 按状态出「立即更新」（AVAILABLE→下载；DOWNLOADING→
+  loading 禁用；READY→安装并退出）；`UP_READY` 翻转自动打开对话框；
+  下载失败（上一态 DOWNLOADING）也弹警告 toast；对话框内红字显示 err、
+  灰字提示"其它已打开的实例需自行重启后生效"。
 
 **避坑经验**
 

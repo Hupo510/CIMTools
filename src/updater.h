@@ -27,7 +27,9 @@ typedef enum {
     UP_CHECKING,      /* 请求在途 */
     UP_AVAILABLE,     /* 发现新版本（latest/notes/exe_url 有效） */
     UP_UPTODATE,      /* 已是最新（或该版本被用户跳过） */
-    UP_ERROR          /* 失败，err 有原因 */
+    UP_ERROR,         /* 失败，err 有原因 */
+    UP_DOWNLOADING,   /* 新版 exe 下载在途 */
+    UP_READY          /* 下载完成且 SHA256 校验通过，new_exe 可安装 */
 } updater_state;
 
 typedef struct {
@@ -40,6 +42,7 @@ typedef struct {
     char sha256[65];          /* 期望 SHA256（小写 hex）；API 没给 digest 时为空 */
     long long exe_size;       /* 资产字节数，0 = 未知 */
     char err[256];            /* 失败原因（成功时为空串） */
+    char new_exe[1024];       /* UP_READY 时：已校验的新 exe 完整路径（UTF-8） */
 } updater_info;
 
 /* 建 httpx 客户端。wake 与其余模块相同：后台完成时敲醒主循环。 */
@@ -50,6 +53,14 @@ void updater_shutdown(void);
 void updater_tick(void);
 /* 触发一次检查。正在查时忽略；manual=false 走自动检查的开关与间隔约束。 */
 void updater_check(bool manual);
+/* 下载 UP_AVAILABLE 快照里的裸 exe 资产到 <配置目录>\update\，SHA256 校验
+ * （期望值来自 Release 资产的 digest；缺失则拒绝下载）。完成转 UP_READY。 */
+void updater_download(void);
+/* 安装 UP_READY 的新版本：探测本 exe 目录可写 → 启动新 exe 的 --apply-update
+ * 模式（等本进程退出后替换并重启）。返回 true 表示更新进程已启动，调用方
+ * 应随即退出应用（cui_app_quit）；false 表示不可自动更新，err 有原因，
+ * 界面回退到「打开下载页」。 */
+bool updater_apply(void);
 /* 当前快照（进程内有效，逐帧读）。 */
 const updater_info *updater_snapshot(void);
 /* 版本解析/比较自测，返回失败条数（0 = 全过）。--selftest 用。 */

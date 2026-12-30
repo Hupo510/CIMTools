@@ -502,8 +502,11 @@ static void draw(app_state *s, cui_ctx *ui) {
                                         .action = "查看", .duration = 8.0f);
             } else if (us->state == UP_UPTODATE && us->manual) {
                 cui_toast(ui, "已是最新版本", .tone = CUI_TONE_SUCCESS);
-            } else if (us->state == UP_ERROR && us->manual) {
+            } else if (us->state == UP_ERROR && (us->manual || s->up_prev_state == UP_DOWNLOADING)) {
                 cui_toast(ui, "检查更新失败", .description = us->err, .tone = CUI_TONE_WARNING);
+            } else if (us->state == UP_READY) {
+                /* 下载校验完成：把更新对话框带到前台，等用户按「立即更新」 */
+                s->update_open = true;
             }
             s->up_prev_state = us->state;
         }
@@ -618,7 +621,22 @@ static void draw(app_state *s, cui_ctx *ui) {
             cui_scroll(ui, .id = "up.notes", .height = CUI_PX(300)) {
                 cui_text(ui, us->notes[0] ? us->notes : "（该版本没有填写更新说明）");
             }
+            if (us->state == UP_ERROR && us->err[0])
+                cui_text(ui, us->err, .color = CUI_COLOR_DANGER);
+            cui_muted(ui, "自动更新会重启本程序；其它已打开的实例需自行重启后生效。");
             cui_dialog_footer(ui) {
+                if (us->state == UP_AVAILABLE && us->exe_url[0]) {
+                    if (cui_button(ui, "立即更新", .variant = CUI_BUTTON_PRIMARY))
+                        updater_download();
+                } else if (us->state == UP_DOWNLOADING) {
+                    cui_button(ui, "正在下载…", .loading = true, .disabled = true);
+                } else if (us->state == UP_READY) {
+                    if (cui_button(ui, "立即更新", .variant = CUI_BUTTON_PRIMARY)) {
+                        if (updater_apply()) cui_app_quit(s->app);
+                        else cui_toast(ui, "无法自动更新", .description = us->err,
+                                       .tone = CUI_TONE_WARNING);
+                    }
+                }
                 if (cui_button(ui, "打开下载页") && us->page_url[0]) {
                     wchar_t w[1024];
                     MultiByteToWideChar(CP_UTF8, 0, us->page_url, -1, w, 1024);
@@ -702,6 +720,77 @@ static void console_out(const char *line) {
         MessageBoxW(NULL, w, L"CIMTools", MB_OK | MB_ICONINFORMATION);
     }
 }
+
+/* --apply-update <旧 exe 路径> <旧 pid>：更新器模式，由 updater_apply 启动的
+ * **新 exe** 走这里：等旧进程退出 → 旧 exe 改名 .bak → 新 exe（本进程自身）
+ * 移入旧路径 → 重启旧路径。必须在 cim_config_load / 建窗口之前处理：这个
+ * 实例只是"搬运工"，不读配置、不建窗口、不碰配置锁。
+ * 返回 -1 = 不是更新器模式（正常启动）；否则为进程退出码。
+ *
+ * 为什么改名而不是覆盖：Windows 下运行中的 exe 映像不能删除/覆盖，但**可以
+ * 改名**；多开的其它实例仍锁着旧映像时改名照样成功，它们继续跑旧版直到退出。 */
+static int apply_update_mode(void) {
+    int argc = 0;
+    wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    if (!argv) return -1;
+    int at = -1;
+    for (int i = 1; i < argc; i++)
+        if (!wcscmp(argv[i], L"--apply-update")) { at = i; break; }
+    if (at < 0 || at + 2 >= argc) { LocalFree(argv); return -1; }
+    wchar_t old[1024];
+    wcsncpy(old, argv[at + 1], 1023);
+    old[1023] = 0;
+    DWORD pid = (DWORD)wcstoul(argv[at + 2], NULL, 10);
+    LocalFree(argv);
+
+    wchar_t self[1024];
+    DWORD n = GetModuleFileNameW(NULL, self, 1024);
+    if (!n || n >= 1024) return 1;
+
+    /* 等旧进程正常退出（最多 30 s）。宁可更新失败，不杀用户进程丢数据。 */
+    HANDLE p = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (p) {
+        DWORD w = WaitForSingleObject(p, 30000);
+        CloseHandle(p);
+        if (w == WAIT_TIMEOUT) {
+            MessageBoxW(NULL, L"旧进程 30 秒内未退出，更新已取消（原程序不受影响）。",
+                        L"CIMTools 更新", MB_OK | MB_ICONWARNING);
+            return 1;
+        }
+    }
+
+    wchar_t bak[1100];
+    _snwprintf(bak, 1100, L"%s.bak", old);
+    bak[1099] = 0;
+    DeleteFileW(bak);   /* 上次残留；删不掉（别的实例在跑）时下面改名会失败并报错 */
+    if (!MoveFileExW(old, bak, 0)) {
+        MessageBoxW(NULL, L"无法备份旧版本（可能还有其它实例在运行），更新已取消。",
+                    L"CIMTools 更新", MB_OK | MB_ICONWARNING);
+        return 1;
+    }
+    if (!MoveFileExW(self, old, 0)) {
+        /* 跨盘符：不带 COPY_ALLOWED 的 MoveFileEx 会失败，退化为复制+删源 */
+        if (!CopyFileW(self, old, FALSE)) {
+            MoveFileExW(bak, old, 0);   /* 回滚，保住旧版 */
+            MessageBoxW(NULL, L"无法移入新版本，已回滚到旧版本。",
+                        L"CIMTools 更新", MB_OK | MB_ICONERROR);
+            return 1;
+        }
+        DeleteFileW(self);
+    }
+
+    STARTUPINFOW si = { .cb = sizeof si };
+    PROCESS_INFORMATION pi;
+    if (CreateProcessW(old, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    } else {
+        MessageBoxW(NULL, L"更新完成，但重启失败，请手动打开程序。",
+                    L"CIMTools 更新", MB_OK | MB_ICONWARNING);
+        return 1;
+    }
+    return 0;
+}
 #endif
 
 int main(void) {
@@ -717,6 +806,10 @@ int main(void) {
         snprintf(line, sizeof line, "updater selftest: %d fails\n", fails);
         console_out(line);
         return fails ? 1 : 0;
+    }
+    {
+        int au = apply_update_mode();
+        if (au >= 0) return au;
     }
 #endif
     app_state s;
