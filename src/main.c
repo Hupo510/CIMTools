@@ -96,6 +96,7 @@
 #include "python_settings.h"  /* 设置菜单里的 Python 运行环境抽屉 */
 #include "serial_settings.h"  /* 设置菜单里的串口参数设置抽屉（波特率/日志目录与清理） */
 #include "updater.h"          /* GitHub Releases 检查更新（只查不装，下载见步骤 4） */
+#include "ghaccel.h"          /* GitHub 加速：DoH 优选 IP + TCP 测速 + 伪造 SNI 路由 */
 #include "lua_python.h"       /* Lua↔Python 桥的预热/刷新/回收 */
 
 #include <stdio.h>
@@ -540,6 +541,7 @@ static void draw(app_state *s, cui_ctx *ui) {
 
     /* 更新检查：泵 httpx 完成队列 + 启动延迟自动检查。状态翻转才弹提示，
      * 不每帧重复 toast；自动检查发现新版只提示，不擅自弹对话框。 */
+    ghaccel_tick();
     updater_tick();
     {
         const updater_info *us = updater_snapshot();
@@ -895,10 +897,12 @@ int main(void) {
     }
     if (has_flag(L"--selftest")) {
         int fails = updater_selftest();
+        int gfails = ghaccel_selftest();
         char line[128];
-        snprintf(line, sizeof line, "updater selftest: %d fails\n", fails);
+        snprintf(line, sizeof line, "updater selftest: %d fails\nghaccel selftest: %d fails\n",
+                 fails, gfails);
         console_out(line);
-        return fails ? 1 : 0;
+        return (fails || gfails) ? 1 : 0;
     }
     {
         int au = apply_update_mode();
@@ -1001,6 +1005,7 @@ int main(void) {
     /* 更新检查：自己的 httpx 客户端，完成时同样经 waker 敲醒主循环。
      * 自动检查的调度（启动 5 秒后、每天至多一次）在 updater_tick 里。 */
     updater_init(app_wake, s.app);
+    ghaccel_init(app_wake, s.app);
 
     /* 页面：内部编译高亮规则，并自带一个空标签页，等用户点开或拖入文件 */
     s.logview = logview_page_create(s.light);
@@ -1153,6 +1158,7 @@ int main(void) {
     lex_python_shutdown();
     python_env_shutdown();
     updater_shutdown();
+    ghaccel_shutdown();
     /* 先停配置目录监听（等待监听线程退出，期间它可能还会往主窗口 PostMessageW 叫醒），
      * 再销毁窗口与渲染后端：顺序反了会把消息投给已销毁的 HWND。 */
     cim_config_shutdown();

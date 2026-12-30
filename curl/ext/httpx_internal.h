@@ -168,10 +168,14 @@ struct httpx_req {
     void             *progress_user;
     httpx_sink_fn     sink;       /* 可选，uv 线程调用；给了就不进 body_buf */
     void             *sink_user;
+    char             **resolve;   /* CURLOPT_RESOLVE 条目（已拷贝） */
+    int                nresolve;
+    int                connect_only;
 
     /* 只有后台线程读写 */
     CURL              *easy;
     struct curl_slist *slist;        /* 请求头，easy 销毁之后才 free */
+    struct curl_slist *resolve_slist;
     struct httpx_req  *prev, *next;  /* client->active 链 */
     hbuf               body_buf;
     hbuf               head_buf;
@@ -180,6 +184,7 @@ struct httpx_req {
     int                curl_rc;
     int                overflow;     /* 触到 max_body / max_head 上限 */
     int                finished;     /* 已经 push_done 过，别再碰 */
+    double             connect_ms;   /* check_done 里取，easy 释放后仍可用 */
 
     /* 前台写、后台读：取消标志。用 volatile 够用 —— 后台每个传输步都会看它，
      * 最坏情况晚一步才发现，不影响正确性（真正的移除走作业队列）。 */

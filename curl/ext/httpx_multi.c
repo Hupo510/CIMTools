@@ -184,6 +184,11 @@ static void check_done(httpx_client *c) {
         r = (httpx_req *)priv;
         r->curl_rc = (int)msg->data.result;
         curl_easy_getinfo(msg->easy_handle, CURLINFO_RESPONSE_CODE, &r->http_status);
+        {
+            curl_off_t ct = 0;
+            if (curl_easy_getinfo(msg->easy_handle, CURLINFO_CONNECT_TIME_T, &ct) == CURLE_OK && ct > 0)
+                r->connect_ms = (double)ct / 1000.0;
+        }
 
         /* 摘句柄 + 清 easy + 关 poll（会走 on_socket 的 POLL_REMOVE 分支） */
         httpx_multi_remove(c, r);

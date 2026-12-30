@@ -94,6 +94,9 @@ typedef struct httpx_result {
      * 自己按 "\r\n" 切，注意头名大小写不敏感。 */
     const char *heads;
     size_t      heads_len;
+
+    /* 建连耗时（毫秒，含 TLS 握手；connect_only 测速时有效，未知为 0）。 */
+    double      connect_ms;
 } httpx_result;
 
 /* ----------------------------------------------------------------------------
@@ -147,6 +150,11 @@ typedef struct httpx_opts {
 
     httpx_sink_fn     sink;            /* 可选流式接收，见上；给了就不缓存 body */
     void             *sink_user;
+
+    /* 覆盖 DNS：条目形如 "host:port:ip"（CURLOPT_RESOLVE）。用于优选 IP 直连。 */
+    const char      **resolve;
+    int               nresolve;
+    int               connect_only;    /* 只建连接不传 HTTP（TCP 测速用） */
 } httpx_opts;
 
 /* 把 opts 填成默认值（全部字段 0 其实也等价，但 follow / verify 的 0 有歧义，

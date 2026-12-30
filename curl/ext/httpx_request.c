@@ -173,6 +173,27 @@ int httpx_req_build(httpx_client *c, httpx_req *r) {
         }
     }
 
+    /* DNS 覆盖（host:port:ip）。必须在 easy 建好之后、传输开始之前设。 */
+    if (r->nresolve > 0) {
+        struct curl_slist *rl = NULL;
+        int ok = 1, i;
+        for (i = 0; i < r->nresolve; i++) {
+            struct curl_slist *next = curl_slist_append(rl, r->resolve[i]);
+            if (next) rl = next; else ok = 0;
+        }
+        if (!ok) {
+            if (rl) curl_slist_free_all(rl);
+            snprintf(r->curl_err, sizeof r->curl_err, "DNS 覆盖表内存不足");
+            r->curl_rc = (int)CURLE_OUT_OF_MEMORY;
+            curl_easy_cleanup(e);
+            r->easy = NULL;
+            return 0;
+        }
+        r->resolve_slist = rl;
+        SETOPT(CURLOPT_RESOLVE, rl);
+    }
+    if (r->connect_only) SETOPT(CURLOPT_CONNECT_ONLY, 1L);
+
     /* 超时。NOSIGNAL 必须开：multi + 多线程下 curl 不能碰 SIGALRM。 */
     SETOPT(CURLOPT_NOSIGNAL, 1L);
     SETOPT(CURLOPT_TIMEOUT_MS, r->timeout_ms);
@@ -266,6 +287,7 @@ void httpx_req_fill_result(httpx_req *r, httpx_result *res, int status) {
     res->body_len    = r->body_buf.len;
     res->heads       = r->head_buf.p ? r->head_buf.p : "";
     res->heads_len   = r->head_buf.len;
+    res->connect_ms = r->connect_ms;
 
     if (status == HTTPX_OK) {
         res->err[0] = '\0';
@@ -290,8 +312,11 @@ void httpx_req_free(httpx_req *r) {
     /* 正常路径下 easy 已经在 multi_remove 里清了；这里兜住"还没建就被取消" */
     if (r->easy) { curl_easy_cleanup(r->easy); r->easy = NULL; }
     if (r->slist) { curl_slist_free_all(r->slist); r->slist = NULL; }
+    if (r->resolve_slist) { curl_slist_free_all(r->resolve_slist); r->resolve_slist = NULL; }
     for (i = 0; i < r->nheaders; i++) free(r->headers[i]);
     free(r->headers);
+    for (i = 0; i < r->nresolve; i++) free(r->resolve[i]);
+    free(r->resolve);
     free(r->method);
     free(r->url);
     free(r->ua);
@@ -343,6 +368,14 @@ httpx_req *httpx_request(httpx_client *c, const httpx_opts *o,
             r->nheaders = o->nheaders;
         }
     }
+    if (o->resolve && o->nresolve > 0) {
+        r->resolve = (char **)calloc((size_t)o->nresolve, sizeof(char *));
+        if (r->resolve) {
+            for (i = 0; i < o->nresolve; i++)
+                r->resolve[i] = dupstr(o->resolve[i]);
+            r->nresolve = o->nresolve;
+        }
+    }
 
     r->timeout_ms         = o->timeout_ms      > 0 ? o->timeout_ms      : HTTPX_TIMEOUT_MS;
     r->connect_timeout_ms = o->connect_timeout_ms > 0 ? o->connect_timeout_ms
@@ -356,9 +389,11 @@ httpx_req *httpx_request(httpx_client *c, const httpx_opts *o,
     r->progress_user      = o->progress_user;
     r->sink               = o->sink;
     r->sink_user          = o->sink_user;
+    r->connect_only       = o->connect_only;
 
     if (!r->url || !r->method || !r->ua || (o->body && !r->body) ||
-        (o->headers && o->nheaders > 0 && !r->headers)) {
+        (o->headers && o->nheaders > 0 && !r->headers) ||
+        (o->resolve && o->nresolve > 0 && !r->resolve)) {
         httpx_req_free(r);
         return NULL;
     }

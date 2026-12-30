@@ -135,6 +135,7 @@
     <ClCompile Include="..\src\lua_plugin.c" />
     <ClCompile Include="..\src\appconfig.c" />
     <ClCompile Include="..\src\updater.c" />
+    <ClCompile Include="..\src\ghaccel.c" />
     <ClCompile Include="..\src\char_encoding.c" />
     <ClCompile Include="..\src\lexer_settings.c" />
     <ClCompile Include="..\src\plugin_settings.c" />
@@ -191,6 +192,7 @@
     <ClCompile Include="..\src\toolview\tv_hex.c" />
     <ClCompile Include="..\src\toolview\tv_base64.c" />
     <ClCompile Include="..\src\toolview\tv_aes.c" />
+    <ClCompile Include="..\src\toolview\tv_ghaccel.c" />
     <ClCompile Include="..\src\toolview\tv_home.c" />
     <ClCompile Include="..\src\toolview\tv_page.c" />
     <ClCompile Include="..\src\toolview\tv_ref.c" />

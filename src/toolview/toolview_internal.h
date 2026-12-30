@@ -24,6 +24,7 @@ enum {
     TV_TOOL_HEX,         /* HEX / ASCII 转换 */
     TV_TOOL_BASE64,      /* Base64 编解码 */
     TV_TOOL_AES,         /* AES 加解密 */
+    TV_TOOL_GHACCEL,     /* github加速器 */
     TV_TOOL_COUNT
 };
 
@@ -40,6 +41,7 @@ enum {
 #define TV_RES_HEX   108     /* HEX/ASCII 转换图标 PNG */
 #define TV_RES_BASE64 109    /* Base64 编解码图标 PNG */
 #define TV_RES_AES    110    /* AES 加解密图标 PNG */
+#define TV_RES_GHACCEL 111   /* github加速器图标 PNG（取自 GithubProxy/assets/icon.png） */
 
 typedef struct tv_tool_info {
     const char *name;        /* 工具页签 / 卡片标题 */
@@ -341,5 +343,8 @@ void tv_base64_draw(cui_ctx *ui, tv_page *p);
 
 /* ---- tv_aes.c ----------------------------------------------------------- */
 void tv_aes_draw(cui_ctx *ui, tv_page *p);
+
+/* ---- tv_ghaccel.c ------------------------------------------------------- */
+void tv_ghaccel_draw(cui_ctx *ui, tv_page *p);
 
 #endif /* CIMTOOLS_TOOLVIEW_INTERNAL_H */

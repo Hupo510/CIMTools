@@ -81,6 +81,7 @@
 
 #include "win_devnotify.h"
 #include "win_listports.h"
+#include "ghaccel.h"
 
 /* main.c 提供的测试钩子（仅 harness 构建存在） */
 void cim_test_open_update_dialog(void);
@@ -411,6 +412,18 @@ static void cim_run(cui_ctx *ui, int f, int post) {
                 cim_test_apply_update();
             } else if (!strcmp(body, "upbg")) {
                 cim_test_bg_download();
+            } else if (!strcmp(body, "ghprobe")) {
+                ghaccel_probe(arg);
+            } else if (!strcmp(body, "ghstate")) {
+                const gh_accel_snapshot *sn = ghaccel_snapshot();
+                fprintf(stderr, "cim: ghaccel hosts=%d\n", sn->count);
+                for (int i = 0; i < sn->count; i++) {
+                    const gh_accel_host_info *h = &sn->hosts[i];
+                    fprintf(stderr, "cim: gh %s state=%d best=%s %.0fms sni=%s err=%s\n",
+                            h->host, h->state, h->best_ip, h->best_ms, h->sni, h->err);
+                    for (int k = 0; k < h->count; k++)
+                        fprintf(stderr, "cim: gh   ip=%s ms=%.0f\n", h->ip[k], h->ms[k]);
+                }
             } else if (!strcmp(body, "text")) {
                 cui_input_text(ui, arg);
             } else if (!strcmp(body, "scroll")) {

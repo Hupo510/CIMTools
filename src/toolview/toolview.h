@@ -1,7 +1,7 @@
 /* ============================================================================
  *  toolview.h —— 开发小工具页面（导航「开发小工具」/ 短名「工具」）
  * ----------------------------------------------------------------------------
- *  外壳用 cui_doc_tabs：固定首页卡片网格列出 9 个小工具（tktools 项目的 C 语言
+ *  外壳用 cui_doc_tabs：固定首页卡片网格列出 10 个小工具（tktools 项目的 C 语言
  *  与 CUI 移植版 + HEX/ASCII 转换工具 + Base64 编解码工具 + AES 加解密工具），点击卡片
  *  打开对应工具页签；同一工具只保留一个页签。
  *
@@ -15,6 +15,7 @@
  *    · HEX/ASCII转换  —— HEX 与 ASCII 互转（自动识别/手动模式、大小写/空格/转义选项、粘贴复制）
  *    · Base64编解码   —— Base64 编码/解码（输入自动/ASCII/Hex/Base64；输出自动/ASCII/Hex/Base64，Hex 用 cui_hex_view）
  *    · AES加解密      —— mbedtls AES-128/192/256 CBC/ECB/CTR/CFB/OFB（PKCS7；密钥/IV HEX；输入输出格式同 Base64 工具）
+ *    · github加速器   —— DoH 优选 GitHub IP + TCP 延迟测速 + 伪造 SNI 路由（升级下载复用）
  *
  *  工具图标 PNG 由 tktools 脚本中的 ICON（b85 编码的 PNG）还原，放在
  *  assets/images/ 并由 assets/app.rc 以 RCDATA 编进 exe，运行时用 Win32 的

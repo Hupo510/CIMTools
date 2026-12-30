@@ -36,6 +36,7 @@ const tv_tool_info tv_tools[TV_TOOL_COUNT] = {
     { "HEX/ASCII转换", "HEX 与 ASCII 互转工具", TV_RES_HEX },
     { "Base64编解码", "Base64 编解码工具", TV_RES_BASE64 },
     { "AES加解密",    "AES 对称加解密工具", TV_RES_AES },
+    { "github加速器", "GitHub DNS 优选与 IP 测速", TV_RES_GHACCEL },
 };
 
 /* 从 exe 的 RCDATA 资源读取 PNG 并建立 CUI 纹理。失败返回 0。 */
@@ -266,6 +267,7 @@ void toolview_page_draw(cui_ctx *ui, tv_page *p) {
                     case TV_TOOL_HEX:   tv_hex_draw(ui, p); break;
                     case TV_TOOL_BASE64: tv_base64_draw(ui, p); break;
                     case TV_TOOL_AES:   tv_aes_draw(ui, p); break;
+                    case TV_TOOL_GHACCEL: tv_ghaccel_draw(ui, p); break;
                     default: tv_draw_home(ui, p); break;
                 }
             }

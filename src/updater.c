@@ -29,6 +29,7 @@
 #include "appconfig.h"
 #include "version.h"
 #include "httpx.h"
+#include "ghaccel.h"
 
 #include <cui/cui.h>
 #include <jansson.h>
@@ -70,6 +71,14 @@ static struct {
     char deflate_url[1024];
     char deflate_sha256[65];
     long long deflate_size;
+    char exe_api_url[1024];       /* API 资产地址（Accept: application/octet-stream 会 302） */
+    char deflate_api_url[1024];
+
+    /* 检查更新：等待 ghaccel 解析 api.github.com / 加速回退状态。 */
+    bool check_waiting;
+    bool check_accel;
+    bool check_tried_direct;
+    unsigned long long check_wait_tick;
 
     /* 下载/续传状态。请求在途时 dl_f 是打开的 .part（独占写＝跨进程锁）。 */
     HANDLE dl_f;
@@ -81,6 +90,10 @@ static struct {
     int dl_sink_err;            /* 1 = 超出预期大小，2 = 写盘失败 */
     int dl_tries;               /* 已自动重试次数 */
     unsigned long long dl_retry_at;   /* 非 0 = 到这个 tick 后重试 */
+    char dl_url[4096];          /* 当前下载 URL（加速时是 API 资产地址，跳转后更新） */
+    int dl_redirects;
+    bool dl_accel;              /* 当前请求用了伪造 SNI 加速 */
+    bool dl_force_direct;       /* 加速失败后强制直连当前 URL */
 } g_up;
 
 static void up_dl_close(void);
@@ -179,6 +192,98 @@ static int ver_cmp(const int a[3], const int b[3]) {
     return 0;
 }
 
+/* ---- URL / 加速路由 ------------------------------------------------------- */
+
+/* 拆 https://host/path?query → host 与 path（含查询串）。只接受 https。 */
+static bool up_url_split(const char *url, char *host, size_t hcap,
+                         char *path, size_t pcap) {
+    if (!url || _strnicmp(url, "https://", 8) != 0) return false;
+    const char *h = url + 8;
+    const char *slash = strchr(h, '/');
+    const char *q = strchr(h, '?');
+    const char *end = slash ? slash : q;
+    if (!end) end = h + strlen(h);
+    size_t hn = (size_t)(end - h);
+    if (hn == 0 || hn >= hcap) return false;
+    memcpy(host, h, hn);
+    host[hn] = 0;
+    if (slash) snprintf(path, pcap, "%s", slash);
+    else if (q) snprintf(path, pcap, "/%s", q);
+    else snprintf(path, pcap, "/");
+    return true;
+}
+
+/* 取 URL 的加速路由：拆出 host/path，再由 ghaccel_route 给出 (ip, sni)。 */
+static bool up_url_route(const char *url, char *host, size_t hcap, char *path, size_t pcap,
+                         char *sni, size_t snicap, char *ip, size_t ipcap) {
+    if (!up_url_split(url, host, hcap, path, pcap)) return false;
+    return ghaccel_route(host, ip, ipcap, sni, snicap);
+}
+
+/* 从响应头取 Location（最后一次响应）。 */
+static bool up_location(const char *heads, size_t heads_len, char *out, size_t cap) {
+    const char *p = heads, *end = heads + heads_len;
+    while (p && p < end) {
+        const char *eol = memchr(p, '\n', (size_t)(end - p));
+        size_t n = eol ? (size_t)(eol - p) : (size_t)(end - p);
+        if (n > 9 && _strnicmp(p, "Location:", 9) == 0) {
+            const char *v = p + 9;
+            while (v < p + n && (*v == ' ' || *v == '\t')) v++;
+            size_t vn = (size_t)(p + n - v);
+            while (vn > 0 && (v[vn - 1] == '\r' || v[vn - 1] == ' ' || v[vn - 1] == '\t')) vn--;
+            if (vn == 0 || vn >= cap) return false;
+            memcpy(out, v, vn);
+            out[vn] = 0;
+            return true;
+        }
+        if (!eol) break;
+        p = eol + 1;
+    }
+    return false;
+}
+
+static void up_done(void *user, httpx_req *req, const httpx_result *res);
+
+/* 提交一次 Release 检查。accel=true 时若 api.github.com 有路由，则用伪造 SNI
+ * （URL 主机=SNI、Host=api.github.com、RESOLVE 到优选 IP）；g_up.check_accel
+ * 记录本次是否用了加速。返回 false = 请求提交失败。 */
+static bool up_check_request(bool accel) {
+    httpx_opts o;
+    httpx_opts_default(&o);
+    o.url = UP_API_URL;
+    o.timeout_ms = 15000;
+    o.user_agent = "CIMTools/" CIM_VER_STR;
+    const char *accept = "Accept: application/vnd.github+json";
+    const char *hdrs[2] = { accept, NULL };
+    int nh = 1;
+    char fake[1200], resolve[160], hosthdr[160];
+    const char *rlist[1];
+    bool used = false;
+    if (accel) {
+        char host[128], path[1024], sni[64], ip[64];
+        if (up_url_route(UP_API_URL, host, sizeof host, path, sizeof path,
+                         sni, sizeof sni, ip, sizeof ip)) {
+            snprintf(fake, sizeof fake, "https://%s%s", sni, path);
+            snprintf(resolve, sizeof resolve, "%s:443:%s", sni, ip);
+            snprintf(hosthdr, sizeof hosthdr, "Host: %s", host);
+            hdrs[nh++] = hosthdr;
+            rlist[0] = resolve;
+            o.url = fake;
+            o.follow = 0;
+            o.resolve = rlist;
+            o.nresolve = 1;
+            used = true;
+        }
+    }
+    o.headers = hdrs;
+    o.nheaders = nh;
+    g_up.check_accel = used;
+#ifdef CIM_HARNESS
+    fprintf(stderr, "cim: check accel=%d host=api.github.com\n", used ? 1 : 0);
+#endif
+    return httpx_request(g_up.http, &o, up_done, NULL) != NULL;
+}
+
 /* ---- 完成回调（主线程） -------------------------------------------------- */
 
 static void up_fail(const char *fmt, ...) {
@@ -196,6 +301,18 @@ static void up_done(void *user, httpx_req *req, const httpx_result *res) {
     g_up.deflate_url[0] = 0;
     g_up.deflate_size = 0;
     g_up.deflate_sha256[0] = 0;
+    g_up.exe_api_url[0] = 0;
+    g_up.deflate_api_url[0] = 0;
+
+    /* 加速请求失败/遇到跳转：回退直连一次，避免把网络问题误报成 API 错误。 */
+    if (g_up.check_accel && !g_up.check_tried_direct
+        && (res->status != HTTPX_OK || res->http_status == 0
+            || (res->http_status >= 300 && res->http_status < 400)
+            || res->http_status >= 500)) {
+        g_up.check_accel = false;
+        g_up.check_tried_direct = true;
+        if (up_check_request(false)) return;
+    }
 
     if (res->status != HTTPX_OK) { up_fail("网络请求失败：%s", res->err[0] ? res->err : "未知错误"); return; }
     if (res->http_status == 404) { up_fail("仓库还没有发布正式 Release"); return; }
@@ -235,15 +352,18 @@ static void up_done(void *user, httpx_req *req, const httpx_result *res) {
             const char *name = json_string_value(json_object_get(a, "name"));
             if (!name) continue;
             const char *url = json_string_value(json_object_get(a, "browser_download_url"));
+            const char *api_url = json_string_value(json_object_get(a, "url"));
             json_t *sz = json_object_get(a, "size");
             const char *dg = json_string_value(json_object_get(a, "digest"));
             bool digest_ok = dg && !strncmp(dg, "sha256:", 7) && strlen(dg + 7) == 64;
             if (!strcmp(name, UP_EXE_ASSET)) {
                 if (url) snprintf(i->exe_url, sizeof i->exe_url, "%s", url);
+                if (api_url) snprintf(g_up.exe_api_url, sizeof g_up.exe_api_url, "%s", api_url);
                 if (json_is_integer(sz)) i->exe_size = (long long)json_integer_value(sz);
                 if (digest_ok) snprintf(i->sha256, sizeof i->sha256, "%s", dg + 7);
             } else if (!strcmp(name, UP_DEFLATE_ASSET)) {
                 if (url) snprintf(g_up.deflate_url, sizeof g_up.deflate_url, "%s", url);
+                if (api_url) snprintf(g_up.deflate_api_url, sizeof g_up.deflate_api_url, "%s", api_url);
                 if (json_is_integer(sz)) g_up.deflate_size = (long long)json_integer_value(sz);
                 if (digest_ok) snprintf(g_up.deflate_sha256, sizeof g_up.deflate_sha256, "%s", dg + 7);
             }
@@ -296,22 +416,46 @@ void updater_check(bool manual) {
     memset(&g_up.info, 0, sizeof g_up.info);
     g_up.info.state = UP_CHECKING;
     g_up.info.manual = manual;
+    g_up.check_waiting = false;
+    g_up.check_accel = false;
+    g_up.check_tried_direct = false;
+    g_up.check_wait_tick = 0;
 
-    httpx_opts o;
-    httpx_opts_default(&o);
-    o.url = UP_API_URL;
-    o.timeout_ms = 15000;
-    o.user_agent = "CIMTools/" CIM_VER_STR;   /* GitHub API 强制要求 UA */
-    const char *hdrs[] = { "Accept: application/vnd.github+json" };
-    o.headers = hdrs;
-    o.nheaders = 1;
-    if (!httpx_request(g_up.http, &o, up_done, NULL))
-        up_fail("更新请求提交失败");
+    if (ghaccel_enabled()) {
+        /* 预热下载常用的主机，等下载开始时路由已就绪。 */
+        ghaccel_probe("api.github.com");
+        ghaccel_probe("github.com");
+        ghaccel_probe("release-assets.githubusercontent.com");
+        ghaccel_probe("objects.githubusercontent.com");
+        char ip[64], sni[64];
+        if (ghaccel_route("api.github.com", ip, sizeof ip, sni, sizeof sni)) {
+            if (!up_check_request(true)) up_fail("更新请求提交失败");
+        } else {
+            g_up.check_waiting = true;
+            g_up.check_wait_tick = GetTickCount64();
+        }
+    } else {
+        g_up.check_tried_direct = true;
+        if (!up_check_request(false)) up_fail("更新请求提交失败");
+    }
 }
 
 void updater_tick(void) {
     if (!g_up.http) return;
     httpx_client_pump(g_up.http);
+    if (g_up.info.state == UP_CHECKING && g_up.check_waiting) {
+        char ip[64], sni[64];
+        if (ghaccel_route("api.github.com", ip, sizeof ip, sni, sizeof sni)) {
+            g_up.check_waiting = false;
+            if (!up_check_request(true)) up_fail("更新请求提交失败");
+        } else if (!ghaccel_enabled()
+                   || GetTickCount64() - g_up.check_wait_tick > 6000) {
+            /* 加速解析超时/不可用：直连检查（系统 DNS + 真实 SNI）。 */
+            g_up.check_waiting = false;
+            g_up.check_tried_direct = true;
+            if (!up_check_request(false)) up_fail("更新请求提交失败");
+        }
+    }
     if (g_up.info.state == UP_DOWNLOADING && g_up.dl_retry_at
         && GetTickCount64() >= g_up.dl_retry_at) {
         g_up.dl_retry_at = 0;
@@ -483,6 +627,21 @@ static void up_dl_drop_part(void) {
     up_dl_discard(part, meta);
 }
 
+/* 把 .part 截回指定长度（跳转响应体可能已经写进了 .part）。 */
+static void up_dl_truncate_to(long long len) {
+    wchar_t part[1400];
+    if (!up_update_path(part, 1400, g_up.dl_compressed ? L".deflate.part" : L".exe.part"))
+        return;
+    HANDLE f = CreateFileW(part, GENERIC_WRITE, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (f == INVALID_HANDLE_VALUE) return;
+    LARGE_INTEGER pos;
+    pos.QuadPart = len;
+    SetFilePointerEx(f, pos, NULL, FILE_BEGIN);
+    SetEndOfFile(f);
+    CloseHandle(f);
+}
+
 /* 载荷已完整落盘（主线程）：校验（压缩载荷先解压）→ 落最终 exe → READY。
  * 校验失败视为数据损坏，丢弃 .part；压缩资产失败且裸 exe 存在时回退裸 exe。 */
 static void up_dl_finalize(void) {
@@ -566,7 +725,8 @@ static void up_dl_start(void) {
     updater_info *i = &g_up.info;
     if (i->state != UP_DOWNLOADING) return;
     bool comp = g_up.dl_use_deflate != 0;
-    const char *url = comp ? g_up.deflate_url : i->exe_url;
+    const char *url = g_up.dl_url[0] ? g_up.dl_url
+                                      : (comp ? g_up.deflate_url : i->exe_url);
     long long expect = comp ? g_up.deflate_size : i->exe_size;
     if (!url || !url[0] || expect <= 0 || expect > UP_MAX_BYTES) {
         up_fail("Release 资产信息不完整（缺少下载地址或大小）");
@@ -640,20 +800,50 @@ static void up_dl_start(void) {
     g_up.dl_f = f;
 
     char range[64] = { 0 };
-    const char *hdrs[1] = { NULL };
+    const char *hdrs[4];
+    int nh = 0;
     if (base > 0) {
         snprintf(range, sizeof range, "Range: bytes=%lld-", base);
-        hdrs[0] = range;
+        hdrs[nh++] = range;
     }
+    char host[128] = { 0 }, path[4096] = { 0 }, sni[64] = { 0 }, ip[64] = { 0 };
+    char fake[4600], resolve[160], hosthdr[200];
+    const char *rlist[1];
+    bool split = up_url_split(url, host, sizeof host, path, sizeof path);
+    /* API 资产地址必须带 Accept: application/octet-stream 才会 302 到二进制；
+     * 直连回退时同样需要（URL 仍是 API 资产地址）。 */
+    if (split && !_stricmp(host, "api.github.com"))
+        hdrs[nh++] = "Accept: application/octet-stream";
     httpx_opts o;
     httpx_opts_default(&o);
     o.url = url;
+    o.follow = 1;
+    if (split && !g_up.dl_force_direct
+        && ghaccel_route(host, ip, sizeof ip, sni, sizeof sni)) {
+        /* 伪造 SNI：URL 主机 = SNI（证书按它校验），Host 保留真实域名，
+         * 连接目标用 RESOLVE 指到优选 IP。 */
+        snprintf(fake, sizeof fake, "https://%s%s", sni, path);
+        snprintf(resolve, sizeof resolve, "%s:443:%s", sni, ip);
+        snprintf(hosthdr, sizeof hosthdr, "Host: %s", host);
+        hdrs[nh++] = hosthdr;
+        rlist[0] = resolve;
+        o.url = fake;
+        o.follow = 0;
+        o.resolve = rlist;
+        o.nresolve = 1;
+        g_up.dl_accel = true;
+    } else {
+        g_up.dl_accel = false;
+    }
     o.timeout_ms = UP_DL_TIMEOUT_MS;
     o.user_agent = "CIMTools/" CIM_VER_STR;
     o.progress = up_progress;
     o.sink = up_sink;
     o.headers = hdrs;
-    o.nheaders = base > 0 ? 1 : 0;
+    o.nheaders = nh;
+#ifdef CIM_HARNESS
+    fprintf(stderr, "cim: dl accel=%d host=%s\n", g_up.dl_accel ? 1 : 0, host);
+#endif
     if (!httpx_request(g_up.http, &o, up_dl_done, NULL)) {
         up_dl_close();
         up_fail("下载请求提交失败");
@@ -698,11 +888,44 @@ static void up_dl_done(void *user, httpx_req *req, const httpx_result *res) {
             up_fail("下载写入失败：%s", res->err[0] ? res->err : "未知错误");
             return;
         }
+        /* 加速连接失败：先直连当前 URL 试一次（保留 .part），直连也失败才重试。 */
+        if (g_up.dl_accel && !g_up.dl_force_direct) {
+            g_up.dl_force_direct = true;
+            up_dl_start();
+            return;
+        }
         up_dl_failed("下载中断：%s", res->err[0] ? res->err : "未知错误");
         return;
     }
 
     long st = res->http_status;
+    if (st >= 300 && st < 400) {
+        /* 加速请求关闭了自动跳转：手动取 Location 继续（GitHub 资产先 302 到存储域名）。
+         * 跳转响应体可能已写进 .part，先截回请求前的长度。 */
+        char loc[4096];
+        if (g_up.dl_accel && g_up.dl_redirects < 5
+            && up_location(res->heads, res->heads_len, loc, sizeof loc)) {
+            up_dl_truncate_to(g_up.dl_base);
+            g_up.dl_redirects++;
+            g_up.dl_force_direct = false;
+            snprintf(g_up.dl_url, sizeof g_up.dl_url, "%s", loc);
+            up_dl_start();
+            return;
+        }
+        if (g_up.dl_accel && !g_up.dl_force_direct) {
+            g_up.dl_force_direct = true;
+            up_dl_start();
+            return;
+        }
+        up_fail("下载返回 HTTP %ld（跳转无法跟随）", st);
+        return;
+    }
+    if (st >= 400 && g_up.dl_accel && !g_up.dl_force_direct) {
+        /* 加速路由被拒/出错：直连当前 URL 再试一次。 */
+        g_up.dl_force_direct = true;
+        up_dl_start();
+        return;
+    }
     if (g_up.dl_base > 0 && st == 200) {
         /* 服务器忽略了 Range：丢掉 .part 从头重下。 */
         up_dl_drop_part();
@@ -748,8 +971,18 @@ void updater_download(void) {
     i->dl_total = i->dl_now = 0;
     g_up.dl_tries = 0;
     g_up.dl_retry_at = 0;
+    g_up.dl_redirects = 0;
+    g_up.dl_accel = false;
+    g_up.dl_force_direct = false;
     g_up.dl_use_deflate = g_up.deflate_url[0] && g_up.deflate_size > 0
                           && i->exe_size > 0 && i->exe_size <= UP_MAX_BYTES;
+    const char *api = g_up.dl_use_deflate ? g_up.deflate_api_url : g_up.exe_api_url;
+    const char *browser = g_up.dl_use_deflate ? g_up.deflate_url : i->exe_url;
+    char ip[64], sni[64];
+    bool accel_ok = ghaccel_enabled()
+                    && ghaccel_route("api.github.com", ip, sizeof ip, sni, sizeof sni);
+    snprintf(g_up.dl_url, sizeof g_up.dl_url, "%s",
+             (accel_ok && api[0]) ? api : browser);
     up_dl_start();
 }
 

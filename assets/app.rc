@@ -32,7 +32,7 @@
 
 LUA_PACK RCDATA "lua.pak"
 
-// 三、开发小工具图标（RCDATA 101..110）
+// 三、开发小工具图标（RCDATA 101..111）
 //
 //   由 tktools 各脚本里的 ICON（b85 编码 PNG）还原出的 PNG 原图，放在
 //   assets/images/ 下。运行时 src/toolview/tv_page.c 用 FindResourceW /
@@ -47,6 +47,7 @@ LUA_PACK RCDATA "lua.pak"
 //   109：Base64 编解码图标（Base64-v2.png，64×64 RGBA，透明底；
 //   蓝色 Base64 底牌 + 右上/左下蓝绿箭头）。
 //   110：AES 加解密图标（AES.png，64×64 RGBA，透明底；蓝色 AES 锁 + 双向箭头）。
+//   111：github加速器图标（取自 D:/Hupo/GithubProxy/assets/icon.png）。
 101 RCDATA "images\\tool_ascii.png"
 102 RCDATA "images\\tool_cond.png"
 103 RCDATA "images\\tool_crc.png"
@@ -58,6 +59,7 @@ LUA_PACK RCDATA "lua.pak"
 108 RCDATA "images\\tool_hex.png"
 109 RCDATA "images\\tool_base64.png"
 110 RCDATA "images\\tool_aes.png"
+111 RCDATA "images\\tool_github.png"
 
 // 四、版本信息（VS_VERSION_INFO）
 //
