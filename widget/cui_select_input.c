@@ -17,6 +17,7 @@
  * 文本只显示截断后的选项串。
  */
 #include "cui_select_input.h"
+#include "cui_internal.h"   /* cui_edit_state：按光标/选区往输入框里插文本 */
 
 #include <cui/cui_icons.h>
 
@@ -146,4 +147,46 @@ cui_select_input_result cui_select_input_ex(cui_ctx *ui, const char *id,
         }
     }
     return res;
+}
+
+bool cui_select_input_insert(cui_ctx *ui, const char *id, char *buf, size_t cap,
+                             const char *text) {
+    if (!ui || !id || !buf || cap == 0 || !text || !text[0]) return false;
+    char in_id[192];
+    snprintf(in_id, sizeof in_id, "%s.in", id);
+    cui_id fid = cui_make_id(ui, in_id);
+    /* 输入框本帧通常已经画过（状态由 cui__text_field 初始化并挂好 dtor）。
+     * 还没画过的极少见情况：按末尾插入，且不压撤销点——e->init 保持 false，
+     * 等下一帧输入框自己初始化时再挂 dtor（同时保留我们设的 cursor/anchor）。 */
+    cui_edit_state *e = cui_state(ui, fid, sizeof *e);
+    bool was_init = e->init;
+    int len = (int)strlen(buf);
+    if (!was_init) e->cursor = e->anchor = len;
+    if (e->cursor > len) e->cursor = len;
+    if (e->anchor > len) e->anchor = len;
+    if (e->cursor < 0) e->cursor = 0;
+    if (e->anchor < 0) e->anchor = 0;
+    int s0 = CUI_MIN(e->cursor, e->anchor);
+    int s1 = CUI_MAX(e->cursor, e->anchor);
+    int n = (int)strlen(text);
+    /* 选区先删掉，再检查放不放得下（要留结尾 NUL）；放不下就什么都不改。 */
+    if ((size_t)(len - (s1 - s0) + n) >= cap) return false;
+    if (was_init) cui__edit_undo_push(ui, e, buf, 3);
+    if (s1 > s0) {
+        memmove(buf + s0, buf + s1, (size_t)(len - s1 + 1));
+        len -= s1 - s0;
+    }
+    if (s0 < len) memmove(buf + s0 + n, buf + s0, (size_t)(len - s0 + 1));
+    memcpy(buf + s0, text, (size_t)n);
+    len += n;
+    buf[len] = 0;
+    e->cursor = e->anchor = s0 + n;
+    e->selecting = false;
+    e->preferred_x = -1;
+    if (was_init) {
+        ui->caret_time = ui->time;
+        cui_focus_id(ui, fid);
+        cui_request_redraw(ui);
+    }
+    return true;
 }

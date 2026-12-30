@@ -76,6 +76,13 @@ CUI_API cui_select_input_result cui_select_input_ex(cui_ctx *ui, const char *id,
                                                     char *buf, size_t cap,
                                                     const cui_select_input_opts *opts);
 
+/* 在输入框当前光标处插入 text；若当前有选区（anchor != cursor）则替换选中文本。
+ * 插入后光标落在新文本末尾、输入框获得焦点并请求重绘，可撤销。
+ * 需与绘制用同一个 id、在同一个 id 作用域里调用（如按钮点击处理里），ui 需存活。
+ * 缓冲区放不下时返回 false 且不改动 buf。 */
+CUI_API bool cui_select_input_insert(cui_ctx *ui, const char *id, char *buf, size_t cap,
+                                     const char *text);
+
 #define cui_select_input(ui, id, items, count, buf, cap, ...) \
     cui_select_input_ex((ui), (id), (items), (count), (buf), (cap), \
                         CUI__OPTS(cui_select_input_opts, __VA_ARGS__))

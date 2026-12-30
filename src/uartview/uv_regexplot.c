@@ -657,8 +657,9 @@ static void rp_draw_settings(cui_ctx *ui, uv_port *a) {
     uv_rp_state *rp = &a->rp;
     char base[32];
     snprintf(base, sizeof base, "uart.rp.%d", a->slot);
-    char sid[64];
+    char sid[64], in_id[64];
     snprintf(sid, sizeof sid, "%s.settings", base);
+    snprintf(in_id, sizeof in_id, "%s.in", base);   /* 与 rp_draw_top 的正则输入框同 id */
 
     cui_scroll(ui, .id = sid, .width = CUI_FILL, .height = CUI_FILL, .gap = 8) {
         cui_column(ui, .width = CUI_FILL, .height = CUI_FIT, .gap = 8, .pad_right = 10) {
@@ -684,7 +685,7 @@ static void rp_draw_settings(cui_ctx *ui, uv_port *a) {
                 cui_text(ui, u8"i 忽略大小写 · m 多行 · s 点匹配换行",
                          .size = 11, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
                 /* 常用数值正则示例：接在 flags 说明同一行的后面，用虚线分隔；
-                 * 点击把公式追加到顶部正则输入框末尾（不覆盖已有内容，用户明确要求）。 */
+                 * 点击把公式插入到顶部正则输入框的光标位置，有选区则直接替换选区。 */
                 cui_separator_dashed(ui, CUI_COLOR_BORDER, 3.0f, 3.0f, 4.0f);
                 cui_text(ui, u8"常用示例", .size = 11,
                          .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
@@ -697,13 +698,13 @@ static void rp_draw_settings(cui_ctx *ui, uv_port *a) {
                     if (cui_button(ui, ex[k].label, .variant = CUI_BUTTON_OUTLINE,
                                    .size = CUI_SIZE_SM, .height = 24.0f,
                                    .disabled = rp->running,
-                                   .tooltip = u8"点击在正则表达式末尾追加此公式")) {
-                        /* 追加到末尾，不覆盖已有正则；放不下（接近缓冲上限）就不改。 */
-                        size_t cur = strlen(rp->pattern);
-                        size_t add = strlen(ex[k].pat);
-                        if (cur + add < sizeof rp->pattern) {
-                            memcpy(rp->pattern + cur, ex[k].pat, add + 1);
+                                   .tooltip = u8"点击把此公式插入到光标处（有选中文本则替换）")) {
+                        if (cui_select_input_insert(ui, in_id, rp->pattern,
+                                                    sizeof rp->pattern, ex[k].pat)) {
                             rp->dirty = true;
+                        } else {
+                            cui_toast(ui, u8"正则表达式过长，无法插入示例",
+                                      .tone = CUI_TONE_WARNING);
                         }
                     }
                 }
