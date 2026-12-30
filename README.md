@@ -340,6 +340,16 @@ CIMTools 使用并移植了以下开源组件，来源与归属汇总见 [`Licen
 | [Mosquitto 2.1.4](https://github.com/eclipse-mosquitto/mosquitto) | MQTT 3.1/3.1.1/5.0 客户端核心 |
 | [GNU libiconv 1.19](https://www.gnu.org/software/libiconv/) | 48 项字符编码转换 |
 
+## 许可协议
+
+CIMTools 自身代码以 **MIT + STRICT NO CLAUDE（MITNC-2.0-STRICT）** 许可发布，全文见 [`LICENSE`](LICENSE)（SPDX：`LicenseRef-MITNC-2.0-STRICT`）：
+
+- 对绝大多数个人与组织授予标准 MIT 式权限：使用、复制、修改、合并、发布、分发、再许可与出售。
+- **明确排除 Anthropic, PBC 及其关联方、代理与自动化系统**（Claude、Claude Code、ClaudeBot 等）：禁止其访问、抓取、训练、评估或以任何方式使用本项目，详见 LICENSE 中的 NC-2.0 STRICT ADDENDUM。
+- 该许可为 source-available（源码可得）许可，**不是 OSI 认证的开源许可**，GitHub 会将其识别为「Other」。
+- 仓库内第三方组件（CUI、PCRE2、Lua、curl、libuv、Mbed TLS、Mosquitto、Jansson、libiconv 等）**仍遵循各自的上游许可**，不受 NO CLAUDE 条款约束，来源见 [`Licenses.txt`](Licenses.txt)。
+- 分发源码或二进制（含 Release 压缩包）时须随附完整 `LICENSE`（含附加条款）。
+
 ---
 
 CIMTools 不只是一个串口助手。它把设备侧的数据流、工程师的日志分析、脚本自动化与云端协议验证连接成一条连续工作流，让每一次联调、排障和验证都能在同一个窗口里完成。

@@ -129,6 +129,7 @@ CIMTools 是一个 Windows x64 桌面工具，使用仓库内裁剪的 CUI 1.5 �
 | `tools/memwatch-report.ps1` | 读上面的 CSV 出趋势、线性拟合、阶跃与判读 |
 | `build/` | 全部编译中间物与临时产物（已在 `.gitignore`，可随时删） |
 | `.agent/skills/` | 项目技能和深入开发资料：`cimtools-project`、`cui-component-dev`、`jansson` |
+| `LICENSE` | 项目自研代码许可：**MIT + STRICT NO CLAUDE（MITNC-2.0-STRICT）**，SPDX `LicenseRef-MITNC-2.0-STRICT`，版权行 `Copyright (c) 2026 Hupo510@github.com`；文本原样取自 `Taku0org/no-claude-licenses` 的 `MITNC/LICENSE`，只替换版权行。README 有「许可协议」一节；第三方组件许可不受影响（`Licenses.txt`）。详见「开源许可（MIT + NO CLAUDE）」 |
 
 ## 启动与页面结构
 
@@ -2505,6 +2506,35 @@ timeout 60 env CIM_WINDOW=900x640 CIM_SCRIPT="40:click:484,482" \
 - **量轴宽要量实际画出来的刻度，不是原始数据极值**：`ylo/yhi` 是带余量的浮点，格式化后
   比 nice 刻度长一截；拿它算右轴宽度会多留一大块空白。图里"右边空着没用"类问题先看
   轴宽公式和文字对齐方式。
+
+## 开源许可（MIT + NO CLAUDE）
+
+**需求记录**
+
+1. 2026-12-30：准备发布项目，要求「MIT + NO CLAUDE」开源协议。调研了社区三个模板：
+   `the-shop/mitnc` 的 MITNC-1.0（点名排除 Anthropic，§2(c) 带独立用户安全港）、其演进版
+   MITNC-1.1（按行为判定的通用 No Capture，条款复杂）、`Taku0org/no-claude-licenses` 的
+   **MITNC-2.0-STRICT**（点名排除 Anthropic，零容忍）。先推荐 1.0，用户明确选择
+   **STRICT 严格版**，并指定版权署名 `Hupo510@github.com`。
+   最终实现：根目录 `LICENSE` 原样采用 MITNC-2.0-STRICT 全文（仅替换版权行），
+   README 新增「许可协议」一节说明授权范围与第三方组件例外。
+   验收口径：`LICENSE` 含 `SPDX-License-Identifier: LicenseRef-MITNC-2.0-STRICT`、
+   `Copyright (c) 2026 Hupo510@github.com` 与 NC-2.0 STRICT ADDENDUM 全部 7 节；
+   README「许可协议」链接到它；`Licenses.txt` 保持只列第三方来源不变。
+
+**避坑经验**
+
+- **STRICT 版会波及普通用户**：NC-2.0 STRICT §4(b) 禁止任何被许可人把本项目代码提交到
+  带日志/缓存/训练的 Anthropic API——普通开发者用 Claude Code 改这份代码即可能违约
+  （MITNC-1.0 §2(c) 则明确放行独立用户自带工具）。已向用户提示，用户仍选 STRICT；
+  日后若收到社区反馈，升级路径是换回 MITNC-1.0 或给 §4 加独立用户安全港。
+- **加了排除条款就不再是 OSI 开源**：GitHub 识别为 Other/NOASSERTION，不能标 MIT 徽章；
+  README 已写明 source-available。
+- **本许可只覆盖自研代码**：`cui/ pcre2/ lua/ curl/ libuv/ mbedtls/ mosquitto/ jansson/
+  libiconv/` 等第三方目录各自带上游许可（LGPL/EPL/Apache 等），不受 NO CLAUDE 约束，
+  也不能被重新许可；`Licenses.txt` 与第三方目录内的 LICENSE 文件保持原样。
+- **STRICT §1(a) 要求二进制也随附许可**：发布 exe/压缩包时要带上完整 `LICENSE`，
+  当前构建脚本不自动拷贝，发布打包时手动放入。
 
 ## 提交身份：AI 与用户分开
 
