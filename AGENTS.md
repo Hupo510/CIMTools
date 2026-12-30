@@ -2631,6 +2631,10 @@ timeout 60 env CIM_WINDOW=900x640 CIM_SCRIPT="40:click:484,482" \
   v1.0.1 测试版实测「自动检查 → toast → 下载 → SHA256 → 自动安装重启」全链路
   通过后删除测试版。过程与踩坑见 `doc/发布与自动更新-实现记录.md` 步骤 7。
   发布机已装 GitHub CLI（winget）并登录 Hupo510，`gh auth setup-git` 已配置。
+- **2026-12-30 重发首个正式版**：旧 v1.0.0（`ca527a5` 构建，无进度条/后台更新）
+  已删除 Release 与 tag，用当前 `main`（`e58bd7e`）重新打 tag `v1.0.0` 由 CI
+  构建发布；线上 exe 已复核版本/自测/SHA256，并冒烟确认自动检查写入
+  `update.last_check`。详见实现记录步骤 14。
 
 **下载进度条（步骤 8）**：`httpx_opts` 增加可选 `progress`/`progress_user`（`httpx.h` 的 `httpx_progress_fn`；`httpx_request.c` 在既有 `on_xferinfo` 里顺带调用，uv 线程）；updater `up_progress` 用 `InterlockedExchange64` 写 `dl_total/dl_now`；`main.c` 更新对话框在 `UP_DOWNLOADING` 时显示 `cui_progress`（`indeterminate` = 无 Content-Length，`show_value` 有总长时显示百分比，label 带 MB 数）。`updater_check` 在 DOWNLOADING/READY 期间忽略。
 
